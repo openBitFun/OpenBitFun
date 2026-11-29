@@ -663,8 +663,7 @@ Use ExecCommand for genuine shell work, never ad hoc GUI capture, clipboard or i
         let properties = schema["properties"].as_object_mut().unwrap();
         properties["app"]["description"] =
             json!("Known app from list_apps, or exact {pid,window_id} from list_windows on window-target-v1 hosts. Omit to keep the bound window. Use list_windows when the title is wrong or a helper has no window.");
-        properties["mode"]["description"] =
-            json!("Default background. Foreground only for a user-requested takeover.");
+        properties["mode"]["description"] = json!("Default background. Use foreground for the requested GUI task when background delivery is unsupported or verified ineffective, unless the user required background-only/no-disruption.");
         properties["ms"]["description"] = json!("wait duration. With app or a bound window, returns that window's observation after waiting; no separate get_app_state is needed.");
         properties["query"]["description"] = json!("list_windows: case-insensitive match on application name, bundle id or title across processes (finds helper processes too); includes off-screen windows.");
         properties["include_offscreen"]["description"] = json!("list_windows: also list minimized/hidden/other-Space windows. Default false unfiltered (counted per app), true with app/query.");
