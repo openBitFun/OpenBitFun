@@ -837,9 +837,10 @@ export function extractVisualizeDirectives(
         const record = parsed as Record<string, unknown>;
         const path = typeof record.path === "string" ? record.path.trim() : "";
         const title = typeof record.title === "string" && record.title.trim() ? record.title.trim() : undefined;
+        const source = typeof record.source === "string" && record.source ? record.source : undefined;
         if (path && !seen.has(path)) {
           seen.add(path);
-          figures.push({ path, slug: slugFromFigurePath(path), ...(title ? { title } : {}) });
+          figures.push({ path, slug: slugFromFigurePath(path), ...(title ? { title } : {}), ...(source ? { source } : {}) });
         }
       }
     } catch {

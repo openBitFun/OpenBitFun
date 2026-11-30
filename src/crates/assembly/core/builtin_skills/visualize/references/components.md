@@ -1,5 +1,7 @@
 # Interactive figures, version 1
 
+The desktop reader first checks these declarations for a Native Shell renderer. Charts and panels that use this contract render as native controls and canvas drawings. Arbitrary HTML remains available for custom maps, mockups and scripted experiences, with the sealed WebView as its fallback. Keep the declaration self-contained so it can be replayed without network access.
+
 For the built-in components below, put one figure in the HTML fragment. Put its caption in a figcaption and its specification in a direct child script of type application/json. Escape literal less-than characters inside JSON strings as \u003c. The viewer interprets the specification and supplies the component’s interaction code.
 
 For a custom diagram, ordinary HTML and CSS can provide interaction directly. For example, a details element can expand a component description. These fragments need no JSON specification. Use the shared theme variables `--background`, `--foreground`, `--muted-foreground`, `--border`, and `--blue` for drawing surfaces, strokes and accents. The host also supplies heading sizes and the `text-muted`, `text-small`, `btn`, and `viz-controls` classes.

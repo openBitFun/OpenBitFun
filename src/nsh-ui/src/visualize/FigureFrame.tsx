@@ -1,11 +1,10 @@
-// A visualize figure in the transcript: the sealed fragment in an offline web
-// view, sized to its content and colored like the conversation.
+// A visualize figure in the transcript. Declarative figures are drawn by NSH
+// components, while arbitrary HTML remains an offline WebView document.
 //
 // What the figure asks for goes to the reader: a follow-up fills the composer
-// for them to send, links open in the system browser. State a figure keeps
-// (`window.openai.setWidgetState`) lives per figure while this window shows
-// the transcript. Where this client shows no web views the caller keeps the
-// reference card.
+// for them to send, links open in the system browser. State a WebView figure
+// keeps (`window.openai.setWidgetState`) lives per figure while this window
+// shows the transcript. If the WebView cannot load, the caller keeps the card.
 
 import { computed, effect, openUrl, signal, untracked, View, WebView } from "nsh";
 import type { WebViewRef } from "nsh";
@@ -13,9 +12,10 @@ import { rendererAssets } from "../documentRenderers";
 import { currentLocale, tr } from "../i18n";
 import { composerText } from "../state";
 import { palette, radii, resolvedScheme, space } from "../theme";
-import { readEchartsScript } from "../ui/documentRendererAssets";
 import { pushToast } from "../ui/overlays";
 import { appearanceScript, figureDocument, figureStyleVariables, parseFigureMessage, usesEcharts } from "./figureDocument";
+import { NativeFigure, nativeFollowUp } from "./NativeFigure";
+import { figureSpecsOf, isNativeFigureSource } from "./figureSpec";
 
 const FONT_SANS = "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', system-ui, sans-serif";
 const INITIAL_HEIGHT = 240;
@@ -26,19 +26,42 @@ const figureStates = new Map<string, unknown>();
 /** Last measured height by figure, so a remount does not jump. */
 const figureHeights = new Map<string, number>();
 
+let echartsLoad: Promise<string> | null = null;
+
+function loadEcharts(): Promise<string> {
+  const url = rendererAssets()?.echartsScript;
+  if (!url) return Promise.reject(new Error("this app ships no ECharts"));
+  if (!echartsLoad) {
+    echartsLoad = fetch(url).then(response => {
+      if (!response.ok) throw new Error(`ECharts answered ${response.status}`);
+      return response.text();
+    });
+    echartsLoad.catch(() => {
+      echartsLoad = null;
+    });
+  }
+  return echartsLoad;
+}
+
 function currentVars(): Record<string, string> {
   return figureStyleVariables(palette(), resolvedScheme() === "dark", FONT_SANS);
 }
 
-export function FigureFrame(props: { figureKey: string; source: string; onUnavailable: () => void }) {
+export function FigureFrame(props: { figureKey: string; source: string; onUnavailable: () => void; testID?: string }) {
+  const nativeFigures = isNativeFigureSource(props.source) ? figureSpecsOf(props.source) : null;
+  if (nativeFigures) {
+    return <NativeFigure figureKey={props.figureKey} figures={nativeFigures} testID={props.testID} onFollowUp={nativeFollowUp} />;
+  }
+
   const height = signal(figureHeights.get(props.figureKey) ?? INITIAL_HEIGHT);
   const charts = signal<string | null | undefined>(usesEcharts(props.source) ? undefined : null);
   let ref: WebViewRef | undefined;
 
   if (charts() === undefined) {
-    const url = rendererAssets()?.echartsScript;
-    if (url) readEchartsScript(url).then(script => charts.set(script), () => charts.set(null));
-    else charts.set(null);
+    loadEcharts().then(
+      script => charts.set(script),
+      () => charts.set(null),
+    );
   }
 
   // Built once per load: a theme change is applied in place, keeping the figure's own state.
