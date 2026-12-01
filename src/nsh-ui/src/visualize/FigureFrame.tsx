@@ -11,12 +11,11 @@ import { computed, effect, openUrl, signal, untracked, View, WebView } from "nsh
 import type { WebViewRef } from "nsh";
 import { rendererAssets } from "../documentRenderers";
 import { currentLocale, tr } from "../i18n";
-import { composerText, sendTurn } from "../state";
 import { GenUIApplication } from "../genui/GenUIView";
 import { palette, radii, resolvedScheme, space } from "../theme";
 import { pushToast } from "../ui/overlays";
 import { appearanceScript, figureDocument, figureStyleVariables, parseFigureMessage, usesEcharts } from "./figureDocument";
-import { NativeFigure, nativeFollowUp } from "./NativeFigure";
+import { NativeFigure } from "./NativeFigure";
 import { figureSpecsOf, isNativeFigureSource } from "./figureSpec";
 import { openUiFigureOf } from "./openUiFigure";
 
@@ -50,7 +49,13 @@ function currentVars(): Record<string, string> {
   return figureStyleVariables(palette(), resolvedScheme() === "dark", FONT_SANS);
 }
 
-export function FigureFrame(props: { figureKey: string; source: string; onUnavailable: () => void; testID?: string }) {
+export function FigureFrame(props: {
+  figureKey: string;
+  source: string;
+  onUnavailable: () => void;
+  onFollowUp: (message: string) => boolean;
+  testID?: string;
+}) {
   const openUi = openUiFigureOf(props.source);
   if (openUi) {
     return (
@@ -58,14 +63,14 @@ export function FigureFrame(props: { figureKey: string; source: string; onUnavai
         doc={openUi}
         cardId={`visualize:${props.figureKey}`}
         stateKey={`visualize:${props.figureKey}`}
-        submit={async message => (await sendTurn(message)) !== null}
+        submit={async message => props.onFollowUp(message)}
       />
     );
   }
 
   const nativeFigures = isNativeFigureSource(props.source) ? figureSpecsOf(props.source) : null;
   if (nativeFigures) {
-    return <NativeFigure figureKey={props.figureKey} figures={nativeFigures} testID={props.testID} onFollowUp={nativeFollowUp} />;
+    return <NativeFigure figureKey={props.figureKey} figures={nativeFigures} testID={props.testID} onFollowUp={props.onFollowUp} />;
   }
 
   const height = signal(figureHeights.get(props.figureKey) ?? INITIAL_HEIGHT);

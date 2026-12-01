@@ -3072,6 +3072,7 @@ function InlineFigure(props: {
       <FigureFrame
         figureKey={`${props.turnId ?? ""}|${props.figure.path}`}
         source={source()!}
+        onFollowUp={message => props.captureSession()?.appendDraft(message) ?? false}
         onUnavailable={() => unavailable.set(true)}
       />
     </If>
