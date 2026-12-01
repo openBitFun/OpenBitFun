@@ -472,6 +472,27 @@ impl SdkHostConnection {
                     self.handle_query_start(request, Some(params)).await;
                 }
             }
+            crate::protocol::METHOD_RECOVERY_CAPABILITIES => {
+                if self
+                    .parse_params::<crate::protocol::RecoveryCapabilitiesParams>(
+                        &request,
+                        ErrorStage::Protocol,
+                    )
+                    .await
+                    .is_some()
+                {
+                    self.send_success(
+                        request.id,
+                        crate::protocol::RecoveryCapabilities {
+                            native_tool_batch_recovery: self
+                                .inner
+                                .runtime
+                                .supports_native_tool_batch_recovery(),
+                        },
+                    )
+                    .await;
+                }
+            }
             crate::protocol::METHOD_TOOL_RECOVERY => {
                 if let Some(params) = self
                     .parse_params::<crate::protocol::NativeToolStateParams>(
@@ -1459,6 +1480,12 @@ impl SdkHostConnection {
             AUTO_APPROVE_ASK_CONTEXT_KEY.to_string(),
             serde_json::Value::Bool(false),
         );
+        if params.output_schema.is_none() {
+            submission_metadata.insert(
+                openbitfun_runtime_ports::CONTINUE_PARTIAL_TEXT_KEY.into(),
+                true.into(),
+            );
+        }
         if session_lifetime == SessionLifetime::Durable && params.output_schema.is_none() {
             submission_metadata.insert(
                 openbitfun_runtime_ports::NATIVE_TOOL_RECOVERY_KEY.into(),
@@ -3483,7 +3510,7 @@ fn terminal_fact(
                 query_id,
                 error,
                 error_category.as_ref(),
-                error_detail.as_ref().and_then(|detail| detail.retryable),
+                error_detail.as_ref(),
             )),
         )),
         _ => None,
@@ -3494,8 +3521,13 @@ fn query_error_from_failure(
     correlation_id: &str,
     message: &str,
     category: Option<&ErrorCategory>,
-    explicit_retryable: Option<bool>,
+    detail: Option<&openbitfun_core_types::AiErrorDetail>,
 ) -> QueryResultError {
+    if detail.and_then(|d| d.recovery_constraint.as_deref())
+        == Some(openbitfun_core_types::errors::OUTCOME_UNKNOWN_CONSTRAINT)
+    {
+        return unknown_query_outcome(correlation_id, message);
+    }
     let (code, default_retryable, recovery) = match category {
         Some(ErrorCategory::Network | ErrorCategory::ProviderUnavailable) => (
             ErrorCode::ProviderUnavailable,
@@ -3519,11 +3551,20 @@ fn query_error_from_failure(
     };
     QueryResultError::new(
         code,
-        explicit_retryable.unwrap_or(default_retryable),
+        detail
+            .and_then(|d| d.retryable)
+            .unwrap_or(default_retryable),
         recovery,
         correlation_id,
         message,
     )
+}
+
+fn unknown_query_outcome(query_id: &str, message: impl Into<String>) -> QueryResultError {
+    let mut error =
+        QueryResultError::new(ErrorCode::ActionRequired, false, None, query_id, message);
+    error.data.outcome_certainty = OutcomeCertainty::Unknown;
+    error
 }
 
 fn query_error_from_runtime(
@@ -3531,6 +3572,9 @@ fn query_error_from_runtime(
     error: RuntimeError,
     context: &str,
 ) -> QueryResultError {
+    if matches!(&error, RuntimeError::Port(port) if port.kind == PortErrorKind::OutcomeUnknown) {
+        return unknown_query_outcome(query_id, format!("{context}: {}", error.into_message()));
+    }
     let (code, retryable, recovery) = runtime_error_facts(&error);
     QueryResultError::new(
         code,

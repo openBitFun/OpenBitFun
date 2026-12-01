@@ -6,11 +6,11 @@
 // that use device capabilities), Stop and Close; the agent's "operate this
 // Space" requests show as one quiet line above the frame.
 
-import { cleanup, Clipboard, signal, Text, View, WebView, type WebViewRef } from "nsh";
+import { cleanup, Clipboard, effect, platform, Scroll, signal, Text, View, WebView, type WebViewRef } from "nsh";
 import { localizeHostError, tr } from "../i18n";
 import { fleetActive } from "../bridge";
 import { fleetDeviceById } from "../fleetStore";
-import { deviceContext, showDevice } from "../state";
+import { deviceContext, openLibrary, showDevice } from "../state";
 import {
   compactLayout,
   concentricRadius,
@@ -24,11 +24,14 @@ import {
 import {
   applySpaceDraft,
   attachFrame,
+  attachMessageFrame,
   closeSpacePage,
   discardSpaceDraft,
+  dockOpenSpaceInAuxPane,
   grantSpaceWorkspace,
   moveSpaceTo,
   openSpace,
+  openSpaceInAuxPane,
   openSpaceSheet,
   reopenSpace,
   reviewSpaceDraft,
@@ -36,6 +39,7 @@ import {
   spaceAgentRequests,
   spaceDraft,
   spaceDraftDiff,
+  spaceHostMode,
   spaceSession,
   spaceSheet,
   spaceSheetBusy,
@@ -44,7 +48,17 @@ import {
   spaceWindowAvailable,
   startSpaceDraft,
 } from "../spaceViewStore";
-import { openSpaceWindow, spaceOpening, spacePermissionBadges, spaces, spacesCatalogDevice, stopSpaceWorker } from "../spacesStore";
+import {
+  loadSpaces,
+  localizedSpace,
+  openSpaceWindow,
+  spaceOpening,
+  spacePermissionBadges,
+  spaces,
+  spacesBusy,
+  spacesCatalogDevice,
+  stopSpaceWorker,
+} from "../spacesStore";
 import { pinnedSpaceIds, setSpacePinned, spacePinsReady } from "../spaceNavigationStore";
 import { SPACE_FRAME_SHIM, type SpaceFrameSession } from "../spaceFrame";
 import { DeviceBadge, StateMark, deviceException } from "./fleet";
@@ -60,35 +74,185 @@ function deviceLabel(deviceId: string): string {
   return fleetDeviceById(deviceId)?.name || deviceId;
 }
 
+let nextWebFrameChannelId = 0;
+
+interface BrowserMessageEvent {
+  data?: unknown;
+}
+
+interface BrowserHostWindow {
+  parent?: BrowserHostWindow;
+  location?: { protocol?: string; origin?: string; pathname?: string };
+  addEventListener?: (type: string, listener: (event: BrowserMessageEvent) => void) => void;
+  removeEventListener?: (type: string, listener: (event: BrowserMessageEvent) => void) => void;
+}
+
+function webHostContext(): { win: BrowserHostWindow; origin: string } | null {
+  if (platform.os !== "web") return null;
+  const win = (globalThis as { window?: BrowserHostWindow }).window;
+  if (!win) return null;
+  try {
+    const host = win.parent && win.parent !== win ? win.parent : win;
+    const origin = (host.location?.origin ?? "").replace(/\/+$/, "");
+    if (
+      typeof host.addEventListener === "function"
+      && /^https?:\/\/[^/\s]+$/i.test(origin)
+      && !(host.location?.pathname ?? "").startsWith("/app/")
+    ) {
+      return { win: host, origin };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Web-target Space host: mounts the OBP server's `/obp/miniapp-frame.html`
+ * sandboxed iframe so MiniApp scripts execute under the frame's own CSP
+ * without weakening the main shell's strict CSP or calling `eval`.
+ */
+function WebHostedMiniAppFrame(props: {
+  session: SpaceFrameSession;
+  html: () => string;
+  hostWin: BrowserHostWindow;
+  hostOrigin: string;
+}) {
+  const channelId = `obf-space-${++nextWebFrameChannelId}-${Math.random().toString(36).slice(2, 8)}`;
+  let frame: WebViewRef | null = null;
+  let hostReady = false;
+  let lastRenderedHtml: string | null = null;
+  let detachDeliver: (() => void) | null = null;
+  const pendingOutbound: unknown[] = [];
+
+  const postToHost = (payload: Record<string, unknown>) => {
+    if (!frame) return;
+    frame.postMessage(JSON.stringify({ __obfSpaceHost: channelId, ...payload }));
+  };
+
+  const flushOutbound = () => {
+    if (!frame || !hostReady) return;
+    while (pendingOutbound.length > 0) {
+      postToHost({ type: "deliver", message: pendingOutbound.shift() });
+    }
+  };
+
+  const sendRender = (html: string) => {
+    if (!frame || !hostReady || !html || html === lastRenderedHtml) return;
+    lastRenderedHtml = html;
+    postToHost({ type: "render", html, shim: SPACE_FRAME_SHIM });
+    flushOutbound();
+  };
+
+  const onHostMessage = (event: BrowserMessageEvent) => {
+    const raw = event.data;
+    if (!raw || typeof raw !== "object") return;
+    const msg = raw as Record<string, unknown>;
+    if (msg.__obfSpaceHost !== channelId) return;
+    if (msg.type === "ready") {
+      hostReady = true;
+      sendRender(props.html());
+    } else if (msg.type === "loaded") {
+      void props.session.pageLoaded();
+    } else if (msg.type === "message" && typeof msg.data === "string") {
+      void props.session.receive(msg.data);
+    }
+  };
+
+  props.hostWin.addEventListener?.("message", onHostMessage);
+  detachDeliver = attachMessageFrame(message => {
+    if (frame && hostReady && lastRenderedHtml !== null) {
+      postToHost({ type: "deliver", message });
+    } else if (pendingOutbound.length < 128) {
+      pendingOutbound.push(message);
+    }
+  });
+
+  effect(() => {
+    const html = props.html();
+    sendRender(html);
+  });
+
+  cleanup(() => {
+    props.hostWin.removeEventListener?.("message", onHostMessage);
+    detachDeliver?.();
+    detachDeliver = null;
+    frame = null;
+  });
+
+  return (
+    <WebView
+      ref={node => {
+        frame = node;
+        if (node && hostReady) sendRender(props.html());
+      }}
+      accessibilityLabel="space-frame"
+      src={`${props.hostOrigin}/obp/miniapp-frame.html#${encodeURIComponent(channelId)}`}
+      incognito
+      onLoad={() => {
+        hostReady = true;
+        sendRender(props.html());
+      }}
+      onError={event => {
+        props.session.status.set("failed");
+        props.session.error.set(event.message || "error");
+      }}
+      style={{
+        flex: 1,
+        minHeight: 0,
+        alignSelf: "stretch",
+        borderRadius: concentricRadius(radii.lg, 1),
+        overflow: "hidden",
+      }}
+    />
+  );
+}
+
 /** The app's document and its bridge to the device. */
 export function MiniAppFrame(props: { session: SpaceFrameSession }) {
+  const host = webHostContext();
   let frame: WebViewRef | null = null;
   return (
     <If when={props.session.bootstrap()}>
       {boot => (
-        <WebView
-          ref={node => {
-            frame = node;
-            attachFrame(node ? script => frame?.injectJavaScript(script) : null);
-          }}
-          accessibilityLabel="space-frame"
-          html={boot().html}
-          incognito
-          injectedJavaScriptBeforeContentLoaded={SPACE_FRAME_SHIM}
-          onMessage={event => void props.session.receive(event.data)}
-          onLoad={() => void props.session.pageLoaded()}
-          onError={event => {
-            props.session.status.set("failed");
-            props.session.error.set(event.message || "error");
-          }}
-          style={{
-            flex: 1,
-            minHeight: 0,
-            alignSelf: "stretch",
-            borderRadius: concentricRadius(radii.lg, 1),
-            overflow: "hidden",
-          }}
-        />
+        <If
+          when={host}
+          else={
+            <WebView
+              ref={node => {
+                frame = node;
+                attachFrame(node ? script => frame?.injectJavaScript(script) : null);
+              }}
+              accessibilityLabel="space-frame"
+              html={boot().html}
+              incognito
+              injectedJavaScriptBeforeContentLoaded={SPACE_FRAME_SHIM}
+              onDownload={props.session.appId === "builtin-mind-map" ? event => props.session.sendEvent("whiteboard:download", { state: event.state, filename: event.filename }) : undefined}
+              onMessage={event => void props.session.receive(event.data)}
+              onLoad={() => void props.session.pageLoaded()}
+              onError={event => {
+                props.session.status.set("failed");
+                props.session.error.set(event.message || "error");
+              }}
+              style={{
+                flex: 1,
+                minHeight: 0,
+                alignSelf: "stretch",
+                borderRadius: concentricRadius(radii.lg, 1),
+                overflow: "hidden",
+              }}
+            />
+          }
+        >
+          {ctx => (
+            <WebHostedMiniAppFrame
+              session={props.session}
+              html={() => boot().html}
+              hostWin={ctx().win}
+              hostOrigin={ctx().origin}
+            />
+          )}
+        </If>
       )}
     </If>
   );
@@ -553,6 +717,15 @@ function pageMenuItems(): DropdownMenuItem[] {
   const current = openSpace();
   if (!current) return [];
   const items: DropdownMenuItem[] = [];
+  if (spaceHostMode() !== "aux" && !compactLayout()) {
+    items.push({
+      id: "dock-aux",
+      label: tr("spaces.aux.dockToSidebar"),
+      icon: "panel-right",
+      accessibilityLabel: "space-page-dock-aux",
+      onSelect: () => dockOpenSpaceInAuxPane(),
+    });
+  }
   if (spaceWindowAvailable()) {
     items.push({
       id: "window",
@@ -633,7 +806,9 @@ function pageMenuItems(): DropdownMenuItem[] {
 export function SpacePage(props: { permissionLabel: (id: string) => string }) {
   const agentOpen = signal(false);
   cleanup(() => {
-    closeSpacePage();
+    if (spaceHostMode() === "page") {
+      closeSpacePage();
+    }
   });
   return (
     <If when={openSpace()}>
@@ -693,6 +868,15 @@ export function SpacePage(props: { permissionLabel: (id: string) => string }) {
               }}
             </If>
             <View style={{ flex: 1 }} />
+            <If when={!compactLayout()}>
+              <IconButton
+                icon="panel-right"
+                size="sm"
+                tooltip={tr("spaces.aux.dockToSidebar")}
+                accessibilityLabel="space-page-dock-sidebar"
+                onPress={() => dockOpenSpaceInAuxPane()}
+              />
+            </If>
             <MoreMenu
               accessibilityLabel="space-page-more"
               tooltip={tr("spaces.spaceActions")}
@@ -742,6 +926,203 @@ export function SpacePage(props: { permissionLabel: (id: string) => string }) {
         </View>
       )}
     </If>
+  );
+}
+
+/**
+ * Right-sidebar (`auxPane`) presentation for any Space (MiniApp): renders the
+ * active Space beside the normal session, or a quick picker of installed Spaces
+ * when none is open yet.
+ */
+export function MiniAppAuxPane() {
+  const agentOpen = signal(false);
+  if (spaces().length === 0 && !spacesBusy()) {
+    void loadSpaces();
+  }
+  const switcherItems = (): DropdownMenuItem[] =>
+    spaces().map(item => {
+      const copy = localizedSpace(item);
+      return {
+        id: `aux-space-${item.id}`,
+        label: copy.name,
+        icon: "layout-grid",
+        accessibilityLabel: `aux-space-pick-${item.id}`,
+        onSelect: () => openSpaceInAuxPane({ appId: item.id, name: copy.name, deviceId: deviceContext() }),
+      };
+    });
+
+  return (
+    <View
+      testID="miniapp-aux-pane"
+      accessibilityLabel="miniapp-aux-pane"
+      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", backgroundColor: palette().canvas }}
+    >
+      <If
+        when={openSpace() && spaceSession() && spaceHostMode() === "aux" ? { current: openSpace()!, session: spaceSession()! } : null}
+        else={
+          <Scroll style={{ flex: 1, minHeight: 0 }}>
+            <View style={{ padding: space.lg, gap: space.md }}>
+              <View style={{ gap: space.xs }}>
+                <Text style={{ ...textStyle("sectionTitle", { color: palette().text }) }}>
+                  {tr("spaces.aux.emptyTitle")}
+                </Text>
+                <Text style={textStyle("caption", { color: palette().textSecondary })}>
+                  {tr("spaces.aux.emptySubtitle")}
+                </Text>
+              </View>
+              <If when={spacesBusy() && spaces().length === 0}>
+                <View style={{ paddingVertical: space.lg, alignItems: "center" }}>
+                  <Spinner size={16} />
+                </View>
+              </If>
+              <If when={spaces().length > 0}>
+                <InsetGroup accessibilityLabel="aux-space-list">
+                  <Each of={spaces()} key={item => item.id}>
+                    {(item, index) => {
+                      const copy = () => localizedSpace(item());
+                      return (
+                        <View
+                          role="button"
+                          accessibilityLabel={`aux-space-open-${item().id}`}
+                          onPress={() => openSpaceInAuxPane({ appId: item().id, name: copy().name, deviceId: deviceContext() })}
+                          style={{
+                            position: "relative",
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: space.md,
+                            minHeight: 48,
+                            paddingHorizontal: space.md,
+                            paddingVertical: space.sm,
+                            cursor: "pointer",
+                            userSelect: "none",
+                            ...pressTransition(),
+                          }}
+                          hoverStyle={{ backgroundColor: palette().panelHover }}
+                          activeStyle={tactileActiveStyle(0.99)}
+                          focusVisibleStyle={{ ...focusRingStyle(), outlineOffset: -2 }}
+                        >
+                          <If when={index() > 0}>
+                            <LibraryInsetDivider inset={36} />
+                          </If>
+                          <Icon name="layout-grid" size={16} color={palette().textSecondary} />
+                          <View style={{ flex: 1, minWidth: 0, gap: space.hair }}>
+                            <Text
+                              style={{
+                                ...textStyle("body", { color: palette().text }),
+                                fontWeight: "500",
+                                numberOfLines: 1,
+                                textOverflow: "ellipsis",
+                              }}
+                            >
+                              {copy().name}
+                            </Text>
+                            <Text
+                              style={{
+                                ...textStyle("caption", { color: palette().textMuted }),
+                                numberOfLines: 1,
+                                textOverflow: "ellipsis",
+                              }}
+                            >
+                              {copy().description || tr("common.noDescription")}
+                            </Text>
+                          </View>
+                          <Icon name="chevron-right" size={12} color={palette().textMuted} />
+                        </View>
+                      );
+                    }}
+                  </Each>
+                </InsetGroup>
+              </If>
+              <View style={{ flexDirection: "row", justifyContent: "flex-start" }}>
+                <Button
+                  label={tr("spaces.aux.openLibrary")}
+                  variant="secondary"
+                  size="sm"
+                  accessibilityLabel="aux-space-browse-library"
+                  onPress={() => openLibrary("spaces")}
+                />
+              </View>
+            </View>
+          </Scroll>
+        }
+      >
+        {pair => (
+          <View style={{ flex: 1, minHeight: 0, flexDirection: "column" }}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: space.sm,
+                paddingHorizontal: space.md,
+                paddingVertical: space.xs,
+                borderBottomWidth: 1,
+                borderColor: palette().borderSubtle,
+              }}
+            >
+              <Icon name="layout-grid" size={14} color={palette().textSecondary} />
+              <Text
+                style={{
+                  ...textStyle("label", { color: palette().text }),
+                  fontWeight: "600",
+                  flex: 1,
+                  minWidth: 0,
+                  numberOfLines: 1,
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {pair().current.name}
+              </Text>
+              <If when={switcherItems().length > 1}>
+                <MoreMenu
+                  accessibilityLabel="aux-space-switcher"
+                  tooltip={tr("spaces.aux.switchSpace")}
+                  items={switcherItems()}
+                />
+              </If>
+              <IconButton
+                icon="close"
+                size="xs"
+                tooltip={tr("spaces.p4.close")}
+                accessibilityLabel="aux-space-close-active"
+                onPress={() => closeSpacePage()}
+              />
+            </View>
+            <View style={{ flex: 1, minHeight: 0, padding: space.xs, gap: space.xs }}>
+              <AgentLine session={pair().session} appId={pair().current.appId} onOpen={() => agentOpen.set(true)} />
+              <View
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  position: "relative",
+                  borderRadius: radii.md,
+                  borderWidth: 1,
+                  borderColor: palette().borderSubtle,
+                  overflow: "hidden",
+                }}
+              >
+                <If when={pair().session.status() !== "released" && pair().session.status() !== "replaced"}>
+                  <MiniAppFrame session={pair().session} />
+                </If>
+                <FrameState
+                  session={pair().session}
+                  name={pair().current.name}
+                  device={deviceLabel(pair().current.deviceId)}
+                />
+              </View>
+            </View>
+            <AgentSheet
+              open={agentOpen()}
+              session={pair().session}
+              appId={pair().current.appId}
+              onClose={() => agentOpen.set(false)}
+            />
+            <VersionsSheet />
+            <CustomizeSheet />
+            <PermissionsSheet permissionLabel={id => id} />
+          </View>
+        )}
+      </If>
+    </View>
   );
 }
 

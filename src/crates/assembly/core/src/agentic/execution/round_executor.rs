@@ -1411,6 +1411,17 @@ impl RoundExecutor {
                     self.record_attempt_usage(&context, &usage_context, result.usage.as_ref(), if result.partial_recovery_reason.is_some() { openbitfun_services_core::token_usage::types::ModelRequestOutcome::Failed } else { openbitfun_services_core::token_usage::types::ModelRequestOutcome::Completed }, context_window, is_subagent).await;
                     match disposition {
                         StreamDisposition::Accept => {}
+                        StreamDisposition::Retry { partial: true, .. }
+                            if result.tool_calls.is_empty()
+                                && Self::has_user_visible_assistant_text(&result.full_text)
+                                && context
+                                    .context_vars
+                                    .get(openbitfun_runtime_ports::CONTINUE_PARTIAL_TEXT_KEY)
+                                    .is_some_and(|value| value == "true") =>
+                        {
+                            // This caller exposes append-only text deltas. Commit the prefix
+                            // and let the turn driver request the continuation from history.
+                        }
                         StreamDisposition::KeepValidCalls(reason) => {
                             self.emit_failed_partial_tool_calls(
                                 &context,
@@ -1852,7 +1863,7 @@ impl RoundExecutor {
             || OpenBitFunError::Cancelled("Execution cancelled".to_string()),
             async {
                 if let Some(manager) = session_manager {
-                    if let Some(journal) = &journal {
+                    if journal.is_some() {
                         manager
                             .persist_native_tool_instruction(
                                 &context.session_id,
@@ -1860,10 +1871,6 @@ impl RoundExecutor {
                                 assistant_message.clone(),
                             )
                             .await?;
-                        journal
-                            .begin()
-                            .await
-                            .map_err(|e| OpenBitFunError::OutcomeUnknown(e.to_string()))?;
                     } else {
                         manager
                             .add_message(&context.session_id, assistant_message.clone())
@@ -1874,7 +1881,7 @@ impl RoundExecutor {
                     Ok(false)
                 }
             },
-            self.execute_product_tools(
+            self.execute_tool_round(
                 &context,
                 &round_id,
                 lifecycle.attempts_started(),
@@ -1887,6 +1894,7 @@ impl RoundExecutor {
                     .map(|journal| crate::agentic::tools::pipeline::NativeToolCall {
                         journal,
                         require_fresh_approval: false,
+                        batch_len: tool_calls.len(),
                     }),
             ),
         )
@@ -2340,8 +2348,12 @@ impl RoundExecutor {
                     execution_result.result
                 })
                 .collect();
-            tool_result_storage::apply_round_tool_result_budget(tool_results, &storage_context)
-                .await
+            tool_result_storage::apply_round_tool_result_budget(
+                tool_results,
+                &storage_context,
+                native_call.as_ref().map_or(1, |call| call.batch_len),
+            )
+            .await
         } else {
             vec![]
         };

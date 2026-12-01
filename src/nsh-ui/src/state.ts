@@ -9,6 +9,7 @@ import { onAccountSettingsApplied } from "./accountSyncStore";
 import {
   buildAttachmentContexts,
   composerMessage,
+  boardTurnMetadata,
   attachmentNotice,
   type FileAttachment,
   type ImageAttachment,
@@ -62,6 +63,7 @@ import {
   getWorkspaceNavigator,
   getSessionTranscriptView,
   listSessions,
+  loadPersistedSessionMetadata,
   normalizeSessionSummary,
   openWorkspace,
   openWorkspaceById,
@@ -125,9 +127,15 @@ export type SceneId =
   | "devices"
   | "settings";
 
-export type AuxPaneTab = "files" | "git" | "terminal" | "browser";
+export type AuxPaneTab = "files" | "git" | "terminal" | "browser" | "whiteboard" | "space";
 export type AuxPaneSide = "right" | "left" | "bottom";
 export type SessionGrouping = "grouped" | "flat";
+
+/** Bumped when a feature (e.g., a sidebar MiniApp calling `app.chat.open`) wants composer focus. */
+export const composerFocusRequest = signal(0);
+export function requestComposerFocus(): void {
+  composerFocusRequest.update(n => n + 1);
+}
 
 /**
  * The scene the app opens on: the session view (the last session of the
@@ -1854,6 +1862,23 @@ export const composerText = primaryComposerDraft.text;
 /** Why the composer could not send mid-turn on this host, or empty. */
 export const sendNotice = signal("");
 
+export interface MiniAppSendInterceptorInput {
+  sessionId: string;
+  deviceId: string;
+  workspaceId?: string;
+  text: string;
+  displayText: string;
+  attachments: ImageAttachment[];
+  imageContexts: Array<Record<string, unknown>>;
+}
+
+type MiniAppSendInterceptor = (input: MiniAppSendInterceptorInput) => Promise<boolean>;
+let miniAppSendInterceptor: MiniAppSendInterceptor | null = null;
+
+export function registerMiniAppSendInterceptor(interceptor: MiniAppSendInterceptor | null): void {
+  miniAppSendInterceptor = interceptor;
+}
+
 /**
  * Sends the composer's message for the selected session through the host's
  * `submit_user_message`: the host applies `app.flow_chat.send_during_turn` and
@@ -1877,8 +1902,13 @@ export async function sendTurn(
     files?: FileAttachment[];
     references?: SessionReferenceCandidate[];
     externalCommand?: ExternalCommandSubmission;
+    /** Explicit user-visible message text when `text` wraps additional domain prompt/context. */
+    displayText?: string;
+    /** Skip MiniApp `onUserMessage` interception (used when a MiniApp itself submits via `app.chat.sendMessage`). */
+    bypassMiniAppHook?: boolean;
     /** A feature can reserve the turn ID before sending to correlate its host events. */
     turnId?: string;
+    onResult?: (result: SubmitUserMessageResult) => void;
     onQueued?: (info: {
       sessionId: string;
       turnId: string;
@@ -1893,6 +1923,38 @@ export async function sendTurn(
   const origin = activeSessionKey();
   const device = activeSessionDevice();
   const route = fleetActive() && device ? { target: device } : undefined;
+  let sessionRow = sessionSummaryOnDevice(sessionId, device);
+  // Fleet navigator rows intentionally carry only display facts. A local
+  // imported row therefore needs one owner metadata read to recover the
+  // follow/native-branch distinction before submission.
+  if (sessionId && sessionRow?.importedSource && !sessionRow.customMetadata
+    && (!fleetActive() || device === entryDeviceId())) {
+    const ownerWorkspaceId = sessionRow.workspaceId || activeWorkspaceId();
+    if (ownerWorkspaceId) {
+      try {
+        const metadata = await loadPersistedSessionMetadata(sessionId, ownerWorkspaceId);
+        if (metadata?.customMetadata) {
+          const merged = normalizeSessionSummary({ ...sessionRow, ...metadata, sessionId });
+          sessions.update(current => current.map(row =>
+            row.sessionId === sessionId && (row.deviceId ?? deviceContext()) === device
+              ? merged : row));
+          sessionRow = merged;
+        }
+      } catch {
+        // Let the owner return its normal validation error if metadata is unavailable.
+      }
+    }
+  }
+  // External history is a read-only view. On the local owner, match the Web UI
+  // behavior: fork the viewed last turn before the first message and continue
+  // on the native branch. Remote/peer views remain read-only and are rejected
+  // by the owning host with its explicit validation error.
+  if (sessionId && followsExternalSource(sessionRow)
+    && (!fleetActive() || device === entryDeviceId())) {
+    const branchId = await forkExternalSourceForSend(sessionId, device);
+    if (!branchId) return null;
+    return sendTurn(text, sendDuringTurn, options);
+  }
   const target = primaryComposerDraft.capture();
   const draft = target.read();
   const usesExplicitAttachments = options?.attachments !== undefined;
@@ -1904,6 +1966,8 @@ export async function sendTurn(
   if (external && !fromComposer) return null;
   const references = options?.references ?? (fromComposer ? draft.references : []);
   const { message, displayBody } = composerMessage(text, outgoingFiles, references, external?.invocation);
+  const explicitDisplayText = options?.displayText?.trim() || "";
+  const effectiveDisplayText = explicitDisplayText || message.displayText;
   if (!sessionId || !origin || (!message.text && outgoingImages.length === 0)) return null;
   // The row says which workspace owns the session. A session open in a tab whose
   // workspace is no longer listed is sent without one, so the host restores it
@@ -1913,6 +1977,30 @@ export async function sendTurn(
   const fallbackWorkspaceId = workspaceId ?? activeWorkspaceId() ?? "";
   const agentType = agentTypeOf(sessionId, device);
   const attachments = buildAttachmentContexts(outgoingImages);
+  if (!options?.bypassMiniAppHook && !external && miniAppSendInterceptor) {
+    const restoreForIntercept = stageComposerChange(target, {
+      ...(fromComposer ? { text: "", references: [] } : {}),
+      ...(!usesExplicitAttachments && draft.images.length ? { images: [] } : {}),
+      ...(!usesExplicitFiles && draft.files.length ? { files: [] } : {}),
+    });
+    try {
+      const handled = await miniAppSendInterceptor({
+        sessionId,
+        deviceId: device,
+        workspaceId,
+        text: message.text,
+        displayText: effectiveDisplayText,
+        attachments: outgoingImages,
+        imageContexts: attachments,
+      });
+      if (handled) return "started";
+    } catch (error) {
+      restoreForIntercept();
+      turnError.set(error instanceof Error ? error.message : String(error));
+      return null;
+    }
+    restoreForIntercept();
+  }
   const running = Boolean(runningTurnId());
   if (external?.execution && (running || pendingTurnState())) {
     sendNotice.set(tr("chat.externalSlash.freshBusy"));
@@ -1952,7 +2040,7 @@ export async function sendTurn(
       // Optimistic: the pending bubble (with its images & pre-minted turnId) stays
       // seamlessly across TTFT, `dialog-turn-started`, and settlement with zero key change,
       // and never wipes an earlier settling turn that has not committed from disk yet.
-      setPendingTurn(sessionId, message.displayText, clientTurnId, outgoingImages, pendingRefDraft);
+      setPendingTurn(sessionId, effectiveDisplayText, clientTurnId, outgoingImages, pendingRefDraft);
     }
   });
   let outcome: SubmitUserMessageResult["outcome"] | null = null;
@@ -1962,7 +2050,7 @@ export async function sendTurn(
         const result = await startDialogTurn({
           sessionId,
           userInput: message.text,
-          originalUserInput: message.displayText,
+          originalUserInput: effectiveDisplayText,
           agentType,
           ...(workspaceId ? { workspaceId } : {}),
           execution: external.execution,
@@ -1971,19 +2059,21 @@ export async function sendTurn(
         outcome = "started";
         return;
       }
+      const metadata = await boardTurnMetadata()?.(0, origin, message.userMessageMetadata) ?? message.userMessageMetadata;
       const result = await submitUserMessage({
         sessionId,
         ...((workspaceId || (source && fallbackWorkspaceId)) ? { workspaceId: workspaceId ?? fallbackWorkspaceId } : {}),
         ...(continueFromTurnId ? { continueFromTurnId } : {}),
         text: message.text,
         ...(clientTurnId ? { turnId: clientTurnId } : {}),
-        ...(external || message.userMessageMetadata ? { displayText: message.displayText } : {}),
-        ...(message.userMessageMetadata ? { userMessageMetadata: message.userMessageMetadata } : {}),
+        ...(explicitDisplayText || external || message.userMessageMetadata ? { displayText: effectiveDisplayText } : {}),
+        ...(metadata ? { userMessageMetadata: metadata } : {}),
         agentType,
         ...(attachments.length ? { attachments } : {}),
         // The host materializes session transcripts at the start of a turn.
         ...(references.length ? { sendDuringTurn: "queue" } : sendDuringTurn ? { sendDuringTurn } : {}),
       }, route);
+      options?.onResult?.(result);
       if (source) {
         if (!result.forkedSessionId) throw new Error(tr("sessions.externalHistoryUpdateHost"));
         if (result.outcome === "failed") restoreDraft();
@@ -2001,7 +2091,7 @@ export async function sendTurn(
       outcome = result.outcome;
       if (!target.isVisible()) return;
       if (result.outcome === "started") {
-        bindPendingTurnId(sessionId, result.turnId, message.displayText, outgoingImages);
+        bindPendingTurnId(sessionId, result.turnId, effectiveDisplayText, outgoingImages);
       } else {
         // Steered into the running turn or waiting in the host queue: only drop
         // the optimistic pending bubble if it is still OUR pre-minted turn and
@@ -2013,7 +2103,7 @@ export async function sendTurn(
           options?.onQueued?.({
             sessionId,
             turnId: result.turnId,
-            content: message.displayText,
+            content: effectiveDisplayText,
             attachmentCount: attachments.length,
             attachments: outgoingImages,
             ...(pendingRefDraft ? { referenceDraft: pendingRefDraft } : {}),
@@ -2285,6 +2375,32 @@ function persistedTurnIdOf(turn: TranscriptTurnView | undefined): string {
   return turn?.turnId ?? "";
 }
 
+/** A followed external source is immutable until its viewed history is forked. */
+function followsExternalSource(row: SessionSummary | null): boolean {
+  return row?.customMetadata?.externalHistoryMode === "follow";
+}
+
+/** Deduplicates the first-send fork when two UI paths submit at the same time. */
+const externalForks = new Map<string, Promise<string | null>>();
+
+async function forkExternalSourceForSend(sessionId: string, deviceId: string): Promise<string | null> {
+  const key = sessionKey(sessionId, deviceId);
+  const existing = externalForks.get(key);
+  if (existing) return existing;
+  const fork = (async () => {
+    if (activeSessionId() !== sessionId || activeSessionDevice() !== deviceId) return null;
+    await forkActiveSession();
+    if (activeSessionId() === sessionId || !activeSessionId()) return null;
+    return activeSessionId();
+  })();
+  externalForks.set(key, fork);
+  try {
+    return await fork;
+  } finally {
+    if (externalForks.get(key) === fork) externalForks.delete(key);
+  }
+}
+
 /**
  * Forks the active session at one turn (the last loaded one when no turn is
  * named) and opens the fork the host made.
@@ -2410,6 +2526,7 @@ function sessionSummaryOf(row: FleetSession): SessionSummary {
     unread: row.unread,
     failed: Boolean(row.failed || row.status === "error"),
     deviceId: row.deviceId,
+    ...(row.importedSource ? { importedSource: row.importedSource } : {}),
   };
 }
 

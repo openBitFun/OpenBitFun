@@ -55,6 +55,8 @@ import {
   windowPlatform,
   windowShellId,
 } from "./src/bridge";
+import { SessionWhiteboard } from "./src/ui/SessionWhiteboard";
+import { bindWhiteboardInspector } from "./src/sessionWhiteboard";
 import { CaptionActionStrip, SceneAtWindowTop, SceneCaptionInset } from "./src/ui/titleBar";
 import { installSystemBack } from "./src/navigationHistory";
 import { subscribeAgentEvents } from "./src/agentEvents";
@@ -270,6 +272,7 @@ import {
   StatusDot,
   TooltipBubble,
   focusRingStyle,
+  type ControlSurface,
 } from "./src/ui/primitives";
 import {
   AccountAuthModal,
@@ -288,6 +291,10 @@ import {
 } from "./src/notificationStore";
 import { OpenBitFunScene } from "./src/scenes/OpenBitFunScene";
 import { SessionsScene, SideQuestionCloseDialog } from "./src/scenes/SessionsScene";
+import { MiniAppAuxPane } from "./src/ui/miniAppFrame";
+import { expandAuxSpaceToPage, openSpace } from "./src/spaceViewStore";
+import { COMPACT_CHAT_WIDTH, CompactChatWebOverlay } from "./src/compactChatWindow";
+import { closeCompactChat, compactChatNativeAvailable, compactChatOpen, openCompactChat } from "./src/miniAppChatBridge";
 import { SessionListScene } from "./src/scenes/SessionListScene";
 import { DeviceActionDialogs } from "./src/deviceActions";
 import { LibraryScene, LibraryScopeChip } from "./src/scenes/LibraryScene";
@@ -306,6 +313,7 @@ import { PhoneTabBar, type PhoneTab } from "./src/ui/fleet";
 import { FilesScene } from "./src/scenes/FilesScene";
 import { GitScene } from "./src/scenes/GitScene";
 import { TerminalScene } from "./src/scenes/TerminalScene";
+import { WhiteboardRenderer } from "./src/ui/WhiteboardRenderer";
 import { BrowserPageLayer, BrowserScene } from "./src/scenes/BrowserScene";
 import {
   canOpenSettingsSearchTarget,
@@ -368,12 +376,14 @@ const PRIMARY_NAV_SCENES: ReadonlyArray<SceneId> = ["home", "sessions", "assista
 const STUDIO_ONLY_SCENES: ReadonlyArray<SceneId> = ["agents", "skills", "routines", "spaces"];
 const WORKBENCH_NAV_SCENES: ReadonlyArray<SceneId> = ["files", "git", "terminal", "browser"];
 
-/** The inspector's text tabs (visual spec §4.10): Changes, Files, Terminal, Browser (wave 22). */
-const AUX_TABS: ReadonlyArray<{ id: AuxPaneTab; labelKey: MessageKey; scene: SceneId }> = [
+/** The conversation inspector shares its tabs with the session toolbar. */
+const AUX_TABS: ReadonlyArray<{ id: AuxPaneTab; labelKey: MessageKey; scene?: SceneId }> = [
   { id: "git", labelKey: "tools.changes", scene: "git" },
   { id: "files", labelKey: "tools.files", scene: "files" },
   { id: "terminal", labelKey: "tools.terminal", scene: "terminal" },
   { id: "browser", labelKey: "tools.browser", scene: "browser" },
+  { id: "whiteboard", labelKey: "tools.whiteboard" },
+  { id: "space", labelKey: "nav.spaces", scene: "spaces" },
 ];
 
 interface SearchCommandDef {
@@ -700,18 +710,53 @@ function sceneElementForGroup(group: string) {
     case "browser":
       return <BrowserScene />;
     default:
-      return <SessionsScene overlayInset={sessionPanelOverlayInset} />;
+      return (
+        <If
+          when={!compactChatOpen()}
+          else={
+            <View
+              testID="compact-chat-main-placeholder"
+              style={{
+                flex: 1,
+                minHeight: 0,
+                alignItems: "center",
+                justifyContent: "center",
+                gap: space.md,
+                padding: space.xxl,
+                paddingRight: !compactChatNativeAvailable() ? COMPACT_CHAT_WIDTH + space.xxl : space.xxl,
+                backgroundColor: palette().canvas,
+              }}
+            >
+              <Text style={{ ...textStyle("body", { color: palette().textSecondary }), textAlign: "center" }}>
+                {tr("shell.compactModeActiveNotice")}
+              </Text>
+              <Button
+                label={tr("shell.compactModeReturn")}
+                variant="secondary"
+                size="sm"
+                accessibilityLabel="compact-chat-return-main"
+                onPress={() => closeCompactChat({ restoreMain: true })}
+              />
+            </View>
+          }
+        >
+          <SessionsScene overlayInset={sessionPanelOverlayInset} />
+        </If>
+      );
   }
 }
 
 function auxElementForTab(tab: string) {
   switch (tab) {
+    case "whiteboard": return <SessionWhiteboard />;
     case "git":
       return <GitScene compact />;
     case "terminal":
       return <TerminalScene compact />;
     case "browser":
       return <BrowserScene compact />;
+    case "space":
+      return <MiniAppAuxPane />;
     default:
       return <FilesScene compact />;
   }
@@ -841,6 +886,13 @@ const accountMenuAnchor = signal<ViewRef | null>(null);
 
 function accountMenuItems(): DropdownMenuItem[] {
   const items: DropdownMenuItem[] = [
+    {
+      id: "account-compact-mode",
+      label: tr("shell.compactMode"),
+      icon: "minimize",
+      accessibilityLabel: "account-menu-compact-mode",
+      onSelect: () => void openCompactChat("compact", { preferPrimaryAssistant: false }),
+    },
     {
       id: "account-settings",
       label: tr("nav.settings"),
@@ -1762,7 +1814,12 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
     lastDragPos = null;
   });
   const expand = () => {
+    if (auxPaneTab() === "space" && openSpace()) {
+      expandAuxSpaceToPage();
+      return;
+    }
     const tab = AUX_TABS.find(item => item.id === auxPaneTab());
+    if (tab?.id === "whiteboard") { setAuxPaneMaximized(); return; }
     toggleAuxPane();
     navigateScene(tab?.scene ?? "files");
   };
@@ -2391,12 +2448,13 @@ const sheetAuxMaxWidth = computed(() => {
 /** Effective overlay sheet width backed by `auxPaneWidth()` and clamped to the viewport. */
 const sheetAuxWidth = computed(() => Math.max(AUX_MIN_WIDTH, Math.min(sheetAuxMaxWidth(), auxPaneWidth())));
 
-function CollapsedNavActions() {
+function CollapsedNavActions(props: { surface?: ControlSurface }) {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.hair, flexShrink: 0 }}>
       <IconButton
         icon="panel-left"
         size="sm"
+        surface={props.surface}
         accessibilityLabel="toggle-drawer"
         tooltip={<TooltipBubble text={tr("nav.toggleSidebar")} shortcut={shortcutLabelFor("panel.toggleLeft")} />}
         onPress={toggleDrawer}
@@ -2404,6 +2462,7 @@ function CollapsedNavActions() {
       <IconButton
         icon="arrow-left"
         size="sm"
+        surface={props.surface}
         disabled={!canGoBack()}
         accessibilityLabel="topbar-nav-back"
         tooltip={tr("common.back")}
@@ -2412,6 +2471,7 @@ function CollapsedNavActions() {
       <IconButton
         icon="arrow-right"
         size="sm"
+        surface={props.surface}
         disabled={!canGoForward()}
         accessibilityLabel="topbar-nav-forward"
         tooltip={tr("common.forward")}
@@ -2427,16 +2487,16 @@ function WindowsTitleBar() {
       testID="windows-title-bar"
       style={{
         height: layout.topBarHeight,
-        backgroundColor: palette().canvas,
+        backgroundColor: palette().chromeBg,
         borderBottomWidth: 1,
-        borderColor: palette().borderSubtle,
+        borderColor: palette().chromeBorder,
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: space.md, gap: space.sm }}>
         <If when={!compactShell() && !drawerOpen()}>
-          <CollapsedNavActions />
+          <CollapsedNavActions surface="chrome" />
         </If>
-        <Text style={textStyle("label", { color: palette().textSecondary })}>{tr("product.name")}</Text>
+        <Text style={textStyle("label", { color: palette().chromeTextMuted })}>{tr("product.name")}</Text>
       </View>
     </TitleBar>
   );
@@ -2966,6 +3026,7 @@ function WebUiUpdateNotice() {
   );
 }
 function StudioApp() {
+  bindWhiteboardInspector();
   effect(() => {
     const family = fontSans();
     untracked(() => syncGlobalNativeTheme(family));
@@ -3151,6 +3212,7 @@ function StudioApp() {
             }}
           >
             <View
+              testID="docked-sidebar"
               style={{
                 width: dockedNavWidth(),
                 flexShrink: 1,
@@ -3320,6 +3382,7 @@ function StudioApp() {
       </If>
       {/* Embedded browser pages sit at shell root above both the canvas and AuxPaneSheet,
           so native WebViews stay visible in docked, full-width, and sheet inspectors alike. */}
+      <If when={!controllerPort()}><WhiteboardRenderer /></If>
       <BrowserPageLayer
         overlayOccluded={Boolean((overlayNav() && drawerOpen()) || (compactShell() && drawerOpen() && superAgentUi()))}
       />
@@ -3358,6 +3421,7 @@ function StudioApp() {
       <AboutDialog updateAction={inAppUpdatesAvailable() ? updateMenuItem() : undefined} />
       <CloseAskDialog />
       <ImageLightboxHost />
+      <CompactChatWebOverlay />
       <BackendConnectionBanner />
       <FleetUpdateNotice />
       <WebUiUpdateNotice />

@@ -667,8 +667,16 @@ fn copy_turn_control_context(
     context: &mut HashMap<String, String>,
     metadata: Option<&serde_json::Value>,
 ) {
+    context.remove("whiteboardContext");
+    if let Some(board) = metadata
+        .and_then(|value| value.get("whiteboardContext"))
+        .filter(|v| v.is_object())
+    {
+        context.insert("whiteboardContext".into(), board.to_string());
+    }
     for key in [
         USER_INPUT_AVAILABLE_CONTEXT_KEY,
+        openbitfun_runtime_ports::CONTINUE_PARTIAL_TEXT_KEY,
         openbitfun_runtime_ports::NATIVE_TOOL_RECOVERY_KEY,
         openbitfun_agent_runtime::permission::PERMISSION_REPLIES_AVAILABLE_CONTEXT_KEY,
         AUTO_APPROVE_ASK_CONTEXT_KEY,

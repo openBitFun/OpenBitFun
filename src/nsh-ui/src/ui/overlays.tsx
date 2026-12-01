@@ -5,6 +5,7 @@
 
 import { PopupOverlay, PopupPresence, usePopupOpen } from "./popupPresence";
 import {
+  Clipboard,
   Overlay,
   Scroll,
   Text,
@@ -15,6 +16,7 @@ import {
   effect,
   keymap,
   lifecycle,
+  platform,
   safeArea,
   signal,
   untracked,
@@ -64,7 +66,7 @@ import {
   tactileActiveStyle,
 } from "./motion";
 import { ModalFormContext, type ModalFormBinding } from "./modalForm";
-import { Button, TooltipBubble, focusRingStyle, type InlineBannerProps } from "./primitives";
+import { Button, IconButton, TooltipBubble, focusRingStyle, type InlineBannerProps } from "./primitives";
 
 export type ModalSize = "sm" | "md" | "lg" | "xl";
 const dialog = designTokens.metrics.dialog;
@@ -1649,6 +1651,7 @@ interface ToastTimerState {
   timer: ReturnType<typeof setTimeout> | null;
   remainingMs: number;
   startedAt: number;
+  pauseWhenInactive: boolean;
 }
 
 const TOAST_EXIT_MS = 160;
@@ -1665,7 +1668,12 @@ const visibleToasts = computed(() => {
 const toastTimers = new Map<string, ToastTimerState>();
 const toastExitTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let toastSeq = 0;
-let toastsPaused = false;
+let toastStackHovered = false;
+let toastHostInactive = false;
+
+function toastTimerPaused(timer: ToastTimerState): boolean {
+  return toastStackHovered || (toastHostInactive && timer.pauseWhenInactive);
+}
 
 function clearToastTimer(id: string): void {
   const rec = toastTimers.get(id);
@@ -1683,42 +1691,35 @@ function removeToastNow(id: string): void {
   toasts.update(current => current.filter(item => item.id !== id));
 }
 
-function scheduleToastTimer(id: string, ms: number): void {
+function scheduleToastTimer(id: string, ms: number, pauseWhenInactive: boolean): void {
   clearToastTimer(id);
   if (ms <= 0) return;
-  if (toastsPaused) {
-    toastTimers.set(id, { timer: null, remainingMs: ms, startedAt: 0 });
-    return;
-  }
-  const startedAt = Date.now();
-  const timer = setTimeout(() => {
+  const record: ToastTimerState = { timer: null, remainingMs: ms, startedAt: 0, pauseWhenInactive };
+  toastTimers.set(id, record);
+  if (toastTimerPaused(record)) return;
+  record.startedAt = Date.now();
+  record.timer = setTimeout(() => {
     toastTimers.delete(id);
     if (visibleToasts().some(entry => entry.id === id)) dismissToast(id);
     else removeToastNow(id);
   }, ms);
-  toastTimers.set(id, { timer, remainingMs: ms, startedAt });
 }
 
-function setToastsPaused(paused: boolean): void {
-  if (toastsPaused === paused) return;
-  toastsPaused = paused;
+function setToastPauseState(hovered: boolean, inactive: boolean): void {
+  if (toastStackHovered === hovered && toastHostInactive === inactive) return;
+  toastStackHovered = hovered;
+  toastHostInactive = inactive;
   const now = Date.now();
-  if (paused) {
-    for (const [id, rec] of toastTimers.entries()) {
-      if (rec.timer) {
-        clearTimeout(rec.timer);
-        const elapsed = rec.startedAt > 0 ? Math.max(0, now - rec.startedAt) : 0;
-        rec.remainingMs = Math.max(450, rec.remainingMs - elapsed);
-        rec.timer = null;
-        rec.startedAt = 0;
-        toastTimers.set(id, rec);
-      }
-    }
-  } else {
-    for (const [id, rec] of Array.from(toastTimers.entries())) {
-      if (!rec.timer && rec.remainingMs > 0) {
-        scheduleToastTimer(id, rec.remainingMs);
-      }
+  for (const [id, record] of Array.from(toastTimers.entries())) {
+    if (toastTimerPaused(record)) {
+      if (!record.timer) continue;
+      clearTimeout(record.timer);
+      const elapsed = Math.max(0, now - record.startedAt);
+      record.remainingMs = Math.max(450, record.remainingMs - elapsed);
+      record.timer = null;
+      record.startedAt = 0;
+    } else if (!record.timer) {
+      scheduleToastTimer(id, record.remainingMs, record.pauseWhenInactive);
     }
   }
 }
@@ -1762,7 +1763,8 @@ function enqueueToast(message: string, tone: ToastTone, duration: number, notice
     for (const old of expiring.slice(0, Math.max(0, expiring.length - 2))) removeToastNow(old.id);
   }
   toasts.update(current => [...current, entry]);
-  scheduleToastTimer(id, duration);
+  // Plain success toasts can expire while the app is inactive. Hovering still keeps them visible.
+  scheduleToastTimer(id, duration, tone !== "success" || notice !== undefined);
   return id;
 }
 
@@ -1823,6 +1825,25 @@ function toastToneTokens(tone: ToastTone): {
 }
 
 function ToastCard(props: { entry: InternalToastEntry }) {
+  const hovered = signal(false);
+  const copyFocused = signal(false);
+  const copied = signal(false);
+  const touchFirst = platform.os === "ios" || platform.os === "android";
+  const copyVisible = () => touchFirst || hovered() || copyFocused();
+  const copyLabel = () => tr(copied() ? "common.copied" : "common.copy");
+
+  async function copyNotice() {
+    const title = props.entry.notice?.title;
+    const text = title ? `${title}\n${props.entry.message}` : props.entry.message;
+    const result = await Clipboard.writeText(text).catch(() => "failed" as const);
+    if (result === "failed") {
+      copied.set(false);
+      pushToast(tr("common.copyFailed"), "error");
+    } else {
+      copied.set(true);
+    }
+  }
+
   const motion = createMotion({
     enter: {
       keyframes: {
@@ -1856,11 +1877,14 @@ function ToastCard(props: { entry: InternalToastEntry }) {
       role="alert"
       testID={props.entry.notice?.testID}
       accessibilityLabel={props.entry.notice?.accessibilityLabel ?? props.entry.message}
+      onMouseLeave={() => {
+        hovered.set(false);
+        copied.set(false);
+      }}
       style={[
         {
           flexDirection: "row",
           alignItems: "center",
-          gap: space.sm,
           paddingHorizontal: space.lg,
           paddingVertical: space.md,
           borderRadius: radii.lg,
@@ -1877,7 +1901,7 @@ function ToastCard(props: { entry: InternalToastEntry }) {
         motion.style,
       ]}
     >
-      <View style={{ flexShrink: 0, pointerEvents: "none" }}>
+      <View style={{ marginRight: space.sm, flexShrink: 0, pointerEvents: "none" }}>
         <Icon
           name={props.entry.notice?.icon ?? toastToneTokens(props.entry.tone).icon}
           size={15}
@@ -1885,11 +1909,12 @@ function ToastCard(props: { entry: InternalToastEntry }) {
         />
       </View>
       <View style={{ flex: 1, minWidth: 0, gap: space.xs, pointerEvents: "box-none" }}>
-        <View selectable style={{ minWidth: 0, gap: space.xs, userSelect: "text" }}>
+        <View selectable onMouseEnter={() => hovered.set(true)}
+          style={{ minWidth: 0, gap: space.xs, userSelect: "text" }}>
           <If when={props.entry.notice?.title}>
             {title => <Text style={{ ...textStyle("label"), fontWeight: "600" }}>{title()}</Text>}
           </If>
-          <Text style={{
+          <Text testID="toast-message" style={{
             color: palette().text, fontSize: textSize(13), fontWeight: "500",
             lineHeight: textLineHeight(13, 1.4), numberOfLines: props.entry.notice ? undefined : 3,
             textOverflow: "ellipsis",
@@ -1903,15 +1928,40 @@ function ToastCard(props: { entry: InternalToastEntry }) {
             onPress={() => props.entry.notice?.onAction?.()} />}
         </If>
       </View>
+      <View
+        onFocusIn={() => copyFocused.set(true)}
+        onFocusOut={() => copyFocused.set(false)}
+        style={{
+          width: copyVisible() ? space.sm + controlHeight.xs : 0,
+          flexShrink: 0,
+          alignSelf: "stretch",
+          flexDirection: "row",
+          alignItems: "center",
+          opacity: copyVisible() ? 1 : 0,
+          pointerEvents: copyVisible() ? "auto" : "none",
+        }}
+      >
+        <View testID="toast-copy-gap" style={{ width: space.sm, flexShrink: 0, alignSelf: "stretch" }} />
+        <IconButton
+          testID="toast-copy"
+          icon={copied() ? "check" : "copy"}
+          size="xs"
+          tooltip={copyLabel()}
+          accessibilityLabel={copyLabel()}
+          onPress={() => void copyNotice()}
+        />
+      </View>
       <If when={props.entry.notice?.dismissible !== false}>
         <View
           role="button"
+          testID="toast-dismiss"
           accessibilityLabel={props.entry.notice?.dismissLabel ?? `dismiss-${props.entry.id}`}
           hitSlop={touchSlop(controlHeight.xs)}
           onPress={() => dismissToast(props.entry.id)}
           style={{
             width: controlHeight.xs,
             height: controlHeight.xs,
+            marginLeft: space.sm,
             flexShrink: 0,
             borderRadius: radii.xs,
             borderCurve: "continuous",
@@ -1947,10 +1997,10 @@ export function ToastHost(props: { inOverlay?: boolean; bottomOffset?: number } 
   const active = () => toastScopes().at(-1) === owner;
   effect(() => {
     if (!active() || !toasts().length) hovered.set(false);
-    if (active()) setToastsPaused(hovered() || lifecycle() !== "active");
+    if (active()) setToastPauseState(hovered(), lifecycle() !== "active");
   });
   cleanup(() => {
-    if (!owner) setToastsPaused(false);
+    if (!owner) setToastPauseState(false, false);
   });
 
   return (

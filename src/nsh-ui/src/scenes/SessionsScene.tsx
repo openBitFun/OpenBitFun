@@ -99,6 +99,14 @@ import {
 } from "../composerStatusStore";
 import { permissionMode, permissionModeControl } from "../permissionPolicyStore";
 import { newSessionHere } from "../deviceTree";
+import {
+  activeMiniAppChat,
+  compactChatMode,
+  compactChatOpen,
+  detachMiniAppChat,
+  miniAppChatDetached,
+  reattachMiniAppChat,
+} from "../miniAppChatBridge";
 import { transcriptPlanArtifact } from "../planToolArtifact";
 import { TurnJumpRail, type TurnJumpPreviewData } from "../ui/TurnJumpRail";
 import { PlanArtifactCard, type PlanArtifactOwner } from "../ui/PlanArtifactCard";
@@ -332,7 +340,9 @@ import {
   activeWorkspaceRoot,
   auxPaneOpen,
   auxPaneSide,
+  auxPaneTab,
   canGoBack,
+  composerFocusRequest,
   goBackScene,
   navigateScene,
   openSessionList,
@@ -446,7 +456,9 @@ import { composerReferenceDisplayText, mergeSessionReferences, sessionReferenceK
   type SessionReferenceDraft } from "../sessionReferences";
 import { openImageLightbox } from "../ui/ImageLightbox";
 import { OpenBitFunLogoMark } from "../ui/studio";
+import { boardOwnerForPane, requestedBoardReview, openSessionDiagram, openSessionReview, openSessionWhiteboard, chatBoardReview } from "../sessionWhiteboard";
 import { MERMAID_MARKDOWN_EXTENSIONS, renderMarkdownDiagram, documentWebViewsAvailable } from "../ui/markdownEditor";
+import { externalSessionSourceLabel } from "../externalSession";
 import {
   STATIC_MARKDOWN_OPTIONS,
   STREAMING_MARKDOWN_OPTIONS,
@@ -1457,6 +1469,12 @@ const sessionOrigin = computed<SessionOrigin | null>(() => {
   };
 });
 
+/** Source label for an imported history view, including fleet-only session rows. */
+const sessionImportedSource = computed(() => {
+  const row = activeSessionId() ? fleetSessionRow(activeSessionDevice(), activeSessionId()!) : null;
+  return activeSession()?.importedSource ?? row?.importedSource ?? "";
+});
+
 function openOrigin(origin: SessionOrigin): void {
   if (origin.conversationId) activeConversationId.set(origin.conversationId);
   navigateScene("openbitfun");
@@ -1786,7 +1804,7 @@ function ConversationHeader(props: { paneToRight: () => boolean }) {
             title={headerTitle}
             focused={() => splitPaneOpen() && focusedPane() === 0}
             bordered={() => anyRightSplitOpen() || transcriptScrolled()}
-            tall={() => Boolean(sessionOrigin())}
+            tall={() => Boolean(sessionOrigin() || sessionImportedSource())}
             focusAccessibilityLabel={() => (splitPaneOpen() ? "primary-pane-focus" : undefined)}
             focusIndicatorTestID="primary-pane-active-indicator"
             onFocus={() => {
@@ -1847,29 +1865,35 @@ function ConversationHeader(props: { paneToRight: () => boolean }) {
               </>
             }
             subline={
-              <If when={sessionOrigin()}>
-                {origin => (
-                  <View
-                    role="button"
-                    accessibilityLabel="session-origin"
-                    onPress={() => openOrigin(origin())}
-                    style={{
-                      alignSelf: "flex-start",
-                      borderRadius: radii.xs,
-                      cursor: "pointer",
-                      userSelect: "none",
-                      ...pressTransition(MOTION_DURATION.fast),
-                    }}
-                    hoverStyle={{ backgroundColor: palette().panelHover }}
-                    activeStyle={tactileActiveStyle(0.98)}
-                    focusVisibleStyle={focusRingStyle()}
-                  >
-                    <Text style={textStyle("caption")}>
-                      {`${origin().title ? tr("session.origin", { title: origin().title }) : tr("session.originPlain")} ›`}
-                    </Text>
-                  </View>
-                )}
-              </If>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+                <If when={Boolean(sessionImportedSource())}>
+                  <Badge label={externalSessionSourceLabel(sessionImportedSource())} size="xs"
+                    accessibilityLabel={tr("session.importedSource", { source: externalSessionSourceLabel(sessionImportedSource()) })} />
+                </If>
+                <If when={sessionOrigin()}>
+                  {origin => (
+                    <View
+                      role="button"
+                      accessibilityLabel="session-origin"
+                      onPress={() => openOrigin(origin())}
+                      style={{
+                        alignSelf: "flex-start",
+                        borderRadius: radii.xs,
+                        cursor: "pointer",
+                        userSelect: "none",
+                        ...pressTransition(MOTION_DURATION.fast),
+                      }}
+                      hoverStyle={{ backgroundColor: palette().panelHover }}
+                      activeStyle={tactileActiveStyle(0.98)}
+                      focusVisibleStyle={focusRingStyle()}
+                    >
+                      <Text style={textStyle("caption")}>
+                        {`${origin().title ? tr("session.origin", { title: origin().title }) : tr("session.originPlain")} ›`}
+                      </Text>
+                    </View>
+                  )}
+                </If>
+              </View>
             }
           />
         }
@@ -1906,11 +1930,17 @@ function ConversationHeader(props: { paneToRight: () => boolean }) {
             >
               {headerTitle()}
             </Text>
-            <If when={sessionDeviceLabel()}>
-              {device => (
-                <DeviceBadge name={device().name} kind={device().kind} exception={device().exception} />
-              )}
-            </If>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+              <If when={sessionDeviceLabel()}>
+                {device => (
+                  <DeviceBadge name={device().name} kind={device().kind} exception={device().exception} />
+                )}
+              </If>
+              <If when={Boolean(sessionImportedSource())}>
+                <Badge label={externalSessionSourceLabel(sessionImportedSource())} size="xs"
+                  accessibilityLabel={tr("session.importedSource", { source: externalSessionSourceLabel(sessionImportedSource()) })} />
+              </If>
+            </View>
           </View>
           <BackgroundCommandsButton />
           <If when={activeSession()}>
@@ -3125,7 +3155,6 @@ function fullReplySignal(key: string): Signal<boolean> {
 
 const SESSION_MARKDOWN_EXTENSIONS = [MARKDOWN_MEDIA_EXTENSION];
 const COMPLETED_MARKDOWN_EXTENSIONS = [...SESSION_MARKDOWN_EXTENSIONS, ...MERMAID_MARKDOWN_EXTENSIONS];
-const MERMAID_FENCE_HINT_RE = /```[ \t]*mermaid\b/i;
 const EMPTY_FIGURES: InlineFigureDirective[] = [];
 // The packaged NSH TextView supports this additional prop; SDK declarations
 // still describe the stock release used by the standalone development CLI.
@@ -3139,11 +3168,9 @@ function MarkdownBody(props: { text: string; live?: boolean; itemKey?: string; t
       : { text: props.text, figures: EMPTY_FIGURES },
   );
   const preparedText = computed(() => (props.live ? parsed().text : transformEmbeddedMediaMarkdown(parsed().text)));
-  const extensions = computed(() =>
-    !props.live && MERMAID_FENCE_HINT_RE.test(preparedText())
-      ? COMPLETED_MARKDOWN_EXTENSIONS
-      : SESSION_MARKDOWN_EXTENSIONS,
-  );
+  // Keep Mermaid enabled for every settled reply. Fences may be indented,
+  // use tildes, or carry extra info-string tokens.
+  const extensions = computed(() => !props.live ? COMPLETED_MARKDOWN_EXTENSIONS : SESSION_MARKDOWN_EXTENSIONS);
   // With a find-in-conversation hit, the reply is shown as its parsed document
   // with native highlights; every other reply keeps the Markdown path.
   const searchDocument = computed(() => {
@@ -3177,7 +3204,11 @@ function MarkdownBody(props: { text: string; live?: boolean; itemKey?: string; t
             node.name === "media" ? (
               <MarkdownMediaEmbed rawJson={node.text ?? ""} containerWidth={() => transcriptColumnWidth()} />
             ) : (
-              renderMarkdownDiagram(node)
+              node.name === "mermaid" && !props.live && props.sessionKey ? <View style={{gap:space.xs}}>
+                {renderMarkdownDiagram(node)}
+                <Button size="sm" variant="ghost" label={tr("board.addDiagram")} leadingIcon="shapes"
+                  onPress={() => openSessionDiagram(node.text ?? "", props.sessionKey ?? null)}/>
+              </View> : renderMarkdownDiagram(node)
             )
           }
           options={props.live ? STREAMING_MARKDOWN_OPTIONS : STATIC_MARKDOWN_OPTIONS}
@@ -3706,6 +3737,46 @@ function turnTokenLabel(turn: unknown): string {
   if (typeof input === "number") parts.push(tr("chat.tokensIn", { count: formatTokens(input) }));
   if (typeof output === "number") parts.push(tr("chat.tokensOut", { count: formatTokens(output) }));
   return parts.join(" · ");
+}
+
+function WhiteboardTurnReview(props: { turnId: () => string; sessionKey: () => string; attached: () => boolean; pane: 0 | 1 }) {
+  const receipt = signal<Awaited<ReturnType<typeof chatBoardReview>>>(null);
+  const unavailable = signal(false);
+  let ticket = 0;
+  cleanup(() => { ticket++; });
+  effect(() => {
+    const current = ++ticket;
+    const owner = boardOwnerForPane(props.pane);
+    receipt.set(null);
+    unavailable.set(false);
+    const turnId = props.turnId();
+    const attached = props.attached();
+    if (owner && owner.key === props.sessionKey()) void chatBoardReview(owner, props.pane, turnId, attached).then(review => {
+      if (current === ticket) receipt.set(review);
+    }).catch(() => {
+      if (attached && current === ticket) unavailable.set(true);
+    });
+  });
+  const open = (action: "view" | "preview" | "apply") => {
+    const review = receipt();
+    if (review) openSessionReview(props.turnId(), props.sessionKey(), review.id, action);
+  };
+  return <If when={receipt()} else={<If when={unavailable()}><Text style={textStyle("caption")}>{tr("board.unavailable")}</Text></If>}>
+    {review => <View style={{gap:space.xs,alignItems:"flex-start",paddingVertical:space.xs}}>
+      <Text style={textStyle("body")}>{review().summary}</Text>
+      <View style={{flexDirection:"row",flexWrap:"wrap",gap:space.xs,alignItems:"center"}}>
+        <If when={review().applied} else={<>
+          <Button size="sm" variant="secondary" label={tr("board.preview")} disabled={Boolean(requestedBoardReview())}
+            onPress={() => open("preview")} />
+          <Button size="sm" variant="primary" label={tr("board.apply")} disabled={Boolean(requestedBoardReview())}
+            onPress={() => open("apply")} />
+        </>}>
+          <Text style={textStyle("caption")}>{tr("board.applied")}</Text>
+          <Button size="sm" variant="ghost" label={tr("board.openReview")} onPress={() => open("view")} />
+        </If>
+      </View>
+    </View>}
+  </If>;
 }
 
 /** One footer per settled turn: copy the answer, fork from here, and what it cost. */
@@ -4552,7 +4623,14 @@ function TranscriptBlockCell(props: {
           {r => (
             <If
               when={Boolean(r().live)}
-              else={<TurnFooter turn={r().turn} visible={hoveredSignal() === r().turnKey || compactLayout()} />}
+              else={
+                <>
+                  <If when={r().whiteboardSessionKey}>
+                    {key => <WhiteboardTurnReview turnId={() => r().turnId} sessionKey={key} attached={() => Boolean(r().attachedWhiteboard)} pane={isSecondary ? 1 : 0} />}
+                  </If>
+                  <TurnFooter turn={r().turn} visible={hoveredSignal() === r().turnKey || compactLayout()} />
+                </>
+              }
             >
               <If when={r().liveMode === "waiting"} else={<View style={{ height: controlHeight.xs }} />}>
                 <TurnWaitingIndicator
@@ -6199,6 +6277,10 @@ function composerPlusItems(compact: boolean): DropdownMenuItem[] {
   };
   const items: DropdownMenuItem[] = [
     {
+      id: "whiteboard", icon: "shapes", label: tr("tools.whiteboard"), accessibilityLabel: "composer-open-whiteboard",
+      onSelect: fromPlus(() => { focusPane(0); openSessionWhiteboard(boardOwnerForPane(0)); }),
+    },
+    {
       id: "pick-images",
       icon: "image",
       label: tr("chat.attach.pickImages"),
@@ -7442,6 +7524,12 @@ function ComposerDock() {
     void ensureReasoningLoaded();
   });
   effect(() => {
+    const seq = composerFocusRequest();
+    if (seq > 0) {
+      queueMicrotask(() => composerInputRef?.focus());
+    }
+  });
+  effect(() => {
     mentionQuery();
     mentionSource();
     mentionBrowseDir();
@@ -7449,6 +7537,15 @@ function ComposerDock() {
     mentionSelectedIndex.set(0);
     mentionSelectedPath.set(null);
   });
+
+  const relevantMiniAppClaim = () => {
+    const claim = activeMiniAppChat();
+    if (!claim) return null;
+    const inSidebar = claim.hostMode() === "sidebar" && auxPaneOpen() && auxPaneTab() === "space";
+    const inCompact = compactChatOpen() && compactChatMode() === "miniapp";
+    return inSidebar || inCompact ? claim : null;
+  };
+  const attachedMiniAppClaim = () => (miniAppChatDetached() ? null : relevantMiniAppClaim());
 
   const followed = () => primaryExternalHistory.history()?.kind === "source";
   const creating = () => Boolean(activeSessionKey() && primaryExternalHistory.creating() === activeSessionKey());
@@ -7474,7 +7571,9 @@ function ComposerDock() {
             ? midTurnSendPolicy() === "queue" || sessionReferenceAttachments().length > 0
               ? tr("sessions.composerQueuePlaceholder")
               : tr("session.placeholderRunning")
-            : followed() ? tr("sessions.externalHistoryComposer") : activePromptSuggestion() || tr("session.placeholder")
+            : followed()
+              ? tr("sessions.externalHistoryComposer")
+              : attachedMiniAppClaim()?.placeholder || activePromptSuggestion() || tr("session.placeholder")
       }
       disabled={() => composerDisabled() || creating()}
       running={() => Boolean(runningTurnId())}
@@ -7552,6 +7651,67 @@ function ComposerDock() {
       }}
       aboveCard={
         <>
+          <If when={relevantMiniAppClaim()}>
+            {claim => (
+              <View style={{ flexDirection: "row", alignItems: "center", paddingBottom: space.xs }}>
+                <If
+                  when={!miniAppChatDetached()}
+                  else={
+                    <View
+                      role="button"
+                      accessibilityLabel="miniapp-chat-reattach"
+                      onPress={() => reattachMiniAppChat()}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: space.chip,
+                        paddingHorizontal: space.sm,
+                        paddingVertical: space.xs,
+                        borderRadius: radii.pill,
+                        borderWidth: 1,
+                        borderColor: palette().borderSubtle,
+                        backgroundColor: palette().canvasSubtle,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <Icon name="layout-grid" size={12} color={palette().textMuted} />
+                      <Text style={textStyle("caption", { color: palette().textSecondary })}>
+                        {tr("spaces.chat.reattach", { name: claim().title || claim().appName })}
+                      </Text>
+                    </View>
+                  }
+                >
+                  <View
+                    testID="miniapp-chat-link-chip"
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: space.chip,
+                      paddingLeft: space.sm,
+                      paddingRight: space.xs,
+                      paddingVertical: space.hair,
+                      borderRadius: radii.pill,
+                      borderWidth: 1,
+                      borderColor: palette().border,
+                      backgroundColor: palette().canvasSubtle,
+                    }}
+                  >
+                    <Icon name="layout-grid" size={12} color={palette().accent} />
+                    <Text style={textStyle("caption", { color: palette().text })}>
+                      {tr("spaces.chat.linked", { name: claim().title || claim().appName })}
+                    </Text>
+                    <IconButton
+                      icon="close"
+                      size="xs"
+                      accessibilityLabel="miniapp-chat-detach"
+                      tooltip={<TooltipBubble text={tr("spaces.chat.detach", { name: claim().title || claim().appName })} />}
+                      onPress={() => detachMiniAppChat()}
+                    />
+                  </View>
+                </If>
+              </View>
+            )}
+          </If>
           <If when={primaryExternalHistory.history()}>
             {history => <ExternalHistoryBanner history={history()} sessionKey={activeSessionKey()} sessionId={activeSessionId()}
               deviceId={activeSessionDevice()} workspaceId={activeWorkspaceId()} creating={creating()}
@@ -10896,6 +11056,10 @@ function SecondaryComposerDock() {
           action();
         };
         const items: DropdownMenuItem[] = [
+          {
+            id: "secondary-whiteboard", icon: "shapes", label: tr("tools.whiteboard"), accessibilityLabel: "secondary-composer-open-whiteboard",
+            onSelect: fromPlus(() => { focusPane(1); openSessionWhiteboard(boardOwnerForPane(1)); }),
+          },
           {
             id: "secondary-reference",
             icon: "at",

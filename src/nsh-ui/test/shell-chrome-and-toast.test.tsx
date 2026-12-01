@@ -69,6 +69,30 @@ test("ToastHost appears at the bottom-left on desktop and auto-dismisses after 6
   expect(app.shows("text:Action failed")).toBe(false);
 });
 
+test("plain success toasts expire while the app reports background, and still pause on hover", async () => {
+  const app = await open("./fixtures/toastFixture.tsx", { ...DESKTOP, clock: {} });
+
+  await app.setLifecycle("background");
+  await app.press("label:push-success");
+  await app.press("label:push-error");
+  await app.waitFor("text:Saved settings");
+  await app.wait(6500);
+  expect(app.shows("text:Saved settings")).toBe(false);
+  expect(app.shows("text:Action failed")).toBe(true);
+
+  await app.setLifecycle("active");
+  await app.wait(6500);
+  expect(app.shows("text:Action failed")).toBe(false);
+
+  await app.press("label:push-success");
+  await app.hover("text:Saved settings");
+  await app.wait(6500);
+  expect(app.shows("text:Saved settings")).toBe(true);
+  await app.hover("label:push-success");
+  await app.wait(6500);
+  expect(app.shows("text:Saved settings")).toBe(false);
+});
+
 test("ToastHost stays anchored at the bottom-left on compact viewports too", async () => {
   const app = await open("./fixtures/toastFixture.tsx", { ...PHONE, clock: {} });
 
@@ -78,6 +102,48 @@ test("ToastHost stays anchored at the bottom-left on compact viewports too", asy
   expect(pos).not.toBeNull();
   expect(pos!.x).toBeLessThan(PHONE.width / 3);
   expect(pos!.y).toBeGreaterThan(PHONE.height / 2);
+});
+
+test("Windows toast shows its copy button on hover and copies the full error", async () => {
+  const app = await open("./fixtures/toastFixture.tsx", { ...DESKTOP, platform: "windows" });
+  const message = `Failed to open folder: ${"long-directory/".repeat(24)}missing-folder`;
+  const toast = `label:${message}`;
+  const copy = `${toast} >> id:toast-copy`;
+
+  await app.press("push-long-error");
+  await app.waitFor(toast);
+  expect(app.viewStyle(copy)?.effectiveOpacity ?? 0).toBe(0);
+  const before = app.layout(toast);
+  const body = toast + " >> id:toast-message";
+  const restingWidth = app.layout(body)!.width;
+
+  await app.hover(body);
+  expect(app.viewStyle(copy)?.effectiveOpacity).toBe(1);
+  expect(app.layout(toast)).toEqual(before);
+  expect(restingWidth - app.layout(body)!.width).toBeGreaterThanOrEqual(app.layout(copy)!.width);
+  await app.hover("push-long-error");
+  expect(app.viewStyle(copy)?.effectiveOpacity ?? 0).toBe(0);
+  expect(app.layout(body)!.width).toBe(restingWidth);
+  await app.hover(body);
+  // Crossing the gap between the message and the button keeps the action visible.
+  await app.hover(`${toast} >> id:toast-copy-gap`);
+  expect(app.viewStyle(copy)?.effectiveOpacity).toBe(1);
+  await app.hover(copy);
+  expect(app.viewStyle(copy)?.effectiveOpacity).toBe(1);
+  await app.press(copy);
+  await app.waitUntil(() => app.clipboard() === message);
+  await app.waitFor("label:Copied");
+
+  await app.press(`${toast} >> id:toast-dismiss`);
+  await app.waitFor(toast, { state: "gone" });
+  await app.press("push-success");
+  const shortClose = "label:Saved settings >> id:toast-dismiss";
+  await app.waitFor(shortClose);
+  const closePosition = app.layout(shortClose);
+  await app.hover(shortClose);
+  expect(app.layout(shortClose)).toEqual(closePosition);
+  await app.press(shortClose);
+  await app.waitFor("label:Saved settings", { state: "gone" });
 });
 
 for (const size of [DESKTOP, PHONE]) {
@@ -96,7 +162,7 @@ for (const size of [DESKTOP, PHONE]) {
     expect(scoped.y + scoped.height).toBeLessThanOrEqual(toast.y);
     expect(Math.abs(size.height - toast.y - toast.height)).toBeLessThan(32);
     expect(content()).toEqual(before);
-    await app.press("label:Saved settings >> role:button");
+    await app.press("label:Saved settings >> id:toast-dismiss");
     await app.waitUntil(() => !app.shows("text:Saved settings"));
     expect(content()).toEqual(before);
     await app.press("Resolve");
@@ -206,7 +272,7 @@ test("Windows keeps a full-width title bar above the sidebar, split sessions and
   expect(app.shows("id:library-caption-drag-strip")).toBe(false);
 });
 
-test("Windows repaints the title bar when switching appearance presets", async () => {
+test("Windows title bar follows the sidebar palette when switching appearance presets", async () => {
   const backend = createBackend();
   const app = await open("./fixtures/windowsCaptionApp.tsx", {
     platform: "windows", width: 1440, height: 900, host: { handlers: backend.handlers },
@@ -214,14 +280,13 @@ test("Windows repaints the title bar when switching appearance presets", async (
   await app.press("Settings");
   await app.press("nav-settings-page-appearance");
   await app.press("appearance-follow-system");
-  const titleColors = new Set<string>();
-  for (const id of ["openbitfun-dark", "openbitfun-light", "openbitfun-tokyo-night"] as const) {
+  for (const id of ["openbitfun-dark", "openbitfun-light", "openbitfun-monochrome", "openbitfun-tokyo-night"] as const) {
     await app.press(`appearance-swatch-${id}`);
     const palette = getAppearancePreset(id).palette;
-    await app.waitUntil(() => app.viewStyle("id:windows-title-bar")?.backgroundColor === palette.canvas + "ff");
-    titleColors.add(app.spanStyle("id:windows-title-bar >> text:OpenBitFun").color);
+    await app.waitUntil(() => app.viewStyle("id:windows-title-bar")?.backgroundColor === palette.chromeBg + "ff");
+    expect(app.viewStyle("id:docked-sidebar")?.backgroundColor).toBe(app.viewStyle("id:windows-title-bar")?.backgroundColor);
+    expect(app.spanStyle("id:windows-title-bar >> text:OpenBitFun").color).toBe(palette.chromeTextMuted + "ff");
   }
-  expect(titleColors.size).toBe(3);
 });
 
 test("macOS preserves its floating inset canvas without Windows caption drag strips", async () => {

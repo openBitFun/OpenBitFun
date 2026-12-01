@@ -3,6 +3,7 @@
 // live streaming -> persisted settle handoff.
 
 import type { TranscriptTurnView } from "../api";
+import { BoundedLruCache } from "../boundedCache";
 import {
   getLiveRoundText,
   getLiveRoundThinking,
@@ -188,6 +189,8 @@ export type TranscriptBlockRow =
       turnKey: string;
       turnId: string;
       turn?: unknown;
+      whiteboardSessionKey?: string;
+      attachedWhiteboard?: boolean;
       live?: boolean;
       liveMode?: "waiting" | "reserve";
       waitingAccessibilityLabel?: string;
@@ -324,8 +327,19 @@ export function turnFileChangesOf(turn: unknown): NonNullable<TranscriptTurnView
   return Array.isArray(changes) ? changes : [];
 }
 
+const MAX_TURN_FIGURE_SOURCE_TURNS = 32;
+const MAX_TURN_FIGURE_SOURCE_BYTES = 16 * 1024 * 1024;
+
 /** Sealed figure sources by turn, for `visualize` references inside that turn's reply. */
-const turnFigureSources = new Map<string, Map<string, string>>();
+const turnFigureSources = new BoundedLruCache<string, Map<string, string>>({
+  maxEntries: MAX_TURN_FIGURE_SOURCE_TURNS,
+  maxBytes: MAX_TURN_FIGURE_SOURCE_BYTES,
+  sizeOf: sources => {
+    let bytes = 0;
+    for (const [uri, html] of sources) bytes += uri.length + html.length;
+    return bytes;
+  },
+});
 
 /** The sealed source of figure `path` in turn `turnId`, when the turn carried it. */
 export function figureSourceOf(turnId: string | undefined, path: string): string | undefined {
@@ -778,12 +792,17 @@ export function blocksForSingleTurn(
   }
 
   if (items.length > 0) {
+    const attachedWhiteboard = userParts.some(part => /\.openbitfun\/whiteboards\/[a-f0-9]{64}-snapshot-/.test(part.text));
+    const ranTools = items.some(item => item.kind === "explore" && item.calls.length > 0);
     blocks.push({
       kind: "footer",
       key: `${turnKey}|footer`,
       turnKey,
       turnId,
       turn,
+      ...(turnRow.sessionKey && (attachedWhiteboard || ranTools)
+        ? { whiteboardSessionKey: turnRow.sessionKey, attachedWhiteboard }
+        : {}),
       live: false,
       topGap: TRANSCRIPT_ROW_GAP,
     });
