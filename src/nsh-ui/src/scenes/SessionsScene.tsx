@@ -543,6 +543,8 @@ import { isGenUICall } from "../genui/genuiSource";
 import { NativeUiToolItem } from "../nativeui/NativeUiCard";
 import { isNativeUiCall } from "../nativeui/nativeCardHost";
 import { FigureFrame } from "../visualize/FigureFrame";
+import { isNativeFigureSource } from "../visualize/figureSpec";
+import { openUiFigureOf } from "../visualize/openUiFigure";
 import type { FigureSession } from "../ui/figureSessionBinding";
 import {
   isReviewCommand,
@@ -3053,7 +3055,11 @@ function InlineFigure(props: {
   const unavailable = signal(false);
   return (
     <If
-      when={Boolean(source()) && documentWebViewsAvailable() === true && !unavailable()}
+      when={Boolean(source()) && !unavailable() && (
+        documentWebViewsAvailable() === true ||
+        isNativeFigureSource(source()!) ||
+        openUiFigureOf(source()!) !== null
+      )}
       else={
         <InlineFigureCard
           figure={props.figure}
