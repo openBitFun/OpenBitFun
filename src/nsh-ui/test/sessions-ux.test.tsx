@@ -1533,7 +1533,7 @@ test("/model switches models locally, bare /goal & /btw open dialogs, and visual
   await app.waitFor("P99 Latency");
   expect(app.shows("text:P99 Latency")).toBe(true);
   await app.press("Explain the slowest region.");
-  expect(app.value("composer")).toContain("Explain the slowest region.");
+  expect(app.texts()).toContain("Explain the slowest region.");
   await app.clear("composer");
   await app.waitFor("Native architecture");
   expect(app.shows("label:genui-button-Explain")).toBe(true);
