@@ -466,6 +466,7 @@ import {
   createMarkdownCodeActions,
   createMarkdownStyles,
   extractVisualizeDirectives,
+  hasVisualizeDirective,
   inferCodeLanguage,
   resolveWorkspaceMarkdownLink,
   stripVisualizeDirectives,
@@ -510,7 +511,7 @@ import {
   useTranscriptSelection, useTranscriptSelectionSource,
 } from "../ui/TranscriptSelectionToolbar";
 import { InlineFigureCard } from "../ui/InlineFigureCard";
-import { publishedFigure } from "../toolDetailStore";
+import { publishedFigure, readPublishedFigureSource } from "../toolDetailStore";
 import {
   acceptSideQuestionClose,
   addSideQuestionFileAttachment,
@@ -1105,7 +1106,7 @@ function transcriptRowSearchText(row: TranscriptBlockRow): string {
   if (row.kind === "user") return extractUserMessageFileTags(row.referenceDraft?.text ?? row.text).text;
   if (row.kind === "text" && !row.live) {
     const text = row.text ?? "";
-    return text.includes("\uE200") ? stripVisualizeDirectives(text) : text;
+    return hasVisualizeDirective(text) ? stripVisualizeDirectives(text) : text;
   }
   return "";
 }
@@ -3081,15 +3082,36 @@ function InlineFigure(props: {
   onOpenPath: (path: string) => void;
   captureSession: () => FigureSession | undefined;
 }) {
-  const source = () => props.figure.source ?? figureSourceOf(props.turnId, props.figure.path);
+  const directSource = props.figure.source ?? figureSourceOf(props.turnId, props.figure.path);
+  const source = signal(directSource);
+  const fetchedSource = signal(false);
   const unavailable = signal(false);
+  let cancelled = false;
+  cleanup(() => {
+    cancelled = true;
+  });
+  // Transcript pages carry figure summaries to keep scrolling cheap. Native
+  // figures need their sealed source to render inline, so fetch that source
+  // automatically while keeping arbitrary HTML behind its explicit preview.
+  if (!directSource && props.turn && publishedFigure(props.turn, props.figure.path)) {
+    void readPublishedFigureSource(props.turn, props.figure.path).then(
+      value => {
+        if (cancelled) return;
+        source.set(value.source);
+        fetchedSource.set(true);
+      },
+      () => undefined,
+    );
+  }
+  const renderable = () => {
+    const value = source();
+    if (!value || unavailable()) return false;
+    if (!fetchedSource()) return documentWebViewsAvailable() === true || isNativeFigureSource(value) || openUiFigureOf(value) !== null;
+    return isNativeFigureSource(value) || openUiFigureOf(value) !== null;
+  };
   return (
     <If
-      when={Boolean(source()) && !unavailable() && (
-        documentWebViewsAvailable() === true ||
-        isNativeFigureSource(source()!) ||
-        openUiFigureOf(source()!) !== null
-      )}
+      when={renderable()}
       else={
         <InlineFigureCard
           figure={props.figure}
@@ -3163,7 +3185,7 @@ const deferredListPresentation = { deferListItems: true };
 function MarkdownBody(props: { text: string; live?: boolean; itemKey?: string; turn?: TranscriptTurnView; fullText?: string; pane?: 0 | 1; sessionKey?: string | null; searchKey?: string }) {
   const selection = useTranscriptSelectionSource(() => props.itemKey);
   const parsed = computed(() =>
-    props.text.includes("\uE200")
+    hasVisualizeDirective(props.text)
       ? extractVisualizeDirectives(props.text, { streaming: props.live })
       : { text: props.text, figures: EMPTY_FIGURES },
   );
@@ -3181,7 +3203,7 @@ function MarkdownBody(props: { text: string; live?: boolean; itemKey?: string; t
   });
   const figures = computed(() => {
     if (props.fullText) {
-      return props.fullText.includes("\uE200") ? extractVisualizeDirectives(props.fullText).figures : EMPTY_FIGURES;
+      return hasVisualizeDirective(props.fullText) ? extractVisualizeDirectives(props.fullText).figures : EMPTY_FIGURES;
     }
     return parsed().figures;
   });

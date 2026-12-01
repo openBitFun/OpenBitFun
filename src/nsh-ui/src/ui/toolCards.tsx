@@ -45,7 +45,7 @@ import type { ReviewTarget } from "../reviewStore";
 import { stateColor } from "./fleet";
 import { Icon, type IconName } from "./icons";
 import { openImageLightbox } from "./ImageLightbox";
-import { createDiffViewStyles, extractVisualizeDirectives, inferCodeLanguage, stripVisualizeDirectives } from "./markdown";
+import { createDiffViewStyles, extractVisualizeDirectives, hasVisualizeDirective, inferCodeLanguage, stripVisualizeDirectives } from "./markdown";
 import {
   ActiveFlowText,
   BrandSpinner,
@@ -267,7 +267,7 @@ export function visualizationFiguresOf(call: ToolCallView): Array<{ path: string
     figures.push({ path: trimmed, slug, ...(title ? { title } : {}) });
   };
   const scanText = (raw: string | undefined) => {
-    if (!raw || !raw.includes("\uE200")) return;
+    if (!raw || !hasVisualizeDirective(raw)) return;
     for (const fig of extractVisualizeDirectives(raw).figures) add(fig.path, fig.title);
   };
   if (typeof call.result === "string") scanText(call.result);

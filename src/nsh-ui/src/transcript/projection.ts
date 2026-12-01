@@ -38,7 +38,7 @@ import { sessionReferenceDraft, type SessionReferenceDraft } from "../sessionRef
 import type { PendingTurnState } from "../state";
 import { space } from "../theme";
 import { publishedFigure } from "../toolDetailStore";
-import { extractVisualizeDirectives, stripVisualizeDirectives, type InlineFigureDirective } from "../ui/markdown";
+import { extractVisualizeDirectives, hasVisualizeDirective, stripVisualizeDirectives, type InlineFigureDirective } from "../ui/markdown";
 import { isCardExpanded, persistedToolState } from "../ui/toolCards";
 
 /** Gap above every row except the first. `<List>` gap stays 0 so open group steps sit closer. */
@@ -376,7 +376,7 @@ export function publishedFiguresOf(turn: unknown): InlineFigureDirective[] {
   }
   const inlinePaths = new Set<string>();
   for (const part of turnParts(turn)) {
-    if (part.role === "assistant" && part.text.includes("\uE200")) {
+    if (part.role === "assistant" && hasVisualizeDirective(part.text)) {
       for (const fig of extractVisualizeDirectives(part.text).figures) inlinePaths.add(fig.path);
     }
   }

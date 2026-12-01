@@ -1,5 +1,18 @@
 import { expect, test } from "nsh/test";
+import { extractVisualizeDirectives } from "../src/ui/markdown";
 import { openUiFigureOf } from "../src/visualize/openUiFigure";
+
+test("visualize parser accepts legacy fenced references", () => {
+  const uri = "openbitfun://current-session/artifacts/visualizations/v2/commit-history.html";
+  const parsed = extractVisualizeDirectives(`Summary\n\n\`\`\`\nvisualize${JSON.stringify({ path: uri, title: "Commit history" })}\n\`\`\``);
+
+  expect(parsed.text).toBe("Summary");
+  expect(parsed.figures).toEqual([{
+    path: uri,
+    slug: "commit-history",
+    title: "Commit history",
+  }]);
+});
 
 test("visualize native envelope resolves to an OpenUI document", () => {
   const source = `<figure data-openbitfun-visualize><figcaption>Architecture</figcaption><script type="application/json" data-openbitfun-openui>${JSON.stringify({
