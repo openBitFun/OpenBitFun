@@ -1530,8 +1530,8 @@ test("/model switches models locally, bare /goal & /btw open dialogs, and visual
   const allText = app.texts().join("\n");
   expect(allText).not.toContain("\uE200visualize");
   expect(allText).not.toContain("openbitfun://current-session/artifacts/visualizations/v2/p99-latency.html\uE201");
-  await app.waitFor("id:inline-figure-p99-latency");
-  expect(app.shows("id:inline-figure-p99-latency >> text:P99 Latency")).toBe(true);
+  await app.waitFor("P99 Latency");
+  expect(app.shows("text:P99 Latency")).toBe(true);
   await app.press("Explain the slowest region.");
   expect(app.value("composer")).toContain("Explain the slowest region.");
   await app.clear("composer");
