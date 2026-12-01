@@ -1491,11 +1491,13 @@ test("/model switches models locally, bare /goal & /btw open dialogs, and visual
             uri: "openbitfun://current-session/artifacts/visualizations/v2/p99-latency.html",
             title: "P99 Latency",
             source: nativeFigureSource,
+            contentBytes: nativeFigureSource.length,
           },
           {
             uri: "openbitfun://current-session/artifacts/visualizations/v2/native-architecture.html",
             title: "Native architecture",
             source: nativeOpenUiSource,
+            contentBytes: nativeOpenUiSource.length,
           },
         ],
         modelRounds: [
