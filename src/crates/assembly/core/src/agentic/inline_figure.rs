@@ -9,14 +9,23 @@ mod bindings;
 pub(crate) use bindings::{refreshed_figure_binding, sealed_figure_bindings};
 
 const URI_PREFIX: &str = "openbitfun://current-session/artifacts/visualizations/v2/";
+const LEGACY_URI_PREFIX: &str = "openbitfun://current-session/artifacts/visualizations/v1/";
 pub(crate) const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 
 pub(crate) fn figure_uri(path: &str, session_dir: Option<&Path>) -> Option<String> {
     let filename = if let Some(name) = path.strip_prefix(URI_PREFIX) {
         name
+    } else if let Some(name) = path.strip_prefix(LEGACY_URI_PREFIX) {
+        name
     } else {
         let path = Path::new(path);
-        if !path.is_absolute() || path.parent()? != session_dir?.join("artifacts/visualizations/v2")
+        if !path.is_absolute() {
+            return None;
+        }
+        let parent = path.parent()?;
+        let session_dir = session_dir?;
+        if parent != session_dir.join("artifacts/visualizations/v2")
+            && parent != session_dir.join("artifacts/visualizations/v1")
         {
             return None;
         }
@@ -42,7 +51,8 @@ pub(super) fn written_figure_uri(
     if path.uses_remote_workspace_backend() {
         return None;
     }
-    if path.logical_path.starts_with(URI_PREFIX) {
+    if path.logical_path.starts_with(URI_PREFIX) || path.logical_path.starts_with(LEGACY_URI_PREFIX)
+    {
         return figure_uri(&path.logical_path, None);
     }
     if !path.logical_path.ends_with(".html") {
@@ -167,5 +177,47 @@ pub(super) async fn verify_written_figure(
             let issue: String = issue.chars().take(500).collect();
             message.push_str(&format!("\nFlowChat could not publish this revision: {issue}. Fix the fragment using Edit or Write at the same destination. The host repeats the check automatically."));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::figure_uri;
+    use std::path::Path;
+
+    #[test]
+    fn canonicalizes_legacy_and_current_figure_uris() {
+        let session = Path::new("/tmp/session");
+        for path in [
+            "openbitfun://current-session/artifacts/visualizations/v1/legacy.html",
+            "openbitfun://current-session/artifacts/visualizations/v2/current.html",
+        ] {
+            assert_eq!(
+                figure_uri(path, Some(session)),
+                Some(format!(
+                    "openbitfun://current-session/artifacts/visualizations/v2/{}.html",
+                    path.rsplit('/').next().unwrap().trim_end_matches(".html")
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_legacy_and_current_artifact_directories() {
+        let session = Path::new("/tmp/session");
+        assert_eq!(
+            figure_uri(
+                "/tmp/session/artifacts/visualizations/v1/legacy.html",
+                Some(session)
+            ),
+            Some("openbitfun://current-session/artifacts/visualizations/v2/legacy.html".into())
+        );
+        assert_eq!(
+            figure_uri(
+                "/tmp/session/artifacts/visualizations/v2/current.html",
+                Some(session)
+            ),
+            Some("openbitfun://current-session/artifacts/visualizations/v2/current.html".into())
+        );
     }
 }

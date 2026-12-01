@@ -5845,6 +5845,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn visual_artifact_display_republishes_legacy_v1_source() {
+        use serde_json::json;
+
+        let workspace = TestWorkspace::new();
+        let manager = PersistenceManager::new(workspace.path_manager()).unwrap();
+        let session_id = "legacy-visualize";
+        let uri = "openbitfun://current-session/artifacts/visualizations/v1/chart.html";
+        let root = manager
+            .session_layout(workspace.path())
+            .session_dir(session_id);
+        let artifact = root.join("artifacts/visualizations/v1/chart.html");
+        std::fs::create_dir_all(artifact.parent().unwrap()).unwrap();
+        std::fs::write(
+            &artifact,
+            "<figure data-openbitfun-visualize><script type=\"application/json\" data-openbitfun-openui>{}</script></figure>",
+        )
+        .unwrap();
+
+        let mut turn = DialogTurnData::new(
+            "turn".into(),
+            0,
+            session_id.into(),
+            UserMessageData {
+                id: "user".into(),
+                content: "chart".into(),
+                timestamp: 0,
+                metadata: None,
+            },
+        );
+        turn.model_rounds.push(
+            serde_json::from_value(json!({
+                "id":"round","turnId":"turn","roundIndex":0,"timestamp":0,
+                "startTime":0,"status":"completed",
+                "toolItems":[
+                    {"id":"skill","toolName":"Skill","toolCall":{"id":"skill-call","input":{"arguments":"chart","command":"visualize"}},
+                     "toolResult":{"success":true,"result":{"skill_name":"visualize"}},"status":"completed","startTime":0},
+                    {"id":"write","toolName":"Write","toolCall":{"id":"write-call","input":{"payload":format!("+++ {uri}\nsource")}},
+                     "toolResult":{"success":true,"result":{"file_path":uri,"content_bytes":6}},"status":"completed","startTime":0}
+                ],"textItems":[{"id":"reply","content":"```\nvisualize{\\\"path\\\":\\\"{uri}\\\"}\n```","isStreaming":false,"timestamp":1,"isMarkdown":true}]
+            }))
+            .unwrap(),
+        );
+        let path = manager.turn_path(workspace.path(), session_id, 0);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&StoredDialogTurnFile::new(turn)).unwrap(),
+        )
+        .unwrap();
+
+        let displayed = manager
+            .read_turn_for_display(&path)
+            .await
+            .unwrap()
+            .unwrap()
+            .turn;
+        let published = displayed.published_figures
+            ["openbitfun://current-session/artifacts/visualizations/v2/chart.html"]
+            .as_ref()
+            .expect("legacy v1 artifact should be available to the display reader");
+        assert_eq!(published.source, "<figure data-openbitfun-visualize><script type=\"application/json\" data-openbitfun-openui>{}</script></figure>");
+    }
+
+    #[tokio::test]
     async fn staged_session_revert_state_round_trips_and_clears_independently() {
         let workspace = TestWorkspace::new();
         let manager =

@@ -140,7 +140,7 @@ function GenUIPlaceholder() {
   );
 }
 
-function GenUIApplication(props: {
+export function GenUIApplication(props: {
   doc: GenUIDocument;
   cardId: string;
   stateKey: string;

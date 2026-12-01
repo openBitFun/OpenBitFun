@@ -1,5 +1,6 @@
-// A visualize figure in the transcript. Declarative figures are drawn by NSH
-// components, while arbitrary HTML remains an offline WebView document.
+// A visualize figure in the transcript. Native OpenUI and declarative figures
+// are drawn by NSH components, while arbitrary HTML remains an offline WebView
+// document.
 //
 // What the figure asks for goes to the reader: a follow-up fills the composer
 // for them to send, links open in the system browser. State a WebView figure
@@ -10,12 +11,14 @@ import { computed, effect, openUrl, signal, untracked, View, WebView } from "nsh
 import type { WebViewRef } from "nsh";
 import { rendererAssets } from "../documentRenderers";
 import { currentLocale, tr } from "../i18n";
-import { composerText } from "../state";
+import { composerText, sendTurn } from "../state";
+import { GenUIApplication } from "../genui/GenUIView";
 import { palette, radii, resolvedScheme, space } from "../theme";
 import { pushToast } from "../ui/overlays";
 import { appearanceScript, figureDocument, figureStyleVariables, parseFigureMessage, usesEcharts } from "./figureDocument";
 import { NativeFigure, nativeFollowUp } from "./NativeFigure";
 import { figureSpecsOf, isNativeFigureSource } from "./figureSpec";
+import { openUiFigureOf } from "./openUiFigure";
 
 const FONT_SANS = "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', system-ui, sans-serif";
 const INITIAL_HEIGHT = 240;
@@ -48,6 +51,18 @@ function currentVars(): Record<string, string> {
 }
 
 export function FigureFrame(props: { figureKey: string; source: string; onUnavailable: () => void; testID?: string }) {
+  const openUi = openUiFigureOf(props.source);
+  if (openUi) {
+    return (
+      <GenUIApplication
+        doc={openUi}
+        cardId={`visualize:${props.figureKey}`}
+        stateKey={`visualize:${props.figureKey}`}
+        submit={async message => (await sendTurn(message)) !== null}
+      />
+    );
+  }
+
   const nativeFigures = isNativeFigureSource(props.source) ? figureSpecsOf(props.source) : null;
   if (nativeFigures) {
     return <NativeFigure figureKey={props.figureKey} figures={nativeFigures} testID={props.testID} onFollowUp={nativeFollowUp} />;

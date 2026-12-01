@@ -272,18 +272,55 @@ function NativeTabs(props: { spec: Record<string, unknown>; caption: string; onF
           ...(layer as RecordRow),
           title: (layer as RecordRow).title || (layer as RecordRow).name,
           text: (layer as RecordRow).text || (layer as RecordRow).summary,
+          fields: (layer as RecordRow).path ? [{ label: "Path", value: (layer as RecordRow).path }] : undefined,
+          outline: Array.isArray((layer as RecordRow).modules)
+            ? ((layer as RecordRow).modules as unknown[]).map(module => ({ title: text(module), summary: "Representative module" }))
+            : undefined,
         }))
       : [];
   const selected = signal(0);
+  const variantSelected = signal(0);
   const panel = computed<RecordRow>(() => panels[selected()] ?? {});
   const options = panels.map((entry, index) => ({ value: String(index), label: text(entry.title) || `Panel ${index + 1}` }));
+  const variants = computed<RecordRow[]>(() =>
+    Array.isArray(panel().variants)
+      ? (panel().variants as unknown[]).filter(variant => variant && typeof variant === "object") as RecordRow[]
+      : [],
+  );
+  const activeVariant = computed<RecordRow>(() => variants()[Math.min(variantSelected(), Math.max(0, variants().length - 1))] ?? {});
   return (
     <View style={{ gap: space.sm }}>
       <FigureTitle title={props.caption || text(props.spec.title)} description={text(props.spec.description)} />
-      <SegmentedTabs value={String(selected())} options={options} onChange={value => selected.set(Number(value))} />
+      <SegmentedTabs
+        value={String(selected())}
+        options={options}
+        onChange={value => {
+          variantSelected.set(0);
+          selected.set(Number(value));
+        }}
+      />
       <View style={{ gap: space.sm, padding: space.md, borderRadius: radii.md, backgroundColor: palette().surfaceTertiary }}>
         <Text style={{ color: palette().text, fontSize: textSize(14), fontWeight: "600" }}>{text(panel().title)}</Text>
         {text(panel().text) ? <Text style={{ color: palette().textSecondary, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.45) }}>{text(panel().text)}</Text> : null}
+        {variants().length ? (
+          <View style={{ gap: space.xs }}>
+            <SegmentedTabs
+              value={String(Math.min(variantSelected(), variants().length - 1))}
+              options={variants().map((variant, index) => ({ value: String(index), label: text(variant.label) || `Option ${index + 1}` }))}
+              onChange={value => variantSelected.set(Number(value))}
+            />
+            <View style={{ gap: space.xs, padding: space.sm, borderRadius: radii.sm, backgroundColor: palette().canvas }}>
+              {Array.isArray(activeVariant().steps)
+                ? (activeVariant().steps as unknown[]).map((step, index) => (
+                    <Text style={{ color: palette().textSecondary, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4) }}>
+                      {`${index + 1}. ${text(step)}`}
+                    </Text>
+                  ))
+                : null}
+              {text(activeVariant().detail) ? <Text style={{ color: palette().text, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4) }}>{text(activeVariant().detail)}</Text> : null}
+            </View>
+          </View>
+        ) : null}
         {Array.isArray(panel().nodes) ? <View style={{ gap: space.xs }}>{(panel().nodes as unknown[]).map((node, index) => <View style={{ padding: space.sm, borderWidth: 1, borderColor: palette().borderSubtle, borderRadius: radii.sm }}><Text style={{ color: palette().text, fontSize: textSize(12), fontWeight: "600" }}>{text((node as RecordRow)?.title) || text(node)}</Text><Text style={{ color: palette().textMuted, fontSize: textSize(11) }}>{text((node as RecordRow)?.caption)}</Text></View>)}</View> : null}
         {Array.isArray(panel().outline) ? <View style={{ gap: space.xs }}>{(panel().outline as unknown[]).map((item, index) => <Text style={{ color: palette().textSecondary, fontSize: textSize(12) }}>{`${index + 1}. ${text((item as RecordRow)?.title)} — ${text((item as RecordRow)?.summary)}`}</Text>)}</View> : null}
         {panel().progress && typeof panel().progress === "object" ? <View style={{ gap: space.xs }}><Text style={{ color: palette().textSecondary, fontSize: textSize(12) }}>{text((panel().progress as RecordRow).label)}</Text><View style={{ height: 6, borderRadius: radii.pill, backgroundColor: palette().borderSubtle }}><View style={{ width: `${Math.max(0, Math.min(1, number((panel().progress as RecordRow).value) / Math.max(1, number((panel().progress as RecordRow).max)))) * 100}%`, height: 6, borderRadius: radii.pill, backgroundColor: palette().accent }} /></View></View> : null}

@@ -1,5 +1,20 @@
 # Interactive figures, version 1
 
+## Native OpenUI source
+
+For a generated UI, use the native OpenUI envelope first. The viewer evaluates the `content` program with the same NSH component library used by GenerativeUI. This covers responsive layouts, controls, charts, tables, maps, diagrams, simulations, state and actions without mounting a WebView.
+
+    <figure data-openbitfun-visualize>
+      <figcaption>Release pipeline</figcaption>
+      <script type="application/json" data-openbitfun-openui>
+      {"kind":"openui-lang","content":"root = Col([Title(\"Release pipeline\", \"lg\"), steps])\nsteps = Row([build, test, ship], 3, \"center\")\nbuild = Card([Title(\"Build\", \"md\"), Text(\"Compile the application\", \"sm\")])\ntest = Card([Title(\"Test\", \"md\"), Text(\"Run the checks\", \"sm\")])\nship = Card([Title(\"Ship\", \"md\"), Text(\"Publish the release\", \"sm\")])"}
+      </script>
+    </figure>
+
+The JSON object requires `kind: "openui-lang"` and a non-empty `content` string. Keep the source self-contained and offline. Use the generated component signatures in `src/nsh-ui/src/genui/genuiSignatures.ts`. OpenUI uses positional component arguments, `$state` variables, `@Each` for derived lists and the action steps `@Set`, `@Reset`, `@ToAssistant`, `@OpenUrl` and `@CopyToClipboard`.
+
+Use `Svg` and its native shape children for architecture diagrams and other spatial explanations. Use `Chart` for numerical plots, `Table` for comparisons, `Map` and `MapMarker` for locations, and standard input components for adjustable values. `HtmlView` is reserved for a document or script loop that cannot be expressed with native components.
+
 The desktop reader first checks these declarations for a Native Shell renderer. Charts and panels that use this contract render as native controls and canvas drawings. Arbitrary HTML remains available for custom maps, mockups and scripted experiences, with the sealed WebView as its fallback. Keep the declaration self-contained so it can be replayed without network access.
 
 For the built-in components below, put one figure in the HTML fragment. Put its caption in a figcaption and its specification in a direct child script of type application/json. Escape literal less-than characters inside JSON strings as \u003c. The viewer interprets the specification and supplies the component’s interaction code.
