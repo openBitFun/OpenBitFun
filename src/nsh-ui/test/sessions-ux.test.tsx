@@ -1667,6 +1667,48 @@ test("visualize native figure paths render layers, variants, data views, maps an
   await app.waitFor("1. events — Representative module");
 });
 
+test("native visualize figures hydrate their sealed source from a summary transcript", async () => {
+  const backend = createBackend();
+  const uri = "openbitfun://current-session/artifacts/visualizations/v2/commit-history.html";
+  const source = '<figure data-openbitfun-visualize><figcaption>Commit history</figcaption><script type="application/json">{"version":1,"kind":"line","columns":["Month","Commits"],"rows":[["Jan",12],["Feb",18]]}</script></figure>';
+  withCustomTurns(backend, {
+    "session-1": [{
+      id: "turn-hydrate",
+      turnIndex: 0,
+      status: "completed",
+      userMessage: { id: "u-hydrate", content: "Show commit history" },
+      publishedFigures: [{ uri, title: "Commit history", contentBytes: source.length }],
+      modelRounds: [{ textItems: [{ id: "txt-hydrate", content: `Summary\n\n\`\`\`\nvisualize${JSON.stringify({ path: uri })}\n\`\`\`` }] }],
+    }],
+  });
+  const baseInvoke = backend.handlers["openbitfun.invoke"];
+  backend.handlers["openbitfun.invoke"] = (data: unknown) => {
+    const result = baseInvoke(data) as { ok?: boolean; value?: { turns?: Array<Record<string, unknown>> } };
+    const args = (data ?? {}) as { action?: string; request?: Record<string, unknown> };
+    const figureSource = (args.request?.figure_source ?? args.request?.figureSource) as Record<string, unknown> | undefined;
+    if (args.action !== "get_session_transcript_view" || !result.ok || !figureSource) return result;
+    const turns = result.value?.turns ?? [];
+    return {
+      ...result,
+      value: {
+        ...result.value,
+        turns: turns.map(turn => ({
+          ...turn,
+          publishedFigures: (turn.publishedFigures as Array<Record<string, unknown>> ?? []).map(figure =>
+            figure.uri === uri ? { ...figure, source } : figure,
+          ),
+        })),
+      },
+    };
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.waitFor("Commit history");
+  expect(app.shows("text:Jan")).toBe(true);
+  expect(backend.calls.some(call => call.action === "get_session_transcript_view" &&
+    Boolean((call.request as Record<string, unknown>)?.figure_source))).toBe(true);
+});
+
 test("assistant workspace exposes only Claw, locks composer switcher, and does not pollute project defaults", async () => {
   const backend = createBackend({
     openedWorkspaces: [
