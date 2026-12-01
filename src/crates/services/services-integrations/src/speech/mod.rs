@@ -5,12 +5,10 @@ mod downloader;
 mod error;
 mod model_catalog;
 mod model_store;
-mod qwen3_asr_int8;
 #[cfg(feature = "speech-realtime")]
 mod realtime;
 mod recognizer;
 mod recognizer_router;
-mod sensevoice_int8;
 mod types;
 
 use self::downloader::download_and_install_model;
