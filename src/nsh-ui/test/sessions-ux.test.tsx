@@ -1534,7 +1534,9 @@ test("/model switches models locally, bare /goal & /btw open dialogs, and visual
   expect(app.shows("text:P99 Latency")).toBe(true);
   await app.press("Explain the slowest region.");
   expect(app.texts()).toContain("Explain the slowest region.");
-  await app.clear("composer");
+  await app.press("composer");
+  await app.keyboard.press("mod+a");
+  await app.keyboard.press("backspace");
   await app.waitFor("Native architecture");
   expect(app.shows("label:genui-button-Explain")).toBe(true);
 
