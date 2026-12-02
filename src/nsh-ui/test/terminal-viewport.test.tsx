@@ -2,6 +2,56 @@ import { expect, open, test } from "nsh/test";
 import { createTerminalColorOutput, TERMINAL_PALETTES } from "../src/ui/terminalColors";
 import { createBackend, openSession, openSessionToolTab, openToolScene } from "./support";
 
+test("terminal input keeps Enter behind a pending write without blocking other shells", async () => {
+  const { backendConnection, installBackendConnection } = await import("../src/bridge");
+  const { sendTerminalInput, terminalId, terminalTabs } = await import("../src/terminalStore");
+  const connection = backendConnection();
+  const tabs = terminalTabs();
+  const selected = terminalId();
+  const writes: Array<{ sessionId: string; data: string }> = [];
+  let finishFirst = () => {};
+  let firstStarted = () => {};
+  let followUpStarted = () => {};
+  const firstWrite = new Promise<void>(resolve => { finishFirst = resolve; });
+  const started = new Promise<void>(resolve => { firstStarted = resolve; });
+  const followUp = new Promise<void>(resolve => { followUpStarted = resolve; });
+  installBackendConnection({ ...connection, async invoke(command, args) {
+    if (command !== "terminal_write") return null;
+    const request = args?.request as (typeof writes)[number];
+    writes.push(request);
+    if (request.sessionId === "shell-a" && request.data === "pri") {
+      firstStarted();
+      await firstWrite;
+    } else if (request.sessionId === "shell-a") {
+      followUpStarted();
+    }
+    return null;
+  } });
+  try {
+    terminalTabs.set(["shell-a", "shell-b"].map(id => ({ id, title: id, status: "running", buffer: "", named: false })));
+    terminalId.set("shell-a");
+    sendTerminalInput("pri");
+    await started;
+    sendTerminalInput("nt");
+    sendTerminalInput("\r");
+    terminalId.set("shell-b");
+    sendTerminalInput("\x03");
+    await Promise.resolve();
+    expect(writes).toEqual([
+      { sessionId: "shell-a", data: "pri" },
+      { sessionId: "shell-b", data: "\x03" },
+    ]);
+    finishFirst();
+    await followUp;
+    expect(writes.at(-1)).toEqual({ sessionId: "shell-a", data: "nt\r" });
+  } finally {
+    finishFirst();
+    terminalTabs.set(tabs);
+    terminalId.set(selected);
+    installBackendConnection(connection);
+  }
+});
+
 test("a full terminal history remains available after a small PTY delta and a tab replay", async () => {
   const { backendConnection, installBackendConnection } = await import("../src/bridge");
   const { getTerminalScrollback, resyncTerminal, selectTerminal, terminalTabs, terminalId } = await import("../src/terminalStore");
@@ -199,4 +249,67 @@ test("the shell keeps the size of the terminal view the user works in", async ()
   // Past the widget's 80 ms resize settle.
   await app.wait(200);
   expect(lastSize()!.cols).toBeGreaterThan(fullWidth.cols);
+});
+
+test("terminal grid scales cell metrics and line height with OS fontScale and device pixels", async () => {
+  const { resolveTerminalGrid } = await import("../src/scenes/TerminalScene");
+
+  expect(resolveTerminalGrid({ fontSize: 14, pixelRatio: 2, fontScale: 1 })).toMatchObject({
+    fontSize: 14,
+    drawnFontSize: 14,
+    lineHeight: 19,
+  });
+
+  // 2880x1800 @ 200% Windows display scaling with OS Accessibility Text Size (115%..225%).
+  for (const textScale of [1.15, 1.25, 1.5, 2.25]) {
+    const grid = resolveTerminalGrid({ fontSize: 14, pixelRatio: 2, fontScale: textScale });
+    expect(grid.fontSize).toBe(14);
+    expect(Math.abs(grid.drawnFontSize - 14 * textScale)).toBeLessThan(1e-6);
+    expect(grid.lineHeight).toBe(Math.round(19 * textScale * 2) / 2);
+    expect(Math.abs(grid.lineHeight * 2 - Math.round(grid.lineHeight * 2))).toBeLessThan(1e-6);
+  }
+
+  // Fractional display scaling + OS text scale keeps rows on whole device pixels.
+  for (const ratio of [1.25, 1.5]) {
+    const grid = resolveTerminalGrid({ fontSize: 14, pixelRatio: ratio, fontScale: 1.15 });
+    expect(Math.abs(grid.drawnFontSize - 14 * 1.15)).toBeLessThan(1e-6);
+    expect(Math.abs(grid.lineHeight * ratio - Math.round(grid.lineHeight * ratio))).toBeLessThan(1e-6);
+  }
+
+  // Non-finite or non-positive scales fall back safely to 1.
+  expect(resolveTerminalGrid({ fontSize: 14, pixelRatio: 0, fontScale: Number.NaN })).toMatchObject({
+    fontSize: 14,
+    drawnFontSize: 14,
+    lineHeight: 19,
+  });
+});
+
+test("terminal rows never soft-wrap and collide vertically when the pane narrows past a wide line", async () => {
+  const backend = createBackend();
+  const app = await open("../App.tsx", {
+    platform: "windows", width: 1200, height: 850, host: { handlers: backend.handlers },
+  });
+  await openToolScene(app, "terminal");
+  await app.waitFor("terminal-1 %");
+
+  const row0 = "root@ubuntu:~/workspace/sub2api# ls";
+  const row1 = "backups  data  docker-compose.yml  postgres_data  redis_data";
+  const row2 = "root@ubuntu:~/workspace/sub2api# ready";
+  await app.host.send("openbitfun.event", {
+    event: "terminal_event",
+    payload: {
+      type: "Data",
+      payload: { session_id: "terminal-1", data: `\r\n${row0}\r\n${row1}\r\n${row2}` },
+    },
+  });
+  await app.waitFor(row2);
+
+  // Shrink narrower than the 60-col `ls` row before resize settle reflows the PTY.
+  await app.setViewport(480, 850);
+  const top = app.layout(row0)!;
+  const middle = app.layout(row1)!;
+  const bottom = app.layout(row2)!;
+  expect(middle.height).toBeLessThanOrEqual(20);
+  expect(top.y + top.height).toBeLessThanOrEqual(middle.y + 0.5);
+  expect(middle.y + middle.height).toBeLessThanOrEqual(bottom.y + 0.5);
 });

@@ -20,9 +20,8 @@ impl RoundExecutor {
             .get(openbitfun_runtime_ports::NATIVE_TOOL_RECOVERY_KEY)
             .map(String::as_str)
             != Some("true")
-            || context.subagent_parent_info.is_some()
             || !context.workspace.as_ref().is_some_and(|w| !w.is_remote())
-            || calls.is_empty()
+            || (calls.is_empty() && context.model_request_context.output_schema.is_none())
         {
             return Ok(None);
         }
@@ -36,6 +35,13 @@ impl RoundExecutor {
             }
             return Ok(None);
         }
+        let retries = context
+            .context_vars
+            .get(openbitfun_runtime_ports::OUTPUT_RETRIES_CONTEXT_KEY)
+            .map(|value| value.parse::<u32>())
+            .transpose()
+            .map_err(|_| OpenBitFunError::Validation("Invalid output correction budget".into()))?
+            .unwrap_or_default();
         Ok(Some(Arc::new(BatchJournal::new(
             path,
             RoundRecord::new(
@@ -44,6 +50,10 @@ impl RoundExecutor {
                 round_id,
                 calls,
                 None,
+            )
+            .with_output_schema(
+                context.model_request_context.output_schema.as_ref(),
+                retries,
             ),
         ))))
     }

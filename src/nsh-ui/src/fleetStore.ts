@@ -14,7 +14,8 @@
 // On a connection without the fleet layer (an older backend) nothing here
 // runs: the navigator stays `null` and the UI keeps its single-device lists.
 
-import { computed, effect, signal, untracked } from "nsh";
+import { batch, computed, effect, signal, untracked } from "nsh";
+import { runAfterInitialHydration } from "./startupScheduler";
 import {
   entryDeviceId,
   fleetActive,
@@ -22,8 +23,10 @@ import {
   invokeCommand,
   listenEvent,
   fleetDeviceContext,
+  noteAdoptedEntryDevice,
   noteFleetEntryDevice,
   setFleetOwnerLookup,
+  transportKind,
 } from "./bridge";
 import { errorMessageOf } from "./backendConnection";
 import {
@@ -121,6 +124,7 @@ export function fleetWorkspaceOwner(workspaceId: string | null | undefined): str
 // ── Reads ────────────────────────────────────────────────────────────────────
 
 let navigatorInFlight: Promise<void> | null = null;
+let navigatorReadIsFull = false;
 let navigatorAgain = false;
 let fullRequested = false;
 let wantedRevision: number | null = null;
@@ -149,9 +153,13 @@ function applyDelta(current: FleetNavigator, delta: FleetNavigator): FleetNaviga
 
 function noteEntryFromNavigator(view: FleetNavigator): void {
   // The native desktop is the client's own machine; its row names the entry.
-  if (fleetHello()?.deviceId) return;
   const own = view.devices.find(device => device.isClientDevice);
-  if (own && !entryDeviceId()) noteFleetEntryDevice(own.deviceId);
+  if (!own) return;
+  if (fleetHello()?.deviceId) {
+    if (transportKind() === "native") noteAdoptedEntryDevice(own.deviceId);
+    return;
+  }
+  if (!entryDeviceId()) noteFleetEntryDevice(own.deviceId);
 }
 
 async function readNavigator(full: boolean): Promise<void> {
@@ -168,15 +176,19 @@ async function readNavigator(full: boolean): Promise<void> {
     devices: reply.devices.map(device => device.hostCapabilities == null ? { ...device, hostCapabilities: [] } : device),
   };
   const held = fleetNavigator();
+  let nextView: FleetNavigator;
   if (answer.full !== false || !held) {
-    fleetNavigator.set({ ...answer, removedDeviceIds: answer.removedDeviceIds ?? [] });
+    nextView = { ...answer, removedDeviceIds: answer.removedDeviceIds ?? [] };
   } else if (needsFullRead(held, answer)) {
     await readNavigator(true);
     return;
   } else {
-    fleetNavigator.set(applyDelta(held, answer));
+    nextView = applyDelta(held, answer);
   }
-  noteEntryFromNavigator(fleetNavigator()!);
+  batch(() => {
+    noteEntryFromNavigator(nextView);
+    fleetNavigator.set(nextView);
+  });
   fleetStoreError.set("");
 }
 
@@ -185,7 +197,7 @@ async function readNavigator(full: boolean): Promise<void> {
  * (`full`, or nothing held yet). Concurrent calls share one read and run one
  * more after it, so the latest change is never lost.
  */
-export async function refreshFleetNavigator(options?: { full?: boolean; minRevision?: number }): Promise<void> {
+export async function refreshFleetNavigator(options?: { full?: boolean; minRevision?: number; join?: boolean }): Promise<void> {
   if (!fleetActive()) return;
   const minRevision = typeof options?.minRevision === "number" ? options.minRevision : null;
   if (minRevision !== null && !options?.full) {
@@ -193,6 +205,9 @@ export async function refreshFleetNavigator(options?: { full?: boolean; minRevis
     if (held !== undefined && held >= minRevision) return;
   }
   if (navigatorInFlight) {
+    if (options?.join && (!options.full || navigatorReadIsFull)) {
+      return navigatorInFlight;
+    }
     if (options?.full) {
       fullRequested = true;
       navigatorAgain = true;
@@ -211,6 +226,7 @@ export async function refreshFleetNavigator(options?: { full?: boolean; minRevis
         navigatorAgain = false;
         const revisionAtStart = wantedRevision;
         const wantFull = full || fullRequested;
+        navigatorReadIsFull = wantFull || fleetNavigator() === null;
         fullRequested = false;
         full = false;
         try {
@@ -231,6 +247,7 @@ export async function refreshFleetNavigator(options?: { full?: boolean; minRevis
       }
     } finally {
       wantedRevision = null;
+      navigatorReadIsFull = false;
       navigatorInFlight = null;
     }
   })();
@@ -313,8 +330,10 @@ export function startFleetStore(): void {
     wasActive = active;
     untracked(() => {
       if (active) {
-        void refreshFleetNavigator({ full: true });
-        void refreshFleetPrompts();
+        void refreshFleetNavigator({ full: true, join: true });
+        runAfterInitialHydration(() => {
+          if (fleetActive()) void refreshFleetPrompts();
+        });
       } else {
         resetFleetStore();
       }

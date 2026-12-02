@@ -1,5 +1,5 @@
 // Bottom-left Settings button toggle/borderless behavior and unified
-// bottom-left 6-second auto-dismissing ToastHost.
+// bottom-left 10-second auto-dismissing ToastHost.
 import { expect, open, test } from "nsh/test";
 import { getAppearancePreset } from "../src/theme";
 import { createBackend, fleetDeviceRow, fleetObpHost, openSession } from "./support";
@@ -44,7 +44,7 @@ for (const setting of [
   });
 }
 
-test("ToastHost appears at the bottom-left on desktop and auto-dismisses after 6s", async () => {
+test("ToastHost appears at the bottom-left on desktop and auto-dismisses all notifications after 10s", async () => {
   const app = await open("./fixtures/toastFixture.tsx", { ...DESKTOP, clock: {} });
 
   await app.press("label:push-success");
@@ -54,43 +54,75 @@ test("ToastHost appears at the bottom-left on desktop and auto-dismisses after 6
   expect(pos!.x).toBeLessThan(DESKTOP.width / 3);
   expect(pos!.y).toBeGreaterThan(DESKTOP.height / 2);
 
-  // Still visible just before 6s, then auto-dismisses once 6s elapses.
-  await app.wait(5500);
+  // Still visible just before 10s, then auto-dismisses once 10s elapses.
+  await app.wait(9500);
   expect(app.shows("text:Saved settings")).toBe(true);
   await app.wait(1000);
   expect(app.shows("text:Saved settings")).toBe(false);
 
-  // Error toasts use the same unified 6s auto-dismiss timer.
+  // Error toasts, unified option-object toasts, and FloatingNotice share the same 10s timer.
   await app.press("label:push-error");
+  await app.press("label:push-options");
+  await app.press("label:show-deleted-notice");
   await app.waitFor("text:Action failed");
-  await app.wait(5500);
+  await app.waitFor("text:Deleted item via options");
+  await app.waitFor("text:Deleted item via notice");
+  await app.wait(8500);
   expect(app.shows("text:Action failed")).toBe(true);
-  await app.wait(1000);
+  expect(app.shows("text:Deleted item via options")).toBe(true);
+  expect(app.shows("text:Deleted item via notice")).toBe(true);
+  await app.wait(2000);
   expect(app.shows("text:Action failed")).toBe(false);
+  expect(app.shows("text:Deleted item via options")).toBe(false);
+  expect(app.shows("text:Deleted item via notice")).toBe(false);
+
+  // FloatingNotice with action={undefined} or actionLabel (non-persistent) also auto-dismisses after 10s,
+  // while explicit persistent notices stay until closed.
+  await app.press("label:show-undefined-action");
+  await app.press("label:show-scoped");
+  await app.press("label:show-persistent");
+  await app.waitFor("undefined-action-notice");
+  await app.waitFor("scoped-notice");
+  await app.waitFor("persistent-notice");
+  await app.wait(10500);
+  expect(app.shows("undefined-action-notice")).toBe(false);
+  expect(app.shows("scoped-notice")).toBe(false);
+  expect(app.shows("persistent-notice")).toBe(true);
 });
 
-test("plain success toasts expire while the app reports background, and still pause on hover", async () => {
+test("unified notifications expire after 10s even when inactive/background, and pause only on active hover", async () => {
   const app = await open("./fixtures/toastFixture.tsx", { ...DESKTOP, clock: {} });
 
   await app.setLifecycle("background");
   await app.press("label:push-success");
   await app.press("label:push-error");
+  await app.press("label:show-deleted-notice");
   await app.waitFor("text:Saved settings");
-  await app.wait(6500);
+  await app.waitFor("text:Action failed");
+  await app.waitFor("text:Deleted item via notice");
+  await app.wait(10500);
   expect(app.shows("text:Saved settings")).toBe(false);
-  expect(app.shows("text:Action failed")).toBe(true);
+  expect(app.shows("text:Action failed")).toBe(false);
+  expect(app.shows("text:Deleted item via notice")).toBe(false);
 
   await app.setLifecycle("active");
-  await app.wait(6500);
-  expect(app.shows("text:Action failed")).toBe(false);
-
   await app.press("label:push-success");
   await app.hover("text:Saved settings");
-  await app.wait(6500);
+  await app.wait(10500);
   expect(app.shows("text:Saved settings")).toBe(true);
   await app.hover("label:push-success");
-  await app.wait(6500);
+  await app.wait(10500);
   expect(app.shows("text:Saved settings")).toBe(false);
+
+  // Losing active lifecycle while hovered clears the hover pause so the toast still expires.
+  await app.press("label:show-deleted-notice");
+  await app.waitFor("text:Deleted item via notice");
+  await app.hover("text:Deleted item via notice");
+  await app.wait(5000);
+  expect(app.shows("text:Deleted item via notice")).toBe(true);
+  await app.setLifecycle("inactive");
+  await app.wait(10500);
+  expect(app.shows("text:Deleted item via notice")).toBe(false);
 });
 
 test("ToastHost stays anchored at the bottom-left on compact viewports too", async () => {
@@ -301,4 +333,114 @@ test("macOS preserves its floating inset canvas without Windows caption drag str
   expect(canvas.height).toBe(900 - 16);
   expect(app.shows("id:settings-caption-drag-strip")).toBe(false);
   expect(app.shows("id:window-caption-divider")).toBe(false);
+});
+
+test("Windows compact chat window hosts native caption controls in a dedicated chrome title bar", async () => {
+  const backend = createBackend();
+  const opened: Array<{ id?: string; titleBar?: { style?: string; height?: number } | null }> = [];
+  const app = await open("./fixtures/compactChatWindowApp.tsx", {
+    platform: "windows",
+    width: 400,
+    height: 680,
+    host: {
+      handlers: {
+        ...backend.handlers,
+        "openbitfun.compactOpened": (payload: unknown) => {
+          opened.push(payload as { id?: string; titleBar?: { style?: string; height?: number } | null });
+          return null;
+        },
+      },
+    },
+  });
+
+  await app.waitFor("id:compact-chat-windows-title-bar");
+  await app.waitFor("id:compact-chat-header");
+  expect(opened.length).toBe(1);
+  expect(opened[0]?.titleBar).toEqual({ style: "hidden", height: 44 });
+
+  const titleBar = app.layout("id:compact-chat-windows-title-bar")!;
+  const header = app.layout("id:compact-chat-header")!;
+  expect(titleBar.x).toBe(0);
+  expect(titleBar.y).toBe(0);
+  expect(titleBar.width).toBe(400);
+  expect(titleBar.height).toBe(44);
+  expect(header.x).toBe(0);
+  expect(header.y).toBe(titleBar.y + titleBar.height);
+  expect(header.height).toBe(44);
+
+  // Header actions stay cleanly below the Windows title bar and omit the duplicate close button.
+  const sessionsBtn = app.layout("label:compact-chat-sessions")!;
+  const newBtn = app.layout("label:compact-chat-new-session")!;
+  const pinBtn = app.layout("label:compact-chat-pin")!;
+  const expandBtn = app.layout("label:compact-chat-expand")!;
+  for (const box of [sessionsBtn, newBtn, pinBtn, expandBtn]) {
+    expect(box.y).toBeGreaterThanOrEqual(titleBar.y + titleBar.height);
+  }
+  expect(newBtn.x + newBtn.width).toBeLessThanOrEqual(pinBtn.x);
+  expect(pinBtn.x + pinBtn.width).toBeLessThanOrEqual(expandBtn.x);
+  expect(expandBtn.x + expandBtn.width).toBeLessThanOrEqual(400);
+  expect(app.shows("label:compact-chat-close")).toBe(false);
+
+  // Switching to minimum width keeps the title bar full-width and header actions clear.
+  await app.setViewport(340, 480);
+  expect(app.layout("id:compact-chat-windows-title-bar")!.width).toBe(340);
+  expect(app.layout("id:compact-chat-header")!.y).toBe(44);
+  expect(app.layout("label:compact-chat-expand")!.x + app.layout("label:compact-chat-expand")!.width).toBeLessThanOrEqual(340);
+
+  // Title bar follows the sidebar chrome palette across appearance presets.
+  for (const id of ["openbitfun-dark", "openbitfun-light", "openbitfun-monochrome", "openbitfun-tokyo-night"] as const) {
+    await app.host.send("openbitfun.compactControl", { appearanceId: id });
+    const palette = getAppearancePreset(id).palette;
+    await app.waitUntil(() => app.viewStyle("id:compact-chat-windows-title-bar")?.backgroundColor === palette.chromeBg + "ff");
+    expect(app.spanStyle("id:compact-chat-windows-title-bar >> text:OpenBitFun").color).toBe(palette.chromeTextMuted + "ff");
+  }
+
+  // Fullscreen hides the Windows title bar; exiting restores it.
+  await app.host.send("openbitfun.compactControl", { fullscreen: true, titleBarRight: 0 });
+  await app.waitUntil(() => !app.shows("id:compact-chat-windows-title-bar"));
+  expect(app.layout("id:compact-chat-header")!.y).toBe(0);
+  expect(app.shows("label:compact-chat-close")).toBe(true);
+  await app.host.send("openbitfun.compactControl", { fullscreen: false, titleBarRight: 138 });
+  await app.waitFor("id:compact-chat-windows-title-bar");
+  expect(app.layout("id:compact-chat-header")!.y).toBe(44);
+  expect(app.shows("label:compact-chat-close")).toBe(false);
+
+  // Web overlay on Windows does not draw a native Windows title bar and keeps its close button.
+  await app.host.send("openbitfun.compactControl", { webOverlay: true });
+  await app.waitUntil(() => !app.shows("id:compact-chat-windows-title-bar"));
+  expect(app.layout("id:compact-chat-header")!.y).toBe(0);
+  expect(app.shows("label:compact-chat-close")).toBe(true);
+});
+
+test("macOS and Linux compact chat windows reactively follow handle title bar insets", async () => {
+  const backend = createBackend();
+  const macApp = await open("./fixtures/compactChatWindowApp.tsx", {
+    platform: "macos",
+    width: 400,
+    height: 680,
+    host: { handlers: { ...backend.handlers, "openbitfun.compactOpened": () => null } },
+  });
+  await macApp.waitFor("id:compact-chat-header");
+  expect(macApp.shows("id:compact-chat-windows-title-bar")).toBe(false);
+  expect(macApp.shows("label:compact-chat-close")).toBe(false);
+  expect(macApp.layout("id:compact-chat-header")!.y).toBe(0);
+  expect(macApp.layout("label:compact-chat-sessions")!.x).toBeGreaterThanOrEqual(76);
+  // Updating titleBarLeft after open() returns must reactively shift the header inset.
+  await macApp.host.send("openbitfun.compactControl", { titleBarLeft: 92 });
+  await macApp.waitUntil(() => (macApp.layout("label:compact-chat-sessions")?.x ?? 0) >= 100);
+
+  const linuxApp = await open("./fixtures/compactChatWindowApp.tsx", {
+    platform: "linux",
+    width: 400,
+    height: 680,
+    host: { handlers: { ...backend.handlers, "openbitfun.compactOpened": () => null } },
+  });
+  await linuxApp.waitFor("id:compact-chat-header");
+  expect(linuxApp.shows("id:compact-chat-windows-title-bar")).toBe(false);
+  expect(linuxApp.shows("label:compact-chat-close")).toBe(true);
+  // Reporting GTK/system caption controls after open() hides the custom close button and reserves right space.
+  await linuxApp.host.send("openbitfun.compactControl", { titleBarRight: 120 });
+  await linuxApp.waitUntil(() => !linuxApp.shows("label:compact-chat-close"));
+  const expand = linuxApp.layout("label:compact-chat-expand")!;
+  expect(expand.x + expand.width).toBeLessThanOrEqual(400 - 120);
 });

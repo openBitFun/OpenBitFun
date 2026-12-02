@@ -257,46 +257,6 @@ pub(crate) struct BackendCore {
     pub(crate) path_manager: Arc<openbitfun_core::infrastructure::PathManager>,
 }
 
-/// Isolates authentication storage for guarded E2E profiles. Must run before
-/// any account discovery or background refresh can touch the normal profile.
-pub(crate) fn apply_e2e_storage_guard() -> Result<(), String> {
-    // E2E profiles must isolate authentication as well as ordinary config.
-    // Use the existing encrypted fixture vault on every platform, before any
-    // account discovery or background refresh can touch the normal profile.
-    if e2e_storage_guard_enabled() {
-        let paths = match openbitfun_core::infrastructure::PathManager::new() {
-            Ok(paths) => paths,
-            Err(error) => {
-                eprintln!("Failed to initialize isolated E2E authentication storage: {error}");
-                return Err(format!(
-                    "Failed to initialize isolated E2E authentication storage: {error}"
-                ));
-            }
-        };
-        openbitfun_core::infrastructure::subscription_auth::store::set_store_path_and_file_vault_for_test(
-            paths.user_data_dir().join("subscription_auth.json"),
-        );
-        #[cfg(not(debug_assertions))]
-        if std::env::var_os("OPENBITFUN_E2E_SUBSCRIPTION_CA_FILE").is_some() {
-            eprintln!("Isolated subscription mock TLS requires a debug build");
-            return Err("Isolated subscription mock TLS requires a debug build".to_string());
-        }
-        #[cfg(debug_assertions)]
-        if let Some(certificate_path) = std::env::var_os("OPENBITFUN_E2E_SUBSCRIPTION_CA_FILE") {
-            let result = std::fs::read(certificate_path)
-                .map_err(|error| error.to_string())
-                .and_then(|pem| openbitfun_core::infrastructure::subscription_auth::set_isolated_http_root_certificate_for_test(&pem).map_err(|error| error.to_string()));
-            if let Err(error) = result {
-                eprintln!("Failed to initialize isolated E2E subscription TLS: {error}");
-                return Err(format!(
-                    "Failed to initialize isolated E2E subscription TLS: {error}"
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Bootstraps the host-independent backend (configuration, plugin host,
 /// i18n, AI factory, agentic system, application state, agent runtime).
 pub(crate) async fn bootstrap_backend_core() -> Result<BackendCore, StartupFailure> {
@@ -517,6 +477,25 @@ pub(crate) async fn bootstrap_backend_core() -> Result<BackendCore, StartupFailu
     };
     startup_timings.record_elapsed("initialize_app_state", step_started);
     startup_trace.record_elapsed_step("native_bootstrap", "initialize_app_state", step_started);
+
+    // Initialize CronService after AppState registers the global WorkspaceService
+    // so persisted pre-ID scheduled job targets upgrade synchronously on startup.
+    let step_started = Instant::now();
+    if let Err(e) = init_cron_service(
+        get_path_manager_arc(),
+        coordinator.clone(),
+        scheduler.clone(),
+        event_router.clone(),
+    )
+    .await
+    {
+        log::error!("Failed to initialize cron service: {}", e);
+        return Err(StartupFailure::new(format!(
+            "Failed to initialize cron service: {e}"
+        )));
+    }
+    startup_timings.record_elapsed("init_cron_service", step_started);
+    startup_trace.record_elapsed_step("native_bootstrap", "init_cron_service", step_started);
 
     // A Turn that is still executing exists nowhere durable but this log: the
     // persisted Session record stores a running Turn as idle so a restart never
@@ -756,18 +735,6 @@ backend_commands![
     test_image_generation_service,
     list_ai_models_by_config,
     probe_magpie_gateway,
-    list_subscription_accounts,
-    list_subscription_account_instances,
-    get_subscription_account_quota,
-    start_subscription_account_login,
-    logout_subscription_account_instance,
-    set_subscription_account_enabled,
-    refresh_subscription_account_instance,
-    start_subscription_login,
-    get_subscription_login_status,
-    cancel_subscription_login,
-    logout_subscription_account,
-    refresh_subscription_account,
     initialize_ai,
     refresh_model_client,
     get_app_state,
@@ -1572,13 +1539,28 @@ async fn init_agentic_system() -> anyhow::Result<(
 
     coordination::set_global_scheduler(scheduler.clone());
 
-    let cron_service = openbitfun_core::service::cron::CronService::new(
-        path_manager.clone(),
-        coordinator.clone(),
-        scheduler.clone(),
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("Failed to initialize cron service: {}", e))?;
+    spawn_allocator_reclaim_task();
+    log::info!("Agentic system initialized");
+    Ok((
+        coordinator,
+        scheduler,
+        event_queue,
+        event_router,
+        ai_client_factory,
+        token_usage_service,
+    ))
+}
+
+async fn init_cron_service(
+    path_manager: Arc<openbitfun_core::infrastructure::PathManager>,
+    coordinator: Arc<openbitfun_core::agentic::coordination::ConversationCoordinator>,
+    scheduler: Arc<openbitfun_core::agentic::coordination::DialogScheduler>,
+    event_router: Arc<openbitfun_core::agentic::events::EventRouter>,
+) -> anyhow::Result<()> {
+    let cron_service =
+        openbitfun_core::service::cron::CronService::new(path_manager, coordinator, scheduler)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to initialize cron service: {}", e))?;
     openbitfun_core::service::cron::set_global_cron_service(cron_service.clone());
     let cron_subscriber = Arc::new(openbitfun_core::service::cron::CronEventSubscriber::new(
         cron_service.clone(),
@@ -1600,16 +1582,7 @@ async fn init_agentic_system() -> anyhow::Result<(
     }
 
     log::info!("Cron service initialized and waiting for desktop host readiness");
-    spawn_allocator_reclaim_task();
-    log::info!("Agentic system initialized");
-    Ok((
-        coordinator,
-        scheduler,
-        event_queue,
-        event_router,
-        ai_client_factory,
-        token_usage_service,
-    ))
+    Ok(())
 }
 
 async fn init_function_agents(ai_client_factory: Arc<AIClientFactory>) -> anyhow::Result<()> {
@@ -2038,9 +2011,12 @@ fn init_services(app_handle: HostHandle, default_log_level: log::LevelFilter) {
     tokio::spawn(async move {
         let transport = Arc::new(HostTransportAdapter::new(app_handle.clone()));
         let emitter = create_event_emitter(transport);
-        let workspace_identity_watch_service = {
+        let (workspace_identity_watch_service, workspace_service) = {
             let app_state: crate::host::State<'_, api::app_state::AppState> = app_handle.state();
-            app_state.workspace_identity_watch_service.clone()
+            (
+                app_state.workspace_identity_watch_service.clone(),
+                app_state.workspace_service.clone(),
+            )
         };
 
         service::snapshot::initialize_snapshot_event_emitter(emitter.clone());
@@ -2063,7 +2039,7 @@ fn init_services(app_handle: HostHandle, default_log_level: log::LevelFilter) {
         // Workspaces opened by remote controllers, IM bots, or Peer Mode
         // controllers change the host catalog without a webview command;
         // the webview re-reads its opened/recent lists on this hint.
-        service::workspace::start_workspace_catalog_publication(emitter.clone());
+        service::workspace::start_workspace_catalog_publication(workspace_service, emitter.clone());
 
         let event_system = infrastructure::events::get_global_event_system();
         event_system.set_emitter(emitter).await;

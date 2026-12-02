@@ -374,8 +374,12 @@ test("layered 3-band chat input dock supports attachments, agent selector, unifi
 
   await app.press("agent-picker");
   expect(app.shows("id:model-config-side-panel")).toBe(false);
-  await app.waitFor("Profiles");
-  await app.waitFor("Agents");
+  await app.waitFor("agent-option-Standard");
+  expect(app.shows("agent-option-Minimal")).toBe(true);
+  expect(app.shows("agent-option-Ultimate")).toBe(true);
+  expect(app.shows("agent-option-Creative")).toBe(true);
+  expect(app.texts()).not.toContain("Agents");
+  expect(app.texts()).not.toContain("The next turn in this session runs with your selected agent.");
 
   // Rarely used controls live in the composer's "+" menu.
   await app.press("composer-plus");
@@ -748,7 +752,7 @@ test("a turn footer forks from that turn and opens the fork", async () => {
   );
 });
 
-test("the first message in a followed external session forks before sending", async () => {
+test("a followed external session keeps the draft until the owner reports the viewed turn", async () => {
   const backend = createBackend({
     sessions: [{
       sessionId: "session-external",
@@ -777,17 +781,9 @@ test("the first message in a followed external session forks before sending", as
   await app.waitFor("The repository is ready.");
   await app.type("composer", "Continue from the imported history.");
   await app.press("Send");
-  await app.waitUntil(() => backend.calls.some(call =>
-    call.action === "submit_user_message"
-    && (call.request as { sessionId?: string })?.sessionId === "session-fork"));
-  expect(backend.calls.some(call =>
-    call.action === "submit_user_message"
-    && (call.request as { sessionId?: string })?.sessionId === "session-external")).toBe(false);
-  expect(backend.calls.find(call => call.action === "fork_session")?.request).toMatchObject({
-    source_session_id: "session-external",
-    source_turn_id: "external-turn-1",
-    workspace_id: "workspace-1",
-  });
+  await app.waitFor("Open the source history before continuing.");
+  expect(composerValue(app)).toBe("Continue from the imported history.");
+  expect(backend.calls.some(call => call.action === "submit_user_message" || call.action === "fork_session")).toBe(false);
 });
 
 test("a browser composer honors the runtime's saved permission selector setting", async () => {
@@ -973,6 +969,64 @@ test("editing a user message rolls back to that turn and reruns it", async () =>
   });
 });
 
+test("turn footers show reported cache tokens, including zero, and omit unavailable counts", async () => {
+  const backend = createBackend();
+  withCustomTurns(backend, {
+    "session-1": [1200, 0, undefined].map((cachedTokens, index) => ({
+      turnId: `turn-cache-${index}`,
+      status: "completed",
+      userMessage: { content: `Question ${index}` },
+      modelRounds: [{ assistantMessage: { content: `Answer ${index}` } }],
+      tokenUsage: { inputTokens: 9800, outputTokens: 73, totalTokens: 9873, cachedTokens },
+    })),
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.waitFor("label:turn-footer-turn-cache-0 >> text:9.8K in · 73 out · 1.2K cached");
+  await app.waitFor("label:turn-footer-turn-cache-1 >> text:9.8K in · 73 out · 0 cached");
+  await app.waitFor("label:turn-footer-turn-cache-2 >> text:9.8K in · 73 out");
+});
+
+test("the context ring restores the owner's reading and shows its details on hover", async () => {
+  const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  backend.handlers["openbitfun.invoke"] = (data: unknown) => {
+    const response = invoke(data) as { ok: boolean; value?: Record<string, unknown> };
+    const { action } = data as { action?: string };
+    if (action === "get_session_transcript_view" && response.ok) {
+      return { ...response, value: { ...response.value, contextUsage: { used: 32000, max: null } } };
+    }
+    if (action === "get_session_model_target" && response.ok) {
+      return { ...response, value: { ...response.value, contextWindowOverride: 128000 } };
+    }
+    return response;
+  };
+  const host = fleetObpHost(backend, {
+    fleet: { protocol: 1, cursorState: {}, deviceId: "entry" },
+    navigator: { revision: 1, full: true, removedDeviceIds: [], devices: [
+      fleetDeviceRow("peer", "CLI host", [{
+        workspaceId: "workspace-1", name: "openbitfun", rootPath: "/repo",
+        sessions: [fleetSessionRow("peer", "workspace-1", "session-1", "NSH skeleton")],
+      }], { hostKind: "cli" }),
+    ] },
+  });
+  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.waitFor("context-usage");
+  // Another device may publish a reading for the same session id.
+  await app.host.send("openbitfun.obpFrames", [JSON.stringify({
+    jsonrpc: "2.0", method: "event",
+    params: { seq: 1, origin: "entry", event: "agentic://token-usage-updated",
+      payload: { sessionId: "session-1", inputTokens: 42 } },
+  })]);
+  await app.hover("context-usage");
+  await app.waitFor("32.0K of 128K tokens (25%)");
+  expect(app.shows("Last reply: 300 tokens")).toBe(false);
+  expect(app.shows("Cached: 1.2K tokens")).toBe(false);
+  await app.hover("composer");
+  await app.waitFor("32.0K of 128K tokens (25%)", { state: "gone" });
+});
+
 test("the context ring reports the window the host measured", async () => {
   const backend = createBackend();
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
@@ -1077,6 +1131,52 @@ test("the host decides whether a mid-turn message steers or queues", async () =>
   // No client-side queue copy and no client steering call.
   expect(backend.actions()).not.toContain("steer_dialog_turn");
   expect(app.storage()["openbitfun.nsh.pending-queue.v1"]).toBeUndefined();
+});
+
+test("each running split composer shows the send policy of its own device", async () => {
+  const host = fleetObpHost(createBackend(), {
+    fleet: { protocol: 1, cursorState: {}, deviceId: "dev-a" },
+    navigator: { revision: 1, full: true, removedDeviceIds: [], devices: [
+      fleetDeviceRow("dev-a", "Entry", [{ workspaceId: "ws-a", name: "Entry project", rootPath: "/entry",
+        sessions: [fleetSessionRow("dev-a", "ws-a", "s-a1", "Entry session")] }], { isClientDevice: true }),
+      fleetDeviceRow("dev-b", "Peer", [{ workspaceId: "ws-b", name: "Peer project", rootPath: "/peer",
+        sessions: [fleetSessionRow("dev-b", "ws-b", "s-b1", "Peer session")] }]),
+    ] },
+  });
+  const send = host.handlers["openbitfun.obpSend"];
+  const policies: Record<string, string> = { "dev-a": "immediate", "dev-b": "queue" };
+  host.handlers["openbitfun.obpSend"] = data => {
+    const reply = send!(data);
+    const frame = JSON.parse((data as { frame: string }).frame);
+    const request = frame.params?.args?.request;
+    if (request?.command !== "get_config" || request.args?.request?.path !== "app.flow_chat.send_during_turn") return reply;
+    return [JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: policies[request.target] })];
+  };
+  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+  await app.press("id:sidebar-session-s-a1");
+  await app.press("id:session-split-toggle");
+  await app.press("id:sidebar-session-s-b1");
+  await app.waitFor("id:secondary-composer-draft");
+  const running = (origin: string, sessionId: string) => JSON.stringify({
+    jsonrpc: "2.0", method: "event",
+    params: { seq: 1, origin, event: "agentic://dialog-turn-started", payload: { sessionId, turnId: "turn-1" } },
+  });
+  await app.host.send("openbitfun.obpFrames", [running("dev-a", "s-a1"), running("dev-b", "s-b1")]);
+  await app.waitFor("id:primary-session-pane >> label:Steer this session");
+  await app.waitFor("id:secondary-session-pane >> label:Queue follow-up…");
+
+  await app.hover("id:split-divider-proximity-left");
+  await app.press("split-divider-swap");
+  await app.waitFor("id:primary-session-pane >> label:Queue follow-up…");
+  await app.waitFor("id:secondary-session-pane >> label:Steer this session");
+
+  policies["dev-a"] = "queue";
+  await app.host.send("openbitfun.obpFrames", [JSON.stringify({
+    jsonrpc: "2.0", method: "event",
+    params: { seq: 2, origin: "dev-a", event: "agentic://openbitfun-control-applied",
+      payload: { capabilityId: "setting.application.input", optionId: "send-during-turn" } },
+  })]);
+  await app.waitFor("id:secondary-session-pane >> label:Queue follow-up…");
 });
 
 test("stop goes through the host's stop, which picks interrupt or cancel", async () => {

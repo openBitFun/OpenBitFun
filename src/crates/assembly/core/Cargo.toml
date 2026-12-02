@@ -159,7 +159,6 @@ product-full = [
     "document-read",
     "diagnostics",
     "diff",
-    "subscription-auth",
     "i18n-runtime",
     "model-catalog",
     "mcp-runtime",
@@ -223,6 +222,7 @@ agent-runtime = [
     "openbitfun-ai-adapters/vision-input",
     "dep:openbitfun-agent-runtime",
     "openbitfun-agent-runtime/agent-runtime",
+    "openbitfun-agent-runtime/structured-output",
     "dep:openbitfun-agent-content",
     "dep:openbitfun-agent-stream",
     "dep:openbitfun-agent-tools",
@@ -363,7 +363,6 @@ scheduled-jobs = [
 # Additive dependency modifiers. Weak dependency feature references preserve
 # the owning runtime boundary instead of activating that runtime by themselves.
 document-read = ["tool-runtime?/document-read"]
-subscription-auth = ["openbitfun-ai-adapters?/subscription-auth"]
 
 # Tool groups mirror the provider-neutral groups in openbitfun-tool-packs. They
 # compose concrete service owners but never form a product-shaped umbrella.

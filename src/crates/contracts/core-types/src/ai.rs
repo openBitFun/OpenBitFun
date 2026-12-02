@@ -7,6 +7,15 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+pub const UNSUPPORTED_MODEL_AUTH: &str =
+    "This model uses an unsupported authentication method. Configure a provider API key.";
+
+pub fn is_retired_subscription_format(format: &str) -> bool {
+    ["gemini-code-assist", "gemini_code_assist", "code-assist"]
+        .iter()
+        .any(|legacy| format.trim().eq_ignore_ascii_case(legacy))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(tag = "source", rename_all = "snake_case")]
 pub enum ReasoningCatalogBinding {
@@ -909,6 +918,10 @@ pub struct ConnectionTestResult {
     pub message_code: Option<ConnectionTestMessageCode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_details: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_category: Option<crate::errors::ErrorCategory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

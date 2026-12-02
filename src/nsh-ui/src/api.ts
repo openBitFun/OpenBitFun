@@ -24,6 +24,7 @@ export interface WorkspaceRecord {
   connectionName?: string;
   sshHost?: string;
   iconGlyph?: string;
+  directoryUnavailable?: boolean;
   lastAccessed?: number;
 }
 
@@ -239,6 +240,7 @@ export interface TranscriptImage {
 }
 
 export interface TranscriptToolView {
+  ptcToolCounts?: Record<string, number>;
   id: string;
   name: string;
   input?: unknown;
@@ -319,7 +321,14 @@ export type ExternalTranscriptHistory =
   | { kind: "source"; ecosystemId: string; sourceStatus?: string; viewedTurnId?: string; incomplete: boolean }
   | { kind: "branch"; ecosystemId: string; sourceSessionId: string };
 
+export interface TranscriptContextUsage {
+  used: number;
+  max: number | null;
+}
+
 export interface SessionTranscriptView {
+  /** Last measured context size, when the session owner has a persisted reading. */
+  contextUsage?: TranscriptContextUsage;
   externalHistory?: ExternalTranscriptHistory;
   sessionId: string;
   /**
@@ -412,6 +421,9 @@ export const getConfig = (path: string, optional = false, route?: InvokeCommandO
     ...(optional ? { skipRetryOnNotFound: true } : {}),
   }, route);
 
+export const getModelApiSettings = (path: "media" | "ai.default_models", route?: InvokeCommandOptions) =>
+  invokeCommand<unknown>("get_config", { path, modelApiSettings: true }, route);
+
 export const setConfig = (path: string, value: unknown, route?: InvokeCommandOptions) =>
   invokeCommand<unknown>("set_config", { path, value }, route);
 
@@ -475,6 +487,7 @@ export const testImageGenerationService = (service: ImageServiceConfig, route?: 
     message?: string | null;
     mime?: string | null;
     image_base64?: string | null;
+    error_kind?: string | null;
   }>("test_image_generation_service", { service }, route);
 
 async function withEntryConfig(readOrWrite: (route?: InvokeCommandOptions) => Promise<unknown>): Promise<unknown> {
@@ -657,8 +670,8 @@ export const createTerminal = (request: {
   rows?: number;
 }, options?: InvokeCommandOptions) => invokeCommand<TerminalSession>("terminal_create", request, options);
 
-export const writeTerminal = (sessionId: string, data: string) =>
-  invokeCommand<unknown>("terminal_write", { sessionId, data });
+export const writeTerminal = (sessionId: string, data: string, options?: InvokeCommandOptions) =>
+  invokeCommand<unknown>("terminal_write", { sessionId, data }, options);
 
 export const resizeTerminal = (sessionId: string, cols: number, rows: number) =>
   invokeCommand<unknown>("terminal_resize", { sessionId, cols, rows });

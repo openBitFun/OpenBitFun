@@ -10,6 +10,25 @@ to the native shell (AppKit on macOS, Win32 on Windows, GTK on Linux) and the UI
 is laid out natively, with no WebView to resize. The backend runs in the same
 process and is reached through the `openbitfun/native` module.
 
+## Workspace file previews
+
+Open a video or audio file in Files to play up to 32 MiB using the viewing device’s codecs. Local and remote workspaces use the same player. On Windows it uses WebView2. Windows N editions may also need the [Media Feature Pack](https://support.microsoft.com/en-us/windows/experience/platform-variants/media-feature-pack-list-for-windows-n-editions).
+
+On Linux, playback uses WebKitGTK and GStreamer. If an H.264 MP4 fails to play on Ubuntu 24.04, install the demuxer, parser and decoder plugins on the machine running the desktop UI, then restart the app.
+
+```sh
+sudo apt install gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+```
+
+If WebKit exits with `bwrap: setting up uid map: Permission denied` on Ubuntu 24.04, AppArmor is blocking its sandbox from starting. The Linux tarball includes an application profile for this case. For a root-owned installation under `/opt/openbitfun`, load the profile and restart OpenBitFun. It applies to this executable path and lets WebKit keep its sandbox enabled. [Ubuntu user namespace restrictions](https://documentation.ubuntu.com/release-notes/24.04/)
+
+```sh
+sudo install -m 0644 /opt/openbitfun/openbitfun-nsh.apparmor /etc/apparmor.d/openbitfun-nsh
+sudo apparmor_parser -r /etc/apparmor.d/openbitfun-nsh
+```
+
+CSV and TSV open in the source editor. Choose **Preview** to read the saved UTF-8 file as a table. ZIP, TAR and TAR.GZ archives open as read-only lists of entry names.
+
 ## Model selection and smart routing
 
 **Release availability:** smart mode is not available in this release. The GUI
@@ -389,101 +408,7 @@ Free-model requests include OpenCode gateway headers and map the session's Bash
 and Read tools to the gateway's lowercase names. If the model requests a tool
 that the session does not provide, the request ends with an explicit error.
 The public free-model route uses matching session headers and excludes the old
-request header. This compatibility applies to the public Zen API-key connection;
-it does not reroute Console OAuth credentials. To use a free model on this path,
-choose OpenCode Zen with API-key authentication and leave the key empty (or use
-the literal `public`).
-Console OAuth remains a separate Zen authentication option; existing account
-credentials and saved model configurations are retained.
-
-## ZCode subscriptions
-
-In **Settings → Models → Subscription accounts**, sign in to **ZCode**. ZCode
-asks you to choose **Z.ai** or **BigModel** when you start sign-in. Connected
-regional accounts stay visible separately under ZCode so each can be imported or
-signed out. Finish sign-in in the browser, return to OpenBitFun, choose **Use as
-model**, then select models from the live catalog. Authorization runs on the model
-host; the verification page can be opened on another device. Credentials are kept
-in OpenBitFun's vault.
-
-ZCode browser sign-in reuses or creates the selected project's `zcode-api-key`
-(a team's `zcode-team-api-key`) and uses the Coding Plan Messages endpoint.
-Personal subscriptions and assigned team seats are supported. ZCode Start/gift
-plans are separate routes and are not imported by this channel. A missing plan
-or unavailable catalog returns an error instead of selecting another plan.
-
-The real authorization-init endpoints were exercised on 2026-10-19. Completing
-sign-in and model inference require the user's account; initialization alone
-does not verify subscription eligibility or model availability.
-
-WorkBuddy (China) and WorkBuddy AI (international) subscriptions were removed
-after the vendor stopped supporting subscription access through OpenBitFun.
-Existing model configurations and vault credentials are preserved: a model still
-pointing at either product shows a removed-provider notice instead of a sign-in
-or import action, and the account stays listed only while this host holds its
-state so it can still be signed out and cleaned up. Recreate those models as an
-API-key provider to keep using them, and do not reintroduce the retired
-request/authorization protocol.
-
-## Subscription allowance
-
-Subscription accounts are grouped by service. Each account has its own identity,
-status, allowance and actions; identical email addresses retain distinct account
-markers. **Add account** starts a new slot on hosts that advertise support.
-Refreshing, importing and signing out target that exact slot; sign-out confirmation
-lists only models and pools which reference it. ZCode keeps one service heading
-with Z.ai/BigModel labels on its account rows.
-
-Connected accounts show allowance in **Settings → Models → Subscription accounts**
-and beside selected accounts in the model editor. Codex shows its reported rate
-windows and additional model limits. ZCode (Z.ai and BigModel) shows its reported
-Coding Plan windows, with MCP calls shown separately. Totals, reset times and plan
-expiry appear only when the provider reports them. Other channels explicitly show
-that allowance lookup is unsupported.
-
-OpenBitFun reads allowance from the account's host, supports manual refresh, and
-refreshes visible active panels once per minute. A failed refresh retains the last
-observation with a stale indicator. Unknown amounts stay unknown; zero and
-unlimited are distinct. These ZCode observations are informational and do not
-change model routing. Older peers without the quota capability show an
-unsupported-host state.
-
-Grok OAuth accounts show the reported billing period and optional on-demand
-usage in the existing subscription account panel. Reads use the selected account,
-including its CLI headers. Peers require `grok_quota_v1`; older account-quota
-support does not imply Grok billing support. These observations are display-only.
-
-OpenCode Go API-key models show 5-hour, weekly and monthly usage in their connection
-editor after the connection is saved. Keys stay on the configuration's host, and
-older peers require the separate `subscription_model_quota_v1` capability before
-receiving model-scoped requests. Invalid keys and keys without Go entitlement show
-distinct messages. Idle windows do not show placeholder reset dates. This endpoint
-does not report monetary balances. Zen/Console balance lookup is unavailable while
-[the upstream balance API request](https://github.com/anomalyco/opencode/issues/10448)
-remains open; use **Open console**. Public free-model access explicitly states that
-remaining free usage and reset times are not exposed. Console OAuth is never sent
-to Go's API-key billing endpoint. Local HTTP/DOM fixtures cover these paths; live account
-billing and physical remote hosts have not been verified.
-
-## Subscription routing status
-
-The Models settings frontend was restored to upstream/main on 2026-10-16.
-That rollback withdrew the earlier account cards, quota panels, account/channel
-editors, enhanced usage displays, chat diagnostics and account-aware frontend
-API/Peer wiring. The current subscription sign-in and allowance panels are
-described above.
-Existing account credentials and configurations are retained; this UI rollback
-does not enable, disable or clear account pools.
-
-The native backend still supports provider-scoped account slots, credential
-isolation and explicit account/channel failover. See the
-[architecture and current limitations](../../../docs/architecture/subscription-account-routing-design.md).
-Earlier full Desktop mock results refer to the withdrawn UI version and do not
-prove integration of these controls in the current Models page. Real providers
-and physical remote hosts remain unverified.
-
-The backend retains account/channel usage attribution; the frontend has its
-original statistics display.
+request header. For a free model, choose OpenCode Zen and leave the key empty or use the literal `public`.
 
 ## Session storage directories
 

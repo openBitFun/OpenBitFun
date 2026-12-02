@@ -1,9 +1,13 @@
-import { externalSubmissionId, notifyExternalSessionPreferencesChanged, primaryExternalHistory } from "./externalSessionHistory";
+import { beginExternalContinuation, externalSubmissionId, notifyExternalSessionPreferencesChanged, primaryExternalHistory } from "./externalSessionHistory";
 import { transferComposerDraft } from "./composerDraftStore";
 // Application state. NSH components run once, so the store is plain signals and
 // the loaders below; a change re-runs only the bindings that read that signal.
 
 import { batch, computed, effect, signal, Storage, untracked } from "nsh";
+import { controllerAccount, controllerDevices } from "./controller/controllerStore";
+import { readSessionHint, rememberSessionHint, type SessionHint } from "./controller/sessionHint";
+import { markInitialHydrationReady, runAfterInitialHydration } from "./startupScheduler";
+import { contextUsage, restoreContextUsage } from "./composerStatusStore";
 import { reconcilePlanBuildTurns } from "./planBuildStore";
 import { onAccountSettingsApplied } from "./accountSyncStore";
 import {
@@ -63,7 +67,6 @@ import {
   getWorkspaceNavigator,
   getSessionTranscriptView,
   listSessions,
-  loadPersistedSessionMetadata,
   normalizeSessionSummary,
   openWorkspace,
   openWorkspaceById,
@@ -782,6 +785,76 @@ export function notifySecondarySessionSwitch(
   }
 }
 
+export type SplitPaneTransferKind = "swap" | "promote";
+
+export interface SplitPaneTransferEvent {
+  kind: SplitPaneTransferKind;
+  previousPrimaryId: string | null;
+  previousPrimaryKey: string | null;
+  previousSecondaryId: string | null;
+  previousSecondaryKey: string | null;
+}
+
+export interface PaneTranscriptSnapshot {
+  sessionId: string | null;
+  deviceId: string;
+  workspaceId: string | null;
+  turns: TranscriptTurnView[];
+  turnsLoading: boolean;
+  cursor: { sessionKey: string; cursor: string } | null;
+  hasEarlier: boolean;
+  transcriptNotice: string;
+  turnError: string;
+  sendNotice: string;
+  pendingTurn: PendingTurnState | null;
+}
+
+const splitPaneTransferHandlers = new Set<(event: SplitPaneTransferEvent) => void>();
+const splitPaneTransferSettledHandlers = new Set<(event: SplitPaneTransferEvent) => void>();
+
+/**
+ * Fires inside the atomic `batch()` right before pane identities swap or Pane 1
+ * promotes into Pane 0, letting `agentEvents` and `SessionsScene` move live
+ * slots, scroll offsets, and pane-prefixed UI state in place.
+ */
+export function onSplitPaneTransfer(handler: (event: SplitPaneTransferEvent) => void): () => void {
+  splitPaneTransferHandlers.add(handler);
+  return () => {
+    splitPaneTransferHandlers.delete(handler);
+  };
+}
+
+/**
+ * Fires immediately after the pane transfer `batch()` commits so listeners can
+ * resume any settling turn handoff on its new owning slot.
+ */
+export function onSplitPaneTransferSettled(handler: (event: SplitPaneTransferEvent) => void): () => void {
+  splitPaneTransferSettledHandlers.add(handler);
+  return () => {
+    splitPaneTransferSettledHandlers.delete(handler);
+  };
+}
+
+function notifySplitPaneTransfer(event: SplitPaneTransferEvent): void {
+  for (const handler of [...splitPaneTransferHandlers]) {
+    try {
+      handler(event);
+    } catch {
+      // Never block split pane transfer.
+    }
+  }
+}
+
+function notifySplitPaneTransferSettled(event: SplitPaneTransferEvent): void {
+  for (const handler of [...splitPaneTransferSettledHandlers]) {
+    try {
+      handler(event);
+    } catch {
+      // Never block post-transfer recovery.
+    }
+  }
+}
+
 const secondaryRunningTurnHandlers = new Set<
   (sessionId: string, deviceId: string, snapshot: RunningTurnSnapshot) => void
 >();
@@ -986,13 +1059,14 @@ export async function loadWorkspaces(options?: { autoOpenRecent?: boolean }): Pr
         workspaceNavigatorOutdated.set(true);
         workspaces.set([]);
         recentWorkspaces.set([]);
-        throw new Error(tr("viewModels.workspaceNavigatorOutdated"));
+        return;
       }
       workspaceNavigatorOutdated.set(false);
       const opened = Array.isArray(view?.opened) ? view.opened : [];
       const recent = Array.isArray(view?.recent) ? view.recent : [];
       workspaces.set(opened);
       recentWorkspaces.set(recent);
+      clearUnavailableSecondaryWorkspace();
       const selectedId = view?.selectedId ?? null;
       switch (view?.selection) {
         case "kept":
@@ -1011,6 +1085,7 @@ export async function loadWorkspaces(options?: { autoOpenRecent?: boolean }): Pr
       }
     } finally {
       workspacesLoaded.set(true);
+      if (!activeSessionId()) markInitialHydrationReady();
     }
   });
   if (reopen) await openRecentWorkspace(reopen);
@@ -1056,6 +1131,7 @@ export function insertWorkspaceRecord(current: WorkspaceRecord[], record: Worksp
  * it, so the selection follows without a separate `set_active_workspace`.
  */
 export async function openRecentWorkspace(record: WorkspaceRecord): Promise<void> {
+  if (record.directoryUnavailable) return;
   await runStep(async () => {
     const opened = await openWorkspaceById(record);
     await loadWorkspaces();
@@ -1090,11 +1166,28 @@ export async function renameWorkspace(workspaceId: string, name: string): Promis
   });
 }
 
+/** The directory status reported by the device that owns the workspace. */
+export function workspaceDirectoryUnavailable(workspaceId: string, deviceId = deviceContext()): boolean {
+  const record = fleetActive()
+    ? fleetWorkspaceByKey({ deviceId, workspaceId })
+    : workspaces().find(item => item.id === workspaceId);
+  return record?.directoryUnavailable === true;
+}
+
+function clearUnavailableSecondaryWorkspace(): void {
+  const workspaceId = secondaryWorkspaceId();
+  const deviceId = secondarySessionDevice();
+  if (workspaceId && workspaceDirectoryUnavailable(workspaceId, deviceId || deviceContext())) {
+    secondaryPaneBridge?.clearIfMatches({ workspaceId, deviceId });
+  }
+}
+
 export function selectWorkspace(
   workspaceId: string,
   options?: { syncHost?: boolean; deviceId?: string; loadSessions?: boolean },
 ): void {
   const device = fleetActive() ? (options?.deviceId ?? deviceContext()) : "";
+  if (workspaceDirectoryUnavailable(workspaceId, device)) return;
   const current = activeWorkspaceKey();
   if (current && current.workspaceId === workspaceId && current.deviceId === device) return;
   // A recent workspace is not open on the host: reopen it instead of pretending.
@@ -1167,7 +1260,7 @@ export async function closeWorkspace(workspaceId: string): Promise<void> {
       recentWorkspaces.update(current => [closed, ...current]);
     }
     if (activeWorkspaceId() === workspaceId) {
-      const next = remaining[0] ?? null;
+      const next = remaining.find(item => !item.directoryUnavailable);
       setActiveWorkspaceKey(null);
       setActiveSession(null);
       sessionTurns.set([]);
@@ -1333,6 +1426,8 @@ export function selectSession(
   // workspace, so it is selected first when the session lives elsewhere.
   const owner = workspaceId || (fleetActive() ? fleetSessionRow(device, sessionId)?.workspaceId : undefined);
   const current = activeWorkspaceKey();
+  const sessionWorkspace = owner || (current?.deviceId === device ? current.workspaceId : undefined);
+  if (sessionWorkspace && workspaceDirectoryUnavailable(sessionWorkspace, device)) return;
   const key = `${device}/${sessionId}`;
   const freshlyCreated = options?.freshlyCreated === true;
 
@@ -1375,10 +1470,15 @@ export function selectSession(
     device,
     resolvedWs,
   );
+  const accountId = controllerAccount()?.accountId;
+  if (accountId && device && resolvedWs) rememberSessionHint(accountId, { deviceId: device, workspaceId: resolvedWs, sessionId });
   void loadTurns(sessionId, { silent: true, refreshExternalHistory: true });
   // A question asked before this surface looked at the session has no event left
-  // to replay, so the host's mailbox is read on every open.
-  void loadQuestionMailbox(sessionId);
+  // to replay, so the host's mailbox is read on every open (deferred during initial
+  // boot so it never contends with the active session's first transcript fetch).
+  runAfterInitialHydration(() => {
+    if (activeSessionId() === sessionId) void loadQuestionMailbox(sessionId);
+  });
 }
 
 /**
@@ -1390,23 +1490,148 @@ const RECENT_TAIL_SESSIONS = 4;
 const RECENT_TAIL_MAX_ITEMS = 160;
 const recentTails = new Map<string, TranscriptTurnView[]>();
 
+function stashRecentTail(
+  leaving: string | null,
+  turns: ReadonlyArray<TranscriptTurnView>,
+  cursor: { sessionKey: string; cursor: string } | null,
+  loading: boolean,
+): void {
+  if (!leaving || cursor?.sessionKey !== leaving || loading) return;
+  const tail = turns.slice(-INITIAL_FAST_TURN_COUNT);
+  recentTails.delete(leaving);
+  if (tail.length > 0 && countTranscriptItems(tail) <= RECENT_TAIL_MAX_ITEMS) {
+    recentTails.set(leaving, tail);
+    if (recentTails.size > RECENT_TAIL_SESSIONS) {
+      recentTails.delete(recentTails.keys().next().value!);
+    }
+  }
+}
+
 /**
  * Keeps the tail of the transcript being left and answers the one being entered,
  * so going back to a session does not pass through an empty view. It is a first
  * paint, not a truth: the read that follows is the full one and replaces it.
  */
 function swapRecentTail(leaving: string | null, entering: string): TranscriptTurnView[] {
-  if (leaving && transcriptCursor?.sessionKey === leaving && !untracked(turnsLoading)) {
-    const tail = untracked(sessionTurns).slice(-INITIAL_FAST_TURN_COUNT);
-    recentTails.delete(leaving);
-    if (tail.length > 0 && countTranscriptItems(tail) <= RECENT_TAIL_MAX_ITEMS) {
-      recentTails.set(leaving, tail);
-      if (recentTails.size > RECENT_TAIL_SESSIONS) {
-        recentTails.delete(recentTails.keys().next().value!);
-      }
+  stashRecentTail(leaving, untracked(sessionTurns), transcriptCursor, untracked(turnsLoading));
+  return recentTails.get(entering) ?? [];
+}
+
+/**
+ * Transfers an already-live pane snapshot into Pane 0 in place (used by
+ * `swapSplitPanes` and `closeSplitPane(0)` promotion) without wiping loaded
+ * turns, flashing a loading spinner, or firing a redundant transcript fetch.
+ */
+export function replacePrimaryPaneFromTransfer(
+  incoming: PaneTranscriptSnapshot,
+  transfer: SplitPaneTransferEvent,
+  options?: {
+    applySecondary?: (previousPrimary: PaneTranscriptSnapshot) => void;
+    stashLeavingPrimaryTail?: boolean;
+  },
+): {
+  previousPrimary: PaneTranscriptSnapshot;
+  workspaceChanged: boolean;
+  targetWorkspaceId: string | null;
+  targetDeviceId: string;
+} {
+  const prevId = untracked(activeSessionId);
+  const prevDev = untracked(activeSessionDevice);
+  const prevKey = untracked(activeSessionKey);
+  const prevWs = untracked(activeSession)?.workspaceId || untracked(activeWorkspaceId) || null;
+
+  const previousPrimary: PaneTranscriptSnapshot = {
+    sessionId: prevId,
+    deviceId: prevDev,
+    workspaceId: prevWs,
+    turns: untracked(sessionTurns),
+    turnsLoading: untracked(turnsLoading),
+    cursor: transcriptCursor,
+    hasEarlier: untracked(transcriptHasEarlier),
+    transcriptNotice: untracked(transcriptNotice),
+    turnError: untracked(turnError),
+    sendNotice: untracked(sendNotice),
+    pendingTurn: untracked(pendingTurnState),
+  };
+
+  const nextDevice = fleetActive() ? incoming.deviceId : "";
+  const currentWs = untracked(activeWorkspaceKey);
+  const ownerWs =
+    incoming.workspaceId ||
+    (incoming.sessionId && fleetActive() ? fleetSessionRow(nextDevice, incoming.sessionId)?.workspaceId : undefined) ||
+    (currentWs?.deviceId === nextDevice ? currentWs.workspaceId : null);
+  const canSwitchLocalWorkspace =
+    fleetActive() || !ownerWs || untracked(workspaces).some(item => item.id === ownerWs);
+  const workspaceChanged = Boolean(
+    ownerWs &&
+    canSwitchLocalWorkspace &&
+    (!currentWs || currentWs.workspaceId !== ownerWs || currentWs.deviceId !== nextDevice),
+  );
+
+  if (options?.stashLeavingPrimaryTail && prevKey) {
+    stashRecentTail(prevKey, previousPrimary.turns, previousPrimary.cursor, previousPrimary.turnsLoading);
+  }
+
+  cancelPendingTranscriptBackfill();
+  turnsLoadSeq += 1;
+  earlierLoadSeq += 1;
+  earlierLoadInFlight = false;
+
+  batch(() => {
+    notifySplitPaneTransfer(transfer);
+
+    if (workspaceChanged && ownerWs) {
+      setActiveWorkspaceKey(ownerWs, nextDevice);
+      sessions.set([]);
+      sessionCursor.set(null);
+      sessionHasMore.set(false);
+      sessionTotal.set(0);
+    }
+
+    activeSessionDevice.set(incoming.sessionId ? nextDevice : "");
+    activeSessionId.set(incoming.sessionId);
+    transcriptCursor = incoming.cursor;
+    transcriptHasEarlier.set(incoming.hasEarlier);
+    sessionTurns.set(incoming.turns);
+    turnsLoading.set(incoming.turnsLoading);
+    transcriptNotice.set(incoming.transcriptNotice);
+    turnError.set(incoming.turnError);
+    sendNotice.set(incoming.sendNotice);
+    attachmentNotice.set("");
+    pendingTurnState.set(incoming.pendingTurn);
+    const nextKey = incoming.sessionId ? `${nextDevice}/${incoming.sessionId}` : null;
+    runningTurnId.set(nextKey ? (runningTurns()[nextKey] ?? null) : null);
+
+    options?.applySecondary?.(previousPrimary);
+
+    if (workspaceChanged && ownerWs) {
+      if (fleetActive()) applyFleetWorkspaceRows();
+      notifyWorkspaceChanged();
+    }
+  });
+
+  notifySplitPaneTransferSettled(transfer);
+
+  if (workspaceChanged && ownerWs && !fleetActive()) {
+    void setActiveWorkspace(ownerWs).catch(reportError);
+    void loadSessions({ autoSelect: false, background: true });
+  }
+
+  if (incoming.sessionId) {
+    const nextKey = `${nextDevice}/${incoming.sessionId}`;
+    if (incoming.turnsLoading) {
+      void loadTurns(incoming.sessionId, { silent: true, refreshExternalHistory: true });
+    } else if (incoming.hasEarlier && shouldAutoBackfillTurns(incoming.turns)) {
+      scheduleTranscriptBackfill(incoming.sessionId, nextKey, turnsLoadSeq);
     }
   }
-  return recentTails.get(entering) ?? [];
+
+  return {
+    previousPrimary,
+    workspaceChanged,
+    targetWorkspaceId: ownerWs,
+    targetDeviceId: nextDevice,
+  };
 }
 
 /** Forgets kept tails: one session's, or all when the machine being read changes. */
@@ -1609,6 +1834,45 @@ let transcriptCursor: { sessionKey: string; cursor: string } | null = null;
 /** Monotonic sequence for transcript view loads so an older overlapping response never overwrites newer state. */
 let turnsLoadSeq = 0;
 
+let prefetchedTranscript: {
+  connection: ReturnType<typeof backendConnection>;
+  hint: SessionHint;
+  accountId: string;
+  promise: Promise<SessionTranscriptView>;
+} | null = null;
+
+/**
+ * Pipelines `get_session_transcript_view` for the browser's last opened session
+ * in parallel with the initial `fleet_navigator` read. The result is only used
+ * if the backend's navigator confirms the exact same `(deviceId, workspaceId, sessionId)`.
+ */
+async function prefetchLastSessionTranscript(): Promise<void> {
+  const accountId = controllerAccount()?.accountId;
+  if (!accountId) return;
+  const connection = backendConnection();
+  const hint = await readSessionHint(accountId);
+  if (!hint || activeSessionId() || backendConnection() !== connection || controllerAccount()?.accountId !== accountId) return;
+  if (hint.deviceId !== entryDeviceId() && !controllerDevices()?.some(d => d.deviceId === hint.deviceId && d.online)) return;
+  if (matchingTranscript(hint.deviceId, hint.workspaceId, hint.sessionId)) return;
+  const promise = getSessionTranscriptView(
+    hint.sessionId,
+    hint.workspaceId,
+    INITIAL_FAST_TURN_COUNT,
+    undefined,
+    undefined,
+    { target: hint.deviceId, refreshExternalHistory: true },
+  );
+  promise.catch(() => undefined);
+  prefetchedTranscript = { connection, accountId, hint, promise };
+}
+
+function matchingTranscript(deviceId: string, workspaceId: string, sessionId: string): Promise<SessionTranscriptView> | null {
+  const cached = prefetchedTranscript;
+  if (!cached || cached.accountId !== controllerAccount()?.accountId || cached.connection !== backendConnection()) return null;
+  const hint = cached.hint;
+  return hint.deviceId === deviceId && hint.workspaceId === workspaceId && hint.sessionId === sessionId ? cached.promise : null;
+}
+
 /**
  * Re-reads the open session's transcript view. On initial open it asks for only
  * the newest `INITIAL_FAST_TURN_COUNT` turns for instant paint, then lazily
@@ -1624,6 +1888,7 @@ export async function loadTurns(
   if (!workspaceId) return null;
   const key = activeSessionId() === sessionId && activeSessionKey() ? activeSessionKey()! : sessionKey(sessionId);
   const seq = ++turnsLoadSeq;
+  const usageAtReadStart = untracked(() => contextUsage()[key]);
   const route = { target: deviceIdOfKey(key) };
   let loaded: TranscriptTurnView[] | null = null;
   await runStep(
@@ -1638,10 +1903,14 @@ export async function loadTurns(
         ? Math.max(TAIL_REFRESH_MIN_LIMIT, INITIAL_FAST_TURN_COUNT)
         : INITIAL_FAST_TURN_COUNT;
       let view: SessionTranscriptView | null = null;
+      const matchedPrefetch = cursor ? null : matchingTranscript(deviceIdOfKey(key) ?? "", workspaceId, sessionId);
+      prefetchedTranscript = null;
       try {
-        view = await getSessionTranscriptView(sessionId, workspaceId, limit, cursor, undefined, {
-          ...route, refreshExternalHistory: options?.refreshExternalHistory,
-        });
+        view = matchedPrefetch
+          ? await matchedPrefetch
+          : await getSessionTranscriptView(sessionId, workspaceId, limit, cursor, undefined, {
+              ...route, refreshExternalHistory: options?.refreshExternalHistory,
+            });
         if (seq !== turnsLoadSeq || activeSessionKey() !== key) return;
         if (view.mode === "after" && !held.some(turn => turn.turnIndex === view!.keptThroughIndex)) {
           // The turns this surface holds are not the ones the cursor named.
@@ -1679,6 +1948,7 @@ export async function loadTurns(
       reconcilePlanBuildTurns(key, view.turns);
       transcriptCursor = view.cursor ? { sessionKey: key, cursor: view.cursor } : null;
       batch(() => {
+        restoreContextUsage(key, view!.contextUsage, usageAtReadStart);
         primaryExternalHistory.update(key, view!.externalHistory);
         transcriptNotice.set("");
         turnsLoading.set(false);
@@ -1706,6 +1976,7 @@ export async function loadTurns(
     },
     options?.silent ? { trackBusy: false, clearError: false } : undefined,
   );
+  markInitialHydrationReady();
   return loaded;
 }
 
@@ -1923,38 +2194,6 @@ export async function sendTurn(
   const origin = activeSessionKey();
   const device = activeSessionDevice();
   const route = fleetActive() && device ? { target: device } : undefined;
-  let sessionRow = sessionSummaryOnDevice(sessionId, device);
-  // Fleet navigator rows intentionally carry only display facts. A local
-  // imported row therefore needs one owner metadata read to recover the
-  // follow/native-branch distinction before submission.
-  if (sessionId && sessionRow?.importedSource && !sessionRow.customMetadata
-    && (!fleetActive() || device === entryDeviceId())) {
-    const ownerWorkspaceId = sessionRow.workspaceId || activeWorkspaceId();
-    if (ownerWorkspaceId) {
-      try {
-        const metadata = await loadPersistedSessionMetadata(sessionId, ownerWorkspaceId);
-        if (metadata?.customMetadata) {
-          const merged = normalizeSessionSummary({ ...sessionRow, ...metadata, sessionId });
-          sessions.update(current => current.map(row =>
-            row.sessionId === sessionId && (row.deviceId ?? deviceContext()) === device
-              ? merged : row));
-          sessionRow = merged;
-        }
-      } catch {
-        // Let the owner return its normal validation error if metadata is unavailable.
-      }
-    }
-  }
-  // External history is a read-only view. On the local owner, match the Web UI
-  // behavior: fork the viewed last turn before the first message and continue
-  // on the native branch. Remote/peer views remain read-only and are rejected
-  // by the owning host with its explicit validation error.
-  if (sessionId && followsExternalSource(sessionRow)
-    && (!fleetActive() || device === entryDeviceId())) {
-    const branchId = await forkExternalSourceForSend(sessionId, device);
-    if (!branchId) return null;
-    return sendTurn(text, sendDuringTurn, options);
-  }
   const target = primaryComposerDraft.capture();
   const draft = target.read();
   const usesExplicitAttachments = options?.attachments !== undefined;
@@ -1975,9 +2214,18 @@ export async function sendTurn(
   const row = sessionSummaryOnDevice(sessionId, device);
   const workspaceId = row ? row.workspaceId || activeWorkspaceId() || undefined : undefined;
   const fallbackWorkspaceId = workspaceId ?? activeWorkspaceId() ?? "";
+  const history = primaryExternalHistory.history();
+  const source = history?.kind === "source" ? history : null;
+  const awaitingHistory = !history && (
+    row?.customMetadata?.externalHistoryMode === "follow" || (row?.importedSource && turnsLoading())
+  );
+  if (awaitingHistory || (source && (!source.viewedTurnId || external))) {
+    turnError.set(tr("sessions.externalHistoryOpenBeforeSend"));
+    return null;
+  }
   const agentType = agentTypeOf(sessionId, device);
   const attachments = buildAttachmentContexts(outgoingImages);
-  if (!options?.bypassMiniAppHook && !external && miniAppSendInterceptor) {
+  if (!source && !options?.bypassMiniAppHook && !external && miniAppSendInterceptor) {
     const restoreForIntercept = stageComposerChange(target, {
       ...(fromComposer ? { text: "", references: [] } : {}),
       ...(!usesExplicitAttachments && draft.images.length ? { images: [] } : {}),
@@ -2010,14 +2258,9 @@ export async function sendTurn(
     sendNotice.set(tr("chat.externalSlash.freshContext"));
     return null;
   }
-  const history = primaryExternalHistory.history();
-  const source = history?.kind === "source" ? history : null;
-  if (source && (!source.viewedTurnId || external)) {
-    turnError.set(tr("sessions.externalHistoryOpenBeforeSend"));
-    return null;
-  }
-  if (source && primaryExternalHistory.creating() === origin) return null;
   const continueFromTurnId = source?.viewedTurnId;
+  const finishContinuation = continueFromTurnId ? beginExternalContinuation(origin) : undefined;
+  if (finishContinuation === null) return null;
   const clientTurnId = continueFromTurnId ? externalSubmissionId(draft, continueFromTurnId, createClientTurnId) : !running && !external?.execution ? (options?.turnId || createClientTurnId()) : options?.turnId;
   const pendingRefDraft = message.userMessageMetadata && references.length
     ? { text: displayBody, references }
@@ -2035,7 +2278,6 @@ export async function sendTurn(
       ...(!usesExplicitFiles && draft.files.length ? { files: [] } : {}),
     });
     if (!usesExplicitAttachments) attachmentNotice.set("");
-    if (source) primaryExternalHistory.creating.set(origin);
     if (!running && !source) {
       // Optimistic: the pending bubble (with its images & pre-minted turnId) stays
       // seamlessly across TTFT, `dialog-turn-started`, and settlement with zero key change,
@@ -2118,7 +2360,7 @@ export async function sendTurn(
         turnError.set(error instanceof Error ? error.message : String(error));
       }
     } finally {
-      if (source && primaryExternalHistory.creating() === origin) primaryExternalHistory.creating.set(null);
+      finishContinuation?.();
     }
   });
   return outcome;
@@ -2375,32 +2617,6 @@ function persistedTurnIdOf(turn: TranscriptTurnView | undefined): string {
   return turn?.turnId ?? "";
 }
 
-/** A followed external source is immutable until its viewed history is forked. */
-function followsExternalSource(row: SessionSummary | null): boolean {
-  return row?.customMetadata?.externalHistoryMode === "follow";
-}
-
-/** Deduplicates the first-send fork when two UI paths submit at the same time. */
-const externalForks = new Map<string, Promise<string | null>>();
-
-async function forkExternalSourceForSend(sessionId: string, deviceId: string): Promise<string | null> {
-  const key = sessionKey(sessionId, deviceId);
-  const existing = externalForks.get(key);
-  if (existing) return existing;
-  const fork = (async () => {
-    if (activeSessionId() !== sessionId || activeSessionDevice() !== deviceId) return null;
-    await forkActiveSession();
-    if (activeSessionId() === sessionId || !activeSessionId()) return null;
-    return activeSessionId();
-  })();
-  externalForks.set(key, fork);
-  try {
-    return await fork;
-  } finally {
-    if (externalForks.get(key) === fork) externalForks.delete(key);
-  }
-}
-
 /**
  * Forks the active session at one turn (the last loaded one when no turn is
  * named) and opens the fork the host made.
@@ -2509,6 +2725,7 @@ function workspaceRecordOf(row: FleetWorkspace): WorkspaceRecord {
     name: row.name,
     rootPath: row.rootPath,
     workspaceKind: row.kind === "remote_ssh" ? "remote" : row.kind,
+    directoryUnavailable: row.directoryUnavailable,
     ...(row.sshHost ? { sshHost: row.sshHost } : {}),
     ...(row.connectionId ? { connectionId: row.connectionId } : {}),
     ...(row.connectionName ? { connectionName: row.connectionName } : {}),
@@ -2548,7 +2765,7 @@ function applyFleetWorkspaceRows(): void {
   workspaceNavigatorOutdated.set(false);
   const key = activeWorkspaceKey();
   const row = key ? fleetWorkspaceByKey(key) : null;
-  if (!row) {
+  if (!row || row.directoryUnavailable) {
     reconcileVisibleFleetReadState();
     return;
   }
@@ -2567,6 +2784,38 @@ function applyFleetWorkspaceRows(): void {
 
 let followingFleetRows = false;
 
+function preferredFleetWorkspace(deviceId: string): FleetWorkspace | undefined {
+  const available = fleetDeviceById(deviceId)?.workspaces.filter(row => !row.directoryUnavailable);
+  return available?.find(row => row.isHostCurrent) ?? available?.[0];
+}
+
+function reconcileStaleFleetDevice(view: FleetNavigator | null): boolean {
+  if (!view || view.devices.length === 0) return false;
+  const picked = selectedDevice();
+  if (picked && !fleetDeviceById(picked)) {
+    selectedDevice.set(null);
+  }
+  const key = activeWorkspaceKey();
+  if (!key || fleetDeviceById(key.deviceId)) return false;
+  const entry = entryDeviceId();
+  const targetDevice = (entry && fleetDeviceById(entry) ? entry : null) ?? view.devices[0]?.deviceId ?? "";
+  if (targetDevice) {
+    const matching = fleetWorkspaceByKey({ deviceId: targetDevice, workspaceId: key.workspaceId });
+    if (matching && !matching.directoryUnavailable) {
+      selectWorkspace(matching.workspaceId, { deviceId: targetDevice });
+      return true;
+    }
+    const next = preferredFleetWorkspace(targetDevice);
+    if (next) {
+      selectWorkspace(next.workspaceId, { deviceId: targetDevice });
+      return true;
+    }
+  }
+  clearWorkspaceSelection();
+  applyFleetWorkspaceRows();
+  return true;
+}
+
 function followFleetRows(): void {
   if (followingFleetRows) return;
   followingFleetRows = true;
@@ -2574,30 +2823,59 @@ function followFleetRows(): void {
     const view = fleetNavigator();
     // A caller that awaited the read already filled the lists from this view.
     untracked(() => {
-      if (view !== appliedFleetNavigator) applyFleetWorkspaceRows();
+      if (!fleetActive()) return;
+      if (!view) {
+        appliedFleetNavigator = null;
+        return;
+      }
+      if (view === appliedFleetNavigator) return;
+      const previous = workspaces();
+      const hadOnlyUnavailableWorkspaces = previous.length > 0 && previous.every(row => row.directoryUnavailable);
+      if (reconcileStaleFleetDevice(view)) {
+        clearUnavailableSecondaryWorkspace();
+        return;
+      }
+      applyFleetWorkspaceRows();
+      clearUnavailableSecondaryWorkspace();
+      const key = activeWorkspaceKey();
+      const selectionInvalidated = key && workspaceDirectoryUnavailable(key.workspaceId, key.deviceId);
+      // The initial workspace selection belongs to `loadFleetWorkspaces`.
+      if (!selectionInvalidated && (key || !hadOnlyUnavailableWorkspaces)) return;
+      const deviceId = key?.deviceId ?? deviceContext();
+      const next = preferredFleetWorkspace(deviceId);
+      if (next) selectWorkspace(next.workspaceId, { deviceId });
+      else if (key) clearWorkspaceSelection();
     });
   });
 }
+
+// Register at module scope so `fleetActive()` transitions never dispose this
+// follower as a child of the activation effect below.
+followFleetRows();
 
 /**
  * The fleet path of `loadWorkspaces`: reads the index, keeps the selection while
  * its device still lists it, else selects the device context's current
  * workspace (the host's own `isHostCurrent`), else its first one.
  */
-async function loadFleetWorkspaces(): Promise<void> {
+async function loadFleetWorkspaces(options?: { join?: boolean }): Promise<void> {
   followFleetRows();
+  if (!activeSessionId()) void prefetchLastSessionTranscript();
   await runStep(async () => {
     try {
-      await refreshFleetNavigator();
+      await refreshFleetNavigator(options?.join ? { join: true } : undefined);
+      if (reconcileStaleFleetDevice(fleetNavigator())) return;
       applyFleetWorkspaceRows();
       const key = activeWorkspaceKey();
-      if (key && fleetWorkspaceByKey(key)) return;
-      const device = fleetDeviceById(deviceContext());
-      const next = device?.workspaces.find(item => item.isHostCurrent) ?? device?.workspaces[0] ?? null;
-      if (next) selectWorkspace(next.workspaceId, { deviceId: next.deviceId || device!.deviceId });
+      const selected = key ? fleetWorkspaceByKey(key) : null;
+      if (selected && !selected.directoryUnavailable) return;
+      const deviceId = deviceContext();
+      const next = preferredFleetWorkspace(deviceId);
+      if (next) selectWorkspace(next.workspaceId, { deviceId });
       else if (key) clearWorkspaceSelection();
     } finally {
       workspacesLoaded.set(true);
+      if (!activeSessionId()) markInitialHydrationReady();
     }
   });
 }
@@ -2612,8 +2890,7 @@ export async function selectDeviceContext(deviceId: string): Promise<void> {
   if (!fleetActive() || !deviceId) return;
   selectedDevice.set(deviceId);
   if (activeWorkspaceKey()?.deviceId === deviceId) return;
-  const device = fleetDeviceById(deviceId);
-  const next = device?.workspaces.find(item => item.isHostCurrent) ?? device?.workspaces[0] ?? null;
+  const next = preferredFleetWorkspace(deviceId);
   if (next) {
     selectWorkspace(next.workspaceId, { deviceId });
   } else {
@@ -2633,7 +2910,7 @@ effect(() => {
     fleetModeSeen = active;
     if (!active) return;
     startFleetStore();
-    void loadFleetWorkspaces();
+    void loadFleetWorkspaces({ join: true });
   });
 });
 

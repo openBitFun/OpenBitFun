@@ -345,7 +345,7 @@ const REQWEST_PACKAGE_PROFILES = new Map([
     dependencyFeatures: ['http2', 'json', 'rustls-no-provider', 'socks', 'stream'],
     optional: false,
     requiredPackageFeatureRefs: new Map([
-      ['subscription-auth', new Set(['reqwest/form'])],
+
       // Firefly exchanges OAuth credentials as a form. Stable Image requires multipart form data.
       ['image-generation', new Set(['reqwest/form', 'reqwest/multipart'])],
     ]),
@@ -1163,7 +1163,6 @@ export function findServicesIntegrationsReqwestFeatureViolations(pkg) {
     ['models-dev', ['reqwest/system-proxy']],
     ['remote-connect', ['reqwest/json', 'reqwest/multipart', 'reqwest/query']],
     ['review-platform', ['reqwest/json', 'reqwest/query', 'reqwest/stream']],
-    ['speech', ['reqwest/stream']],
     ['web-tools', ['reqwest/json']],
   ]);
 
@@ -1533,7 +1532,7 @@ export function findProductEntrypointCoreFeatureViolations(
   const coreCompatibilityReviewedFeatures = [
     'agent-runtime',
     'document-read',
-    'subscription-auth',
+
     'external-sources',
     'tools-basic',
     'tools-git',
@@ -1597,7 +1596,7 @@ export function findProductEntrypointCoreFeatureViolations(
     'runtime-services',
     'scheduled-jobs',
     'script-tool-runtime',
-    'subscription-auth',
+
     'terminal',
     'tool-packs',
     'tools-agent-control',

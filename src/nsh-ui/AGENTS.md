@@ -283,7 +283,7 @@ switcher in the main flow.
   full-bleed `<Overlay>` wrapping `ModalHeader`, bounded scrollable `ModalBody`
   `<Scroll style={{ flexShrink: 1, minHeight: 0, maxHeight: 540 }}>`, and
   `ModalFooter`; anchored `DropdownMenu`, `ContextMenuOverlay`, searchable
-  `SelectDropdown`, and `ToastHost` / `pushToast`).
+  `SelectDropdown`, and `ToastHost` / unified `pushToast` (10 s auto-dismiss, with `FloatingNotice` as its scene-scoped adapter)).
 - `src/ui/primitives.tsx`: reusable OpenBitFun Tauri UI primitives (`Button`,
   `IconButton`, `ActionButton`, `PillChip`, `SegmentedTabs`, `ToggleSwitch`,
   `SectionCard`, `ConfigSection`, `ConfigRow`, `Badge`, `KbdHint`, `StatusDot`,
@@ -308,9 +308,7 @@ switcher in the main flow.
   discovery (`list_ai_models_by_config`; transient configs carry no
   `request_url`, the host derives it) with stale-reply coordination, batch
   import as one `ai_model_upsert` intent (the host mints ids and clamps each
-  output limit), endpoint testing (`test_ai_config_connection`), and
-  subscription account/quota loading (`list_subscription_accounts`,
-  `get_subscription_account_quota`).
+  output limit), and endpoint testing (`test_ai_config_connection`).
 - Settings writes are typed intents (`src/settingsMutations.ts`): models
   (`ai_model_upsert` / `ai_model_delete`), task models (`set_task_model`),
   permissions (`set_permission_mode`, `upsert_permission_rule` /
@@ -638,7 +636,7 @@ switcher in the main flow.
 ## Commands
 
 ```bash
-# `pnpm install` installs pinned nsh (v0.7.2) to ~/.nsh/bin and links node_modules/.bin/nsh.
+# `pnpm install` installs pinned nsh (v0.8.0) to ~/.nsh/bin and links node_modules/.bin/nsh.
 # Use `pnpm exec nsh ...` directly, or export PATH="$HOME/.nsh/bin:$PATH" for bare `nsh`:
 export PATH="$HOME/.nsh/bin:$PATH"
 

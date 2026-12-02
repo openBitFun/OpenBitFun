@@ -3269,6 +3269,20 @@ impl AgentDialogTurnPort for DialogScheduler {
         true
     }
 
+    /// Whether this execution owner can correct final output without tool execution.
+    fn supports_output_corrections(&self) -> bool {
+        true
+    }
+
+    /// Whether this execution owner can resume a journaled native tool batch with its original output schema.
+    fn supports_structured_tool_recovery(&self) -> bool {
+        true
+    }
+
+    fn supports_extended_native_tool_recovery(&self) -> bool {
+        true
+    }
+
     async fn native_tool_recovery(
         &self,
         session_id: &str,
@@ -3281,8 +3295,8 @@ impl AgentDialogTurnPort for DialogScheduler {
                 "Session has an active turn",
             ));
         }
-        self.session_manager
-            .native_tool_recovery(session_id, reconciliation)
+        self.coordinator
+            .native_family_tool_recovery(session_id, reconciliation)
             .await
             .map_err(|e| SchedulerSubmitError::Core(e).into_port_error())
     }

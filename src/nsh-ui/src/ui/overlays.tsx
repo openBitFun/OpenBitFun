@@ -3,6 +3,7 @@
 // Built with origin-aware popover transitions, transparent outside-press targets,
 // flex-bounded scrolling, pause-on-hover toasts, and Break-UI overflow guards.
 
+import { bindPickerNavigation } from "./pickerNavigation";
 import { PopupOverlay, PopupPresence, usePopupOpen } from "./popupPresence";
 import {
   Clipboard,
@@ -66,7 +67,7 @@ import {
   tactileActiveStyle,
 } from "./motion";
 import { ModalFormContext, type ModalFormBinding } from "./modalForm";
-import { Button, IconButton, TooltipBubble, focusRingStyle, type InlineBannerProps } from "./primitives";
+import { Button, IconButton, TooltipBubble, focusRingStyle } from "./primitives";
 
 export type ModalSize = "sm" | "md" | "lg" | "xl";
 const dialog = designTokens.metrics.dialog;
@@ -90,7 +91,7 @@ const ESCAPE_SAME_PRESS_MS = 150;
 
 /** Line height of a list row's title; glyphs and trailing marks centre on it. */
 export function listRowTitleLineHeight(): number {
-  return textLineHeight(13, 1.4);
+  return textLineHeight(13, 1.35);
 }
 
 /** Hover / keyboard-active fill that stays visible on any surface, popovers included. */
@@ -163,7 +164,7 @@ export function ListRowContent(props: ListRowContentProps) {
           </If>
         </View>
       </If>
-      <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 1 }}>
+      <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 2 }}>
         <Text
           style={{
             color: props.titleColor ?? palette().text,
@@ -182,7 +183,7 @@ export function ListRowContent(props: ListRowContentProps) {
               style={{
                 color: palette().textMuted,
                 fontSize: textSize(12),
-                lineHeight: textLineHeight(12, 1.4),
+                lineHeight: textLineHeight(12, 1.35),
                 fontVariant: ["tabular-nums"],
                 numberOfLines: props.subtitleLines ?? 1,
                 textOverflow: props.subtitleOverflow ?? "ellipsis",
@@ -759,13 +760,13 @@ function MenuSurface(props: {
     const unbindArrows = keymap.bind({
       up: () => move(-1),
       down: () => move(1),
-    }, { when: "always", forFocus: true, overFocused: true, repeat: true });
+    }, { when: "notEditing", forFocus: true, overFocused: true, repeat: true });
     const unbindActions = keymap.bind({
       home: () => highlight(enabledItems()[0]?.id ?? null, true),
       end: () => highlight(enabledItems().at(-1)?.id ?? null, true),
       enter: pick,
       space: pick,
-    }, { when: "always", forFocus: true, overFocused: true });
+    }, { when: "notEditing", forFocus: true, overFocused: true });
     return () => {
       unbindArrows();
       unbindActions();
@@ -1183,6 +1184,8 @@ function SelectPopoverSurface<T extends string>(props: {
 }) {
   const open = usePopupOpen();
   let searchInput: InputRef | undefined;
+  const queryFocused = signal(false);
+  const composing = signal(false);
   effect(() => open() ? registerEscapeDismiss(props.onClose) : undefined);
   const motion = popoverEnterMotion(props.placement, props.align, MOTION_DURATION.popover);
 
@@ -1231,22 +1234,24 @@ function SelectPopoverSurface<T extends string>(props: {
     if (!open()) return;
     untracked(() => highlight(startValue(enabledOptions())));
     searchInput?.focus();
-    try {
-      cleanup(keymap.bind({ down: () => moveHighlight(1), up: () => moveHighlight(-1) }, { when: "always", overFocused: true, repeat: true }));
-      if (props.searchable) {
-        // Re-anchor tab navigation before the portalled input is removed.
-        cleanup(keymap.bind({ tab: props.onClose, "shift+tab": props.onClose }, { when: "always", overFocused: true, passThrough: true }));
-      } else {
-        cleanup(keymap.bind({
-          home: () => highlight(enabledOptions()[0]?.value ?? null, true),
-          end: () => highlight(enabledOptions().at(-1)?.value ?? null, true),
-          enter: pickHighlighted,
-          space: pickHighlighted,
-        }, { forFocus: true, when: "always", overFocused: true }));
-      }
-    } catch {
-      // Touch targets still offer the pointer and the filter.
+  });
+  const arrows = { down: () => moveHighlight(1), up: () => moveHighlight(-1) };
+  bindPickerNavigation(queryFocused, composing, () => open() && enabledOptions().length > 0, arrows);
+  effect(() => {
+    if (!open()) return;
+    if (props.searchable) {
+      if (!queryFocused() || composing()) return;
+      // Re-anchor tab navigation before the portalled input is removed.
+      return keymap.bind({ tab: props.onClose, "shift+tab": props.onClose },
+        { when: "always", overFocused: true, passThrough: true });
     }
+    cleanup(keymap.bind(arrows, { when: "notEditing", repeat: true, forFocus: true }));
+    return keymap.bind({
+      home: () => highlight(enabledOptions()[0]?.value ?? null, true),
+      end: () => highlight(enabledOptions().at(-1)?.value ?? null, true),
+      enter: pickHighlighted,
+      space: pickHighlighted,
+    }, { when: "notEditing", forFocus: true });
   });
 
   const listMaxHeight = () =>
@@ -1309,7 +1314,10 @@ function SelectPopoverSurface<T extends string>(props: {
               fontSize: compactLayout() ? Math.max(16, textSize(14)) : textSize(12),
             }}
             onChange={e => props.onQueryChange(e.value)}
-            onSubmit={() => pickHighlighted()}
+            onFocus={() => queryFocused.set(true)}
+            onBlur={() => { queryFocused.set(false); composing.set(false); }}
+            onCompositionChange={event => composing.set(event.composing)}
+            onSubmit={() => { if (!composing()) pickHighlighted(); }}
             onKeyPress={e => {
               if (e.key === "Escape") props.onClose();
             }}
@@ -1633,17 +1641,34 @@ export interface ToastEntry {
   tone: ToastTone;
 }
 
-interface FloatingNoticeProps extends Omit<InlineBannerProps, "style"> {
-  testID?: string;
+export interface ToastOptions {
+  message: string;
+  tone?: ToastTone;
+  /**
+   * Auto-dismiss duration in milliseconds. Defaults to `DEFAULT_TOAST_DURATION_MS` (10s).
+   * Pass `0` or `persistent: true` only for live status or blocking confirmation prompts.
+   */
+  durationMs?: number;
+  /** Keep visible until dismissed or removed by state (for live status or blocking prompts). */
   persistent?: boolean;
+  title?: string;
+  icon?: IconName;
+  action?: JSX.Element;
+  actionLabel?: string;
+  onAction?: () => void;
+  onDismiss?: () => void;
   dismissible?: boolean;
   dismissLabel?: string;
   /** Panels that report the same underlying state share one visible card. */
   group?: string;
+  testID?: string;
+  accessibilityLabel?: string;
 }
 
+export type FloatingNoticeProps = ToastOptions;
+
 interface InternalToastEntry extends ToastEntry {
-  notice?: FloatingNoticeProps;
+  options: ToastOptions;
   exiting?: boolean;
 }
 
@@ -1651,7 +1676,6 @@ interface ToastTimerState {
   timer: ReturnType<typeof setTimeout> | null;
   remainingMs: number;
   startedAt: number;
-  pauseWhenInactive: boolean;
 }
 
 const TOAST_EXIT_MS = 160;
@@ -1660,20 +1684,15 @@ const visibleToasts = computed(() => {
   const entries = toasts();
   const latest = new Map<string, string>();
   for (const entry of entries) {
-    const group = entry.notice?.group;
+    const group = entry.options.group;
     if (group) latest.set(group, entry.id);
   }
-  return entries.filter(entry => !entry.notice?.group || latest.get(entry.notice.group) === entry.id);
+  return entries.filter(entry => !entry.options.group || latest.get(entry.options.group) === entry.id);
 });
 const toastTimers = new Map<string, ToastTimerState>();
 const toastExitTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let toastSeq = 0;
 let toastStackHovered = false;
-let toastHostInactive = false;
-
-function toastTimerPaused(timer: ToastTimerState): boolean {
-  return toastStackHovered || (toastHostInactive && timer.pauseWhenInactive);
-}
 
 function clearToastTimer(id: string): void {
   const rec = toastTimers.get(id);
@@ -1691,12 +1710,12 @@ function removeToastNow(id: string): void {
   toasts.update(current => current.filter(item => item.id !== id));
 }
 
-function scheduleToastTimer(id: string, ms: number, pauseWhenInactive: boolean): void {
+function scheduleToastTimer(id: string, ms: number): void {
   clearToastTimer(id);
   if (ms <= 0) return;
-  const record: ToastTimerState = { timer: null, remainingMs: ms, startedAt: 0, pauseWhenInactive };
+  const record: ToastTimerState = { timer: null, remainingMs: ms, startedAt: 0 };
   toastTimers.set(id, record);
-  if (toastTimerPaused(record)) return;
+  if (toastStackHovered) return;
   record.startedAt = Date.now();
   record.timer = setTimeout(() => {
     toastTimers.delete(id);
@@ -1705,13 +1724,12 @@ function scheduleToastTimer(id: string, ms: number, pauseWhenInactive: boolean):
   }, ms);
 }
 
-function setToastPauseState(hovered: boolean, inactive: boolean): void {
-  if (toastStackHovered === hovered && toastHostInactive === inactive) return;
+function setToastStackHovered(hovered: boolean): void {
+  if (toastStackHovered === hovered) return;
   toastStackHovered = hovered;
-  toastHostInactive = inactive;
   const now = Date.now();
   for (const [id, record] of Array.from(toastTimers.entries())) {
-    if (toastTimerPaused(record)) {
+    if (toastStackHovered) {
       if (!record.timer) continue;
       clearTimeout(record.timer);
       const elapsed = Math.max(0, now - record.startedAt);
@@ -1719,7 +1737,7 @@ function setToastPauseState(hovered: boolean, inactive: boolean): void {
       record.timer = null;
       record.startedAt = 0;
     } else if (!record.timer) {
-      scheduleToastTimer(id, record.remainingMs, record.pauseWhenInactive);
+      scheduleToastTimer(id, record.remainingMs);
     }
   }
 }
@@ -1728,10 +1746,10 @@ export function dismissToast(id: string): void {
   clearToastTimer(id);
   const existing = toasts().find(item => item.id === id);
   if (!existing || existing.exiting) return;
-  const group = existing.notice?.group;
+  const group = existing.options.group;
   if (group) {
     for (const other of toasts()) {
-      if (other.id !== id && other.notice?.group === group) removeToastNow(other.id);
+      if (other.id !== id && other.options.group === group) removeToastNow(other.id);
     }
   }
   toasts.update(current =>
@@ -1742,42 +1760,81 @@ export function dismissToast(id: string): void {
     removeToastNow(id);
   }, TOAST_EXIT_MS);
   toastExitTimers.set(id, exitHandle);
-  existing.notice?.onDismiss?.();
+  existing.options.onDismiss?.();
 }
 
-export const DEFAULT_TOAST_DURATION_MS = 6000;
+export const DEFAULT_TOAST_DURATION_MS = 10_000;
 
+/**
+ * Unified bottom-left notification display interface.
+ * All notifications default to auto-dismissing after 10 seconds unless explicitly
+ * marked `persistent: true`, `dismissible: false`, or `durationMs: 0`.
+ */
+export function pushToast(options: ToastOptions): string;
 export function pushToast(
   message: string,
+  tone?: ToastTone,
+  durationMs?: number,
+): string;
+export function pushToast(
+  messageOrOptions: string | ToastOptions,
   tone: ToastTone = "neutral",
   durationMs?: number,
 ): string {
-  return enqueueToast(message, tone, durationMs ?? DEFAULT_TOAST_DURATION_MS);
-}
-
-function enqueueToast(message: string, tone: ToastTone, duration: number, notice?: FloatingNoticeProps): string {
+  const options: ToastOptions = typeof messageOrOptions === "string"
+    ? { message: messageOrOptions, tone, durationMs }
+    : messageOrOptions;
+  const message = options.message;
+  if (!message) return "";
+  const resolvedTone = options.tone ?? "neutral";
+  const persistent = options.persistent === true || options.dismissible === false;
+  const requestedDuration = options.durationMs;
+  const duration = persistent
+    ? 0
+    : typeof requestedDuration === "number" && Number.isFinite(requestedDuration)
+      ? Math.max(0, requestedDuration)
+      : DEFAULT_TOAST_DURATION_MS;
   const id = `toast-${++toastSeq}`;
-  const entry = { id, message, tone, notice };
+  const entry: InternalToastEntry = { id, message, tone: resolvedTone, options };
   if (duration > 0) {
     const expiring = toasts().filter(item => toastTimers.has(item.id) && !item.exiting);
     for (const old of expiring.slice(0, Math.max(0, expiring.length - 2))) removeToastNow(old.id);
   }
   toasts.update(current => [...current, entry]);
-  // Plain success toasts can expire while the app is inactive. Hovering still keeps them visible.
-  scheduleToastTimer(id, duration, tone !== "success" || notice !== undefined);
+  scheduleToastTimer(id, duration);
   return id;
 }
 
-/** A scene-owned notification rendered in the window host, outside the originating layout. */
+/** Declarative scene-scoped adapter over `pushToast` for live status and state-owned notices. */
 export function FloatingNotice(props: FloatingNoticeProps) {
   let id = "";
   effect(() => {
     const message = props.message;
     const tone = props.tone ?? "info";
-    const persistent = props.persistent ?? Boolean((props.actionLabel && props.onAction) || "action" in props);
+    const persistent = props.persistent;
+    const dismissible = props.dismissible;
+    const durationMs = props.durationMs;
     untracked(() => {
       if (id) removeToastNow(id);
-      id = message ? enqueueToast(message, tone, persistent ? 0 : DEFAULT_TOAST_DURATION_MS, props) : "";
+      id = message
+        ? pushToast({
+            message,
+            tone,
+            persistent,
+            dismissible,
+            durationMs,
+            get title() { return props.title; },
+            get icon() { return props.icon; },
+            get action() { return props.action; },
+            get actionLabel() { return props.actionLabel; },
+            get onAction() { return props.onAction; },
+            get onDismiss() { return props.onDismiss; },
+            get dismissLabel() { return props.dismissLabel; },
+            get group() { return props.group; },
+            get testID() { return props.testID; },
+            get accessibilityLabel() { return props.accessibilityLabel; },
+          })
+        : "";
     });
   });
   cleanup(() => { if (id) removeToastNow(id); });
@@ -1833,7 +1890,7 @@ function ToastCard(props: { entry: InternalToastEntry }) {
   const copyLabel = () => tr(copied() ? "common.copied" : "common.copy");
 
   async function copyNotice() {
-    const title = props.entry.notice?.title;
+    const title = props.entry.options.title;
     const text = title ? `${title}\n${props.entry.message}` : props.entry.message;
     const result = await Clipboard.writeText(text).catch(() => "failed" as const);
     if (result === "failed") {
@@ -1875,8 +1932,8 @@ function ToastCard(props: { entry: InternalToastEntry }) {
   return (
     <View
       role="alert"
-      testID={props.entry.notice?.testID}
-      accessibilityLabel={props.entry.notice?.accessibilityLabel ?? props.entry.message}
+      testID={props.entry.options.testID}
+      accessibilityLabel={props.entry.options.accessibilityLabel ?? props.entry.message}
       onMouseLeave={() => {
         hovered.set(false);
         copied.set(false);
@@ -1903,7 +1960,7 @@ function ToastCard(props: { entry: InternalToastEntry }) {
     >
       <View style={{ marginRight: space.sm, flexShrink: 0, pointerEvents: "none" }}>
         <Icon
-          name={props.entry.notice?.icon ?? toastToneTokens(props.entry.tone).icon}
+          name={props.entry.options.icon ?? toastToneTokens(props.entry.tone).icon}
           size={15}
           color={toastToneTokens(props.entry.tone).color}
         />
@@ -1911,21 +1968,21 @@ function ToastCard(props: { entry: InternalToastEntry }) {
       <View style={{ flex: 1, minWidth: 0, gap: space.xs, pointerEvents: "box-none" }}>
         <View selectable onMouseEnter={() => hovered.set(true)}
           style={{ minWidth: 0, gap: space.xs, userSelect: "text" }}>
-          <If when={props.entry.notice?.title}>
+          <If when={props.entry.options.title}>
             {title => <Text style={{ ...textStyle("label"), fontWeight: "600" }}>{title()}</Text>}
           </If>
           <Text testID="toast-message" style={{
             color: palette().text, fontSize: textSize(13), fontWeight: "500",
-            lineHeight: textLineHeight(13, 1.4), numberOfLines: props.entry.notice ? undefined : 3,
+            lineHeight: textLineHeight(13, 1.4), numberOfLines: 3,
             textOverflow: "ellipsis",
           }}>
             {props.entry.message}
           </Text>
         </View>
-        {props.entry.notice?.action}
-        <If when={props.entry.notice?.onAction && props.entry.notice?.actionLabel}>
+        {props.entry.options.action}
+        <If when={props.entry.options.onAction && props.entry.options.actionLabel}>
           {label => <Button label={label()} size="xs" variant="secondary" style={{ alignSelf: "flex-start" }}
-            onPress={() => props.entry.notice?.onAction?.()} />}
+            onPress={() => props.entry.options.onAction?.()} />}
         </If>
       </View>
       <View
@@ -1951,11 +2008,11 @@ function ToastCard(props: { entry: InternalToastEntry }) {
           onPress={() => void copyNotice()}
         />
       </View>
-      <If when={props.entry.notice?.dismissible !== false}>
+      <If when={props.entry.options.dismissible !== false}>
         <View
           role="button"
           testID="toast-dismiss"
-          accessibilityLabel={props.entry.notice?.dismissLabel ?? `dismiss-${props.entry.id}`}
+          accessibilityLabel={props.entry.options.dismissLabel ?? `dismiss-${props.entry.id}`}
           hitSlop={touchSlop(controlHeight.xs)}
           onPress={() => dismissToast(props.entry.id)}
           style={{
@@ -1996,11 +2053,11 @@ export function ToastHost(props: { inOverlay?: boolean; bottomOffset?: number } 
   });
   const active = () => toastScopes().at(-1) === owner;
   effect(() => {
-    if (!active() || !toasts().length) hovered.set(false);
-    if (active()) setToastPauseState(hovered(), lifecycle() !== "active");
+    if (!active() || !toasts().length || lifecycle() !== "active") hovered.set(false);
+    if (active()) setToastStackHovered(hovered());
   });
   cleanup(() => {
-    if (!owner) setToastPauseState(false, false);
+    if (!owner || toastScopes().length === 0) setToastStackHovered(false);
   });
 
   return (

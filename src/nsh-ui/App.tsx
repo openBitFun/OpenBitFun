@@ -4,7 +4,6 @@ import {
   computed,
   effect,
   ErrorBoundary,
-  keymap,
   lifecycle,
   mount,
   PanResponder,
@@ -20,7 +19,7 @@ import {
   type ViewRef,
   untracked,
 } from "nsh";
-import { Dialog, TitleBar } from "nsh/base";
+import { Dialog } from "nsh/base";
 import {
   backendConnection,
   closeWindow,
@@ -57,13 +56,13 @@ import {
 } from "./src/bridge";
 import { SessionWhiteboard } from "./src/ui/SessionWhiteboard";
 import { bindWhiteboardInspector } from "./src/sessionWhiteboard";
-import { CaptionActionStrip, SceneAtWindowTop, SceneCaptionInset } from "./src/ui/titleBar";
+import { CaptionActionStrip, SceneAtWindowTop, SceneCaptionInset, WindowsChromeTitleBar } from "./src/ui/titleBar";
 import { installSystemBack } from "./src/navigationHistory";
 import { subscribeAgentEvents } from "./src/agentEvents";
 import { installBackendResync } from "./src/backendResync";
 import { installControlPresenter, presentControlTarget, resolveControlDestination,
   type ControlDestination, type ControlPresenterActions } from "./src/controlPresenter";
-import { capabilitySearchItems } from "./src/capabilitySearch";
+import { capabilitySearchItems, ensureCapabilityCatalogLoaded } from "./src/capabilitySearch";
 import { installServedBackend } from "./src/servedBackend";
 import { controllerPort } from "./src/controller/controllerPort";
 import { SessionActionDialogs } from "./src/ui/sessionActions";
@@ -195,28 +194,28 @@ import {
   touchSlop,
 } from "./src/theme";
 import { applyAppearance, loadAppearance, syncAppearanceFromHost } from "./src/themeStore";
-import { loadFontPreference } from "./src/fontPreferenceStore";
+import { loadFontPreference, loadLocalFontPreference } from "./src/fontPreferenceStore";
 import { loadContentWidth, syncContentWidthFromHost } from "./src/contentWidthStore";
+import { runAfterInitialHydration } from "./src/startupScheduler";
 import { initAccountSync } from "./src/accountSyncStore";
 // wave24-replica: account records (agents, skills, routines, cards, pets, ...).
 import { initAccountRecords } from "./src/accountRecordsStore";
 import {
+  bindAppShortcut,
   codeEditorFocused,
   dispatchShortcutAction,
   effectiveKeystroke,
+  isCaretShortcut,
   keybindingOverrides,
-  keystrokeReservedHere,
   loadKeybindings,
   markdownVisualFocused,
   registerShortcutAction,
   shortcutDefinition,
   shortcutLabelFor,
-  shortcutNeedsOverFocused,
   shortcutRecording,
   terminalFocused,
 } from "./src/shortcutsStore"; // wave22-p5
 import { closeSpacePage, installSpaceAgentSurface } from "./src/spaceViewStore"; // wave22-p4
-import { ensureSendPolicy } from "./src/sendPolicyStore";
 import { ensureQuickActions } from "./src/quickActionStore";
 import { statusOfSession } from "./src/sessionStatusStore";
 
@@ -236,10 +235,15 @@ import {
 } from "./src/globalSearchStore";
 import {
   activeRemoteWorkspace,
+  authPromptOpen,
   loadSavedConnections,
+  newWorkspaceModalOpen,
   openNewWorkspaceModal,
+  portForwardModalOpen,
   quickConnectSavedConnection,
+  remoteFileBrowserOpen,
   savedConnections,
+  sshConnectionModalOpen,
 } from "./src/sshRemoteStore";
 import { Icon, type IconName } from "./src/ui/icons";
 import { GlobalSearchPanel } from "./src/ui/GlobalSearchPanel";
@@ -280,7 +284,7 @@ import {
   openAccountAuthModal,
 } from "./src/ui/AccountAuthModal";
 import { RemoteDisclaimerModal } from "./src/ui/RemoteDisclaimerModal";
-import { SshWorkspaceModals } from "./src/ui/SshWorkspaceModals";
+import { createLazyScene } from "./src/ui/lazyScene";
 import { AboutDialog, openAboutDialog } from "./src/ui/AboutDialog";
 import {
   clearNotifications,
@@ -289,7 +293,6 @@ import {
   startNotifications,
   unreadNotificationCount,
 } from "./src/notificationStore";
-import { OpenBitFunScene } from "./src/scenes/OpenBitFunScene";
 import { SessionsScene, SideQuestionCloseDialog } from "./src/scenes/SessionsScene";
 import { MiniAppAuxPane } from "./src/ui/miniAppFrame";
 import { expandAuxSpaceToPage, openSpace } from "./src/spaceViewStore";
@@ -297,7 +300,7 @@ import { COMPACT_CHAT_WIDTH, CompactChatWebOverlay } from "./src/compactChatWind
 import { closeCompactChat, compactChatNativeAvailable, compactChatOpen, openCompactChat } from "./src/miniAppChatBridge";
 import { SessionListScene } from "./src/scenes/SessionListScene";
 import { DeviceActionDialogs } from "./src/deviceActions";
-import { LibraryScene, LibraryScopeChip } from "./src/scenes/LibraryScene";
+import { LibraryScopeChip } from "./src/scenes/LibraryChrome";
 import { ConversationHistory, BitMatrixGlyph } from "./src/ui/jobs";
 import {
   activeConversationId,
@@ -310,18 +313,30 @@ import {
 import { startAttentionStore } from "./src/attentionStore";
 import { fleetUnavailable } from "./src/fleetStore";
 import { PhoneTabBar, type PhoneTab } from "./src/ui/fleet";
-import { FilesScene } from "./src/scenes/FilesScene";
-import { GitScene } from "./src/scenes/GitScene";
-import { TerminalScene } from "./src/scenes/TerminalScene";
 import { WhiteboardRenderer } from "./src/ui/WhiteboardRenderer";
 import { BrowserPageLayer, BrowserScene } from "./src/scenes/BrowserScene";
-import {
-  canOpenSettingsSearchTarget,
-  findSettingsHits,
-  requestSettingsPage,
-  SettingsScene,
-} from "./src/scenes/SettingsScene";
 import type { SettingsPageId } from "./src/settingsStore";
+import { ensureSettingsModule, openSettingsPage as openSettingsPageLazy, settingsModule } from "./src/settingsNav";
+
+const LazyOpenBitFunScene = createLazyScene(() => import("./src/scenes/OpenBitFunScene").then(m => m.OpenBitFunScene)).Component;
+const LazyLibraryScene = createLazyScene(() => import("./src/scenes/LibraryScene").then(m => m.LibraryScene)).Component;
+const LazyFilesScene = createLazyScene<{ compact?: boolean }>(() => import("./src/scenes/FilesScene").then(m => m.FilesScene)).Component;
+const LazyGitScene = createLazyScene<{ compact?: boolean }>(() => import("./src/scenes/GitScene").then(m => m.GitScene)).Component;
+const LazyTerminalScene = createLazyScene<{ compact?: boolean }>(() => import("./src/scenes/TerminalScene").then(m => m.TerminalScene)).Component;
+const LazySettingsScene = createLazyScene(() => ensureSettingsModule().then(m => {
+  if (!m) throw new Error("SettingsScene chunk unavailable");
+  return m.SettingsScene;
+})).Component;
+const LazySshWorkspaceModals = createLazyScene(() => import("./src/ui/SshWorkspaceModals").then(m => m.SshWorkspaceModals)).Component;
+
+const sshModalsEverOpened = signal(false);
+const anySshModalOpen = computed(() =>
+  newWorkspaceModalOpen() ||
+  sshConnectionModalOpen() ||
+  authPromptOpen() ||
+  remoteFileBrowserOpen() ||
+  portForwardModalOpen(),
+);
 // wave23-E: Super Agent gated off; the sidebar is the account's device → workspace → session tree.
 import { superAgentUi } from "./src/productGates";
 import { DeviceSidebarTree } from "./src/ui/deviceSidebar";
@@ -694,19 +709,19 @@ function sceneGroupKey(): string {
 function sceneElementForGroup(group: string) {
   switch (group) {
     case "openbitfun":
-      return <OpenBitFunScene />;
+      return <LazyOpenBitFunScene />;
     case "all-sessions":
       return <SessionListScene />;
     case "library":
-      return <LibraryScene />;
+      return <LazyLibraryScene />;
     case "files":
-      return <FilesScene />;
+      return <LazyFilesScene />;
     case "git":
-      return <GitScene />;
+      return <LazyGitScene />;
     case "terminal":
-      return <TerminalScene />;
+      return <LazyTerminalScene />;
     case "settings":
-      return <SettingsScene />;
+      return <LazySettingsScene />;
     case "browser":
       return <BrowserScene />;
     default:
@@ -750,15 +765,15 @@ function auxElementForTab(tab: string) {
   switch (tab) {
     case "whiteboard": return <SessionWhiteboard />;
     case "git":
-      return <GitScene compact />;
+      return <LazyGitScene compact />;
     case "terminal":
-      return <TerminalScene compact />;
+      return <LazyTerminalScene compact />;
     case "browser":
       return <BrowserScene compact />;
     case "space":
       return <MiniAppAuxPane />;
     default:
-      return <FilesScene compact />;
+      return <LazyFilesScene compact />;
   }
 }
 
@@ -1831,29 +1846,89 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
       style={{ flexDirection: controlsLead() ? "row-reverse" : "row", alignItems: "center", gap: space.hair, flexShrink: 0 }}
     >
       <If when={!compactShell()}>
-        <IconButton
-          icon={auxPaneSide() === "bottom" ? "panel-right" : "panel-bottom"}
-          size="xs"
-          accessibilityLabel="aux-dock-toggle"
-          tooltip={auxPaneSide() === "bottom" ? tr("nav.dockRight") : tr("nav.dockBottom")}
-          onPress={toggleAuxDockBottom}
-        />
+        <>
+          <IconButton
+            icon={auxPaneSide() === "bottom" ? "panel-right" : "panel-bottom"}
+            size="xs"
+            accessibilityLabel="aux-dock-toggle"
+            tooltip={auxPaneSide() === "bottom" ? tr("nav.dockRight") : tr("nav.dockBottom")}
+            onPress={toggleAuxDockBottom}
+          />
+          <IconButton
+            icon="maximize"
+            size="xs"
+            accessibilityLabel="aux-expand"
+            tooltip={tr("shell.openFullWidth")}
+            onPress={expand}
+          />
+        </>
       </If>
       <IconButton
-        icon="maximize"
-        size="xs"
-        accessibilityLabel="aux-expand"
-        tooltip={tr("shell.openFullWidth")}
-        onPress={expand}
-      />
-      <IconButton
         icon="close"
-        size="xs"
+        size={compactShell() ? "md" : "xs"}
+        iconSize={compactShell() ? 18 : undefined}
         accessibilityLabel="aux-close"
         tooltip={<TooltipBubble text={tr("nav.closeAuxPane")} shortcut={shortcutLabelFor("panel.toggleRight")} />}
+        style={compactShell() ? { width: layout.touchTarget, height: layout.touchTarget, borderRadius: radii.pill } : undefined}
         onPress={toggleAuxPane}
       />
     </View>
+  );
+  const auxTabItems = () => (
+    <Each of={AUX_TABS} key={tab => tab.id}>
+      {tab => {
+        const active = () => auxPaneTab() === tab().id;
+        const hovered = signal(false);
+        return (
+          <View
+            role="tab"
+            accessibilityLabel={`aux-tab-${tab().id}`}
+            accessibilityState={{ selected: active() }}
+            onMouseEnter={() => hovered.set(true)}
+            onMouseLeave={() => hovered.set(false)}
+            onPress={() => auxPaneTab.set(tab().id)}
+            style={{
+              position: "relative",
+              flexShrink: compactShell() ? 0 : 1,
+              minWidth: compactShell() ? undefined : 0,
+              paddingHorizontal: space.xs,
+              justifyContent: "center",
+              cursor: "pointer",
+              userSelect: "none",
+              ...paintTransition(MOTION_DURATION.fast),
+            }}
+            focusVisibleStyle={{ outlineWidth: 2, outlineColor: palette().borderFocus, outlineOffset: -2 }}
+          >
+            <Text
+              style={{
+                ...textStyle("label", {
+                  color: active() || hovered() ? palette().text : palette().textSecondary,
+                }),
+                fontWeight: active() ? "600" : "500",
+                numberOfLines: 1,
+                textOverflow: "ellipsis",
+              }}
+            >
+              {tr(tab().labelKey)}
+            </Text>
+            <If when={active()}>
+              <View
+                style={{
+                  position: "absolute",
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: 2,
+                  borderRadius: radii.pill,
+                  backgroundColor: palette().accent,
+                  pointerEvents: "none",
+                }}
+              />
+            </If>
+          </View>
+        );
+      }}
+    </Each>
   );
   const headerDragResponder = PanResponder.create({
     onStartShouldSetPanResponder: () => false,
@@ -1892,15 +1967,16 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
         minWidth: 0,
         minHeight: 0,
         flexDirection: "column",
+        paddingBottom: compactShell() && !phoneTabScenes().includes(activeScene()) ? safeArea().bottom : 0,
         backgroundColor: palette().canvas,
       }}
     >
       <View
         testID="aux-pane-header"
         style={{
-          height: compactShell() ? layout.touchTarget : layout.topBarHeight,
-          paddingLeft: space.sm,
-          paddingRight: (props.captionInset?.() ?? 0) + space.md,
+          height: compactShell() ? layout.phoneTopBarHeight : layout.topBarHeight,
+          paddingLeft: compactShell() ? space.md : space.sm,
+          paddingRight: compactShell() ? space.xs : (props.captionInset?.() ?? 0) + space.md,
           flexDirection: "row",
           alignItems: "stretch",
           gap: space.sm,
@@ -1911,87 +1987,52 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
         }}
       >
         <If when={controlsLead()}>{controls}</If>
-        <CaptionActionStrip role="tablist" inset={props.captionInset?.() ?? 0} gap={space.md}>
-          <Each of={AUX_TABS} key={tab => tab.id}>
-            {tab => {
-              const active = () => auxPaneTab() === tab().id;
-              const hovered = signal(false);
-              return (
-                <View
-                  role="tab"
-                  accessibilityLabel={`aux-tab-${tab().id}`}
-                  accessibilityState={{ selected: active() }}
-                  onMouseEnter={() => hovered.set(true)}
-                  onMouseLeave={() => hovered.set(false)}
-                  onPress={() => auxPaneTab.set(tab().id)}
-                  style={{
-                    position: "relative",
-                    flexShrink: 1,
-                    minWidth: 0,
-                    paddingHorizontal: space.xs,
-                    justifyContent: "center",
-                    cursor: "pointer",
-                    userSelect: "none",
-                    ...paintTransition(MOTION_DURATION.fast),
-                  }}
-                  focusVisibleStyle={{ outlineWidth: 2, outlineColor: palette().borderFocus, outlineOffset: -2 }}
-                >
-                  <Text
-                    style={{
-                      ...textStyle("label", {
-                        color: active() || hovered() ? palette().text : palette().textSecondary,
-                      }),
-                      fontWeight: active() ? "600" : "500",
-                      numberOfLines: 1,
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    {tr(tab().labelKey)}
-                  </Text>
-                  <If when={active()}>
-                    <View
-                      style={{
-                        position: "absolute",
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        height: 2,
-                        borderRadius: radii.pill,
-                        backgroundColor: palette().accent,
-                        pointerEvents: "none",
-                      }}
-                    />
-                  </If>
-                </View>
-              );
-            }}
-          </Each>
-        </CaptionActionStrip>
-        {/* Draggable header bar: pull downwards to dock at bottom, or left/right to move sides. */}
-        <View
-          {...headerDragResponder.panHandlers}
-          accessibilityLabel="aux-dock-drag-handle"
-          tooltip={<TooltipBubble text={tr("nav.dragToDock")} />}
-          style={{
-            flex: 1,
-            minWidth: 24,
-            alignItems: "center",
-            justifyContent: "center",
-            cursor: draggingHeader() ? "grabbing" : "grab",
-            userSelect: "none",
-          }}
+        <If
+          when={compactShell()}
+          else={
+            <CaptionActionStrip role="tablist" inset={props.captionInset?.() ?? 0} gap={space.md}>
+              {auxTabItems()}
+            </CaptionActionStrip>
+          }
         >
+          <Scroll
+            horizontal
+            smoothWheel
+            scrollbar={false}
+            role="tablist"
+            style={{ flex: 1, minWidth: 0 }}
+            contentStyle={{ flexDirection: "row", alignItems: "stretch", gap: space.md }}
+          >
+            {auxTabItems()}
+          </Scroll>
+        </If>
+        {/* Draggable header bar: pull downwards to dock at bottom, or left/right to move sides. */}
+        <If when={!compactShell()}>
           <View
+            {...headerDragResponder.panHandlers}
+            accessibilityLabel="aux-dock-drag-handle"
+            tooltip={<TooltipBubble text={tr("nav.dragToDock")} />}
             style={{
-              width: 28,
-              height: 3,
-              borderRadius: radii.pill,
-              backgroundColor: draggingHeader() ? palette().accent : palette().borderSubtle,
-              opacity: draggingHeader() ? 1 : 0.7,
-              ...paintTransition(MOTION_DURATION.fast),
+              flex: 1,
+              minWidth: 24,
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: draggingHeader() ? "grabbing" : "grab",
+              userSelect: "none",
             }}
-          />
-        </View>
+          >
+            <View
+              style={{
+                width: 28,
+                height: 3,
+                borderRadius: radii.pill,
+                backgroundColor: draggingHeader() ? palette().accent : palette().borderSubtle,
+                opacity: draggingHeader() ? 1 : 0.7,
+                ...paintTransition(MOTION_DURATION.fast),
+              }}
+            />
+          </View>
+        </If>
         <If when={!controlsLead()}>{controls}</If>
       </View>
 
@@ -2078,7 +2119,12 @@ function ErrorBanner() {
 }
 
 function settingsSearchItems(query: string): SearchItem[] {
-  return findSettingsHits(query, 8).map(hit => ({
+  const mod = settingsModule();
+  if (!mod) {
+    void ensureSettingsModule();
+    return [];
+  }
+  return mod.findSettingsHits(query, 8).map(hit => ({
     id: "setting:" + (hit.anchor ? hit.key : hit.pageId),
     kind: "setting", label: hit.label, detail: hit.anchor ? hit.context : hit.detail,
     target: hit.pageId, settingsAnchor: hit.anchor,
@@ -2086,7 +2132,7 @@ function settingsSearchItems(query: string): SearchItem[] {
 }
 
 const shellControlActions: ControlPresenterActions = {
-  openSettingsPage: requestSettingsPage,
+  openSettingsPage: openSettingsPageLazy,
   openFolder: () => void pickAndOpenWorkspaceFolder(),
   newWorkspace: () => void openNewWorkspaceModal({ step: "project" }),
   newSession: () => runShellShortcut("chat.newSession"),
@@ -2101,7 +2147,9 @@ function canPickSearchWorkspace(): boolean {
 function resolveSearchCapability(destination: ControlDestination) {
   const target = resolveControlDestination(destination, true);
   if (target?.kind === "settings") {
-    if (!canOpenSettingsSearchTarget(target.page, target.anchor)) return null;
+    const mod = settingsModule();
+    if (mod && !mod.canOpenSettingsSearchTarget(target.page, target.anchor)) return null;
+    if (!mod) void ensureSettingsModule();
   }
   if (target?.kind === "action" && target.action === "project.open" && !canPickSearchWorkspace()) return null;
   return target;
@@ -2144,7 +2192,7 @@ function runShellSearchItem(item: SearchItem): void {
   if (item.kind === "setting") {
     closeGlobalSearch();
     navigateScene("settings");
-    requestSettingsPage(item.target as SettingsPageId, item.settingsAnchor);
+    openSettingsPageLazy(item.target as SettingsPageId, item.settingsAnchor);
     return;
   }
   void runSearchItem(item);
@@ -2251,17 +2299,6 @@ const SHELL_SHORTCUTS: ReadonlyArray<{ id: string; keystroke: string; run: () =>
   { id: "chat.newSession", keystroke: "mod+n", run: () => startNewConversation() },
 ];
 
-function bindShortcut(id: string, keystroke: string, run: () => void): (() => void) | null {
-  if (keystrokeReservedHere(keystroke)) return null;
-  const overFocused = shortcutNeedsOverFocused(id, keystroke);
-  try {
-    return keymap.bind(keystroke, () => run(), { when: "always", overFocused });
-  } catch (error) {
-    console.warn(`Shortcut ${keystroke} cannot be bound here`, error);
-    return null;
-  }
-}
-
 function runShellShortcut(id: string): void {
   SHELL_SHORTCUTS.find(shortcut => shortcut.id === id)?.run();
 }
@@ -2283,7 +2320,6 @@ function bindShellShortcuts(): void {
   // suspend while `shortcutRecording()` is active so `ShortcutRecorder` can capture
   // keys that are already bound.
   for (const shortcut of SHELL_SHORTCUTS) {
-    if (menuOwned.has(shortcut.id)) continue;
     effect(() => {
       if (shortcutRecording()) return;
       // Track overrides and focus context so `overFocused` adapts cleanly for Terminal & Markdown.
@@ -2293,10 +2329,11 @@ function bindShellShortcuts(): void {
       markdownVisualFocused();
       const def = shortcutDefinition(shortcut.id);
       const keystroke = def ? effectiveKeystroke(def) : shortcut.keystroke;
-      return bindShortcut(shortcut.id, keystroke, shortcut.run) ?? undefined;
+      if (menuOwned.has(shortcut.id) && !isCaretShortcut(keystroke)) return;
+      return bindAppShortcut(shortcut.id, keystroke, shortcut.run);
     });
   }
-  void loadKeybindings();
+  cleanup(runAfterInitialHydration(() => void loadKeybindings()));
 }
 
 async function toggleMainWindowFullscreen(): Promise<void> {
@@ -2483,22 +2520,15 @@ function CollapsedNavActions(props: { surface?: ControlSurface }) {
 
 function WindowsTitleBar() {
   return (
-    <TitleBar
+    <WindowsChromeTitleBar
       testID="windows-title-bar"
-      style={{
-        height: layout.topBarHeight,
-        backgroundColor: palette().chromeBg,
-        borderBottomWidth: 1,
-        borderColor: palette().chromeBorder,
-      }}
-    >
-      <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: space.md, gap: space.sm }}>
+      title={() => tr("product.name")}
+      leading={
         <If when={!compactShell() && !drawerOpen()}>
           <CollapsedNavActions surface="chrome" />
         </If>
-        <Text style={textStyle("label", { color: palette().chromeTextMuted })}>{tr("product.name")}</Text>
-      </View>
-    </TitleBar>
+      }
+    />
   );
 }
 
@@ -2693,6 +2723,10 @@ function PhoneTopBar() {
 }
 
 function PhoneTabs() {
+  const openTab = (scene: SceneId) => {
+    if (auxPaneOpen()) auxPaneOpen.set(false);
+    navigateScene(scene);
+  };
   const tabs = (): PhoneTab[] => (superAgentUi() ? superAgentTabs() : deviceTabs());
   // Sessions (the account's device → workspace → session tree) and Library.
   const deviceTabs = (): PhoneTab[] => [
@@ -2701,14 +2735,14 @@ function PhoneTabs() {
       label: tr("nav.sessions"),
       icon: "layers",
       active: activeScene() === "all-sessions",
-      onPress: () => navigateScene("all-sessions"),
+      onPress: () => openTab("all-sessions"),
     },
     {
       id: "library",
       label: tr("nav.library"),
       icon: "package",
       active: activeScene() === "library",
-      onPress: () => navigateScene("library"),
+      onPress: () => openTab("library"),
     },
   ];
   const superAgentTabs = (): PhoneTab[] => [
@@ -2717,21 +2751,21 @@ function PhoneTabs() {
       label: tr("nav.superAgent"),
       icon: "matrix",
       active: activeScene() === "openbitfun",
-      onPress: () => navigateScene("openbitfun"),
+      onPress: () => openTab("openbitfun"),
     },
     {
       id: "all-sessions",
       label: tr("nav.sessions"),
       icon: "layers",
       active: activeScene() === "all-sessions",
-      onPress: () => navigateScene("all-sessions"),
+      onPress: () => openTab("all-sessions"),
     },
     {
       id: "library",
       label: tr("nav.library"),
       icon: "package",
       active: activeScene() === "library",
-      onPress: () => navigateScene("library"),
+      onPress: () => openTab("library"),
     },
   ];
   return <PhoneTabBar tabs={tabs()} bottomInset={safeArea().bottom} />;
@@ -3031,27 +3065,17 @@ function StudioApp() {
     const family = fontSans();
     untracked(() => syncGlobalNativeTheme(family));
   });
-  void initAppLocale();
-  // Probe window chrome once before `startShellIntegration` so deferred tray init waits for it.
+  // Fast local-only reads first (zero network RTT): theme, font, content width, layout, window chrome.
   void initWindowChrome().then(() => {
     if (nativeWindow()) void readPendingUpdate();
   });
-  // The page's remembered appearance first (no flash), then the host's, which
-  // account settings sync may have changed on another device.
-  void loadAppearance().then(() => syncAppearanceFromHost({ initial: true }));
-  // The host's font baseline decides every text size in every scene, so it is
-  // read before anything is drawn rather than when the settings page opens.
-  void loadFontPreference();
+  const localAppearanceReady = loadAppearance();
+  void loadLocalFontPreference();
+  const localContentWidthReady = loadContentWidth();
   void loadBtwClosePreference();
-  // The stored conversation width shapes how every transcript is laid out, so it
-  // is read once here instead of when the settings page is opened.
-  void loadContentWidth().then(() => syncContentWidthFromHost());
-  initAccountSync();
   initAccountRecords();
-  ensureSendPolicy();
-  ensureQuickActions();
-  void loadAccountState();
   void loadShellLayout();
+  // Critical path: load workspaces/navigator + active session transcript first.
   // In fleet mode `state.ts`'s `fleetActive` effect loads workspaces from the
   // fleet navigator once; only load workspaces here on non-fleet connections
   // (or after a pending handshake settles as non-fleet) to avoid duplicate navigator reads.
@@ -3064,12 +3088,27 @@ function StudioApp() {
       void loadWorkspaces({ autoOpenRecent: true });
     }
   }
-  void loadSavedConnections();
+  cleanup(listenEvent("workspace-catalog-changed", () => {
+    if (!fleetActive()) void loadWorkspaces();
+  }));
+  // Register live event listeners immediately; initial host reconciliation & secondary
+  // RPCs run right after the first screen hydrates so they never contend with
+  // `fleet_navigator` or the active session's `get_session_transcript_view`.
   void startPermissionPrompts();
   void startQuestionPrompts();
   startNotifications();
   startAttentionStore();
   startSuperagentStore();
+  cleanup(runAfterInitialHydration(() => {
+    void initAppLocale();
+    void localAppearanceReady.then(() => syncAppearanceFromHost({ initial: true }));
+    void loadFontPreference();
+    void localContentWidthReady.then(() => syncContentWidthFromHost());
+    initAccountSync();
+    ensureQuickActions();
+    void loadAccountState();
+    void loadSavedConnections({ probeConnectivity: false });
+  }));
   const stopSpaceAgentSurface = installSpaceAgentSurface(); // wave22-p4: the agent opens Spaces inside the app
   cleanup(() => stopSpaceAgentSurface());
   // A scene id older code still sets directly (`activeScene.set("assistants")`) opens its route.
@@ -3129,7 +3168,7 @@ function StudioApp() {
     },
     openPetSettings: () => {
       navigateScene("settings");
-      requestSettingsPage("pet", undefined, true);
+      openSettingsPageLazy("pet", undefined, true);
     },
   });
   cleanup(() => stopShellIntegration());
@@ -3139,6 +3178,17 @@ function StudioApp() {
   cleanup(() => stopControlPresenter());
 
   bindShellShortcuts();
+
+  // Preload search catalogs on Global Search open and mount SSH modals lazily on first open.
+  effect(() => {
+    if (searchOpen()) {
+      ensureCapabilityCatalogLoaded();
+      void ensureSettingsModule();
+    }
+  });
+  effect(() => {
+    if (anySshModalOpen() && !sshModalsEverOpened()) sshModalsEverOpened.set(true);
+  });
 
   // Set first: routing to the session list reads it (a phone page, else the sidebar).
   effect(() => compactLayout.set(compactShell()));
@@ -3167,11 +3217,16 @@ function StudioApp() {
     if (overlay && !wasOverlay) untracked(() => drawerOpen.set(false));
     wasOverlay = overlay;
   });
+  let lastScene = activeScene();
   effect(() => {
-    activeScene();
+    const scene = activeScene();
     activeSessionId();
     activeConversationId();
     if (untracked(() => compactShell() || overlayNav())) untracked(() => drawerOpen.set(false));
+    if (scene !== lastScene && scene !== "sessions" && untracked(() => compactShell() && auxPaneOpen())) {
+      untracked(() => auxPaneOpen.set(false));
+    }
+    lastScene = scene;
   });
 
   let auxDragHeight: number | null = null;
@@ -3411,7 +3466,9 @@ function StudioApp() {
         <GlobalSearchPanel commands={localizedCommandItems} settings={settingsSearchItems} capabilities={searchCapabilities}
           activate={runShellSearchItem} icon={searchItemIcon} shortcut={shortcutLabelFor("search.global")} />
       </If>
-      <SshWorkspaceModals />
+      <If when={sshModalsEverOpened()}>
+        <LazySshWorkspaceModals />
+      </If>
       <AccountAuthModal />
       <RemoteDisclaimerModal />
       <SessionActionDialogs />
