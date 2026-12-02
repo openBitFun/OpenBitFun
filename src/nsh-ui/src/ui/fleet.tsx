@@ -4,7 +4,8 @@
 // pick a state color of their own. The backend owns every state: these atoms
 // draw the value they are given and derive nothing.
 
-import { Text, View, type StyleProp, type ViewStyle } from "nsh";
+import { Text, View, platform, type StyleProp, type ViewStyle } from "nsh";
+import { Haptics, TabBar as SystemTabBar } from "nsh/mobile";
 import { tr } from "../i18n";
 import {
   SurfaceContext,
@@ -477,12 +478,52 @@ export interface PhoneTab {
   onPress: () => void;
 }
 
+/** Native tab providers need their platform's symbol names. */
+function phoneSystemTabIcon(id: string): string | null {
+  switch (id) {
+    case "openbitfun":
+      return "sparkles";
+    case "all-sessions":
+      return "bubble.left.and.bubble.right";
+    case "inbox":
+      return "tray";
+    case "library":
+      return "square.grid.2x2";
+    default:
+      return null;
+  }
+}
+
 /**
- * The phone tab bar (visual spec §3): 56 plus the safe area, `chromeBg`, a top
- * hairline, equal tabs of icon 20 and label 11/500; the active tab is `accent`,
- * the others `chromeTextMuted`.
+ * The phone tab bar uses UIKit's system provider on a real iOS phone. Other
+ * surfaces keep the shared touch-sized fallback and the same tab semantics.
  */
 export function PhoneTabBar(props: { tabs: PhoneTab[]; bottomInset?: number }) {
+  const nativeIOS = () => platform.os === "ios" && platform.version !== "0.0";
+  const selectedIndex = () => Math.max(0, props.tabs.findIndex(tab => tab.active));
+  if (nativeIOS()) {
+    return (
+      <SystemTabBar
+        testID="phone-tab-bar"
+        items={props.tabs.map(tab => ({
+          title: tab.label,
+          icon: phoneSystemTabIcon(tab.id),
+          badge: tab.badge && tab.badge > 0 ? String(tab.badge) : null,
+        }))}
+        selectedIndex={selectedIndex()}
+        onChange={({ index }) => {
+          Haptics.selection();
+          props.tabs[index]?.onPress();
+        }}
+        style={{
+          flexShrink: 0,
+          height: layout.phoneSystemTabBarHeight + (props.bottomInset ?? 0),
+          paddingBottom: props.bottomInset ?? 0,
+          backgroundColor: palette().canvas,
+        }}
+      />
+    );
+  }
   return (
     <SurfaceContext.Provider value="chrome">
       <View

@@ -321,6 +321,7 @@ import {
 } from "./src/superagentStore";
 import { startAttentionStore } from "./src/attentionStore";
 import { fleetUnavailable } from "./src/fleetStore";
+<<<<<<< HEAD
 import {
   auxPaneScopeInfo,
   auxShowScopeSwitcher,
@@ -328,6 +329,10 @@ import {
   type AuxPaneScopeInfo,
 } from "./src/auxScope";
 import { PhoneTabBar, deviceGlyphIcon, type PhoneTab } from "./src/ui/fleet";
+=======
+import { PhoneTabBar, type PhoneTab } from "./src/ui/fleet";
+import { PhoneMaterial } from "./src/ui/phone/PhoneMaterial";
+>>>>>>> 201ad322a7 (feat(nsh-ui): use native iOS phone chrome)
 import { WhiteboardRenderer } from "./src/ui/WhiteboardRenderer";
 import { BrowserPageLayer, BrowserScene } from "./src/scenes/BrowserScene";
 import type { SettingsPageId } from "./src/settingsStore";
@@ -2838,7 +2843,8 @@ function PhoneTopBar() {
   const isHome = () => activeScene() === phoneHomeScene();
   const isLibrary = () => activeScene() === "library";
   return (
-    <View
+    <PhoneMaterial
+      tone="chrome"
       accessibilityLabel="phone-top-bar"
       style={{
         height: layout.phoneTopBarHeight,
@@ -2847,9 +2853,6 @@ function PhoneTopBar() {
         flexDirection: "row",
         alignItems: "center",
         gap: space.xs,
-        backgroundColor: palette().canvas,
-        borderBottomWidth: 1,
-        borderColor: palette().borderSubtle,
       }}
     >
       <View style={{ minWidth: isLibrary() ? space.xs : layout.touchTarget, alignItems: "flex-start", flexShrink: 0 }}>
@@ -2935,7 +2938,7 @@ function PhoneTopBar() {
           </View>
         </If>
       </View>
-    </View>
+    </PhoneMaterial>
   );
 }
 

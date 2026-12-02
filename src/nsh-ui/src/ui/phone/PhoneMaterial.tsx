@@ -1,0 +1,43 @@
+import { platform, shadersAvailable, View, type JSX, type ViewStyle } from "nsh";
+import { palette } from "../../theme";
+
+export type PhoneMaterialTone = "chrome" | "surface" | "overlay";
+
+interface PhoneMaterialProps {
+  tone?: PhoneMaterialTone;
+  style?: ViewStyle;
+  accessibilityLabel?: string;
+  testID?: string;
+  children?: JSX.Element;
+}
+
+/**
+ * One material policy for the phone shell. iOS and the web use the existing
+ * blur pipeline when it is available. Android keeps the same translucent
+ * surface without assuming a blur implementation, and every platform has an
+ * opaque themed fallback.
+ */
+export function PhoneMaterial(props: PhoneMaterialProps): JSX.Element {
+  const tone = props.tone ?? "chrome";
+  const backgroundColor = () => {
+    if (tone === "overlay") return palette().glassOverlayBg;
+    if (tone === "surface") return palette().glassSurface;
+    return palette().glassChromeBg;
+  };
+  const blurSupported = () =>
+    (platform.os === "ios" || platform.os === "web") && shadersAvailable();
+
+  return (
+    <View
+      accessibilityLabel={props.accessibilityLabel}
+      testID={props.testID}
+      style={{
+        backgroundColor: backgroundColor(),
+        ...(blurSupported() ? { backdropFilter: "blur(20px) saturate(1.2)" } : {}),
+        ...props.style,
+      }}
+    >
+      {props.children}
+    </View>
+  );
+}

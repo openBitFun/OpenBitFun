@@ -677,7 +677,9 @@ const sessionsPaneWidth = signal(0);
 const sessionOverlayWidth = signal(0);
 const sessionsInteractiveWidth = computed(() => Math.max(0, sessionsPaneWidth() - sessionOverlayWidth()));
 const sessionsCompact = computed(() => sessionsPaneWidth() > 0 && sessionsInteractiveWidth() < 600);
-const sessionsPadX = computed(() => (sessionsCompact() || anyRightSplitOpen() ? space.lg : space.xxl));
+const sessionsPadX = computed(() =>
+  compactLayout() ? space.md : sessionsCompact() || anyRightSplitOpen() ? space.lg : space.xxl,
+);
 const transcriptColumnWidth = computed(() => {
   const cap = contentWidth();
   const paneW = sessionsPaneWidth();
@@ -2189,8 +2191,6 @@ function ConversationHeader(props: { paneToRight: () => boolean; auxPaneHosted?:
             alignItems: "center",
             gap: space.xs,
             backgroundColor: palette().canvas,
-            borderBottomWidth: 1,
-            borderColor: palette().borderSubtle,
           }}
         >
           <TouchTargetButton
