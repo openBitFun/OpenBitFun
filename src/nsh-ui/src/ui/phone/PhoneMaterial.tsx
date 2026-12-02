@@ -1,7 +1,7 @@
 import { platform, shadersAvailable, View, type JSX, type ViewStyle } from "nsh";
 import { palette } from "../../theme";
 
-export type PhoneMaterialTone = "chrome" | "surface" | "overlay";
+export type PhoneMaterialTone = "canvas" | "chrome" | "surface" | "overlay";
 
 interface PhoneMaterialProps {
   tone?: PhoneMaterialTone;
@@ -18,14 +18,15 @@ interface PhoneMaterialProps {
  * opaque themed fallback.
  */
 export function PhoneMaterial(props: PhoneMaterialProps): JSX.Element {
-  const tone = props.tone ?? "chrome";
+  const tone = () => props.tone ?? "chrome";
   const backgroundColor = () => {
-    if (tone === "overlay") return palette().glassOverlayBg;
-    if (tone === "surface") return palette().glassSurface;
+    if (tone() === "canvas") return palette().canvas;
+    if (tone() === "overlay") return palette().glassOverlayBg;
+    if (tone() === "surface") return palette().glassSurface;
     return palette().glassChromeBg;
   };
   const blurSupported = () =>
-    (platform.os === "ios" || platform.os === "web") && shadersAvailable();
+    tone() !== "canvas" && (platform.os === "ios" || platform.os === "web") && shadersAvailable();
 
   return (
     <View
