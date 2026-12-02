@@ -3042,6 +3042,7 @@ export const zhCNMessages: Record<MessageKey, string> = {
   "settings.subscriptions.loginFailed": "登录未完成",
   "settings.subscriptions.loginCode": "验证码：{{code}}",
   "settings.subscriptions.copyAddress": "复制地址",
+  "settings.acp.permissionRejectOnce": "单次拒绝工具调用",
   "settings.acp.permissionAsk": "工具调用前询问",
   "settings.acp.permissionAllowOnce": "单次允许工具调用",
   // end settings (round 4)

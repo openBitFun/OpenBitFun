@@ -3042,6 +3042,7 @@ export const zhTWMessages: Record<MessageKey, string> = {
   "settings.subscriptions.loginFailed": "登入未完成",
   "settings.subscriptions.loginCode": "驗證碼：{{code}}",
   "settings.subscriptions.copyAddress": "複製位址",
+  "settings.acp.permissionRejectOnce": "單次拒絕工具呼叫",
   "settings.acp.permissionAsk": "工具呼叫前詢問",
   "settings.acp.permissionAllowOnce": "單次允許工具呼叫",
   // end settings (round 4)

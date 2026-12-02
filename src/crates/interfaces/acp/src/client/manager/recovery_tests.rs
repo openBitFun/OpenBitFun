@@ -1920,3 +1920,31 @@ async fn releasing_while_the_admitted_turn_loads_never_sends_its_prompt() -> Ope
     assert_eq!(next["params"]["sessionId"], "wire-fence");
     Ok(())
 }
+
+#[tokio::test]
+async fn config_editor_repairs_and_deletes_without_restart() -> OpenBitFunResult<()> {
+    let fixture = TestSession::new().await?;
+    let service = fixture.service;
+    let broken = json!({"example": {"command": 19, "future": "preserved"}});
+    service
+        .config_service
+        .set_config(CONFIG_PATH, broken)
+        .await?;
+    let mut document: serde_json::Value = serde_json::from_str(&service.load_json_config().await?)?;
+    assert!(service
+        .save_json_config(&document.to_string())
+        .await
+        .is_err());
+    document["acpClients"]["example"]["command"] = json!("example");
+    service.save_json_config(&document.to_string()).await?;
+    assert_eq!(service.list_clients().await?[0].id, "example");
+    let saved: serde_json::Value = serde_json::from_str(&service.load_json_config().await?)?;
+    assert_eq!(saved, document);
+    let registry = get_global_tool_registry();
+    let tool_name = AcpAgentTool::tool_name_for("example");
+    assert!(registry.read().await.get_tool(&tool_name).is_some());
+    service.save_json_config(r#"{"acpClients":{}}"#).await?;
+    assert!(service.list_clients().await?.is_empty());
+    assert!(registry.read().await.get_tool(&tool_name).is_none());
+    Ok(())
+}

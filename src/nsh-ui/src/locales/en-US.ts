@@ -3043,6 +3043,7 @@ export const enUSMessages = {
   "settings.subscriptions.loginFailed": "The sign-in did not finish",
   "settings.subscriptions.loginCode": "Code: {{code}}",
   "settings.subscriptions.copyAddress": "Copy address",
+  "settings.acp.permissionRejectOnce": "Reject tool calls once",
   "settings.acp.permissionAsk": "Ask before tool calls",
   "settings.acp.permissionAllowOnce": "Allow tool calls once",
   // end settings (round 4)
