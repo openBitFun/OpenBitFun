@@ -25,6 +25,7 @@ import type {
   ViewToken,
 } from "nsh";
 import { DiffView, Input, TextView } from "nsh/base";
+import { Haptics } from "nsh/mobile";
 import { CaptionActionStrip, SceneAtWindowTop, SceneCaptionInset } from "../ui/titleBar";
 import { fleetActive, fleetDeviceContext, invokeCommand } from "../bridge";
 import { errorMessageOf } from "../backendConnection";
@@ -7367,7 +7368,11 @@ function ComposerSubmitAction(props: {
   const disabled = () => !showStop() && isDisabled();
   const icon = () => showStop() ? "stop" : "arrow-up";
   const label = () => showStop() ? props.stopLabel ?? "Stop" : props.sendLabel ?? "Send";
-  const activate = () => showStop() ? props.onStop() : props.onSend();
+  const activate = () => {
+    if (useTouch()) Haptics.impact("light");
+    if (showStop()) props.onStop();
+    else props.onSend();
+  };
   return (
     <MorphSlot
       morphKey={() => (showStop() ? "stop" : "send")}

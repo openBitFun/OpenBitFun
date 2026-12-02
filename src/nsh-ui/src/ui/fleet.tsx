@@ -4,8 +4,9 @@
 // pick a state color of their own. The backend owns every state: these atoms
 // draw the value they are given and derive nothing.
 
-import { Text, View, platform, type StyleProp, type ViewStyle } from "nsh";
+import { Text, View, type StyleProp, type ViewStyle } from "nsh";
 import { Haptics, TabBar as SystemTabBar } from "nsh/mobile";
+import { nativeIOSPhone } from "./phone/phoneTokens";
 import { tr } from "../i18n";
 import {
   SurfaceContext,
@@ -499,9 +500,8 @@ function phoneSystemTabIcon(id: string): string | null {
  * surfaces keep the shared touch-sized fallback and the same tab semantics.
  */
 export function PhoneTabBar(props: { tabs: PhoneTab[]; bottomInset?: number }) {
-  const nativeIOS = () => platform.os === "ios" && platform.version !== "0.0";
   const selectedIndex = () => Math.max(0, props.tabs.findIndex(tab => tab.active));
-  if (nativeIOS()) {
+  if (nativeIOSPhone()) {
     return (
       <SystemTabBar
         testID="phone-tab-bar"
