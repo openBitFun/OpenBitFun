@@ -759,6 +759,8 @@ impl AcpClientService {
             );
 
             probes.push(AcpClientRequirementProbe {
+                preset_name: builtin_acp_client_preset(&id).map(|preset| preset.name.to_owned()),
+                cli_installable: spec.install_package.is_some(),
                 id,
                 tool,
                 adapter,
@@ -858,6 +860,8 @@ impl AcpClientService {
             );
 
             probes.push(AcpClientRequirementProbe {
+                preset_name: builtin_acp_client_preset(&id).map(|preset| preset.name.to_owned()),
+                cli_installable: spec.install_package.is_some(),
                 id,
                 tool,
                 adapter,
@@ -1032,12 +1036,23 @@ impl AcpClientService {
             }
         };
         let transport = AcpTransport::new(transport);
+        let status = connection.status.read().await;
+        if *status != AcpClientStatus::Starting {
+            drop(status);
+            if let Some(child) = child {
+                terminate_child_process_tree(connection_id, child).await;
+            }
+            return Err(OpenBitFunError::cancelled(
+                "ACP client stopped during startup",
+            ));
+        }
         *connection.child.lock().await = child;
         let service = self.clone();
         let connection_for_task = connection.clone();
         let (cx_tx, cx_rx) = oneshot::channel();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         *connection.shutdown_tx.lock().await = Some(shutdown_tx);
+        drop(status);
 
         let connect_task = tokio::spawn(async move {
             let result = Client
@@ -1121,9 +1136,17 @@ impl AcpClientService {
                 return Err(startup_timeout_error(client_id, "initialize"));
             }
         };
+        let mut status = connection.status.write().await;
+        if *status != AcpClientStatus::Starting {
+            drop(status);
+            self.stop_connection_instance(&connection).await;
+            return Err(OpenBitFunError::cancelled(
+                "ACP client stopped during initialization",
+            ));
+        }
         *connection.connection.write().await = Some(cx);
         *connection.agent_capabilities.write().await = Some(agent_capabilities);
-        *connection.status.write().await = AcpClientStatus::Running;
+        *status = AcpClientStatus::Running;
         info!(
             "ACP client started: id={} remote_connection_id={} duration_ms={}",
             client_id,
@@ -1170,6 +1193,9 @@ impl AcpClientService {
             session.released.store(true, Ordering::Release);
         }
         client.sessions.clear();
+        for handle in client.cancel_handles.iter() {
+            self.session_permission_modes.remove(&handle.session_id);
+        }
         client.cancel_handles.clear();
         *status = AcpClientStatus::Stopped;
         self.clients
@@ -1201,6 +1227,12 @@ impl AcpClientService {
                 .map(|entry| entry.key().clone())
                 .collect::<Vec<_>>();
             if session_keys.is_empty() {
+                if client.id
+                    == session_client_connection_id(&client.client_id, openbitfun_session_id)
+                {
+                    released = true;
+                    idle_clients.push(client);
+                }
                 continue;
             }
 
@@ -1217,7 +1249,17 @@ impl AcpClientService {
                 let active_session_id =
                     if let Some((_, session)) = client.sessions.remove(&session_key) {
                         session.released.store(true, Ordering::Release);
-                        let mut session = session.protocol.lock().await;
+                        // A prompt owns the protocol mutex until it finishes. Wake it
+                        // before waiting, including when the agent ignores cancellation.
+                        let mut session = match session.protocol.try_lock() {
+                            Ok(guard) => guard,
+                            Err(_) => {
+                                if let Some(handle) = client.cancel_handles.get(&session_key) {
+                                    let _ = handle.cancel();
+                                }
+                                session.protocol.lock().await
+                            }
+                        };
                         let session_id = session
                             .active
                             .as_ref()
@@ -1304,6 +1346,28 @@ impl AcpClientService {
         parse_config_value(document.clone())?;
         self.config_service
             .set_config(CONFIG_PATH, document)
+            .await?;
+        self.initialize_all().await?;
+        self.remote_capability_store.clear().await
+    }
+
+    /// Add a preset without replacing an existing user configuration.
+    pub async fn add_client_preset(self: &Arc<Self>, client_id: &str) -> OpenBitFunResult<()> {
+        let preset = default_config_for_builtin_client(client_id)
+            .ok_or_else(|| OpenBitFunError::NotFound(format!("Unknown ACP preset: {client_id}")))?;
+        self.config_service
+            .update_config_or_insert(
+                CONFIG_PATH,
+                Some(json!({ "acpClients": {} })),
+                |value: &mut serde_json::Value| {
+                    let config = parse_config_value(value.clone())?;
+                    if !config.acp_clients.contains_key(client_id) {
+                        *value = config_document(value.take());
+                        value["acpClients"][client_id] = serde_json::to_value(&preset)?;
+                    }
+                    Ok(())
+                },
+            )
             .await?;
         self.initialize_all().await?;
         self.remote_capability_store.clear().await

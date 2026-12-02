@@ -9,6 +9,7 @@
 // draw is still edited). Per-connection install state is not drawn; the probe
 // and the list report this machine only.
 
+import { tr } from "./i18n";
 import { computed, signal } from "nsh";
 import { fleetActive, invokeCommand, invokeRawCommand } from "./bridge";
 import { reloadAgentModes } from "./agentModeStore";
@@ -50,6 +51,8 @@ export interface AcpRequirement {
 
 /** What a probe reported for one client. */
 export interface AcpProbe {
+  presetName: string;
+  cliInstallable: boolean;
   id: string;
   tool: AcpRequirement | null;
   adapter: AcpRequirement | null;
@@ -59,6 +62,10 @@ export interface AcpProbe {
 
 export const acpClients = signal<AcpClient[]>([]);
 export const acpProbes = signal<Record<string, AcpProbe>>({});
+export const availableAcpPresets = computed(() => {
+  const configured = new Set(acpClients().map(client => client.id));
+  return Object.values(acpProbes()).filter(probe => probe.presetName && !configured.has(probe.id));
+});
 export const acpSupported = signal<boolean | null>(null);
 export const acpListError = signal("");
 export const acpNotice = signal("");
@@ -126,6 +133,8 @@ function readProbe(entry: unknown): AcpProbe | null {
   if (!id) return null;
   return {
     id,
+    presetName: readString(record, ["presetName"]),
+    cliInstallable: record.cliInstallable === true,
     tool: readRequirement(record.tool),
     adapter: readRequirement(record.adapter),
     runnable: record.runnable === true,
@@ -280,7 +289,7 @@ export async function saveAcpJson(): Promise<boolean> {
 }
 
 async function clientAction(
-  action: "stop_acp_client" | "install_acp_client_cli",
+  action: "stop_acp_client" | "install_acp_client_cli" | "predownload_acp_client_adapter" | "add_acp_client_preset",
   clientId: string,
   label: string,
 ): Promise<void> {
@@ -288,8 +297,9 @@ async function clientAction(
   acpBusy.set(clientId);
   acpNotice.set("");
   try {
-    await invokeCommand<unknown>(action, { clientId }, { target: device });
+    await invokeSettingsMutation(action, { clientId }, { target: device });
     if (device !== deviceContext()) return;
+    if (action === "add_acp_client_preset") reloadAgentModes();
     acpNotice.set(`${label} ${clientId}`);
     await loadAcpClients();
     if (device === deviceContext()) await probeAcpClients(true);
@@ -298,6 +308,14 @@ async function clientAction(
   } finally {
     if (device === deviceContext()) acpBusy.set("");
   }
+}
+
+export async function addAcpPreset(clientId: string): Promise<void> {
+  await clientAction("add_acp_client_preset", clientId, tr("settings.acp.presetAdded"));
+}
+
+export async function downloadAcpAdapter(clientId: string): Promise<void> {
+  await clientAction("predownload_acp_client_adapter", clientId, tr("settings.acp.adapterReady"));
 }
 
 /** Stops a running client process. */

@@ -6382,6 +6382,10 @@ function composerPlusItems(compact: boolean): DropdownMenuItem[] {
       onSelect: fromPlus(() => openMention()),
     },
     {
+      id: "composer-acp", icon: "bot", label: tr("sessions.delegateAcp"), accessibilityLabel: "composer-acp",
+      onSelect: fromPlus(() => openMention(undefined, "acp")),
+    },
+    {
       id: "actions",
       icon: "bolt",
       label: tr("sessions.quickActions"),
@@ -11173,6 +11177,10 @@ function SecondaryComposerDock() {
             label: tr("sessions.referenceFile"),
             accessibilityLabel: "secondary-reference",
             onSelect: fromPlus(() => openMention(secondaryMentionOwner)),
+          },
+          {
+            id: "secondary-composer-acp", icon: "bot", label: tr("sessions.delegateAcp"), accessibilityLabel: "secondary-composer-acp",
+            onSelect: fromPlus(() => openMention(secondaryMentionOwner, "acp")),
           },
           {
             id: "sec-pick-images",

@@ -148,6 +148,9 @@ import {
   acpProbing,
   acpProbes,
   acpRowStatus,
+  availableAcpPresets,
+  addAcpPreset,
+  downloadAcpAdapter,
   acpSupported,
   closeAcpJson,
   editAcpJson,
@@ -4249,7 +4252,7 @@ function AcpSection() {
                       onPress={() => void stopAcpClient(client().id)}
                     />
                   </If>
-                  <If when={acpProbes()[client().id] && !acpProbes()[client().id].runnable}>
+                  <If when={acpProbes()[client().id]?.cliInstallable && !acpProbes()[client().id]?.tool?.installed}>
                     <Button
                       label={
                         acpBusy() === client().id
@@ -4262,10 +4265,28 @@ function AcpSection() {
                       onPress={() => void installAcpClient(client().id)}
                     />
                   </If>
+                  <If when={acpProbes()[client().id]?.adapter?.installed === false}>
+                    <Button label={tr("settings.acp.downloadAdapter")} size="sm" variant="secondary"
+                      disabled={!!acpBusy()} onPress={() => void downloadAcpAdapter(client().id)} />
+                  </If>
                 </View>
               </View>
             )}
           </Each>
+          <If when={acpSupported() === true && !acpListError() && availableAcpPresets().length > 0}>
+            <View style={{ paddingHorizontal: SETTINGS_ROW_INSET, paddingVertical: space.md, gap: space.sm }}>
+              <Text style={textStyle("caption")}>{tr("settings.acp.availablePresets")}</Text>
+              <Each of={availableAcpPresets()} key={preset => preset.id}>
+                {preset => (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                    <Text style={{ ...textStyle("body"), flex: 1 }}>{preset().presetName}</Text>
+                    <Button label={tr("common.add")} size="sm" variant="secondary" disabled={!!acpBusy()}
+                      accessibilityLabel={"acp-add-" + preset().id} onPress={() => void addAcpPreset(preset().id)} />
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
         </View>
 
         <ModalDialog
