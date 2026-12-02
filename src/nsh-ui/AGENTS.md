@@ -383,16 +383,7 @@ switcher in the main flow.
   on the live tool. State a user changes lives per card for the transcript's
   lifetime; nothing is persisted. Images, maps and HTML are shown without
   network or scripts and say so.
-- `src/visualize/`: visualize-skill figures. The transcript carries each
-  turn's sealed figure HTML (`publishedFigures`, read as an array or the older
-  map); `FigureFrame` shows it in an offline web view (`figureDocument.ts`:
-  strict CSP, the reader's palette as the CSS variables the skill names,
-  `window.openai` over `window.nsh.postMessage`, ECharts when the fragment uses
-  it, registered as `echartsScript` by each entry from `assets/vendor`). A
-  follow-up fills the composer; links open in the system browser; state lives
-  per figure while the window shows the transcript. Without web views, or
-  without a sealed source, the reference card shows. Atlas maps, street
-  basemaps, `viz-calendar` and data bindings are not ported.
+- The shared visualize reader loads sealed sources from the producing turn. FigureFrame draws OpenUI programs and supported historical declarations with NSH. Old HTML and unsupported charts show recoverable text and observations. Regeneration appends the turn and artifact reference to the owning session draft. Keep all transcript paths, including nested HtmlView and display math, on native views.
 - `src/nativeui/` and `genui-kit/`: `NativeUI` cards (TSX the Agent writes,
   compiled by `openbitfun-native-ui`). A host that runs them installs
   `installNativeCardHost` (the desktop's `openbitfun.genui-card` native

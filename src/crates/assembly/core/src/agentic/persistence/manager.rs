@@ -5727,9 +5727,16 @@ mod tests {
         manager
             .seal_completed_figures(workspace.path(), &mut scripted)
             .await;
+        assert_eq!(scripted.published_figures[uri], None);
+        let native = r#"{"kind":"openui-lang","content":"root = Text(1)"}"#;
+        std::fs::write(dir.join("map.html"), native).unwrap();
+        scripted.published_figures.clear();
+        manager
+            .seal_completed_figures(workspace.path(), &mut scripted)
+            .await;
         assert_eq!(
             scripted.published_figures[uri].as_ref().unwrap().source,
-            "a subsequent revision"
+            native
         );
         scripted.start_time = u64::MAX;
         scripted.published_figures.clear();

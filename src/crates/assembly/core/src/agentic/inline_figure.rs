@@ -109,6 +109,82 @@ pub fn register_figure_verifier(verifier: FigureVerifier) {
     let _ = VERIFIER.set(verifier);
 }
 
+/// Accept one native program per new publication. Historical snapshots skip this gate.
+pub(super) fn native_figure_payload(source: &str) -> bool {
+    fn native_json(json: &str) -> bool {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+            return false;
+        };
+        let Some(program) = value["content"].as_str() else {
+            return false;
+        };
+        // Ignore literals and line comments when checking OpenUI component calls.
+        static TOKENS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r#"(?s:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|//[^\n]*|\bHtmlView\s*\("#,
+            )
+            .unwrap()
+        });
+        value["kind"] == "openui-lang"
+            && !program.trim().is_empty()
+            && !TOKENS
+                .find_iter(program)
+                .any(|token| token.as_str().starts_with("HtmlView"))
+    }
+    if source.trim_start().starts_with('{') {
+        return native_json(source);
+    }
+    let Ok(tree) = htmd::HtmlToMarkdown::new().html_to_tree(source) else {
+        return false;
+    };
+    let root = tree.root();
+    let html_children = root.children();
+    let Some(html) = html_children.iter().find(|n| n.tag_name() == Some("html")) else {
+        return false;
+    };
+    let sections = html.children();
+    let Some(body) = sections.iter().find(|n| n.tag_name() == Some("body")) else {
+        return false;
+    };
+    let contents = body.children();
+    let mut figures = contents
+        .iter()
+        .filter(|n| n.tag_name().is_some() || n.text().is_some_and(|t| !t.trim().is_empty()));
+    let Some(figure) = figures.next() else {
+        return false;
+    };
+    if figures.next().is_some()
+        || figure.tag_name() != Some("figure")
+        || figure.attr("data-openbitfun-visualize").is_none()
+    {
+        return false;
+    }
+    let mut found = false;
+    for child in figure.children().iter() {
+        match child.tag_name() {
+            None | Some("figcaption") => continue,
+            Some("script")
+                if !found
+                    && child.attr("data-openbitfun-openui").is_some()
+                    && child
+                        .attr("type")
+                        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json")) =>
+            {
+                let nodes = child.children();
+                found = nodes
+                    .first()
+                    .and_then(|n| n.text().map(|t| native_json(&t)))
+                    .unwrap_or(false);
+                if !found {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    found
+}
+
 pub(super) async fn verify_written_figure(
     context: &ToolUseContext,
     uri: &str,
@@ -129,6 +205,11 @@ pub(super) async fn verify_written_figure(
     if source.trim().is_empty() || source.len() > MAX_SOURCE_BYTES {
         data["visualization_checked"] = false.into();
         message.push_str("\nThis revision cannot be published. Write a nonempty figure of at most 1 MiB before replying.");
+        return;
+    }
+    if !native_figure_payload(source) {
+        data["visualization_checked"] = false.into();
+        message.push_str(&format!("\nThis figure was not published. Use Write or Edit at {uri} to supply a native OpenUI JSON object with kind openui-lang and a nonempty content program. Replace HtmlView and browser scripts with native components."));
         return;
     }
     let Some(verifier) = VERIFIER.get() else {

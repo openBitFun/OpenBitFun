@@ -10,21 +10,21 @@
 // What this surface draws differently from the React renderer, on purpose and
 // visibly: images and maps are not fetched (this window has no network grant),
 // so they show their caption and an Open link; HtmlView and free documents show
-// their static HTML with scripts off; YouTube is a link. Unknown components are
+// their saved text in native views; YouTube is a link. Unknown components are
 // listed under the card rather than dropped silently.
 
-import { Canvas, cleanup, Clipboard, computed, openUrl, Path2D, Scroll, signal, Text, View, WebView } from "nsh";
+import { Canvas, cleanup, Clipboard, computed, openUrl, Path2D, Scroll, signal, Text, View } from "nsh";
 import type { JSX, Signal } from "nsh";
 import { Input, Slider, TextView } from "nsh/base";
 import type { ToolCallView } from "../format";
 import { tr } from "../i18n";
-import { sendTurn } from "../state";
+import { LegacyFigure } from "../visualize/LegacyFigure";
+import { staticHtmlText, observationText } from "../visualize/figureSpec";
 import { compactLayout, controlHeight, fontMono, inputFontSans, layout, palette, radii, space as themeSpace, textLineHeight, textSize, typeScale } from "../theme";
 import { Icon, type IconName } from "../ui/icons";
 import { ChoiceIndicator } from "../ui/ChoiceIndicator";
 import { LUCIDE_PATHS } from "../ui/lucideIcons";
 import { createMarkdownStyles } from "../ui/markdown";
-import { DisplayMath } from "../ui/markdownEditor";
 import { createPopupFade, MOTION_DURATION, paintTransition, pressTransition, tactileActiveStyle } from "../ui/motion";
 import { SelectDropdown, pushToast } from "../ui/overlays";
 import { Button, IconButton, SegmentedTabs, focusRingStyle, type ButtonVariant } from "../ui/primitives";
@@ -63,6 +63,7 @@ export function resetGenUIState(): void {
 }
 
 interface GenContext {
+  regenerate(): void;
   set(name: string, value: unknown): void;
   run(action: GenAction | null, fallbackMessage?: string): void;
   /** Whether presses and edits act (false while the source still streams in). */
@@ -82,6 +83,7 @@ export function GenUIToolItem(props: {
   status: ToolRunState;
   sessionKey: string | null;
   turnId: string;
+  onRegenerate: () => void;
   onSubmit: (sessionKey: string, message: string) => Promise<boolean>;
   fallback: JSX.Element;
 }) {
@@ -100,7 +102,7 @@ export function GenUIToolItem(props: {
       }
     >
       {current => (
-        <If when={current().kind === "openui-lang"} else={<GenUIHtmlDocument doc={current()} />}>
+        <If when={current().kind === "openui-lang"} else={<LegacyFigure title={current().title} text={staticHtmlText(current().content)} onRegenerate={props.onRegenerate} />}>
           <Each of={identities()} key={identity => identity.key}>
             {identity => {
               const origin = identity().sessionKey;
@@ -108,6 +110,7 @@ export function GenUIToolItem(props: {
                 doc={current()}
                 cardId={props.cardId}
                 stateKey={identity().key}
+                onRegenerate={props.onRegenerate}
                 submit={text => origin ? props.onSubmit(origin, text) : Promise.resolve(false)}
               />;
             }}
@@ -144,6 +147,7 @@ export function GenUIApplication(props: {
   doc: GenUIDocument;
   cardId: string;
   stateKey: string;
+  onRegenerate: () => void;
   submit: (message: string) => Promise<boolean>;
 }) {
   const state = cardState(props.stateKey);
@@ -155,6 +159,7 @@ export function GenUIApplication(props: {
     return root ? [root] : [];
   });
   const ctx: GenContext = {
+    regenerate: () => props.onRegenerate(),
     interactive: () => !props.doc.streaming,
     set(name, value) {
       state.update(current => ({ ...current, [name]: value }));
@@ -219,6 +224,9 @@ export function GenUIApplication(props: {
         <Text style={{ color: palette().textMuted, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.45) }}>
           {tr("genui.empty")}
         </Text>
+      </If>
+      <If when={!props.doc.streaming && (!evaluation().root || evaluation().unknown.length > 0 || program().errors.length > 0)}>
+        <Button label={tr("chat.figures.regenerate")} size="sm" variant="ghost" onPress={props.onRegenerate} />
       </If>
       <If when={evaluation().unknown.length > 0 ? evaluation().unknown.join(", ") : ""}>
         {names => (
@@ -587,13 +595,9 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
       const tex = () => display(p().tex);
       return (
         <View accessibilityLabel="genui-math" style={{ minWidth: 0 }}>
-          <If when={truthy(p().inline)} else={<DisplayMath tex={tex()} />}>
-            <TextView
-              document={{ blocks: [{ type: "paragraph", content: [{ type: "math", tex: tex() }] }] }}
-              selectable
-              styles={createMarkdownStyles({ compact: true })}
-            />
-          </If>
+          <TextView document={{ blocks: truthy(p().inline)
+            ? [{ type: "paragraph", content: [{ type: "math", tex: tex() }] }]
+            : [{ type: "math", tex: tex() }] }} selectable styles={createMarkdownStyles({ compact: true })} />
         </View>
       );
     }
@@ -693,7 +697,7 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
     case "Table":
       return <GenTable node={props.node} ctx={ctx} />;
     case "Chart":
-      return <GenChart node={props.node} />;
+      return <GenChart node={props.node} onRegenerate={props.ctx.regenerate} />;
     case "Flashcard":
       return <GenFlashcard node={props.node} ctx={ctx} />;
     case "Celebration":
@@ -707,7 +711,7 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
     case "Svg":
       return <GenSvg node={props.node} />;
     case "HtmlView":
-      return <GenHtml html={display(p().html)} title={display(p().title)} height={typeof p().height === "number" ? (p().height as number) : 320} />;
+      return <LegacyFigure text={staticHtmlText(display(p().html))} title={display(p().title)} onRegenerate={props.ctx.regenerate} />;
     default:
       // SVG shapes outside an Svg, and anything else this renderer has no drawing for.
       return <View />;
@@ -1410,7 +1414,7 @@ function formatChartValue(value: number, format: unknown, currency: unknown): st
   return display(Math.round(value * 100) / 100);
 }
 
-function GenChart(props: { node: GenElement }) {
+function GenChart(props: { node: GenElement; onRegenerate: () => void }) {
   const p = () => props.node.props;
   const data = computed(() => (Array.isArray(p().data) ? (p().data as unknown[]) : []).filter(row => row && typeof row === "object") as Record<string, unknown>[]);
   const xKey = () => (typeof p().x === "string" ? (p().x as string) : Object.keys(data()[0] ?? {}).find(key => typeof data()[0]?.[key] !== "number") ?? "");
@@ -1423,6 +1427,7 @@ function GenChart(props: { node: GenElement }) {
   const height = () => Math.max(120, Math.min(480, toNumber(p().height) || 220));
   const empty = computed(() => data().length === 0 || series().length === 0);
   return (
+    <If when={["line", "bar", "area", "pie", "donut", "scatter"].includes(type())} else={<LegacyFigure text={observationText(p())} onRegenerate={props.onRegenerate} />}>
     <View style={{ gap: themeSpace.sm }} accessibilityLabel={`genui-chart-${type()}`}>
       <If
         when={!empty()}
@@ -1581,6 +1586,7 @@ function GenChart(props: { node: GenElement }) {
         </View>
       </If>
     </View>
+    </If>
   );
 }
 
@@ -1745,69 +1751,5 @@ function GenSvg(props: { node: GenElement }) {
         cx.restore();
       }}
     />
-  );
-}
-
-// --- Free HTML ---------------------------------------------------------------------------------
-
-/** Static HTML: scripts off, no network (a strict CSP), its own website data. */
-function sandboxedHtml(html: string, css?: string): string {
-  const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:">`;
-  const style = css ? `<style>${css}</style>` : "";
-  const body = /<html[\s>]/i.test(html) ? html.replace(/<head(\s[^>]*)?>/i, match => `${match}${policy}${style}`) : `<!doctype html><html><head>${policy}${style}</head><body>${html}</body></html>`;
-  return /<head(\s[^>]*)?>/i.test(html) || !/<html[\s>]/i.test(html) ? body : body.replace(/<html([^>]*)>/i, `<html$1><head>${policy}${style}</head>`);
-}
-
-function GenHtml(props: { html: string; css?: string; title?: string; height: number }) {
-  const failed = signal("");
-  return (
-    <View style={{ gap: themeSpace.chip }}>
-      <If
-        when={failed()}
-        else={
-          <WebView
-            html={sandboxedHtml(props.html, props.css)}
-            javaScriptEnabled={false}
-            incognito
-            style={{
-              height: Math.min(props.height, compactLayout() ? 320 : props.height),
-              alignSelf: "stretch",
-              borderRadius: radii.md,
-              overflow: "hidden",
-            }}
-            onError={(event: { message: string }) => failed.set(event.message || "error")}
-          />
-        }
-      >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: themeSpace.sm }}>
-          <Text style={{ color: palette().textMuted, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4), flex: 1, minWidth: 0 }}>
-            {tr("genui.htmlUnavailable")}
-          </Text>
-          <Button
-            label={tr("common.tryAgain")}
-            variant="ghost"
-            size="sm"
-            style={compactLayout() ? { minHeight: layout.touchTarget } : undefined}
-            onPress={() => failed.set("")}
-          />
-        </View>
-      </If>
-      <Text style={{ color: palette().textMuted, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.35) }}>
-        {tr("genui.scriptsOff")}
-      </Text>
-    </View>
-  );
-}
-
-function GenUIHtmlDocument(props: { doc: GenUIDocument }) {
-  return (
-    <View style={{ gap: 6 }}>
-      <If when={props.doc.title}>
-        <Text style={{ color: palette().textMuted, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.3), fontWeight: "500" }}>
-          {props.doc.title}
-        </Text>
-      </If>
-      <GenHtml html={props.doc.content} css={props.doc.css} height={420} />
-    </View>
   );
 }

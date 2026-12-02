@@ -264,7 +264,7 @@ impl FileWriteTool {
             "properties": {
                 "payload": {
                     "type": "string",
-                    "description": "A path-first Write payload in the format `+++ {file_path}\n{file_content}` (workspace-relative path, absolute path inside the workspace, or exact `openbitfun://...` URI). New inline visualization artifacts must use the `openbitfun://current-session/artifacts/visualizations/v2/` namespace. Content lines do not need a leading `+`."
+                    "description": "A path-first Write payload in the format `+++ {file_path}\n{file_content}` (workspace-relative path, absolute path inside the workspace, or exact `openbitfun://...` URI). New inline figures contain native OpenUI JSON (kind openui-lang and a nonempty content program) and must use the `openbitfun://current-session/artifacts/visualizations/v2/` namespace. Content lines do not need a leading `+`."
                 }
             },
             "required": ["payload"],
@@ -278,7 +278,7 @@ impl FileWriteTool {
 Accepts ONLY the single `payload` string in format:
 `+++ {file_path}\n{file_content}`
 - Line 1 must start with `+++ ` followed by a workspace-relative path, an absolute path inside the workspace, or an exact `openbitfun://...` URI; everything after the first newline is written verbatim (do NOT add leading `+` or diff headers; do NOT pass `file_path` or `content` as separate keys).
-- New inline visualization artifacts must use `openbitfun://current-session/artifacts/visualizations/v2/<slug>.html`. The `v1` namespace is read-compatible only and is normalized to `v2` for new writes.
+- New inline figures contain native OpenUI JSON (kind openui-lang and a nonempty content program) and must use `openbitfun://current-session/artifacts/visualizations/v2/<slug>.html`. The `v1` namespace is read-compatible only and is normalized to `v2` for new writes.
 - If `+++ {file_path}` is missing, the payload is saved to `__OPENBITFUN_WRITE_FALLBACK_DIRECTORY__/write_{suffix}.tmp`.
 - Prefer `Edit` for existing files; if overwriting an existing file, use the Read tool first.
 - Do not create unsolicited documentation/README files or add emojis unless requested.
@@ -823,7 +823,12 @@ mod tests {
             .insert("__openbitfun_test_runtime_root".into(), json!(root.path()));
         let uri = "openbitfun://current-session/artifacts/visualizations/v2/map.html";
         let write = |content: &str| json!({"payload": format!("+++ {uri}\n{content}")});
-        for body in ["".into(), "x".repeat(1024 * 1024 + 1)] {
+        for body in [
+            "".into(),
+            "x".repeat(1024 * 1024 + 1),
+            "<p>old HTML</p>".into(),
+            json!({"kind":"openui-lang","content":"root = HtmlView()"}).to_string(),
+        ] {
             let result = FileWriteTool::new()
                 .call_impl(&write(&body), &context)
                 .await
@@ -886,7 +891,8 @@ mod tests {
             context
                 .custom_data
                 .insert("__openbitfun_test_runtime_root".into(), json!(root.path()));
-            let html = format!("<figure>{session}</figure>");
+            let html = json!({"kind":"openui-lang", "content":format!("root = Text({session:?})")})
+                .to_string();
             let result = FileWriteTool::new()
                 .call_impl(&json!({"payload": format!("+++ {uri}\n{html}")}), &context)
                 .await
@@ -945,7 +951,7 @@ mod tests {
                     panic!("missing absolute edit")
                 };
                 assert_eq!(data["visualization_uri"], uri);
-                assert_eq!(data["visualization_source"], "<figure>tick</figure>");
+                assert_eq!(data["visualization_source"], html.replace(session, "tick"));
             } else {
                 let resolved = context.resolve_tool_path(file.to_str().unwrap()).unwrap();
                 assert!(

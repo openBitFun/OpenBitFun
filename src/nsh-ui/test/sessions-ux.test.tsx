@@ -1614,7 +1614,7 @@ test("an ambiguous model command opens the same picker with its search already f
   expect(backend.actions()).not.toContain("submit_user_message");
 });
 
-test("visualize native figure paths render layers, variants, data views, maps and HTML fallback", async () => {
+test("visualize native figure paths render layers, variants, data views, maps and native HTML recovery", async () => {
   const backend = createBackend();
   const figure = (slug: string, title: string, source: string) => ({
     uri: `openbitfun://current-session/artifacts/visualizations/v2/${slug}.html`,
@@ -1660,7 +1660,9 @@ test("visualize native figure paths render layers, variants, data views, maps an
   expect(text).toContain("Native review");
   expect(text).toContain("Start");
   expect(text).toContain("Finish");
-  expect(app.shows("text:browser document")).toBe(false);
+  expect(text).toContain("browser document");
+  expect(app.shows("Regenerate native figure")).toBe(true);
+  expect(app.shows("WebView")).toBe(false);
   await app.press("Remote");
   await app.waitFor("Routes to the owner device.");
   await app.press("Contracts");

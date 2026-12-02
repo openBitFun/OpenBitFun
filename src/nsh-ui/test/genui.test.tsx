@@ -152,6 +152,7 @@ test("GenUI controls keep their card state and send to their session across a fl
   withTurns(backend, genuiTurn(STEPPER.replace("Pasta night for", "Entry menu for"), { guests: 2 }), "s-a1");
   withTurns(backend, genuiTurn(STEPPER
     .replace("Pasta night for", "Owner menu for")
+    .replace("title, stepper", 'HtmlView("<p>Archived counts</p>"), title, stepper')
     .replace('"More"', '"More for owner"')
     .replaceAll("Suggest a wine", "Suggest a wine for owner")), "s-b1");
   const host = fleetObpHost(backend, {
@@ -185,6 +186,13 @@ test("GenUI controls keep their card state and send to their session across a fl
   } });
   expect(composerValue(app)).toBe("Entry draft");
   expect(composerValue(app, "secondary-composer")).toBe("Owner draft");
+
+  await app.press("Regenerate native figure");
+  const recoveredDraft = composerValue(app, "secondary-composer") as string;
+  expect(recoveredDraft).toContain("Owner draft\n\n");
+  expect(recoveredDraft).toContain("turn-genui");
+  expect(composerValue(app)).toBe("Entry draft");
+  expect(sent()).toHaveLength(1);
 
   await app.hover("id:split-divider-proximity-left");
   await app.press("split-divider-swap");

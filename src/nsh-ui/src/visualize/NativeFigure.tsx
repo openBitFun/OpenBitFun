@@ -1,11 +1,8 @@
 import { Canvas, computed, Scroll, signal, Text, View } from "nsh";
 import { DatePicker } from "nsh/base";
 import type { DatePickerValue } from "nsh/base";
-import { composerText } from "../state";
 import { palette, radii, space, textLineHeight, textSize } from "../theme";
 import { Button, SegmentedTabs } from "../ui/primitives";
-import { pushToast } from "../ui/overlays";
-import { tr } from "../i18n";
 import type { FigureSpec } from "./figureSpec";
 
 type RecordRow = Record<string, unknown>;
@@ -16,7 +13,7 @@ function text(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number") return Number.isFinite(value) ? String(value) : "";
   if (typeof value === "boolean") return value ? "true" : "false";
-  return JSON.stringify(value);
+  return JSON.stringify(value) ?? "";
 }
 
 function number(value: unknown): number {
@@ -167,21 +164,17 @@ function ChartCanvas(props: { spec: Record<string, unknown>; rows: RecordRow[]; 
           return;
         }
         const slot = width / Math.max(1, rows.length);
-        if (type === "bar" || type === "horizontalBar" || type.includes("stackedBar")) {
+        if (type === "bar") {
           rows.forEach((row, index) => {
-            let offset = 0;
             keys.forEach((key, seriesIndex) => {
               const value = number(row[key]);
-              const stacked = type.includes("stacked");
-              const barWidth = Math.max(3, (slot * 0.72) / (stacked ? 1 : Math.max(1, keys.length)) - 2);
-              const x = left + index * slot + slot * 0.14 + (stacked ? 0 : seriesIndex * (slot * 0.72) / Math.max(1, keys.length));
-              const barTop = y(stacked ? offset + value : Math.max(0, value));
+              const width = slot * 0.72 / keys.length;
+              const x = left + index * slot + slot * 0.14 + seriesIndex * width;
               cx.fillStyle = colors[seriesIndex % colors.length];
-              cx.fillRect(x, barTop, barWidth, Math.max(1, y(stacked ? offset : 0) - barTop));
-              offset += value;
+              cx.fillRect(x, Math.min(y(0), y(value)), Math.max(1, width - 2), Math.abs(y(0) - y(value)));
             });
           });
-        } else {
+        } else if (type === "line") {
           keys.forEach((key, seriesIndex) => {
             cx.strokeStyle = colors[seriesIndex % colors.length];
             cx.lineWidth = 2;
@@ -346,33 +339,11 @@ function NativeCalendar(props: { spec: Record<string, unknown>; caption: string;
   );
 }
 
-function NativeList(props: { spec: Record<string, unknown>; caption: string; onFollowUp: FollowUp }) {
-  const kind = text(props.spec.kind);
-  const rows = rowsOf(props.spec);
-  const errorFrames = (props.spec.error && typeof props.spec.error === "object" && Array.isArray((props.spec.error as RecordRow).frames)) ? (props.spec.error as RecordRow).frames as unknown[] : [];
-  const list = Array.isArray(props.spec.spans) ? props.spec.spans as unknown[] : errorFrames.length ? errorFrames : Array.isArray(props.spec.frames) ? props.spec.frames as unknown[] : rows;
-  return (
-    <View style={{ gap: space.sm }}>
-      <FigureTitle title={text(props.spec.title) || props.caption} description={text(props.spec.description)} />
-      <View style={{ gap: space.xs }}>
-        {list.map((entry, index) => {
-          const record = entry && typeof entry === "object" ? entry as RecordRow : {};
-          const label = text(record.name || record.title || record.function || record.id) || `Step ${index + 1}`;
-          const detail = text(record.summary || record.file || record.service || record.message || record.durationMs);
-          return <View style={{ padding: space.sm, borderRadius: radii.sm, borderWidth: 1, borderColor: palette().borderSubtle, backgroundColor: palette().surfaceTertiary }}><Text style={{ color: palette().text, fontSize: textSize(12), fontWeight: "600" }}>{label}</Text><Text style={{ color: palette().textMuted, fontSize: textSize(11) }}>{detail}</Text></View>;
-        })}
-      </View>
-      <FollowUpButton spec={props.spec} onFollowUp={props.onFollowUp} />
-    </View>
-  );
-}
-
 function NativeSpec(props: { figure: FigureSpec; onFollowUp: FollowUp }) {
   const kind = text(props.figure.spec.kind);
   if (kind === "table") return <NativeTable spec={props.figure.spec} caption={props.figure.caption} onFollowUp={props.onFollowUp} />;
   if (kind === "tabs" || kind === "layers") return <NativeTabs spec={props.figure.spec} caption={props.figure.caption} onFollowUp={props.onFollowUp} />;
   if (kind === "calendar") return <NativeCalendar spec={props.figure.spec} caption={props.figure.caption} onFollowUp={props.onFollowUp} />;
-  if (["request-waterfall", "flame-chart", "stack-trace", "sankey"].includes(kind)) return <NativeList spec={props.figure.spec} caption={props.figure.caption} onFollowUp={props.onFollowUp} />;
   return chartSpecOf(props.figure.spec).map(chart => <NativeChart spec={chart} caption={props.figure.caption} onFollowUp={props.onFollowUp} />);
 }
 
@@ -382,11 +353,4 @@ export function NativeFigure(props: { figureKey: string; figures: FigureSpec[]; 
       {props.figures.map(figure => <View style={{ gap: space.sm }}><If when={Boolean(figure.caption)}><Text style={{ color: palette().text, fontSize: textSize(14), lineHeight: textLineHeight(14, 1.35), fontWeight: "600" }}>{figure.caption}</Text></If><NativeSpec figure={figure} onFollowUp={props.onFollowUp} /></View>)}
     </View>
   );
-}
-
-export function nativeFollowUp(prompt: string): void {
-  const value = prompt.trim();
-  if (!value) return;
-  composerText.set(value);
-  pushToast(tr("nativeUi.askReady"), "info");
 }
