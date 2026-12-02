@@ -1,4 +1,6 @@
-# Interactive figures, version 1
+# OpenUI figure component contract
+
+Use the v2 visualization artifact namespace for every new figure. The `version` field in the declarative examples below describes the data contract and is unrelated to the artifact URI namespace. Never write a new figure under `visualizations/v1/`.
 
 ## Native OpenUI source
 

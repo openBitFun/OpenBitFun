@@ -38,7 +38,13 @@ import { sessionReferenceDraft, type SessionReferenceDraft } from "../sessionRef
 import type { PendingTurnState } from "../state";
 import { space } from "../theme";
 import { publishedFigure } from "../toolDetailStore";
-import { extractVisualizeDirectives, hasVisualizeDirective, stripVisualizeDirectives, type InlineFigureDirective } from "../ui/markdown";
+import {
+  canonicalVisualizePath,
+  extractVisualizeDirectives,
+  hasVisualizeDirective,
+  stripVisualizeDirectives,
+  type InlineFigureDirective,
+} from "../ui/markdown";
 import { isCardExpanded, persistedToolState } from "../ui/toolCards";
 
 /** Gap above every row except the first. `<List>` gap stays 0 so open group steps sit closer. */
@@ -343,7 +349,7 @@ const turnFigureSources = new BoundedLruCache<string, Map<string, string>>({
 
 /** The sealed source of figure `path` in turn `turnId`, when the turn carried it. */
 export function figureSourceOf(turnId: string | undefined, path: string): string | undefined {
-  return turnId ? turnFigureSources.get(turnId)?.get(path) : undefined;
+  return turnId ? turnFigureSources.get(turnId)?.get(canonicalVisualizePath(path)) : undefined;
 }
 
 /** `publishedFigures` as entries: the transcript sends an array; a map (older records) also reads. */
@@ -368,7 +374,7 @@ export function publishedFiguresOf(turn: unknown): InlineFigureDirective[] {
     for (const entry of raw) {
       const item = entry as Record<string, unknown> | null;
       if (item && typeof item.uri === "string" && typeof item.source === "string" && item.source) {
-        sources.set(item.uri.trim(), item.source);
+        sources.set(canonicalVisualizePath(item.uri.trim()), item.source);
       }
     }
     if (sources.size > 0) turnFigureSources.set(turnId, sources);
@@ -385,7 +391,11 @@ export function publishedFiguresOf(turn: unknown): InlineFigureDirective[] {
     if (!entry || typeof entry !== "object") continue;
     const item = entry as Record<string, unknown>;
     const path =
-      typeof item.uri === "string" ? item.uri.trim() : typeof item.path === "string" ? item.path.trim() : "";
+      typeof item.uri === "string"
+        ? canonicalVisualizePath(item.uri.trim())
+        : typeof item.path === "string"
+          ? canonicalVisualizePath(item.path.trim())
+          : "";
     if (!path || inlinePaths.has(path)) continue;
     const title = typeof item.title === "string" && item.title.trim() ? item.title.trim() : undefined;
     if (typeof item.uri === "string" && !title && !publishedFigure(turn as TranscriptTurnView, path)) continue;

@@ -45,7 +45,14 @@ import type { ReviewTarget } from "../reviewStore";
 import { stateColor } from "./fleet";
 import { Icon, type IconName } from "./icons";
 import { openImageLightbox } from "./ImageLightbox";
-import { createDiffViewStyles, extractVisualizeDirectives, hasVisualizeDirective, inferCodeLanguage, stripVisualizeDirectives } from "./markdown";
+import {
+  canonicalVisualizePath,
+  createDiffViewStyles,
+  extractVisualizeDirectives,
+  hasVisualizeDirective,
+  inferCodeLanguage,
+  stripVisualizeDirectives,
+} from "./markdown";
 import {
   ActiveFlowText,
   BrandSpinner,
@@ -259,7 +266,7 @@ export function visualizationFiguresOf(call: ToolCallView): Array<{ path: string
   const figures: Array<{ path: string; slug: string; title?: string }> = [];
   const seen = new Set<string>();
   const add = (path: string, title?: string) => {
-    const trimmed = path.trim();
+    const trimmed = canonicalVisualizePath(path.trim());
     if (!trimmed || seen.has(trimmed)) return;
     seen.add(trimmed);
     const base = trimmed.replace(/\\/g, "/").split("/").filter(Boolean).pop() ?? trimmed;

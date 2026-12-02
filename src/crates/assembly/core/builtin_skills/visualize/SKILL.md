@@ -5,6 +5,10 @@ description: "Show a visual or an interactive tool in the conversation. Use for 
 
 # Visual answers in FlowChat
 
+## Output contract
+
+Use the current artifact and reference formats in every new response. Write figures under `openbitfun://current-session/artifacts/visualizations/v2/`. Put an inline reference on its own line only as `visualize{"path":"openbitfun://current-session/artifacts/visualizations/v2/<slug>.html"}`. Do not use the legacy `visualizations/v1/` namespace, and do not emit a fenced `visualize{"path":...}` line. Existing v1 figures remain readable when a user asks to revise or reuse one, but new writes and new references must use v2.
+
 Choose the format from what the reader needs to see or do.
 
 - Use a Markdown table for a comparison the reader can understand by scanning rows and columns.

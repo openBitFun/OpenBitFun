@@ -814,6 +814,14 @@ export interface InlineFigureDirective {
   source?: string;
 }
 
+/** Keeps legacy figure references readable while presenting the canonical URI. */
+export function canonicalVisualizePath(path: string): string {
+  return path.replace(
+    "openbitfun://current-session/artifacts/visualizations/v1/",
+    "openbitfun://current-session/artifacts/visualizations/v2/",
+  );
+}
+
 function legacyVisualizeDirective(line: string): { path: string; title?: string; source?: string } | undefined {
   const match = line.match(LEGACY_VISUALIZE_LINE_RE);
   if (!match) return undefined;
@@ -821,7 +829,7 @@ function legacyVisualizeDirective(line: string): { path: string; title?: string;
     const parsed: unknown = JSON.parse(match[1]);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
     const record = parsed as Record<string, unknown>;
-    const path = typeof record.path === "string" ? record.path.trim() : "";
+    const path = typeof record.path === "string" ? canonicalVisualizePath(record.path.trim()) : "";
     if (!path) return undefined;
     const title = typeof record.title === "string" && record.title.trim() ? record.title.trim() : undefined;
     const source = typeof record.source === "string" && record.source ? record.source : undefined;
@@ -863,7 +871,7 @@ export function extractVisualizeDirectives(
       const parsed: unknown = JSON.parse(rawJson.trim());
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         const record = parsed as Record<string, unknown>;
-        const path = typeof record.path === "string" ? record.path.trim() : "";
+        const path = typeof record.path === "string" ? canonicalVisualizePath(record.path.trim()) : "";
         const title = typeof record.title === "string" && record.title.trim() ? record.title.trim() : undefined;
         const source = typeof record.source === "string" && record.source ? record.source : undefined;
         if (path && !seen.has(path)) {

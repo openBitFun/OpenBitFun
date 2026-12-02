@@ -12,6 +12,13 @@ const URI_PREFIX: &str = "openbitfun://current-session/artifacts/visualizations/
 const LEGACY_URI_PREFIX: &str = "openbitfun://current-session/artifacts/visualizations/v1/";
 pub(crate) const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 
+/// New writes use the v2 artifact namespace while reads continue to accept v1.
+pub(crate) fn canonical_figure_write_path(path: &str) -> String {
+    path.strip_prefix(LEGACY_URI_PREFIX)
+        .map(|name| format!("{URI_PREFIX}{name}"))
+        .unwrap_or_else(|| path.to_owned())
+}
+
 pub(crate) fn figure_uri(path: &str, session_dir: Option<&Path>) -> Option<String> {
     let filename = if let Some(name) = path.strip_prefix(URI_PREFIX) {
         name
@@ -182,7 +189,7 @@ pub(super) async fn verify_written_figure(
 
 #[cfg(test)]
 mod tests {
-    use super::figure_uri;
+    use super::{canonical_figure_write_path, figure_uri};
     use std::path::Path;
 
     #[test]
@@ -200,6 +207,22 @@ mod tests {
                 ))
             );
         }
+    }
+
+    #[test]
+    fn canonicalizes_legacy_figure_paths_for_new_writes() {
+        assert_eq!(
+            canonical_figure_write_path(
+                "openbitfun://current-session/artifacts/visualizations/v1/legacy.html"
+            ),
+            "openbitfun://current-session/artifacts/visualizations/v2/legacy.html"
+        );
+        assert_eq!(
+            canonical_figure_write_path(
+                "openbitfun://current-session/artifacts/visualizations/v2/current.html"
+            ),
+            "openbitfun://current-session/artifacts/visualizations/v2/current.html"
+        );
     }
 
     #[test]

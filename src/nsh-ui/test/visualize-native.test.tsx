@@ -14,6 +14,14 @@ test("visualize parser accepts legacy fenced references", () => {
   }]);
 });
 
+test("visualize parser presents legacy v1 artifact paths as canonical v2 paths", () => {
+  const parsed = extractVisualizeDirectives(
+    `visualize${JSON.stringify({ path: "openbitfun://current-session/artifacts/visualizations/v1/commit-history.html" })}`,
+  );
+
+  expect(parsed.figures[0]?.path).toBe("openbitfun://current-session/artifacts/visualizations/v2/commit-history.html");
+});
+
 test("visualize native envelope resolves to an OpenUI document", () => {
   const source = `<figure data-openbitfun-visualize><figcaption>Architecture</figcaption><script type="application/json" data-openbitfun-openui>${JSON.stringify({
     kind: "openui-lang",
