@@ -30,46 +30,26 @@ async fn build_transient_client(
     model_config: openbitfun_core::service::config::types::AIModelConfig,
     global_config: &openbitfun_core::service::config::GlobalConfig,
 ) -> Result<openbitfun_core::infrastructure::ai::AIClient, String> {
-    let auth = model_config.auth.clone();
     let stream_options = openbitfun_core::infrastructure::ai::build_stream_options_for_model(
         &global_config.ai,
         Some(&model_config),
     );
 
-    let mut ai_config: openbitfun_core::util::types::AIConfig = model_config
+    let ai_config: openbitfun_core::util::types::AIConfig = model_config
         .clone()
         .try_into()
         .map_err(|e| format!("Failed to convert configuration: {}", e))?;
-    let skip_ssl_verify = ai_config.skip_ssl_verify;
 
     let proxy_config = if global_config.ai.proxy.enabled {
         Some(global_config.ai.proxy.clone())
     } else {
         None
     };
-    let subscription_options =
-        openbitfun_core::infrastructure::subscription_auth::SubscriptionHttpOptions::new(
-            proxy_config.clone(),
-            skip_ssl_verify,
-        );
-
-    openbitfun_core::infrastructure::ai::client_factory::apply_subscription_auth_with_options(
-        &auth,
-        &mut ai_config,
-        &subscription_options,
-    )
-    .await
-    .map_err(|e| format!("Failed to resolve subscription auth: {}", e))?;
-
-    let client =
-        openbitfun_core::infrastructure::ai::client_factory::apply_subscription_request_profile(
-            &auth,
-            openbitfun_core::infrastructure::ai::AIClient::new_with_runtime_options(
-                ai_config,
-                proxy_config,
-                stream_options,
-            ),
-        );
+    let client = openbitfun_core::infrastructure::ai::AIClient::new_with_runtime_options(
+        ai_config,
+        proxy_config,
+        stream_options,
+    );
     Ok(
         openbitfun_core::infrastructure::ai::client_factory::apply_model_default_reasoning(
             client,
@@ -131,23 +111,10 @@ pub(crate) async fn test_ai_config_connection(args: &Value) -> Result<Value, Str
         .any(|cap| matches!(cap, ModelCapability::ImageUnderstanding))
         || matches!(config.category, ModelCategory::Multimodal);
     let client = create_transient_ai_client_for_config(config).await?;
-    let mut result = client
-        .test_connection()
+    let result = client
+        .test_model_connection(image_input)
         .await
         .map_err(|error| error.to_string())?;
-    if result.success && image_input {
-        let image = client
-            .test_image_input_connection()
-            .await
-            .map_err(|error| error.to_string())?;
-        result.response_time_ms += image.response_time_ms;
-        result.model_response = image.model_response.or(result.model_response);
-        if !image.success {
-            result.success = false;
-            result.message_code = image.message_code;
-            result.error_details = image.error_details;
-        }
-    }
     serde_json::to_value(result).map_err(|error| error.to_string())
 }
 

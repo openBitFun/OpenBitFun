@@ -114,6 +114,9 @@ export interface ControllerDevice {
   route: string | null;
 }
 
+/** Maximum foreground backoff between account-device handshake attempts. */
+export const ACTIVE_RETRY_CAP_MS = 5_000;
+
 /** How `connect` opens the connection. */
 export interface ControllerConnectOptions {
   /**
@@ -121,6 +124,8 @@ export interface ControllerConnectOptions {
    * advances it). A port that cannot pass it connects plainly.
    */
   fleet?: FleetHello;
+  /** Cancels a pending handshake when another fleet entry wins. */
+  signal?: AbortSignal;
 }
 
 /** A live backend connection to one device. */
@@ -210,7 +215,9 @@ export function controllerErrorCode(error: unknown): ControllerErrorCode {
  * app, or a page that already runs the device's own UI). `away`: the device
  * ships another UI, and `open()` leaves this page for it.
  */
-export type ControllerUiPlacement = { kind: "here" } | { kind: "away"; open(): Promise<void> };
+export type ControllerUiPlacement =
+  | { kind: "here"; checkInBackground?: boolean }
+  | { kind: "away"; open(): Promise<void> };
 
 /** A newer or changed web UI bundle advertised by the connected device or fleet. */
 export interface ControllerUiUpdate {

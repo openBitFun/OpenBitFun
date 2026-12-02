@@ -129,6 +129,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "2.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
+
+[[package]]
+name = "alloc-stdlib"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195"
+dependencies = [
+ "alloc-no-stdlib",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -230,17 +245,6 @@ name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
-
-[[package]]
-name = "apple-native-keyring-store"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b350bfd03649e07aa05c0a81b3e15934374e585c98204a57e20b9d49f49bb9a"
-dependencies = [
- "keyring-core",
- "log",
- "security-framework",
-]
 
 [[package]]
 name = "arbitrary"
@@ -865,6 +869,16 @@ name = "borrow-or-share"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
+
+[[package]]
+name = "brotli-decompressor"
+version = "5.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
+]
 
 [[package]]
 name = "bs58"
@@ -5755,19 +5769,14 @@ name = "openbitfun-ai-adapters"
 version = "2.0.0"
 dependencies = [
  "anyhow",
- "apple-native-keyring-store",
  "async-trait",
  "axum",
  "base64 0.22.1",
  "chrono",
- "dirs 6.0.0",
  "eventsource-stream",
- "fs2",
  "futures",
  "hex",
  "image 0.25.10",
- "keyring-core",
- "libc",
  "log",
  "openbitfun-agent-stream",
  "openbitfun-core-types",
@@ -5784,9 +5793,6 @@ dependencies = [
  "tokio-tungstenite 0.29.0",
  "tokio-util",
  "urlencoding",
- "uuid",
- "windows-native-keyring-store",
- "zbus-secret-service-keyring-store",
 ]
 
 [[package]]
@@ -6144,6 +6150,7 @@ dependencies = [
  "regex",
  "reqwest",
  "resvg",
+ "same-file",
  "semver",
  "serde",
  "serde_json",
@@ -6286,7 +6293,9 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "brotli-decompressor",
  "clap",
+ "flate2",
  "futures",
  "hmac",
  "log",
@@ -10780,8 +10789,10 @@ name = "tool-runtime"
 version = "2.0.0"
 dependencies = [
  "anydoc",
+ "csv",
  "dashmap",
  "dunce",
+ "flate2",
  "futures",
  "globset",
  "grep-regex",
@@ -10801,6 +10812,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tokio",
  "tokio-util",
  "vte",

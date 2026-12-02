@@ -24,6 +24,7 @@ import { readAccountIdentity } from "../accountIdentity";
 import { createWebSocketConnection } from "../webSocketConnection";
 import { callController, controllerSocketFactory } from "./controllerSocket";
 import {
+  ACTIVE_RETRY_CAP_MS,
   ControllerError,
   readGitHubChallenge,
   readGitHubPoll,
@@ -177,10 +178,20 @@ export function uiPrepareError(error: unknown): ControllerError {
 }
 
 interface PageLaunchState {
-  handoff?: { deviceId?: unknown } | null;
+  handoff?: {
+    deviceId?: unknown;
+    at?: unknown;
+    session?: unknown;
+    bundleId?: unknown;
+    bundleVersion?: unknown;
+    ownerDeviceId?: unknown;
+  } | null;
   showDevices?: unknown;
   uiError?: { reason?: unknown; file?: unknown } | null;
 }
+
+/** Max age for reusing the launcher's `/session?include=devices` snapshot on `/b/` handoff. */
+const HANDOFF_SESSION_MAX_AGE_MS = 30_000;
 
 /** The launch state for what the page realm read (`openbitfun.controller.page`). */
 export function launchStateOf(page: PageLaunchState | null | undefined): ControllerLaunchState {
@@ -255,12 +266,12 @@ export interface UiUpdateDecisionInput {
 export function shouldOfferUiUpdate(input: UiUpdateDecisionInput): boolean {
   if (!input.runningBundleId || !input.candidateBundleId) return false;
   if (input.candidateBundleId === input.runningBundleId) return false;
-  const versionCmp = compareManifestVersions(input.candidateVersion, input.runningVersion);
-  if (versionCmp !== null) {
-    if (versionCmp < 0) return false;
-    if (versionCmp > 0) return true;
-  }
-  return Boolean(input.runningOwnerDeviceId) && input.candidateOwnerDeviceId === input.runningOwnerDeviceId;
+  return isUiUpgrade(input.runningVersion, input.runningOwnerDeviceId, input.candidateVersion, input.candidateOwnerDeviceId);
+}
+
+function isUiUpgrade(currentVersion: string | null, currentOwner: string | null, version: string | null, owner: string): boolean {
+  const order = compareManifestVersions(version, currentVersion);
+  return order === null || order === 0 ? currentOwner === owner : order > 0;
 }
 
 export function createWebController(options: WebControllerOptions): ControllerPort {
@@ -274,11 +285,14 @@ export function createWebController(options: WebControllerOptions): ControllerPo
   /** One-shot devices payload preloaded by `GET /session?include=devices` for the first `listDevices()`. */
   let prefetchedDevices: Record<string, unknown> | null = null;
   let devicesInFlight: Promise<Record<string, unknown>> | null = null;
+  let devicesLookup: AbortController | null = null;
   /** Device X25519 public keys supplied inline by `/devices` (avoids a separate `/devices/:id/key` RTT). */
   const deviceKeys = new Map<string, string>();
-  /** The running page's manifest version and bundle owner, captured when `placeUi` stays here. */
+  /** The running page's manifest version and bundle owner, captured from handoff or `placeUi`. */
   let runningVersion: string | null = null;
   let runningOwnerDeviceId: string | null = null;
+  /** One-shot fresh `/session?include=devices` snapshot carried from the launcher handoff. */
+  let handoffSession: Record<string, unknown> | null = null;
 
   function ingestDevicesPayload(answer: Record<string, unknown>): void {
     rememberCloudNode(answer.cloudNode);
@@ -304,13 +318,23 @@ export function createWebController(options: WebControllerOptions): ControllerPo
       return Promise.resolve(recentDevices.answer);
     }
     if (!devicesInFlight) {
-      devicesInFlight = request("/devices")
+      // Ranking refreshes share this request. Release it on a stalled network
+      // so the next pass can discover devices that came online meanwhile.
+      const lookup = new AbortController();
+      devicesLookup = lookup;
+      const timer = setTimeout(() => lookup.abort(), connectTimeoutMs);
+      devicesInFlight = request("/devices", { signal: lookup.signal })
         .then(answer => {
+          if (lookup.signal.aborted) throw new ControllerError("network", "The device list request was cancelled");
           ingestDevicesPayload(answer);
           return answer;
         })
         .finally(() => {
-          devicesInFlight = null;
+          clearTimeout(timer);
+          if (devicesLookup === lookup) {
+            devicesLookup = null;
+            devicesInFlight = null;
+          }
         });
     }
     return devicesInFlight;
@@ -323,7 +347,7 @@ export function createWebController(options: WebControllerOptions): ControllerPo
     cloudNode = deviceId && path.startsWith("/") ? { deviceId, path } : null;
   }
 
-  async function request(path: string, init: { method?: string; body?: unknown } = {}): Promise<Record<string, unknown>> {
+  async function request(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<Record<string, unknown>> {
     const fetcher = options.fetch ?? (globalThis as { fetch?: Fetcher }).fetch;
     if (typeof fetcher !== "function") throw new ControllerError("network", "This page cannot make requests");
     let response: FetchResponse;
@@ -332,6 +356,7 @@ export function createWebController(options: WebControllerOptions): ControllerPo
         method: init.method ?? "GET",
         credentials: "same-origin",
         cache: "no-store",
+        ...(init.signal ? { signal: init.signal } : {}),
         headers: init.body === undefined ? { Accept: "application/json" } : { "Content-Type": "application/json", Accept: "application/json" },
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
       });
@@ -374,17 +399,13 @@ export function createWebController(options: WebControllerOptions): ControllerPo
     kind: "web",
     get github() { return githubAvailable ? github : undefined; },
     async restore() {
-      const answer = await request("/session?include=devices");
+      const answer = handoffSession ?? (await request("/session?include=devices"));
+      handoffSession = null;
       githubAvailable = Array.isArray(answer.signInMethods) && answer.signInMethods.includes("github");
       if (answer.signedIn !== true) return null;
       if (Array.isArray(answer.devices)) {
-        const preloaded: Record<string, unknown> = {
-          devices: answer.devices,
-          entryCandidates: answer.entryCandidates,
-          cloudNode: answer.cloudNode,
-        };
-        ingestDevicesPayload(preloaded);
-        prefetchedDevices = preloaded;
+        ingestDevicesPayload(answer);
+        prefetchedDevices = answer;
       }
       return accountOf(answer.account);
     },
@@ -410,6 +431,9 @@ export function createWebController(options: WebControllerOptions): ControllerPo
       return accountOf(answer.account);
     },
     async signOut() {
+      devicesLookup?.abort();
+      devicesLookup = null;
+      devicesInFlight = null;
       cloudNode = null;
       recentDevices = null;
       prefetchedDevices = null;
@@ -432,64 +456,91 @@ export function createWebController(options: WebControllerOptions): ControllerPo
         : [];
     },
     async connect(deviceId, connectOptions) {
-      let devicePublicKey = deviceKeys.get(deviceId) ?? null;
-      if (!devicePublicKey) {
-        const key = await request(`/devices/${encodeURIComponent(deviceId)}/key`);
-        devicePublicKey = asString(key.publicKey);
-        if (devicePublicKey) deviceKeys.set(deviceId, devicePublicKey);
-      }
-      if (!devicePublicKey) throw new ControllerError("unreachable", "This device has no key in your account");
-      let settled = false;
-      let refuse: (error: ControllerError) => void = () => undefined;
-      const refused = new Promise<never>((_, reject) => {
-        refuse = reject;
-      });
+      const signal = connectOptions?.signal;
+      const lookup = new AbortController();
+      let refuse!: (reason: ControllerError) => void;
+      const refused = new Promise<never>((_, reject) => { refuse = reject; });
       refused.catch(() => undefined);
-      const connection = createWebSocketConnection({
-        // The account's cloud node is reached at its own path (`cloudNode.path`,
-        // `/agent/obp`), not through the device pipe under `/obp/<id>`.
-        url:
-          cloudNode && cloudNode.deviceId === deviceId
+      const cancel = (message: string) => {
+        refuse(new ControllerError("unreachable", message));
+        lookup.abort();
+      };
+      const onAbort = () => cancel("The connection attempt was cancelled");
+      let connection: ReturnType<typeof createWebSocketConnection> | undefined;
+      let settled = false;
+      const timer = setTimeout(() => cancel("The device did not answer in time"), connectTimeoutMs);
+      try {
+        if (signal?.aborted) throw new ControllerError("unreachable", "The connection attempt was cancelled");
+        signal?.addEventListener("abort", onAbort, { once: true });
+        let devicePublicKey = deviceKeys.get(deviceId) ?? null;
+        if (!devicePublicKey) {
+          const key = await Promise.race([
+            request(`/devices/${encodeURIComponent(deviceId)}/key`, { signal: lookup.signal }), refused,
+          ]);
+          devicePublicKey = asString(key.publicKey);
+          if (devicePublicKey) deviceKeys.set(deviceId, devicePublicKey);
+        }
+        if (!devicePublicKey) throw new ControllerError("unreachable", "This device has no key in your account");
+        const opened = createWebSocketConnection({
+          url: cloudNode?.deviceId === deviceId
             ? resolveControllerUrl(cloudNode.path, true)
             : `${gateway}/${encodeURIComponent(deviceId)}`,
-        client: "openbitfun-web-controller",
-        // The fleet entry walker shares its vector cursor across entries.
-        ...(connectOptions?.fleet ? { fleet: { cursor: connectOptions.fleet.cursor } } : {}),
-        createSocket: controllerSocketFactory({
-          deviceId,
-          devicePublicKey,
-          onRefused: (code, reason) => {
-            if (!settled) refuse(refusalError(code, reason));
-          },
-        }),
-      });
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      const timedOut = new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new ControllerError("unreachable", "The device did not answer in time")),
-          connectTimeoutMs,
-        );
-      });
-      try {
-        await Promise.race([connection.ready(), refused, timedOut]);
+          client: "openbitfun-web-controller",
+          maxBackoffMs: ACTIVE_RETRY_CAP_MS,
+          terminalClose: (code, reason) => code === 4401 || code === 4426 ? refusalError(code, reason) : null,
+          ...(connectOptions?.fleet ? { fleet: { cursor: connectOptions.fleet.cursor } } : {}),
+          createSocket: controllerSocketFactory({
+            deviceId,
+            devicePublicKey,
+            onRefused: (code, reason) => {
+              if (!settled) refuse(refusalError(code, reason));
+            },
+          }),
+        });
+        connection = opened;
+        await Promise.race([opened.ready(), refused]);
+        return { ...opened, deviceId, close: () => opened.close() };
       } catch (error) {
-        connection.close();
+        connection?.close();
         throw error instanceof ControllerError ? error : new ControllerError("unavailable", String(error));
       } finally {
         settled = true;
-        if (timer !== null) clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        clearTimeout(timer);
       }
-      const controllerConnection: ControllerConnection = { ...connection, deviceId, close: () => connection.close() };
-      return controllerConnection;
     },
     async launchState() {
       try {
-        return launchStateOf(await callController<PageLaunchState>("page"));
+        const page = await callController<PageLaunchState>("page");
+        const handoff = page?.handoff;
+        if (handoff && typeof handoff === "object") {
+          const version = asString(handoff.bundleVersion);
+          const owner = asString(handoff.ownerDeviceId);
+          if (handoff.bundleId === options.uiBundleId && options.uiBundleId) {
+            runningVersion = version;
+            runningOwnerDeviceId = owner;
+          }
+          const at = typeof handoff.at === "number" ? handoff.at : null;
+          const fresh = at !== null && Math.abs(Date.now() - at) <= HANDOFF_SESSION_MAX_AGE_MS;
+          const session = handoff.session && typeof handoff.session === "object" && !Array.isArray(handoff.session)
+            ? (handoff.session as Record<string, unknown>)
+            : null;
+          if (fresh && session && session.signedIn === true && session.account) {
+            handoffSession = session;
+          }
+        }
+        return launchStateOf(page);
       } catch {
         return launchStateOf(null);
       }
     },
     async placeUi(connection): Promise<ControllerUiPlacement> {
+      // Already running inside a Service-Worker-verified `/b/<bundleId>/` page
+      // placed by the launcher: mount immediately without blocking on a second
+      // `fleet_ui_bundle` round-trip, and run update verification in the background.
+      if (options.bundlePage && options.uiBundleId) {
+        return { kind: "here", checkInBackground: true };
+      }
       const resolved = await resolveUiBundle(connection, { allowTransientFallback: true });
       const prepared = await prepareBundleOnLoader(resolved, connection.deviceId);
       if (options.uiBundleId && prepared.bundleId === options.uiBundleId) {
@@ -518,31 +569,25 @@ export function createWebController(options: WebControllerOptions): ControllerPo
       // its current banner state rather than falling back to a single host's older manifest.
       const resolved = await resolveUiBundle(connection, { allowTransientFallback: false });
       const version = asString((resolved.manifest as Record<string, unknown>)?.version);
-      const versionCmp = compareManifestVersions(version, runningVersion);
-      if (versionCmp !== null) {
-        if (versionCmp < 0) return null;
-        if (versionCmp === 0 && (!runningOwnerDeviceId || resolved.ownerDeviceId !== runningOwnerDeviceId)) {
-          return null;
-        }
-      } else if (!runningOwnerDeviceId || resolved.ownerDeviceId !== runningOwnerDeviceId) {
-        return null;
-      }
       if (resolved.statedBundleId && resolved.statedBundleId === options.uiBundleId) {
+        if (!runningVersion && version) runningVersion = version;
+        if (!runningOwnerDeviceId) runningOwnerDeviceId = resolved.ownerDeviceId;
         return null;
       }
+      if (options.bundlePage && (!runningVersion || !runningOwnerDeviceId)) {
+        const current = await callController<{ bundleId: string; version?: string; ownerDeviceId?: string } | null>("runningBundle")
+          .catch(() => null);
+        if (current?.bundleId === options.uiBundleId) {
+          runningVersion = asString(current.version);
+          runningOwnerDeviceId = asString(current.ownerDeviceId);
+        }
+      }
+      if (!isUiUpgrade(runningVersion, runningOwnerDeviceId, version, resolved.ownerDeviceId)) return null;
       const prepared = await prepareBundleOnLoader(resolved, connection.deviceId);
-      if (
-        !shouldOfferUiUpdate({
-          runningBundleId: options.uiBundleId,
-          runningVersion,
-          runningOwnerDeviceId,
-          candidateBundleId: prepared.bundleId,
-          candidateVersion: version,
-          candidateOwnerDeviceId: resolved.ownerDeviceId,
-        })
-      ) {
-        return null;
-      }
+      if (!shouldOfferUiUpdate({
+        runningBundleId: options.uiBundleId, runningVersion, runningOwnerDeviceId,
+        candidateBundleId: prepared.bundleId, candidateVersion: version, candidateOwnerDeviceId: resolved.ownerDeviceId,
+      })) return null;
       const deviceId = connection.deviceId;
       return {
         bundleId: prepared.bundleId,

@@ -33,6 +33,7 @@ import {
   secondarySessionId,
   splitPaneOpen,
   workspacesLoaded,
+  workspaceNavigatorOutdated,
 } from "../state";
 import {
   SESSION_PAGE,
@@ -524,7 +525,7 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
         disabledReason={unavailable() ? tr("workspace.directoryUnavailable") : undefined}
         expanded={open()}
         onHover={value => hovered.set(value)}
-        contextMenuItems={() => workspaceMenuItems(workspaceTarget(props.node, props.workspace), { onNewSession: newSession })}
+        contextMenuItems={() => workspaceMenuItems(workspaceTarget(props.node, props.workspace))}
         onContextMenuOpenChange={value => menuOpen.set(value)}
         onPress={() => {
           const unfolding = !open();
@@ -572,7 +573,7 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
               />
             </If>
             <RowMenuButton
-              items={() => workspaceMenuItems(workspaceTarget(props.node, props.workspace), { onNewSession: newSession })}
+              items={() => workspaceMenuItems(workspaceTarget(props.node, props.workspace))}
               accessibilityLabel={`sidebar-workspace-actions-${props.workspace.workspaceId}`}
               tooltip={tr("workspace.actions")}
               onOpenChange={value => menuOpen.set(value)}
@@ -1110,6 +1111,11 @@ export function DeviceSidebarTree(props: { onNavigate?: () => void }): JSX.Eleme
             </View>
           }
         />
+        <If when={!fleetActive() && workspaceNavigatorOutdated()}>
+          <Text style={{ ...textStyle("caption", { color: palette().chromeTextMuted }), paddingHorizontal: space.sm }}>
+            {tr("viewModels.workspaceNavigatorOutdated")}
+          </Text>
+        </If>
         <If when={nodes()[0]}>{node => <WorkspaceList node={node()} indent={0} single={true} onNavigate={props.onNavigate} />}</If>
       </If>
     </View>

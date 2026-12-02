@@ -1,13 +1,13 @@
 {
   "schemaVersion": 2,
   "generatedFrom": "src/shared/interactive-capabilities/catalog.json",
-  "catalogDigest": "60a7b96830cc55a915b936a8fb58eb9617b14350911db68580829df1fd18ab15",
-  "commandCount": 752,
+  "catalogDigest": "51c94479392b5b1f7c274e0a6d391447558421a77dabb52e606b423027b59b17",
+  "commandCount": 731,
   "coverage": {
-    "commandCount": 752,
-    "documentedCommandCount": 657,
-    "implementationCommandCount": 95,
-    "implementationDigest": "b760413277092cff6d2f7293e4fe6a829617b17c6cccf212a838a02a0bd79fce"
+    "commandCount": 731,
+    "documentedCommandCount": 641,
+    "implementationCommandCount": 90,
+    "implementationDigest": "36b30a0ba82401058507d54bb05d73ae5002e8db61d3aaec6f452826a3fb75dc"
   },
   "commands": [
     {
@@ -1076,22 +1076,6 @@
       "sourceFile": "src/apps/desktop/src/api/agentic_api.rs",
       "signature": "fn cancel_session( runtime: State<'_, DesktopRuntimeContext>, request: CancelSessionRequest, ) -> Result<CancelSessionResponse, String>",
       "remoteWorkspacePolicy": "LegacyUnaudited"
-    },
-    {
-      "id": "cancel_subscription_login",
-      "moduleId": "commands",
-      "capabilityId": "setting.ai.models",
-      "capabilityIds": [
-        "setting.ai.models"
-      ],
-      "documentedItemIds": [
-        "setting.ai.models:subscription-auth"
-      ],
-      "visibility": "documented",
-      "rustPath": "cancel_subscription_login",
-      "sourceFile": "src/apps/desktop/src/api/commands.rs",
-      "signature": "fn cancel_subscription_login(request: SubscriptionLoginRequest) -> Result<(), String>",
-      "remoteWorkspacePolicy": "LocalOnly"
     },
     {
       "id": "cancel_tool",
@@ -4653,36 +4637,6 @@
       "remoteWorkspacePolicy": "LegacyUnaudited"
     },
     {
-      "id": "get_subscription_account_quota",
-      "moduleId": "commands",
-      "capabilityId": "feature.projects",
-      "capabilityIds": [
-        "feature.projects"
-      ],
-      "documentedItemIds": [],
-      "visibility": "implementation",
-      "rustPath": "get_subscription_account_quota",
-      "sourceFile": "src/apps/desktop/src/api/commands.rs",
-      "signature": "fn get_subscription_account_quota( state: State<'_, AppState>, request: SubscriptionAccountQuotaRequest, ) -> Result<openbitfun_core_types::subscription::SubscriptionQuotaSnapshot, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
-      "id": "get_subscription_login_status",
-      "moduleId": "commands",
-      "capabilityId": "setting.ai.models",
-      "capabilityIds": [
-        "setting.ai.models"
-      ],
-      "documentedItemIds": [
-        "setting.ai.models:subscription-auth"
-      ],
-      "visibility": "documented",
-      "rustPath": "get_subscription_login_status",
-      "sourceFile": "src/apps/desktop/src/api/commands.rs",
-      "signature": "fn get_subscription_login_status( request: SubscriptionLoginRequest, ) -> Result<openbitfun_core::infrastructure::subscription_auth::LoginSessionSnapshot, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
       "id": "get_system_info",
       "moduleId": "system",
       "capabilityId": "setting.data.diagnostics",
@@ -6231,36 +6185,6 @@
       "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
-      "id": "list_subscription_account_instances",
-      "moduleId": "commands",
-      "capabilityId": "feature.projects",
-      "capabilityIds": [
-        "feature.projects"
-      ],
-      "documentedItemIds": [],
-      "visibility": "implementation",
-      "rustPath": "list_subscription_account_instances",
-      "sourceFile": "src/apps/desktop/src/api/commands.rs",
-      "signature": "fn list_subscription_account_instances() -> Result< Vec<openbitfun_core::infrastructure::subscription_auth::SubscriptionAccountInstance>, String, >",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
-      "id": "list_subscription_accounts",
-      "moduleId": "commands",
-      "capabilityId": "setting.ai.models",
-      "capabilityIds": [
-        "setting.ai.models"
-      ],
-      "documentedItemIds": [
-        "setting.ai.models:subscription-auth"
-      ],
-      "visibility": "documented",
-      "rustPath": "list_subscription_accounts",
-      "sourceFile": "src/apps/desktop/src/api/commands.rs",
-      "signature": "fn list_subscription_accounts( ) -> Result<Vec<openbitfun_core::infrastructure::subscription_auth::SubscriptionAccount>, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
       "id": "list_visible_subagents",
       "moduleId": "subagent",
       "capabilityId": "feature.agents",
@@ -6447,36 +6371,6 @@
       "sourceFile": "src/apps/desktop/src/api/session_api.rs",
       "signature": "fn load_session_turns( request: LoadSessionTurnsRequest, runtime: State<'_, DesktopRuntimeContext>, startup_trace: State<'_, DesktopStartupTrace>, ) -> Result<Vec<DialogTurnData>, String>",
       "remoteWorkspacePolicy": "LegacyUnaudited"
-    },
-    {
-      "id": "logout_subscription_account",
-      "moduleId": "commands",
-      "capabilityId": "setting.ai.models",
-      "capabilityIds": [
-        "setting.ai.models"
-      ],
-      "documentedItemIds": [
-        "setting.ai.models:subscription-auth"
-      ],
-      "visibility": "documented",
-      "rustPath": "logout_subscription_account",
-      "sourceFile": "src/apps/desktop/src/api/commands.rs",
-      "signature": "fn logout_subscription_account( request: SubscriptionProviderRequest, ) -> Result<openbitfun_core::infrastructure::subscription_auth::SubscriptionLogoutResult, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
-      "id": "logout_subscription_account_instance",
-      "moduleId": "commands",
-      "capabilityId": "feature.projects",
-      "capabilityIds": [
-        "feature.projects"
-      ],
-      "documentedItemIds": [],
-      "visibility": "implementation",
-      "rustPath": "logout_subscription_account_instance",
-      "sourceFile": "src/apps/desktop/src/api/commands.rs",
-      "signature": "fn logout_subscription_account_instance( request: SubscriptionAccountInstanceRequest, ) -> Result<openbitfun_core::infrastructure::subscription_auth::SubscriptionLogoutResult, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
     },
     {
       "id": "manage_dialog_queue",
@@ -7803,36 +7697,6 @@
       "rustPath": "refresh_models_dev_catalog_now",
       "sourceFile": "src/apps/desktop/src/api/commands.rs",
       "signature": "fn refresh_models_dev_catalog_now( ) -> Result<openbitfun_core_types::ModelsDevRefreshResult, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
-      "id": "refresh_subscription_account",
-      "moduleId": "commands",
-      "capabilityId": "setting.ai.models",
-      "capabilityIds": [
-        "setting.ai.models"
-      ],
-      "documentedItemIds": [
-        "setting.ai.models:subscription-auth"
-      ],
-      "visibility": "documented",
-      "rustPath": "refresh_subscription_account",
-      "sourceFile": "src/apps/desktop/src/api/commands.rs",
-      "signature": "fn refresh_subscription_account( state: State<'_, AppState>, request: SubscriptionProviderRequest, ) -> Result<openbitfun_core::infrastructure::subscription_auth::SubscriptionAccount, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
-      "id": "refresh_subscription_account_instance",
-      "moduleId": "commands",
-      "capabilityId": "feature.projects",
-      "capabilityIds": [
-        "feature.projects"
-      ],
-      "documentedItemIds": [],
-      "visibility": "implementation",
-      "rustPath": "refresh_subscription_account_instance",
-      "sourceFile": "src/apps/desktop/src/api/commands.rs",
-      "signature": "fn refresh_subscription_account_instance( state: State<'_, AppState>, request: SubscriptionAccountInstanceRequest, ) -> Result<openbitfun_core::infrastructure::subscription_auth::SubscriptionAccountInstance, String>",
       "remoteWorkspacePolicy": "LocalOnly"
     },
     {
@@ -9195,14 +9059,12 @@
     {
       "id": "save_cloud_speech_config",
       "moduleId": "config",
-      "capabilityId": "feature.voice-input",
+      "capabilityId": "setting.application.general",
       "capabilityIds": [
-        "feature.voice-input"
+        "setting.application.general"
       ],
-      "documentedItemIds": [
-        "feature.voice-input:language-microphone"
-      ],
-      "visibility": "documented",
+      "documentedItemIds": [],
+      "visibility": "implementation",
       "rustPath": "save_cloud_speech_config",
       "sourceFile": "src/apps/desktop/src/api/config_api.rs",
       "signature": "fn save_cloud_speech_config( state: State<'_, AppState>, request: SaveCloudSpeechConfigRequest, ) -> Result<SaveCloudSpeechConfigResult, String>",
@@ -10051,20 +9913,6 @@
       "remoteWorkspacePolicy": "LegacyUnaudited"
     },
     {
-      "id": "set_subscription_account_enabled",
-      "moduleId": "commands",
-      "capabilityId": "feature.projects",
-      "capabilityIds": [
-        "feature.projects"
-      ],
-      "documentedItemIds": [],
-      "visibility": "implementation",
-      "rustPath": "set_subscription_account_enabled",
-      "sourceFile": "src/apps/desktop/src/api/commands.rs",
-      "signature": "fn set_subscription_account_enabled( request: SubscriptionAccountEnabledRequest, ) -> Result<openbitfun_core::infrastructure::subscription_auth::SubscriptionAccountInstance, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
       "id": "set_superagent_settings",
       "moduleId": "settings_mutation",
       "capabilityId": "setting.ai.permissions",
@@ -10167,22 +10015,6 @@
       "remoteWorkspacePolicy": "LocalOnly"
     },
     {
-      "id": "speech_append_audio_chunk",
-      "moduleId": "speech",
-      "capabilityId": "feature.voice-input",
-      "capabilityIds": [
-        "feature.voice-input"
-      ],
-      "documentedItemIds": [
-        "feature.voice-input:stream-audio"
-      ],
-      "visibility": "documented",
-      "rustPath": "speech_append_audio_chunk",
-      "sourceFile": "src/apps/desktop/src/api/speech_api.rs",
-      "signature": "fn speech_append_audio_chunk( state: State<'_, AppState>, request: SpeechAppendAudioChunkRequest, ) -> Result<SpeechAppendAudioChunkResponse, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
       "id": "speech_append_realtime_audio",
       "moduleId": "speech",
       "capabilityId": "feature.voice-input",
@@ -10196,38 +10028,6 @@
       "rustPath": "speech_append_realtime_audio",
       "sourceFile": "src/apps/desktop/src/api/speech_api.rs",
       "signature": "fn speech_append_realtime_audio( state: State<'_, AppState>, request: SpeechAppendRealtimeAudioRequest, ) -> Result<(), String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
-      "id": "speech_cancel_input_session",
-      "moduleId": "speech",
-      "capabilityId": "feature.voice-input",
-      "capabilityIds": [
-        "feature.voice-input"
-      ],
-      "documentedItemIds": [
-        "feature.voice-input:composer-recording"
-      ],
-      "visibility": "documented",
-      "rustPath": "speech_cancel_input_session",
-      "sourceFile": "src/apps/desktop/src/api/speech_api.rs",
-      "signature": "fn speech_cancel_input_session( state: State<'_, AppState>, request: SpeechCancelInputSessionRequest, ) -> Result<(), String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
-      "id": "speech_cancel_model_download",
-      "moduleId": "speech",
-      "capabilityId": "feature.voice-input",
-      "capabilityIds": [
-        "feature.voice-input"
-      ],
-      "documentedItemIds": [
-        "feature.voice-input:cancel-download"
-      ],
-      "visibility": "documented",
-      "rustPath": "speech_cancel_model_download",
-      "sourceFile": "src/apps/desktop/src/api/speech_api.rs",
-      "signature": "fn speech_cancel_model_download( state: State<'_, AppState>, app: HostHandle, request: SpeechCancelModelDownloadRequest, ) -> Result<SpeechModelStatus, String>",
       "remoteWorkspacePolicy": "LocalOnly"
     },
     {
@@ -10279,61 +10079,6 @@
       "remoteWorkspacePolicy": "LocalOnly"
     },
     {
-      "id": "speech_delete_model",
-      "moduleId": "speech",
-      "capabilityId": null,
-      "capabilityIds": [
-        "feature.voice-input",
-        "setting.application.input"
-      ],
-      "documentedItemIds": [
-        "feature.voice-input:local-models",
-        "setting.application.input:local-models"
-      ],
-      "visibility": "documented",
-      "rustPath": "speech_delete_model",
-      "sourceFile": "src/apps/desktop/src/api/speech_api.rs",
-      "signature": "fn speech_delete_model( state: State<'_, AppState>, app: HostHandle, request: SpeechDeleteModelRequest, ) -> Result<SpeechModelStatus, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
-      "id": "speech_download_model",
-      "moduleId": "speech",
-      "capabilityId": null,
-      "capabilityIds": [
-        "feature.voice-input",
-        "setting.application.input"
-      ],
-      "documentedItemIds": [
-        "feature.voice-input:local-models",
-        "setting.application.input:local-models"
-      ],
-      "visibility": "documented",
-      "rustPath": "speech_download_model",
-      "sourceFile": "src/apps/desktop/src/api/speech_api.rs",
-      "signature": "fn speech_download_model( state: State<'_, AppState>, app: HostHandle, request: SpeechDownloadModelRequest, ) -> Result<SpeechModelStatus, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
-      "id": "speech_finish_input_session",
-      "moduleId": "speech",
-      "capabilityId": null,
-      "capabilityIds": [
-        "feature.voice-input",
-        "setting.application.input"
-      ],
-      "documentedItemIds": [
-        "feature.voice-input:composer-recording",
-        "feature.voice-input:edit-transcript",
-        "setting.application.input:microphone-test"
-      ],
-      "visibility": "documented",
-      "rustPath": "speech_finish_input_session",
-      "sourceFile": "src/apps/desktop/src/api/speech_api.rs",
-      "signature": "fn speech_finish_input_session( state: State<'_, AppState>, request: SpeechFinishInputSessionRequest, ) -> Result<SpeechTranscriptionResult, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
       "id": "speech_get_realtime_config",
       "moduleId": "speech",
       "capabilityId": null,
@@ -10349,22 +10094,6 @@
       "rustPath": "speech_get_realtime_config",
       "sourceFile": "src/apps/desktop/src/api/speech_api.rs",
       "signature": "fn speech_get_realtime_config( state: State<'_, AppState>, request: SpeechGetRealtimeConfigRequest, ) -> Result<SpeechRealtimeConfig, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
-      "id": "speech_list_models",
-      "moduleId": "speech",
-      "capabilityId": "feature.voice-input",
-      "capabilityIds": [
-        "feature.voice-input"
-      ],
-      "documentedItemIds": [
-        "feature.voice-input:local-models"
-      ],
-      "visibility": "documented",
-      "rustPath": "speech_list_models",
-      "sourceFile": "src/apps/desktop/src/api/speech_api.rs",
-      "signature": "fn speech_list_models( state: State<'_, AppState>, ) -> Result<SpeechListModelsResponse, String>",
       "remoteWorkspacePolicy": "LocalOnly"
     },
     {
@@ -10418,24 +10147,6 @@
       "remoteWorkspacePolicy": "LocalOnly"
     },
     {
-      "id": "speech_start_input_session",
-      "moduleId": "speech",
-      "capabilityId": null,
-      "capabilityIds": [
-        "feature.voice-input",
-        "setting.application.input"
-      ],
-      "documentedItemIds": [
-        "feature.voice-input:composer-recording",
-        "setting.application.input:microphone-test"
-      ],
-      "visibility": "documented",
-      "rustPath": "speech_start_input_session",
-      "sourceFile": "src/apps/desktop/src/api/speech_api.rs",
-      "signature": "fn speech_start_input_session( state: State<'_, AppState>, request: SpeechStartInputSessionRequest, ) -> Result<SpeechInputSession, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
       "id": "speech_start_realtime_session",
       "moduleId": "speech",
       "capabilityId": "feature.voice-input",
@@ -10449,24 +10160,6 @@
       "rustPath": "speech_start_realtime_session",
       "sourceFile": "src/apps/desktop/src/api/speech_api.rs",
       "signature": "fn speech_start_realtime_session( state: State<'_, AppState>, app: HostHandle, request: SpeechStartRealtimeSessionRequest, ) -> Result<SpeechRealtimeSession, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
-      "id": "speech_verify_model",
-      "moduleId": "speech",
-      "capabilityId": null,
-      "capabilityIds": [
-        "feature.voice-input",
-        "setting.application.input"
-      ],
-      "documentedItemIds": [
-        "feature.voice-input:local-models",
-        "setting.application.input:local-models"
-      ],
-      "visibility": "documented",
-      "rustPath": "speech_verify_model",
-      "sourceFile": "src/apps/desktop/src/api/speech_api.rs",
-      "signature": "fn speech_verify_model( state: State<'_, AppState>, app: HostHandle, request: SpeechVerifyModelRequest, ) -> Result<SpeechModelStatus, String>",
       "remoteWorkspacePolicy": "LocalOnly"
     },
     {
@@ -10870,36 +10563,6 @@
       "sourceFile": "src/apps/desktop/src/api/commands.rs",
       "signature": "fn start_search_filenames_stream( app_handle: HostHandle, state: State<'_, AppState>, mut request: SearchFilenamesRequest, ) -> Result<serde_json::Value, String>",
       "remoteWorkspacePolicy": "RemoteRouted"
-    },
-    {
-      "id": "start_subscription_account_login",
-      "moduleId": "commands",
-      "capabilityId": "feature.projects",
-      "capabilityIds": [
-        "feature.projects"
-      ],
-      "documentedItemIds": [],
-      "visibility": "implementation",
-      "rustPath": "start_subscription_account_login",
-      "sourceFile": "src/apps/desktop/src/api/commands.rs",
-      "signature": "fn start_subscription_account_login( state: State<'_, AppState>, request: SubscriptionAccountLoginRequest, ) -> Result<openbitfun_core::infrastructure::subscription_auth::LoginStartResult, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
-    },
-    {
-      "id": "start_subscription_login",
-      "moduleId": "commands",
-      "capabilityId": "setting.ai.models",
-      "capabilityIds": [
-        "setting.ai.models"
-      ],
-      "documentedItemIds": [
-        "setting.ai.models:subscription-auth"
-      ],
-      "visibility": "documented",
-      "rustPath": "start_subscription_login",
-      "sourceFile": "src/apps/desktop/src/api/commands.rs",
-      "signature": "fn start_subscription_login( state: State<'_, AppState>, request: SubscriptionLoginRequest, ) -> Result<openbitfun_core::infrastructure::subscription_auth::LoginStartResult, String>",
-      "remoteWorkspacePolicy": "LocalOnly"
     },
     {
       "id": "start_user_question_interaction",

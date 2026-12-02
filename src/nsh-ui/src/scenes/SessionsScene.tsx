@@ -26,6 +26,7 @@ import type {
 import { DiffView, Input, TextView } from "nsh/base";
 import { CaptionActionStrip, SceneAtWindowTop, SceneCaptionInset } from "../ui/titleBar";
 import { fleetActive, fleetDeviceContext, invokeCommand } from "../bridge";
+import { bindPickerNavigation } from "../ui/pickerNavigation";
 import { bindShortcutById } from "../shortcutsStore";
 import { primaryComposerDraft, secondaryComposerDraft, stageComposerChange, type ComposerDraftTarget } from "../composerDraftStore";
 import {
@@ -199,7 +200,7 @@ import {
   type TurnFailure,
 } from "../format";
 import { openSessionUsage, SessionUsageDialog } from "../ui/SessionUsageDialog";
-import { isAuthRequiredError, localizeHostError, tr, type MessageKey } from "../i18n";
+import { localizeHostError, tr, type MessageKey } from "../i18n";
 import {
   answerPermission,
   answerPermissionBatch,
@@ -275,6 +276,7 @@ import {
 } from "../modelStore";
 import { remoteWorkspaceAliasOf } from "../sshRemoteStore";
 import { ensureSendPolicy, midTurnSendPolicy } from "../sendPolicyStore";
+import { runAfterInitialHydration } from "../startupScheduler";
 import {
   type AgentChoice,
   agentCatalogNotice,
@@ -447,8 +449,7 @@ import {
 } from "../theme";
 import { designTokens } from "../generated/designTokens";
 import { searchOpen, searchRevealTurn } from "../globalSearchStore";
-import { openAccountAuthModal } from "../ui/AccountAuthModal";
-import { RemoteWorkspaceStatusBanner } from "../ui/SshWorkspaceModals";
+import { RemoteWorkspaceStatusBanner } from "../ui/RemoteWorkspaceStatusBanner";
 import { agentModeIcon, Icon, type IconName } from "../ui/icons";
 import { CHAT_COMPOSER_MAX_LINES, ChatComposer, chatComposerMetrics } from "../ui/ChatComposer";
 import { SessionReferenceChip } from "../ui/SessionReferenceChip";
@@ -549,7 +550,7 @@ import { ReviewLauncherDialog } from "../ui/ReviewLauncher";
 import { ReviewProgress } from "../ui/ReviewProgress";
 import { ReviewQueue } from "../ui/ReviewQueue";
 import { reviewRecoveryPresentation } from "../reviewRecovery";
-import { openDeviceSettings } from "./SettingsScene";
+import { openDeviceSettings } from "../settingsNav";
 import { SessionReviewRecords } from "../ui/SessionReviewRecords";
 import {
   TurnChangesDiffModal,
@@ -616,7 +617,6 @@ const copiedTranscript = signal(false);
 const quickActionMenuOpen = signal(false);
 const queueCollapsed = signal(false);
 const composerFileDragActive = signal(false);
-const composerComposing = signal(false);
 const primaryComposerFocused = signal(false);
 const secondaryComposerFocused = signal(false);
 const composerCaretBounds = signal<Bounds | null>(null);
@@ -3168,9 +3168,6 @@ function fullReplySignal(key: string): Signal<boolean> {
 const SESSION_MARKDOWN_EXTENSIONS = [MARKDOWN_MEDIA_EXTENSION];
 const COMPLETED_MARKDOWN_EXTENSIONS = [...SESSION_MARKDOWN_EXTENSIONS, ...MERMAID_MARKDOWN_EXTENSIONS];
 const EMPTY_FIGURES: InlineFigureDirective[] = [];
-// The packaged NSH TextView supports this additional prop; SDK declarations
-// still describe the stock release used by the standalone development CLI.
-const deferredListPresentation = { deferListItems: true };
 
 function MarkdownBody(props: { text: string; live?: boolean; itemKey?: string; turn?: TranscriptTurnView; fullText?: string; pane?: 0 | 1; sessionKey?: string | null; searchKey?: string }) {
   const selection = useTranscriptSelectionSource(() => props.itemKey);
@@ -3201,7 +3198,6 @@ function MarkdownBody(props: { text: string; live?: boolean; itemKey?: string; t
     <View style={{ width: "100%", gap: space.sm }}>
       <If when={Boolean(preparedText())}>
         <TextView
-          {...deferredListPresentation}
           markdown={searchDocument() ? null : preparedText()}
           document={searchDocument()}
           ref={selection.textViewRef}
@@ -3745,9 +3741,11 @@ function turnTokenLabel(turn: unknown): string {
   const record = usage as Record<string, unknown>;
   const input = record.inputTokens ?? record.input_tokens;
   const output = record.outputTokens ?? record.output_tokens;
+  const cached = record.cachedTokens ?? record.cached_tokens;
   const parts: string[] = [];
   if (typeof input === "number") parts.push(tr("chat.tokensIn", { count: formatTokens(input) }));
   if (typeof output === "number") parts.push(tr("chat.tokensOut", { count: formatTokens(output) }));
+  if (typeof cached === "number") parts.push(tr("chat.tokensCached", { count: formatTokens(cached) }));
   return parts.join(" · ");
 }
 
@@ -3774,18 +3772,24 @@ function WhiteboardTurnReview(props: { turnId: () => string; sessionKey: () => s
     if (review) openSessionReview(props.turnId(), props.sessionKey(), review.id, action);
   };
   return <If when={receipt()} else={<If when={unavailable()}><Text style={textStyle("caption")}>{tr("board.unavailable")}</Text></If>}>
-    {review => <View style={{gap:space.xs,alignItems:"flex-start",paddingVertical:space.xs}}>
-      <Text style={textStyle("body")}>{review().summary}</Text>
-      <View style={{flexDirection:"row",flexWrap:"wrap",gap:space.xs,alignItems:"center"}}>
-        <If when={review().applied} else={<>
-          <Button size="sm" variant="secondary" label={tr("board.preview")} disabled={Boolean(requestedBoardReview())}
-            onPress={() => open("preview")} />
-          <Button size="sm" variant="primary" label={tr("board.apply")} disabled={Boolean(requestedBoardReview())}
-            onPress={() => open("apply")} />
-        </>}>
-          <Text style={textStyle("caption")}>{tr("board.applied")}</Text>
-          <Button size="sm" variant="ghost" label={tr("board.openReview")} onPress={() => open("view")} />
-        </If>
+    {review => <View style={{ gap: space.xs, alignItems: "flex-start", paddingVertical: space.xs, maxWidth: "100%" }}>
+      <If when={review().summary}>{summary => <Text style={textStyle("caption")}>{summary()}</Text>}</If>
+      <View style={{
+        flexDirection: "row", flexWrap: "wrap", alignItems: "center", maxWidth: "100%",
+        padding: space.hair, borderRadius: radii.md, borderCurve: "continuous",
+        borderWidth: 1, borderColor: palette().borderSubtle, backgroundColor: palette().panelRaised,
+      }}>
+        <Button size="sm" variant="ghost" leadingIcon="eye" label={tr("common.preview")}
+          accessibilityLabel={tr("board.preview")} tooltip={tr("board.preview")}
+          style={{ paddingHorizontal: space.sm }} disabled={Boolean(requestedBoardReview())}
+          onPress={() => open("preview")} />
+        <Button size="sm" variant="ghost" leadingIcon="plus" label={tr("board.apply")}
+          style={{ paddingHorizontal: space.sm }} disabled={Boolean(requestedBoardReview())}
+          onPress={() => open("apply")} />
+        <View style={{ paddingLeft: space.hair, borderLeftWidth: 1, borderColor: palette().borderSubtle }}>
+          <IconButton size="sm" icon="panel-right" accessibilityLabel={tr("board.openReview")}
+            tooltip={tr("board.openReview")} disabled={Boolean(requestedBoardReview())} onPress={() => open("view")} />
+        </View>
       </View>
     </View>}
   </If>;
@@ -4716,7 +4720,6 @@ interface SessionTranscriptListProps {
   loadEarlierAccessibilityLabel: string;
   turnError: () => string;
   onDismissTurnError: () => void;
-  showAuthActionOnError?: boolean;
   sendNotice: () => string;
   sendNoticeAccessibilityLabel?: string;
   onDismissSendNotice: () => void;
@@ -4887,9 +4890,7 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
       <FloatingNotice tone="warning" accessibilityLabel={props.sendNoticeAccessibilityLabel}
         message={props.sendNotice()} onDismiss={props.onDismissSendNotice} />
       <If when={props.turnError()}>
-        {message => <FloatingNotice tone="danger" message={localizeHostError(message())} onDismiss={props.onDismissTurnError}
-          actionLabel={props.showAuthActionOnError && isAuthRequiredError(message()) ? tr("devices.signInCta") : undefined}
-          onAction={props.showAuthActionOnError && isAuthRequiredError(message()) ? () => openAccountAuthModal({ autoStart: true }) : undefined} />}
+        {message => <FloatingNotice tone="danger" message={localizeHostError(message())} onDismiss={props.onDismissTurnError} />}
       </If>
       <If when={Boolean(props.empty?.()) && Boolean(props.emptyView)} else={renderList()}>
         {props.emptyView}
@@ -5127,7 +5128,6 @@ function Transcript() {
       loadEarlierAccessibilityLabel="load-earlier-turns"
       turnError={turnError}
       onDismissTurnError={() => turnError.set("")}
-      showAuthActionOnError={true}
       sendNotice={sendNotice}
       sendNoticeAccessibilityLabel="send-host-update"
       onDismissSendNotice={() => sendNotice.set("")}
@@ -5951,6 +5951,10 @@ function insertHighlightedMention(): boolean {
 
 function handleMentionKeyNavigation(key: string): void {
   if (!mentionOpen()) return;
+  if (key === "Tab" && mentionInline()) {
+    insertHighlightedMention();
+    return;
+  }
   const hits = mentionHits();
   const sourceList = mentionResultSource() === "sources";
   const count = sourceList ? mentionSourceRows.length : hits.length;
@@ -6132,7 +6136,7 @@ const contextTargetSessionId = signal<string | null>(null);
 const contextTargetDeviceId = signal<string>("");
 
 function contextUsageFor(sessionId: string | null, deviceId?: string) {
-  const usage = sessionId ? contextUsage()[sessionId] : undefined;
+  const usage = sessionId ? contextUsage()[sessionKey(sessionId, deviceId)] : undefined;
   if (!usage) return null;
   const explicitOverride = explicitContextLengthForSession(sessionId, deviceId);
   const fallbackMax =
@@ -6151,7 +6155,7 @@ const popoverContextUsage = computed(() => {
   return activeContextUsage();
 });
 
-/** How full the context window is, as a ring with the numbers behind it on press. */
+/** How full the context window is, with details on hover, focus or press. */
 function ContextUsageRing(props: {
   sessionId?: () => string | null;
   deviceId?: () => string;
@@ -6177,7 +6181,11 @@ function ContextUsageRing(props: {
           <View
             role="button"
             accessibilityLabel={props.accessibilityLabel ?? "context-usage"}
-            tooltip={<TooltipBubble text={tr("chat.context.tooltip")} />}
+            tooltip={contextPopoverOpen() ? undefined : (
+              <TooltipBubble align="end">
+                <ContextUsageDetails usage={usage()} />
+              </TooltipBubble>
+            )}
             onPress={() => {
               props.onFocusPane?.();
               contextTargetSessionId.set(props.sessionId ? props.sessionId() : activeSessionId());
@@ -6239,12 +6247,19 @@ function ContextUsageSurface(props: { usage: NonNullable<ReturnType<typeof popov
         overlayPopoverStyle(240),
         {
           padding: space.md,
-          gap: space.chip,
           transformOrigin: popoverOrigin(props.placement, props.align),
         },
         motion.style,
       ]}
     >
+      <ContextUsageDetails usage={props.usage} />
+    </View>
+  );
+}
+
+function ContextUsageDetails(props: { usage: NonNullable<ReturnType<typeof popoverContextUsage>> }) {
+  return (
+    <View style={{ gap: space.chip }}>
       <Text style={{ color: palette().text, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.35), fontWeight: "600" }}>
         {tr("chat.context.title")}
       </Text>
@@ -6257,16 +6272,6 @@ function ContextUsageSurface(props: { usage: NonNullable<ReturnType<typeof popov
             })
           : tr("chat.context.used", { used: formatTokens(props.usage.used) })}
       </Text>
-      <If when={props.usage.output !== undefined}>
-        <Text style={{ color: palette().textMuted, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.45), fontVariant: ["tabular-nums"] }}>
-          {tr("chat.context.lastOutput", { count: formatTokens(props.usage.output ?? 0) })}
-        </Text>
-      </If>
-      <If when={props.usage.cached !== undefined}>
-        <Text style={{ color: palette().textMuted, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.45), fontVariant: ["tabular-nums"] }}>
-          {tr("chat.context.cached", { count: formatTokens(props.usage.cached ?? 0) })}
-        </Text>
-      </If>
     </View>
   );
 }
@@ -7029,7 +7034,6 @@ interface SessionComposerProps {
   onStop: () => void;
   onFocusPane?: () => void;
   onFocusChange?: (focused: boolean) => void;
-  onComposingChange?: (composing: boolean) => void;
   onPaste?: (event: ComposerPaste, insertText: (text: string) => void) => void;
   dragActive?: Signal<boolean>;
   onFileDrop?: (event: { uris: string[]; mimeTypes: string[] }) => void;
@@ -7091,7 +7095,7 @@ function SessionComposer(props: SessionComposerProps) {
   effect(() => {
     if (props.pane === "btw" || !props.sessionId()) return;
     const device = policyDevice();
-    untracked(() => ensureSendPolicy(device));
+    return untracked(() => runAfterInitialHydration(() => ensureSendPolicy(device)));
   });
   const touch = () => isCompact() || compactLayout();
   const editorFontSize = () => touch() ? Math.max(16, textSize(chatComposerMetrics.textSize)) : textSize(chatComposerMetrics.textSize);
@@ -7101,9 +7105,9 @@ function SessionComposer(props: SessionComposerProps) {
   const editorOwner = computed(() => JSON.stringify([props.deviceId?.(), props.sessionId(), props.workspaceId?.()]));
   let inputHandle: ComposerInputHandle | undefined;
   const slash = props.pane === 0 ? primarySlash : props.pane === 1 ? secondarySlash : undefined;
-  const pickerOpen = () => Boolean(slash && (
+  const pickerOpen = () => Boolean(slash && !localComposing() && (
     (slash.visible() && slash.rows().length) ||
-    (mentionOpen() && mentionInline() && mentionPane() === (props.pane === 1 ? "secondary" : "primary"))
+    (mentionOpen() && mentionInline() && mentionHits().length > 0 && mentionPane() === (props.pane === 1 ? "secondary" : "primary"))
   ));
   const suggestionActive = () => Boolean(props.promptSuggestion?.()) && !isDisabled()
     && !localComposing() && !props.draft();
@@ -7216,13 +7220,11 @@ function SessionComposer(props: SessionComposerProps) {
                       onBlur={() => {
                         if (!isActiveInstance()) return;
                         localComposing.set(false);
-                        props.onComposingChange?.(false);
                         props.onFocusChange?.(false);
                       }}
                       onComposition={composing => {
                         if (!isActiveInstance()) return;
                         localComposing.set(composing);
-                        props.onComposingChange?.(composing);
                       }}
                       onMount={handle => {
                         if (handle) {
@@ -7600,29 +7602,39 @@ function ComposerDock() {
   effect(() => {
     if (agentPickerLocked()) agentPickerOpen.set(false);
   });
-  ensureModelsLoaded();
-  ensureQuickActions();
-  ensurePromptSuggestionSettingLoaded();
+  cleanup(runAfterInitialHydration(() => {
+    ensureModelsLoaded();
+    ensureQuickActions();
+    ensurePromptSuggestionSettingLoaded();
+  }));
   subscribeContextUsage();
   effect(() => {
     const id = activeSessionId();
     activeWorkspaceId();
-    if (id) void loadSessionPermissionMode(id);
+    if (id) {
+      return untracked(() => runAfterInitialHydration(() => {
+        if (activeSessionId() === id) void loadSessionPermissionMode(id);
+      }));
+    }
   });
   effect(() => {
     const id = activeSessionId();
     activeSessionDevice();
-    if (id) void loadQueueForSession(id);
+    if (id) {
+      return untracked(() => runAfterInitialHydration(() => {
+        if (activeSessionId() === id) void loadQueueForSession(id);
+      }));
+    }
   });
   effect(() => {
     activeSessionId();
     activeWorkspaceId();
-    ensureAgentModes();
+    return untracked(() => runAfterInitialHydration(() => ensureAgentModes()));
   });
   effect(() => {
     activeSessionId();
     activeModelId();
-    void ensureReasoningLoaded();
+    return untracked(() => runAfterInitialHydration(() => void ensureReasoningLoaded()));
   });
   effect(() => {
     const seq = composerFocusRequest();
@@ -7732,7 +7744,6 @@ function ComposerDock() {
         composerCaretPos.set(caret);
         syncInlineMention(next, caret);
       }}
-      onComposingChange={composing => composerComposing.set(composing)}
       onFocusChange={focused => primaryComposerFocused.set(focused)}
       onSelectionChange={end => {
         composerCaretPos.set(end);
@@ -8291,8 +8302,8 @@ function MentionPopoverSurface(props: { placement: Placement }) {
   // Inline completions use the shared opacity fade without moving away from the caret.
   const open = usePopupOpen();
   const inline = computed<boolean>(previous => open() ? mentionInline() : previous ?? false);
+  const queryFocused = signal(false);
   const queryComposing = signal(false);
-  cleanup(() => queryComposing.set(false));
   let motion: Motion | null = null;
   if (inline()) {
     effect(() => open() ? registerEscapeDismiss(closeMentionPopover) : undefined);
@@ -8310,26 +8321,23 @@ function MentionPopoverSurface(props: { placement: Placement }) {
       insertHighlightedMention();
     }
   };
-  // Hardware arrow / Tab keys are not delivered by Input.onKeyPress across desktop & web.
+  // The inline picker receives keys from its own RichEditor plugin. A detached
+  // picker navigates from its query field only while that field owns the focus.
+  const hasOptions = () => source() === "sources" || mentionHits().length > 0;
+  const queryActive = () => open() && !inline() && queryFocused();
+  bindPickerNavigation(queryActive, queryComposing, hasOptions, {
+    up: () => handleMentionKeyNavigation("ArrowUp"),
+    down: () => handleMentionKeyNavigation("ArrowDown"),
+  });
   effect(() => {
-    if (!mentionOpen() || composerComposing() || queryComposing()) return;
-    const isInline = inline();
-    const emptyQuery = !mentionQuery().trim();
-    try {
-      const unbindArrows = keymap.bind({
-        down: () => handleMentionKeyNavigation("ArrowDown"),
-        up: () => handleMentionKeyNavigation("ArrowUp"),
-      }, { when: "always", overFocused: true, repeat: true });
-      const unbindActions = keymap.bind({
-        tab: confirmHighlighted,
-        ...(!isInline && emptyQuery ? { left: () => handleMentionKeyNavigation("ArrowLeft") } : {}),
-      }, { when: "always", overFocused: true });
-      return () => {
-        unbindArrows();
-        unbindActions();
-      };
-    } catch {
-      return undefined;
+    if (!queryActive() || queryComposing()) return;
+    if (hasOptions()) cleanup(keymap.bind("tab", confirmHighlighted, { when: "always", overFocused: true }));
+    if (mentionQuery()) return;
+    if (mentionBrowseDir() || source() !== "sources") {
+      cleanup(keymap.bind("left", () => handleMentionKeyNavigation("ArrowLeft"), { when: "always", overFocused: true }));
+    }
+    if (source() !== "sources" && mentionHits()[mentionHitIndex()]?.directory) {
+      cleanup(keymap.bind("right", () => handleMentionKeyNavigation("ArrowRight"), { when: "always", overFocused: true }));
     }
   });
   return (
@@ -8353,9 +8361,10 @@ function MentionPopoverSurface(props: { placement: Placement }) {
           placeholder={tr("sessions.mentionSearchReferences")}
           accessibilityLabel="mention-query"
           onChange={value => setMentionQuery(value)}
-          onBlur={() => queryComposing.set(false)}
+          onFocus={() => queryFocused.set(true)}
+          onBlur={() => { queryFocused.set(false); queryComposing.set(false); }}
           onCompositionChange={active => queryComposing.set(active)}
-          onKeyPress={event => handleMentionKeyNavigation(event.key)}
+          onKeyPress={event => { if (event.key === "Escape") closeMentionPopover(); }}
           onSubmit={() => {
             if (queryComposing()) return;
             confirmHighlighted();
@@ -8806,7 +8815,8 @@ function estimateModelPickerWidth(
           : 0;
       widest = Math.max(
         widest,
-        chromePadding + 12 + space.chip + estimateModelPickerTextPx(heading, deviceSize) + space.md + trailingHeader,
+        chromePadding + 12 + space.chip + estimateModelPickerTextPx(heading, deviceSize) + space.md + trailingHeader
+          + (!group.device.isThisDevice && group.rows.length ? 12 + space.chip : 0),
       );
     }
     for (const row of group.rows) {
@@ -8904,6 +8914,17 @@ function ModelPickerSurface(props: {
   cleanup(() => cancelModelConfigHoverLeave());
 
   const highlighted = signal<string | null>(null);
+  const expandedDevices = signal<ReadonlySet<string>>(new Set());
+  effect(() => { if (open()) expandedDevices.set(new Set()); });
+  const toggleDevice = (deviceId: string) => {
+    highlighted.set(null);
+    expandedDevices.update(current => {
+      const next = new Set(current);
+      if (next.has(deviceId)) next.delete(deviceId);
+      else next.add(deviceId);
+      return next;
+    });
+  };
   const inputFocused = signal(false);
   const composing = signal(false);
   const rowRefs = new Map<string, ViewRef>();
@@ -8945,8 +8966,16 @@ function ModelPickerSurface(props: {
   const search = computed<string>(previous => open() ? modelPickerSearch() : previous ?? "");
   const providers = computed(() => modelPickerProviders(catalog()));
   const activeProvider = computed(() => providers().find(item => item.id === props.provider));
-  const visible = computed(() => filterModelPickerCatalog(catalog(), search(), activeProvider()?.id ?? null));
-  const selectable = computed(() => visible().flatMap(group => group.rows.filter(row => row.selectable)));
+  const visible = computed(() => {
+    const query = search().trim();
+    const providerId = activeProvider()?.id ?? null;
+    return filterModelPickerCatalog(catalog(), query, providerId).map(group => {
+      const device = group.device;
+      const collapsible = !!device && !device.isThisDevice && group.rows.length > 0 && !query && !providerId;
+      return { ...group, collapsible, expanded: !collapsible || expandedDevices().has(device.deviceId) };
+    });
+  });
+  const selectable = computed(() => visible().filter(group => group.expanded).flatMap(group => group.rows.filter(row => row.selectable)));
 
   const move = (offset: number) => {
     const rows = selectable();
@@ -8957,10 +8986,9 @@ function ModelPickerSurface(props: {
     highlighted.set(next.ref);
     rowRefs.get(next.ref)?.reveal({ vertical: "nearest", animated: false });
   };
-  effect(() => {
-    if (!open() || !inputFocused() || composing() || props.filterOpen || savingModel()) return;
-    return keymap.bind({ down: () => move(1), up: () => move(-1) }, { when: "always", overFocused: true, repeat: true });
-  });
+  bindPickerNavigation(inputFocused, composing,
+    () => open() && !props.filterOpen && !savingModel() && selectable().length > 0,
+    { down: () => move(1), up: () => move(-1) });
   cleanup(() => {
     inputFocused.set(false);
     composing.set(false);
@@ -9074,6 +9102,7 @@ function ModelPickerSurface(props: {
         else={
           <ModelPickerList
             groups={visible()}
+            onToggleDevice={toggleDevice}
             disabled={savingModel()}
             highlighted={highlighted()}
             rowRefs={rowRefs}
@@ -9228,7 +9257,8 @@ function deviceModelsNote(device: FleetModelsDevice): string {
 
 /** Preserves the catalog's order and device headings, including unavailable rows. */
 function ModelPickerList(props: {
-  groups: ModelPickerGroup[];
+  groups: (ModelPickerGroup & { collapsible: boolean; expanded: boolean })[];
+  onToggleDevice: (deviceId: string) => void;
   disabled: boolean;
   highlighted: string | null;
   rowRefs: Map<string, ViewRef>;
@@ -9260,12 +9290,21 @@ function ModelPickerList(props: {
                 <If when={group().device}>
                   {device => (
                     <View
+                      testID={`model-device-toggle-${device().deviceId}`}
+                      role={group().collapsible ? "button" : undefined}
+                      accessibilityLabel={group().collapsible ? device().name : undefined}
+                      accessibilityState={group().collapsible ? { expanded: group().expanded } : undefined}
+                      onPress={group().collapsible ? () => props.onToggleDevice(device().deviceId) : undefined}
+                      hoverStyle={popoverRowHoverStyle(!group().collapsible)}
+                      focusVisibleStyle={focusRingStyle(-1)}
                       style={{
                         flexDirection: "row",
                         alignItems: "center",
                         gap: space.chip,
-                        minHeight: POPOVER_MENU.headingHeight,
+                        minHeight: group().collapsible && compactLayout() ? layout.touchTarget : POPOVER_MENU.headingHeight,
                         paddingHorizontal: POPOVER_ROW_PADDING_X,
+                        borderRadius: POPOVER_ROW_RADIUS,
+                        cursor: group().collapsible ? "pointer" : "default",
                       }}
                     >
                       <Icon
@@ -9322,10 +9361,13 @@ function ModelPickerList(props: {
                           {String(group().rows.length)}
                         </Text>
                       </If>
+                      <If when={group().collapsible}>
+                        <Icon name={group().expanded ? "chevron-down" : "chevron-right"} size={12} color={palette().textMuted} />
+                      </If>
                     </View>
                   )}
                 </If>
-                <Each of={group().rows} key={choice => choice.ref}>
+                <Each of={group().expanded ? group().rows : []} key={choice => choice.ref}>
                   {choice => (
                     <ModelPickerRow
                       choice={choice()}
@@ -9356,7 +9398,11 @@ function ModelPickerRow(props: {
   refs: Map<string, ViewRef>;
 }) {
   const ref = props.choice.ref;
-  cleanup(() => props.refs.delete(ref));
+  cleanup(() => {
+    props.refs.delete(ref);
+    if (modelConfigHoverId() === ref) modelConfigHoverId.set(null);
+    if (modelConfigPinnedId() === ref) modelConfigPinnedId.set(null);
+  });
   const active = () => ref === pickerTargetModelId();
   const disabled = () => props.disabled || !props.choice.selectable;
   const inspected = () => activeModelConfigId() === ref;

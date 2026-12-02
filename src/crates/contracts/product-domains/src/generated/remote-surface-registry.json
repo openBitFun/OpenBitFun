@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "fnv1a64:dfaabac83b890fab",
+  "digest": "fnv1a64:518829fd41f11935",
   "capabilities": {
     "ids": [
       "model_routing_v1",
@@ -20,16 +20,8 @@
       "control_conversation_reset_v1",
       "targeted_session_rollback",
       "token_usage_statistics",
-      "subscription_accounts_v1",
-      "subscription_provider_accounts_v1",
-      "subscription_quota_v1",
-      "grok_quota_v1",
-      "subscription_model_quota_v1",
-      "subscription_account_pools_v1",
-      "subscription_account_failover_v1",
       "model_channel_routing_v1",
       "responses_websocket_v1",
-      "subscription_account_management_v1",
       "miniapp_agent_context_files_v1",
       "miniapp_agent_images_v1",
       "wsl_workspaces_v1",
@@ -88,16 +80,8 @@
       "control_conversation_reset_v1",
       "targeted_session_rollback",
       "token_usage_statistics",
-      "subscription_accounts_v1",
-      "subscription_provider_accounts_v1",
-      "subscription_quota_v1",
-      "grok_quota_v1",
-      "subscription_model_quota_v1",
-      "subscription_account_pools_v1",
-      "subscription_account_failover_v1",
       "model_channel_routing_v1",
       "responses_websocket_v1",
-      "subscription_account_management_v1",
       "miniapp_agent_context_files_v1",
       "miniapp_agent_images_v1",
       "wsl_workspaces_v1",
@@ -942,14 +926,14 @@
     },
     {
       "id": "cancel_subscription_login",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
+      "surface": "retired",
+      "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "proxied"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host does not manage subscription account sign-in"
+        "reason": "Command removed"
       }
     },
     {
@@ -3823,26 +3807,26 @@
     },
     {
       "id": "get_subscription_account_quota",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
+      "surface": "retired",
+      "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "proxied"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host does not manage subscription account sign-in"
+        "reason": "Command removed"
       }
     },
     {
       "id": "get_subscription_login_status",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
+      "surface": "retired",
+      "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "proxied"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host does not manage subscription account sign-in"
+        "reason": "Command removed"
       }
     },
     {
@@ -4942,26 +4926,26 @@
     },
     {
       "id": "list_subscription_account_instances",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
+      "surface": "retired",
+      "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "proxied"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host does not manage subscription account sign-in"
+        "reason": "Command removed"
       }
     },
     {
       "id": "list_subscription_accounts",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
+      "surface": "retired",
+      "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "proxied"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host does not manage subscription account sign-in"
+        "reason": "Command removed"
       }
     },
     {
@@ -5102,26 +5086,26 @@
     },
     {
       "id": "logout_subscription_account",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
+      "surface": "retired",
+      "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "proxied"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host does not manage subscription account sign-in"
+        "reason": "Command removed"
       }
     },
     {
       "id": "logout_subscription_account_instance",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
+      "surface": "retired",
+      "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "proxied"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host does not manage subscription account sign-in"
+        "reason": "Command removed"
       }
     },
     {
@@ -6124,26 +6108,26 @@
     },
     {
       "id": "refresh_subscription_account",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
+      "surface": "retired",
+      "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "proxied"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host does not manage subscription account sign-in"
+        "reason": "Command removed"
       }
     },
     {
       "id": "refresh_subscription_account_instance",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
+      "surface": "retired",
+      "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "proxied"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host does not manage subscription account sign-in"
+        "reason": "Command removed"
       }
     },
     {
@@ -7742,14 +7726,14 @@
     },
     {
       "id": "set_subscription_account_enabled",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
+      "surface": "retired",
+      "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "proxied"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host does not manage subscription account sign-in"
+        "reason": "Command removed"
       }
     },
     {
@@ -7833,43 +7817,7 @@
       }
     },
     {
-      "id": "speech_append_audio_chunk",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "controller_local"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
-      }
-    },
-    {
       "id": "speech_append_realtime_audio",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "controller_local"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
-      }
-    },
-    {
-      "id": "speech_cancel_input_session",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "controller_local"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
-      }
-    },
-    {
-      "id": "speech_cancel_model_download",
       "surface": "tauri_command",
       "remoteWorkspace": "LocalOnly",
       "peer": {
@@ -7917,55 +7865,7 @@
       }
     },
     {
-      "id": "speech_delete_model",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "controller_local"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
-      }
-    },
-    {
-      "id": "speech_download_model",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "controller_local"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
-      }
-    },
-    {
-      "id": "speech_finish_input_session",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "controller_local"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
-      }
-    },
-    {
       "id": "speech_get_realtime_config",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "controller_local"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
-      }
-    },
-    {
-      "id": "speech_list_models",
       "surface": "tauri_command",
       "remoteWorkspace": "LocalOnly",
       "peer": {
@@ -8013,31 +7913,7 @@
       }
     },
     {
-      "id": "speech_start_input_session",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "controller_local"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
-      }
-    },
-    {
       "id": "speech_start_realtime_session",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
-      "peer": {
-        "kind": "controller_local"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
-      }
-    },
-    {
-      "id": "speech_verify_model",
       "surface": "tauri_command",
       "remoteWorkspace": "LocalOnly",
       "peer": {
@@ -8344,26 +8220,26 @@
     },
     {
       "id": "start_subscription_account_login",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
+      "surface": "retired",
+      "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "proxied"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host does not manage subscription account sign-in"
+        "reason": "Command removed"
       }
     },
     {
       "id": "start_subscription_login",
-      "surface": "tauri_command",
-      "remoteWorkspace": "LocalOnly",
+      "surface": "retired",
+      "remoteWorkspace": "RemoteUnsupported",
       "peer": {
         "kind": "proxied"
       },
       "cliPeer": {
         "kind": "unsupported",
-        "reason": "the CLI peer host does not manage subscription account sign-in"
+        "reason": "Command removed"
       }
     },
     {
@@ -9729,13 +9605,6 @@
         "kind": "by_owner",
         "entity": "session",
         "path": "request.sessionId"
-      }
-    },
-    {
-      "id": "cancel_subscription_login",
-      "route": {
-        "kind": "by_target",
-        "reason": "the sessionId is a sign-in flow id on the chosen device, not an agent session"
       }
     },
     {
@@ -11161,19 +11030,6 @@
       }
     },
     {
-      "id": "get_subscription_account_quota",
-      "route": {
-        "kind": "by_target"
-      }
-    },
-    {
-      "id": "get_subscription_login_status",
-      "route": {
-        "kind": "by_target",
-        "reason": "the sessionId is a sign-in flow id on the chosen device, not an agent session"
-      }
-    },
-    {
       "id": "get_system_info",
       "route": {
         "kind": "by_target"
@@ -11868,18 +11724,6 @@
       }
     },
     {
-      "id": "list_subscription_account_instances",
-      "route": {
-        "kind": "by_target"
-      }
-    },
-    {
-      "id": "list_subscription_accounts",
-      "route": {
-        "kind": "by_target"
-      }
-    },
-    {
       "id": "list_visible_subagents",
       "route": {
         "kind": "by_owner",
@@ -11961,18 +11805,6 @@
         "kind": "by_owner",
         "entity": "session",
         "path": "request.session_id"
-      }
-    },
-    {
-      "id": "logout_subscription_account",
-      "route": {
-        "kind": "by_target"
-      }
-    },
-    {
-      "id": "logout_subscription_account_instance",
-      "route": {
-        "kind": "by_target"
       }
     },
     {
@@ -12369,6 +12201,12 @@
       }
     },
     {
+      "id": "paste_controller_files",
+      "route": {
+        "kind": "entry_local"
+      }
+    },
+    {
       "id": "paste_files",
       "route": {
         "kind": "by_owner",
@@ -12498,18 +12336,6 @@
     },
     {
       "id": "refresh_models_dev_catalog_now",
-      "route": {
-        "kind": "by_target"
-      }
-    },
-    {
-      "id": "refresh_subscription_account",
-      "route": {
-        "kind": "by_target"
-      }
-    },
-    {
-      "id": "refresh_subscription_account_instance",
       "route": {
         "kind": "by_target"
       }
@@ -13481,12 +13307,6 @@
       }
     },
     {
-      "id": "set_subscription_account_enabled",
-      "route": {
-        "kind": "by_target"
-      }
-    },
-    {
       "id": "set_superagent_settings",
       "route": {
         "kind": "by_target"
@@ -13531,25 +13351,7 @@
       }
     },
     {
-      "id": "speech_append_audio_chunk",
-      "route": {
-        "kind": "entry_local"
-      }
-    },
-    {
       "id": "speech_append_realtime_audio",
-      "route": {
-        "kind": "entry_local"
-      }
-    },
-    {
-      "id": "speech_cancel_input_session",
-      "route": {
-        "kind": "entry_local"
-      }
-    },
-    {
-      "id": "speech_cancel_model_download",
       "route": {
         "kind": "entry_local"
       }
@@ -13573,31 +13375,7 @@
       }
     },
     {
-      "id": "speech_delete_model",
-      "route": {
-        "kind": "entry_local"
-      }
-    },
-    {
-      "id": "speech_download_model",
-      "route": {
-        "kind": "entry_local"
-      }
-    },
-    {
-      "id": "speech_finish_input_session",
-      "route": {
-        "kind": "entry_local"
-      }
-    },
-    {
       "id": "speech_get_realtime_config",
-      "route": {
-        "kind": "entry_local"
-      }
-    },
-    {
-      "id": "speech_list_models",
       "route": {
         "kind": "entry_local"
       }
@@ -13621,19 +13399,7 @@
       }
     },
     {
-      "id": "speech_start_input_session",
-      "route": {
-        "kind": "entry_local"
-      }
-    },
-    {
       "id": "speech_start_realtime_session",
-      "route": {
-        "kind": "entry_local"
-      }
-    },
-    {
-      "id": "speech_verify_model",
       "route": {
         "kind": "entry_local"
       }
@@ -13796,20 +13562,6 @@
         "kind": "by_owner",
         "entity": "workspace",
         "path": "request.workspaceId"
-      }
-    },
-    {
-      "id": "start_subscription_account_login",
-      "route": {
-        "kind": "by_target",
-        "reason": "the sessionId is a sign-in flow id on the chosen device, not an agent session"
-      }
-    },
-    {
-      "id": "start_subscription_login",
-      "route": {
-        "kind": "by_target",
-        "reason": "the sessionId is a sign-in flow id on the chosen device, not an agent session"
       }
     },
     {

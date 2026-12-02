@@ -1,4 +1,6 @@
+import { contextUsage, restoreContextUsage } from "./composerStatusStore";
 import {
+  beginExternalContinuation,
   externalSubmissionId,
   promoteSecondaryExternalHistory,
   secondaryExternalHistory,
@@ -690,6 +692,7 @@ export async function loadSecondaryTurns(
   if (!key) return null;
   const device = secondarySessionDevice();
   const seq = ++secondaryTurnsLoadSeq;
+  const usageAtReadStart = untracked(() => contextUsage()[key]);
   let loaded: TranscriptTurnView[] | null = null;
 
   await runStep(
@@ -764,6 +767,7 @@ export async function loadSecondaryTurns(
       reconcilePlanBuildTurns(key, view.turns);
       secondaryTranscriptCursor = view.cursor ? { sessionKey: key, cursor: view.cursor } : null;
       batch(() => {
+        restoreContextUsage(key, view!.contextUsage, usageAtReadStart);
         secondaryExternalHistory.update(key, view!.externalHistory);
         secondaryTranscriptNotice.set("");
         secondaryTurnsLoading.set(false);
@@ -845,8 +849,9 @@ export async function sendSecondaryTurn(
     secondaryTurnError.set(tr("sessions.externalHistoryOpenBeforeSend"));
     return null;
   }
-  if (source && secondaryExternalHistory.creating() === origin) return null;
   const continueFromTurnId = source?.viewedTurnId;
+  const finishContinuation = continueFromTurnId ? beginExternalContinuation(origin) : undefined;
+  if (finishContinuation === null) return null;
   const clientTurnId = continueFromTurnId ? externalSubmissionId(draft, continueFromTurnId, createClientTurnId) : !running && !external?.execution ? (options?.turnId || createClientTurnId()) : options?.turnId;
   const pendingRefDraft = message.userMessageMetadata && references.length
     ? { text: displayBody, references }
@@ -861,7 +866,6 @@ export async function sendSecondaryTurn(
       ...(!retry && draft.images.length ? { images: [] } : {}),
       ...(!retry && draft.files.length ? { files: [] } : {}),
     });
-    if (source) secondaryExternalHistory.creating.set(origin);
     if (!running && !source) {
       setSecondaryPendingTurn(sessionId, message.displayText, clientTurnId, outgoingImages, pendingRefDraft);
     }
@@ -932,7 +936,7 @@ export async function sendSecondaryTurn(
         secondaryTurnError.set(error instanceof Error ? error.message : String(error));
       }
     } finally {
-      if (source && secondaryExternalHistory.creating() === origin) secondaryExternalHistory.creating.set(null);
+      finishContinuation?.();
     }
   });
   return outcome;
