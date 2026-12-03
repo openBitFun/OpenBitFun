@@ -507,12 +507,13 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
         const list = kids();
         return list.length > 1 && list.every(child => child.kind === "element" && COMPACT_ROW_ITEMS.has(child.component));
       };
+      const isJustifyBetween = () => String(p().justify) === "between";
       const rowCtx = (): GenContext => (equalCards() ? { ...ctx, stretchCard: true } : ctx);
       return (
         <View
           style={{
             ...FLEX_BOUNDED,
-            width: equalCards() ? "100%" : undefined,
+            width: equalCards() || isJustifyBetween() ? "100%" : undefined,
             flexDirection: "row",
             gap: space(p().gap, equalCards() ? 10 : 8),
             alignItems: ALIGN[String(p().align)] ?? (equalCards() ? "stretch" : "center"),
@@ -582,6 +583,7 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
             borderWidth: p().variant === "soft" ? 0 : 1,
             borderColor: palette().borderSubtle,
             backgroundColor: p().variant === "soft" ? palette().surfaceSubtle : palette().panelRaised,
+            overflow: "hidden",
           }}
         >
           <Children value={p().children} parentKey={key()} ctx={cardCtx} />
@@ -633,27 +635,45 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
     }
     case "Text": {
       const bodyPx = () => TEXT_SIZES[String(p().size)] ?? (ctx.inCard ? typeScale.label : typeScale.body);
+      const rawText = () => display(p().text);
+      const richMarkdown = () =>
+        !Array.isArray(p().text) &&
+        typeof p().maxLines !== "number" &&
+        !truthy(p().lineThrough) &&
+        !truthy(p().italic) &&
+        hasMarkdown(rawText());
       return (
         <If
           when={Array.isArray(p().text)}
           else={
-            <Text
-              style={{
-                ...FLEX_BOUNDED,
-                color: colorOf(p().color, ctx.inCard ? palette().textSecondary : palette().text),
-                fontSize: textSize(bodyPx()),
-                lineHeight: textLineHeight(bodyPx(), 1.55),
-                fontWeight: p().weight === "semibold" ? "600" : p().weight === "medium" ? "500" : "400",
-                fontStyle: truthy(p().italic) ? "italic" : "normal",
-                textDecorationLine: truthy(p().lineThrough) ? "line-through" : "none",
-                fontVariant: truthy(p().tabularNums) ? ["tabular-nums"] : undefined,
-                numberOfLines: typeof p().maxLines === "number" ? (p().maxLines as number) : undefined,
-                textOverflow: typeof p().maxLines === "number" ? "ellipsis" : undefined,
-                userSelect: "text",
-              }}
+            <If
+              when={richMarkdown()}
+              else={
+                <Text
+                  style={{
+                    ...FLEX_BOUNDED,
+                    color: colorOf(p().color, ctx.inCard ? palette().textSecondary : palette().text),
+                    fontSize: textSize(bodyPx()),
+                    lineHeight: textLineHeight(bodyPx(), 1.55),
+                    fontWeight: p().weight === "semibold" ? "600" : p().weight === "medium" ? "500" : "400",
+                    fontStyle: truthy(p().italic) ? "italic" : "normal",
+                    textDecorationLine: truthy(p().lineThrough) ? "line-through" : "none",
+                    fontVariant: truthy(p().tabularNums) ? ["tabular-nums"] : undefined,
+                    numberOfLines: typeof p().maxLines === "number" ? (p().maxLines as number) : undefined,
+                    textOverflow: typeof p().maxLines === "number" ? "ellipsis" : undefined,
+                    userSelect: "text",
+                  }}
+                >
+                  {stripInlineMarkdown(rawText())}
+                </Text>
+              }
             >
-              {stripInlineMarkdown(display(p().text))}
-            </Text>
+              <InlineText
+                text={rawText()}
+                size={bodyPx()}
+                color={colorOf(p().color, ctx.inCard ? palette().textSecondary : palette().text)}
+              />
+            </If>
           }
         >
           <View style={{ ...FLEX_BOUNDED, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
@@ -662,12 +682,24 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
         </If>
       );
     }
-    case "Caption":
+    case "Caption": {
+      const capText = () => display(p().text);
+      const compactIndex = () => capText().length > 0 && capText().length <= 6;
       return (
-        <Text style={{ ...FLEX_BOUNDED, color: colorOf(p().color, palette().textMuted), fontSize: textSize(12), lineHeight: textLineHeight(12, 1.45) }}>
-          {display(p().text)}
+        <Text
+          style={{
+            ...FLEX_BOUNDED,
+            flexShrink: compactIndex() ? 0 : 1,
+            color: colorOf(p().color, palette().textMuted),
+            fontFamily: compactIndex() && /^\d+/.test(capText()) ? fontMono() : undefined,
+            fontSize: textSize(12),
+            lineHeight: textLineHeight(12, 1.45),
+          }}
+        >
+          {capText()}
         </Text>
       );
+    }
     case "Label":
       return (
         <Text style={{ ...FLEX_BOUNDED, color: palette().textSecondary, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.4), fontWeight: "600" }}>
@@ -883,19 +915,36 @@ function GenGrid(props: { node: GenElement; ctx: GenContext }) {
   const containerWidth = signal(0);
   const gapPx = () => space(props.node.props.gap, 12);
   const items = computed(() => childrenOf(props.node.props.children, props.node.key));
+  const hasCardChildren = computed(() =>
+    items().some(child => child.kind === "element" && EQUAL_ROW_CARDS.has(child.component)),
+  );
   const columns = () => {
-    const rawCols = Math.floor(toNumber(props.node.props.columns));
-    const minChild = toNumber(props.node.props.minChildWidth);
+    const rawColArg = Math.floor(toNumber(props.node.props.columns));
+    const explicitMinChild = toNumber(props.node.props.minChildWidth);
+    // Tolerate `Grid(items, 240)` where a pixel minChildWidth (>= 40) was passed in the 2nd positional arg.
+    const argWasWidth = rawColArg >= 40 && explicitMinChild <= 0;
+    const rawCols = argWasWidth ? 0 : rawColArg;
+    const itemCount = Math.max(1, items().length);
+    const minChild = argWasWidth
+      ? Math.min(rawColArg, 300)
+      : explicitMinChild > 0
+        ? explicitMinChild
+        : hasCardChildren()
+          ? 260
+          : 0;
     const maxCols = rawCols > 0
-      ? Math.max(1, Math.min(6, rawCols))
+      ? Math.max(1, Math.min(6, rawCols, itemCount))
       : minChild > 0
-        ? Math.max(1, Math.min(6, items().length || 1))
-        : 2;
+        ? Math.max(1, Math.min(4, itemCount))
+        : Math.min(2, itemCount);
     const width = containerWidth();
-    if (minChild > 0 && width > 0) {
-      const gap = gapPx();
-      const fit = Math.max(1, Math.floor((width + gap) / (minChild + gap)));
-      return Math.min(maxCols, fit);
+    if (minChild > 0) {
+      if (width > 0) {
+        const gap = gapPx();
+        const fit = Math.max(1, Math.floor((width + gap) / (minChild + gap)));
+        return Math.min(maxCols, fit);
+      }
+      return Math.min(maxCols, 2);
     }
     return maxCols;
   };
@@ -1006,10 +1055,10 @@ function GenBadge(props: { node: GenElement }) {
   return (
     <View
       style={{
+        ...FLEX_BOUNDED,
         flexDirection: "row",
         alignItems: "center",
         alignSelf: "flex-start",
-        maxWidth: "100%",
         gap: 4,
         paddingHorizontal: 8,
         paddingVertical: 2,
@@ -1020,7 +1069,7 @@ function GenBadge(props: { node: GenElement }) {
       <If when={iconNameOf(props.node.props.icon)}>
         {icon => <Icon name={icon()} size={12} color={tone().fg} />}
       </If>
-      <Text style={{ color: tone().fg, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4), fontWeight: "500" }}>
+      <Text style={{ ...FLEX_BOUNDED, color: tone().fg, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4), fontWeight: "500" }}>
         {display(props.node.props.text)}
       </Text>
     </View>

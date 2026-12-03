@@ -38,7 +38,7 @@ Match the visual structure to the content instead of defaulting to a wall of ide
 - **Layered architecture**: use `version: 2, kind: "layers"` (2–12 ordered layers, short name, one-sentence summary, optional `path` and representative `modules`).
 - **Workflows & system walkthroughs**: use `version: 2, kind: "tabs"` with `nodes` (2–5 stages with built-in icons or custom 146 × 95 `drawing` paths) and optional `variants` for mode comparison.
 - **Card hierarchy**: when using OpenUI `Card`, keep each card title short (3–6 words) using `Title(..., "sm")` or `Title(..., "md")`. Put step numbers, dates, and tags in `Caption` or `Badge` above the title — never cram `"01 · 2025-04-16  Title..."` into a single oversized heading.
-- **Responsive grids**: use `Grid(items, 240)` for 3+ cards so narrow panes wrap cleanly. Reserve `Row([a, b])` for 2 balanced sibling cards or compact horizontal strips.
+- **Responsive grids**: use `Grid(items, 2, 260)` (`Grid(children, columns, minChildWidth, gap)`) for 3+ cards so cards sit in a clean 2-column grid on desktop and stack on narrow panes. Reserve `Row([a, b])` for 2 balanced sibling cards or compact horizontal strips.
 - **Charts & diagrams**: use ordered observations, explicit axis units/labels, and theme tokens (`accent`, `surface`, `border`, `foreground`, `muted`, `blue`, `green`, `orange`, `red`) instead of hard-coded hex colors.
 
 ## Writing figures

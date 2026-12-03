@@ -360,3 +360,41 @@ test("GenUI Row equalizes sibling cards across rows and List(timeline) renders e
   expect(app.shows("text:2025-06")).toBe(true);
   expect(app.shows("text:Single-package TypeScript CLI")).toBe(true);
 });
+
+test("GenUI Grid tolerates pixel width in arg 2, wraps 4 cards into 2x2, and keeps badges and index captions intact", async () => {
+  const program = [
+    "root = Col([cards])",
+    "cards = Grid([m1, m2, m3, m4], 380)",
+    'm1 = Card([Row([Caption("01"), Badge("Interfaces & Surface", "info")], 2, "center", "between"), Title("Interfaces", "sm"), Badge("product-capabilities"), Text("**Command** `pnpm run desktop:dev`", "xs")])',
+    'm2 = Card([Row([Caption("02"), Badge("Assembly", "purple")], 2, "center", "between"), Title("Assembly", "sm"), Badge("execution/agent-runtime")])',
+    'm3 = Card([Row([Caption("03"), Badge("Execution", "success")], 2, "center", "between"), Title("Execution", "sm")])',
+    'm4 = Card([Row([Caption("04"), Badge("Services", "warning")], 2, "center", "between"), Title("Services", "sm")])',
+  ].join("\n");
+
+  const backend = createBackend();
+  withTurns(backend, genuiTurn(program));
+  const app = await open("../App.tsx", { width: 1024, height: 1400, platform: "macos", host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.press("label:explore-group-explore:tool:genui-1");
+  await app.waitFor("Interfaces");
+
+  const rootBox = app.layout("label:genui-explore:tool:genui-1|genui-1")!;
+  const rightEdge = rootBox.x + rootBox.width;
+  const c1 = app.layout("text:01")!;
+  const c2 = app.layout("text:02")!;
+  const c3 = app.layout("text:03")!;
+  const c4 = app.layout("text:04")!;
+
+  // 2x2 grid: 01 & 02 share top row; 03 & 04 sit on second row aligned with 01 & 02.
+  expect(Math.abs(c1.y - c2.y)).toBeLessThanOrEqual(4);
+  expect(c3.y).toBeGreaterThan(c1.y + 40);
+  expect(Math.abs(c1.x - c3.x)).toBeLessThanOrEqual(2);
+  expect(Math.abs(c2.x - c4.x)).toBeLessThanOrEqual(2);
+  // Wide columns (~half of root width, not 1/6 skinny strips).
+  expect(c2.x - c1.x).toBeGreaterThan(rootBox.width * 0.42);
+  // Short index caption never wraps onto two lines.
+  expect(c2.height).toBeLessThanOrEqual(24);
+  // Long badge never overflows the card/root right edge.
+  const longBadge = app.layout("text:execution/agent-runtime")!;
+  expect(longBadge.x + longBadge.width).toBeLessThanOrEqual(rightEdge + 1);
+});

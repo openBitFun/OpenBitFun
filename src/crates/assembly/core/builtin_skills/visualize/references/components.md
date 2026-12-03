@@ -120,14 +120,14 @@ Use the OpenUI envelope for custom interactive dashboards, timelines, KPI strips
     <figure data-openbitfun-visualize>
       <figcaption>Release pipeline</figcaption>
       <script type="application/json" data-openbitfun-openui>
-      {"kind":"openui-lang","content":"root = Col([Title(\"Release pipeline\", \"lg\"), steps])\nsteps = Grid([build, test, ship], 200)\nbuild = Card([Caption(\"01\"), Title(\"Build\", \"sm\"), Text(\"Compile the application\", \"sm\")])\ntest = Card([Caption(\"02\"), Title(\"Test\", \"sm\"), Text(\"Run the checks\", \"sm\")])\nship = Card([Caption(\"03\"), Title(\"Ship\", \"sm\"), Text(\"Publish the release\", \"sm\")])"}
+      {"kind":"openui-lang","content":"root = Col([Title(\"Release pipeline\", \"lg\"), steps])\nsteps = Grid([build, test, ship], 3, 200)\nbuild = Card([Caption(\"01\"), Title(\"Build\", \"sm\"), Text(\"Compile the application\", \"sm\")])\ntest = Card([Caption(\"02\"), Title(\"Test\", \"sm\"), Text(\"Run the checks\", \"sm\")])\nship = Card([Caption(\"03\"), Title(\"Ship\", \"sm\"), Text(\"Publish the release\", \"sm\")])"}
       </script>
     </figure>
 
 - Requires `kind: "openui-lang"` and a non-empty `content` string.
 - Uses positional component arguments from `src/nsh-ui/src/genui/genuiSignatures.ts`, `$state` variables, `@Each` for derived lists, and actions `@Set`, `@Reset`, `@ToAssistant`, `@OpenUrl`, `@CopyToClipboard`.
 - **Timelines**: pass `timeline = true` to `List(items, true)` — each item can be `ListItem(title, subtitle, marker)` to render an editorial vertical timeline rail with aligned step/date markers instead of a card wall.
-- **Responsive grids**: use `Grid(cards, 240)` for 3+ cards; use `Row([cardA, cardB])` for balanced 2-column pairs (cards automatically match width and height).
+- **Responsive grids**: use `Grid(cards, 2, 260)` (`Grid(children, columns, minChildWidth, gap)`) for 3+ cards; use `Row([cardA, cardB])` for balanced 2-column pairs (cards automatically match width and height).
 - **Charts**: `Chart("line" | "bar" | "area" | "pie" | "donut" | "scatter", rows, xKey, yKeys, xLabel, yLabel)` computes clean rounded axis ticks automatically.
 - **Diagrams & maps**: use `Svg`, `G`, `Rect`, `Circle`, `Line`, `Path`, `Polygon`, `SvgText` with semantic theme colors (`surface`, `card`, `border`, `foreground`, `muted`, `accent`, `blue`, `green`, `orange`, `red`), and `MapMarker(label, latitude, longitude)` for saved places.
 
