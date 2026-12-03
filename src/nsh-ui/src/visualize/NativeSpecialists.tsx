@@ -84,6 +84,8 @@ function SearchBox(props: { value: () => string; onChange: (next: string) => voi
       placeholder={props.placeholder ?? "Search"}
       style={{
         width: 160,
+        maxWidth: "100%",
+        flexShrink: 1,
         minHeight: compactLayout() ? layout.touchTarget : controlHeight.sm,
         paddingHorizontal: space.sm,
         paddingVertical: 4,
@@ -217,6 +219,8 @@ export function NativeRequestWaterfall(props: { stateKey: string; spec: Record<s
   const normalized = normalizeSpans(props.spec);
   const analyzed = analyzeWaterfallSpans(normalized.spans);
   const totalEnd = normalized.totalDuration;
+  const containerWidth = signal(0);
+  const labelColWidth = () => (compactLayout() || (containerWidth() > 0 && containerWidth() < 480) ? 115 : 185);
 
   const query = stateField(props.stateKey, "query", "");
   const sort = stateField(props.stateKey, "sort", "start");
@@ -292,7 +296,14 @@ export function NativeRequestWaterfall(props: { stateKey: string; spec: Record<s
   };
 
   return (
-    <View style={{ width: "100%", minWidth: 0, gap: space.sm }} accessibilityLabel="native-figure-request-waterfall">
+    <View
+      onLayout={event => {
+        const next = Math.round(event.bounds.size.width);
+        if (next > 0 && next !== containerWidth()) containerWidth.set(next);
+      }}
+      style={{ width: "100%", minWidth: 0, gap: space.sm }}
+      accessibilityLabel="native-figure-request-waterfall"
+    >
       <SpecialistHeader title={props.caption || text(props.spec.title)} description={text(props.spec.description)} />
 
       {/* Toolbar */}
@@ -378,7 +389,7 @@ export function NativeRequestWaterfall(props: { stateKey: string; spec: Record<s
               }}
               onPress={() => selectedId.set(span.id)}
             >
-              <View style={{ width: compactLayout() ? 130 : 185, flexDirection: "row", alignItems: "center", gap: 4, paddingLeft: Math.min(span.depth, 6) * 10 }}>
+              <View style={{ width: labelColWidth(), flexDirection: "row", alignItems: "center", gap: 4, paddingLeft: Math.min(span.depth, 6) * 10 }}>
                 {span.hasChildren ? (
                   <View
                     style={{ width: 16, alignItems: "center" }}
@@ -913,40 +924,50 @@ export function NativeStackTrace(props: { stateKey: string; spec: Record<string,
                           ) : null}
                         </View>
                         {isSelected() && frame.source ? (
-                          <View
+                          <Scroll
+                            horizontal
+                            scrollbar={false}
                             style={{
-                              paddingHorizontal: space.md,
-                              paddingVertical: space.sm,
+                              maxWidth: "100%",
                               backgroundColor: palette().surfaceSubtle,
                               borderTopWidth: 1,
                               borderTopColor: palette().borderSubtle,
-                              gap: 2,
                             }}
+                            contentStyle={{ minWidth: "100%" }}
                           >
-                            {frame.source.lines.map((lineText, idx) => {
-                              const lineNo = frame.source!.startLine + idx;
-                              const isCurrent = frame.line === lineNo;
-                              return (
-                                <View
-                                  style={{
-                                    flexDirection: "row",
-                                    gap: space.sm,
-                                    paddingHorizontal: space.xs,
-                                    paddingVertical: 1,
-                                    borderRadius: radii.xs,
-                                    backgroundColor: isCurrent ? palette().accentSoft : "transparent",
-                                  }}
-                                >
-                                  <Text style={{ width: 34, textAlign: "right", color: isCurrent ? palette().accent : palette().textMuted, fontSize: textSize(11), fontFamily: fontMono() }}>
-                                    {String(lineNo)}
-                                  </Text>
-                                  <Text style={{ flex: 1, color: isCurrent ? palette().text : palette().textSecondary, fontSize: textSize(11), fontFamily: fontMono() }}>
-                                    {lineText}
-                                  </Text>
-                                </View>
-                              );
-                            })}
-                          </View>
+                            <View
+                              style={{
+                                minWidth: "100%",
+                                paddingHorizontal: space.md,
+                                paddingVertical: space.sm,
+                                gap: 2,
+                              }}
+                            >
+                              {frame.source.lines.map((lineText, idx) => {
+                                const lineNo = frame.source!.startLine + idx;
+                                const isCurrent = frame.line === lineNo;
+                                return (
+                                  <View
+                                    style={{
+                                      flexDirection: "row",
+                                      gap: space.sm,
+                                      paddingHorizontal: space.xs,
+                                      paddingVertical: 1,
+                                      borderRadius: radii.xs,
+                                      backgroundColor: isCurrent ? palette().accentSoft : "transparent",
+                                    }}
+                                  >
+                                    <Text style={{ width: 34, textAlign: "right", color: isCurrent ? palette().accent : palette().textMuted, fontSize: textSize(11), fontFamily: fontMono() }}>
+                                      {String(lineNo)}
+                                    </Text>
+                                    <Text style={{ color: isCurrent ? palette().text : palette().textSecondary, fontSize: textSize(11), fontFamily: fontMono() }}>
+                                      {lineText}
+                                    </Text>
+                                  </View>
+                                );
+                              })}
+                            </View>
+                          </Scroll>
                         ) : null}
                       </View>
                     );

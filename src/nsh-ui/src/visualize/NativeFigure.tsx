@@ -589,14 +589,15 @@ function NativeTable(props: { stateKey: string; spec: Record<string, unknown>; c
   const rows = rowsOf(props.spec);
   const columns = Array.isArray(props.spec.columns) ? props.spec.columns.map(text) : Object.keys(rows[0] ?? {});
   const selected = selectionSignal(props.stateKey);
+  const wide = columns.length > 4;
   return (
     <View style={{ width: "100%", minWidth: 0, gap: space.xs }}>
       <FigureTitle title={text(props.spec.title) || props.caption} description={text(props.spec.description)} />
-      <Scroll horizontal scrollbar={false} style={{ maxWidth: "100%" }} contentStyle={{ minWidth: "100%" }}>
-        <View style={{ minWidth: "100%", borderWidth: 1, borderColor: palette().borderSubtle, borderRadius: radii.md, overflow: "hidden" }}>
+      <Scroll horizontal scrollbar={false} style={{ maxWidth: "100%" }} contentStyle={{ width: wide ? undefined : "100%", minWidth: "100%" }}>
+        <View style={{ width: wide ? undefined : "100%", minWidth: "100%", borderWidth: 1, borderColor: palette().borderSubtle, borderRadius: radii.md, overflow: "hidden" }}>
           <View style={{ flexDirection: "row", backgroundColor: palette().surfaceSubtle }}>
             {columns.map(column => (
-              <Text style={{ flex: 1, minWidth: 112, paddingHorizontal: space.md, paddingVertical: space.sm, color: palette().textSecondary, fontSize: textSize(12), fontWeight: "600" }}>
+              <Text style={{ flex: 1, minWidth: wide ? 112 : 0, flexShrink: 1, paddingHorizontal: space.md, paddingVertical: space.sm, color: palette().textSecondary, fontSize: textSize(12), fontWeight: "600" }}>
                 {column}
               </Text>
             ))}
@@ -615,7 +616,8 @@ function NativeTable(props: { stateKey: string; spec: Record<string, unknown>; c
                 <Text
                   style={{
                     flex: 1,
-                    minWidth: 112,
+                    minWidth: wide ? 112 : 0,
+                    flexShrink: 1,
                     paddingHorizontal: space.md,
                     paddingVertical: space.sm,
                     color: palette().text,
@@ -642,22 +644,31 @@ function NativeLayers(props: { stateKey: string; spec: Record<string, unknown>; 
     ? (props.spec.layers.filter(layer => layer && typeof layer === "object") as RecordRow[])
     : [];
   const { selected } = tabState(props.stateKey);
+  const containerWidth = signal(0);
+  const stacked = () => compactLayout() || (containerWidth() > 0 && containerWidth() < 520);
   const activeIndex = () => Math.min(selected(), Math.max(0, layers.length - 1));
   const active = () => layers[activeIndex()] ?? {};
   const modules = () => (Array.isArray(active().modules) ? (active().modules as unknown[]).map(text).filter(Boolean) : []);
 
   return (
-    <View accessibilityLabel={`native-layers-${props.stateKey}`} style={{ width: "100%", minWidth: 0, gap: space.sm }}>
+    <View
+      accessibilityLabel={`native-layers-${props.stateKey}`}
+      onLayout={event => {
+        const next = Math.round(event.bounds.size.width);
+        if (next > 0 && next !== containerWidth()) containerWidth.set(next);
+      }}
+      style={{ width: "100%", minWidth: 0, gap: space.sm }}
+    >
       <FigureTitle title={props.caption || text(props.spec.title)} description={text(props.spec.description)} />
       <View
         style={{
-          flexDirection: compactLayout() ? "column" : "row",
-          alignItems: compactLayout() ? "stretch" : "center",
-          gap: compactLayout() ? space.md : space.xl,
+          flexDirection: stacked() ? "column" : "row",
+          alignItems: stacked() ? "stretch" : "center",
+          gap: stacked() ? space.md : space.xl,
           paddingVertical: space.sm,
         }}
       >
-        <View style={{ flex: compactLayout() ? undefined : 1.12, minWidth: 0, gap: 2 }}>
+        <View style={{ flex: stacked() ? undefined : 1.12, minWidth: 0, gap: 2 }}>
           {layers.map((entry, index) => {
             const isSelected = () => activeIndex() === index;
             const name = text(entry.name) || text(entry.title) || `Layer ${index + 1}`;
@@ -699,13 +710,13 @@ function NativeLayers(props: { stateKey: string; spec: Record<string, unknown>; 
         </View>
         <View
           style={{
-            flex: compactLayout() ? undefined : 1,
+            flex: stacked() ? undefined : 1,
             minWidth: 0,
-            borderLeftWidth: compactLayout() ? 0 : 1,
-            borderTopWidth: compactLayout() ? 1 : 0,
+            borderLeftWidth: stacked() ? 0 : 1,
+            borderTopWidth: stacked() ? 1 : 0,
             borderColor: palette().borderSubtle,
-            paddingLeft: compactLayout() ? 0 : space.lg,
-            paddingTop: compactLayout() ? space.md : 0,
+            paddingLeft: stacked() ? 0 : space.lg,
+            paddingTop: stacked() ? space.md : 0,
             gap: space.xs,
           }}
         >
@@ -800,12 +811,18 @@ function parseDrawingPaths(raw: unknown): DrawingPath[] | undefined {
 }
 
 function FlowDiagram(props: { nodes: RecordRow[] }) {
+  const containerWidth = signal(0);
   const illustrated = () =>
     props.nodes.some(node => (typeof node.icon === "string" && hasDiagramArtwork(node.icon)) || Boolean(parseDrawingPaths(node.drawing)));
-  const stacked = () => compactLayout();
+  const stacked = () =>
+    compactLayout() || (containerWidth() > 0 && containerWidth() < Math.max(360, props.nodes.length * 135));
 
   return (
     <View
+      onLayout={event => {
+        const next = Math.round(event.bounds.size.width);
+        if (next > 0 && next !== containerWidth()) containerWidth.set(next);
+      }}
       style={{
         width: "100%",
         minWidth: 0,
@@ -973,14 +990,16 @@ function NativeTabs(props: { stateKey: string; spec: Record<string, unknown>; ca
     <View style={{ width: "100%", minWidth: 0, gap: space.sm }}>
       <FigureTitle title={props.caption || text(props.spec.title)} description={text(props.spec.description)} />
       <If when={options.length > 1}>
-        <SegmentedTabs
-          value={String(selected())}
-          options={options}
-          onChange={value => {
-            variantSelected.set(0);
-            selected.set(Number(value));
-          }}
-        />
+        <Scroll horizontal scrollbar={false} style={{ maxWidth: "100%", minWidth: 0 }}>
+          <SegmentedTabs
+            value={String(selected())}
+            options={options}
+            onChange={value => {
+              variantSelected.set(0);
+              selected.set(Number(value));
+            }}
+          />
+        </Scroll>
       </If>
       <View style={{ width: "100%", minWidth: 0, gap: space.sm }}>
         <If when={Boolean(text(panel().text))}>

@@ -502,34 +502,28 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
         const list = kids();
         return list.length > 1 && list.every(child => child.kind === "element" && EQUAL_ROW_CARDS.has(child.component));
       };
+      if (equalCards()) {
+        return <GenEqualCardRow node={props.node} ctx={ctx} />;
+      }
       const wrap = () => {
         if (p().wrap !== undefined && p().wrap !== null) return truthy(p().wrap);
         const list = kids();
         return list.length > 1 && list.every(child => child.kind === "element" && COMPACT_ROW_ITEMS.has(child.component));
       };
       const isJustifyBetween = () => String(p().justify) === "between";
-      const rowCtx = (): GenContext => (equalCards() ? { ...ctx, stretchCard: true } : ctx);
       return (
         <View
           style={{
             ...FLEX_BOUNDED,
-            width: equalCards() || isJustifyBetween() ? "100%" : undefined,
+            width: isJustifyBetween() ? "100%" : undefined,
             flexDirection: "row",
-            gap: space(p().gap, equalCards() ? 10 : 8),
-            alignItems: ALIGN[String(p().align)] ?? (equalCards() ? "stretch" : "center"),
+            gap: space(p().gap, 8),
+            alignItems: ALIGN[String(p().align)] ?? "center",
             justifyContent: JUSTIFY[String(p().justify)] ?? "flex-start",
             flexWrap: wrap() ? "wrap" : "nowrap",
           }}
         >
-          <If when={equalCards()} else={<Children value={p().children} parentKey={key()} ctx={ctx} inline />}>
-            <Each of={kids()} key={child => `${child.key}|${child.kind}`}>
-              {child => (
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <GenNode node={child() as GenElement} ctx={rowCtx()} />
-                </View>
-              )}
-            </Each>
-          </If>
+          <Children value={p().children} parentKey={key()} ctx={ctx} inline />
         </View>
       );
     }
@@ -761,7 +755,7 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
     }
     case "Button":
       return (
-        <View style={{ alignSelf: truthy(p().block) ? "stretch" : "flex-start", maxWidth: "100%" }}>
+        <View style={{ alignSelf: truthy(p().block) ? "stretch" : "flex-start", ...FLEX_BOUNDED }}>
           <Button
             label={display(p().label)}
             variant={genUIButtonVariant(p().variant, p().color)}
@@ -909,6 +903,57 @@ function stripInlineMarkdown(text: string): string {
 function iconNameOf(value: unknown): IconName | null {
   if (typeof value !== "string" || !value) return null;
   return Object.prototype.hasOwnProperty.call(LUCIDE_PATHS, value) ? (value as IconName) : null;
+}
+
+function GenEqualCardRow(props: { node: GenElement; ctx: GenContext }) {
+  const containerWidth = signal(0);
+  const gapPx = () => space(props.node.props.gap, 10);
+  const items = computed(() => childrenOf(props.node.props.children, props.node.key));
+  const columns = () => {
+    const count = Math.max(1, items().length);
+    const minCardW = count === 2 ? 220 : 260;
+    const width = containerWidth();
+    if (width > 0) {
+      const gap = gapPx();
+      return Math.min(count, Math.max(1, Math.floor((width + gap) / (minCardW + gap))));
+    }
+    return Math.min(count, 2);
+  };
+  const rows = computed(() => {
+    const list = items();
+    const cols = columns();
+    const out: Array<{ key: string; items: ChildNode[] }> = [];
+    for (let index = 0; index < list.length; index += cols) {
+      out.push({ key: `${props.node.key}/cardrow${index}`, items: list.slice(index, index + cols) });
+    }
+    return out;
+  });
+  return (
+    <View
+      onLayout={event => {
+        const next = Math.round(event.bounds.size.width);
+        if (next > 0 && next !== containerWidth()) containerWidth.set(next);
+      }}
+      style={{ width: "100%", ...FLEX_BOUNDED, gap: gapPx() }}
+    >
+      <Each of={rows()} key={row => row.key}>
+        {row => (
+          <View style={{ flexDirection: "row", width: "100%", minWidth: 0, gap: gapPx(), alignItems: "stretch" }}>
+            <Each of={row().items} key={child => `${child.key}|${child.kind}`}>
+              {child => (
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <GenNode node={child() as GenElement} ctx={{ ...props.ctx, stretchCard: true }} />
+                </View>
+              )}
+            </Each>
+            <Each of={Array.from({ length: columns() - row().items.length }, (_, index) => index)} key={index => String(index)}>
+              {() => <View style={{ flex: 1, minWidth: 0 }} />}
+            </Each>
+          </View>
+        )}
+      </Each>
+    </View>
+  );
 }
 
 function GenGrid(props: { node: GenElement; ctx: GenContext }) {
@@ -1219,11 +1264,11 @@ function GenListItem(props: { node: GenElement; ctx: GenContext; marker: string 
         {display(props.node.props.marker) || props.marker}
       </Text>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text style={{ color: palette().text, fontSize: textSize(14), lineHeight: textLineHeight(14, 1.5), fontWeight: "500", userSelect: "text" }}>
+        <Text style={{ ...FLEX_BOUNDED, color: palette().text, fontSize: textSize(14), lineHeight: textLineHeight(14, 1.5), fontWeight: "500", userSelect: "text" }}>
           {display(props.node.props.title)}
         </Text>
         <If when={display(props.node.props.description)}>
-          {text => <Text style={{ color: palette().textSecondary, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.45) }}>{text()}</Text>}
+          {text => <Text style={{ ...FLEX_BOUNDED, color: palette().textSecondary, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.45) }}>{text()}</Text>}
         </If>
         <Children value={props.node.props.children} parentKey={props.node.key} ctx={props.ctx} />
       </View>
@@ -1418,9 +1463,9 @@ function GenChoice(props: { node: GenElement; ctx: GenContext }) {
               >
                 <ChoiceIndicator kind="radio" checked={current() === option().value} />
                 <View style={{ flex: 1, minWidth: 0, gap: themeSpace.hair }}>
-                  <Text style={{ color: palette().text, fontSize: textSize(14), lineHeight: textLineHeight(14, 1.4) }}>{option().label}</Text>
+                  <Text style={{ ...FLEX_BOUNDED, color: palette().text, fontSize: textSize(14), lineHeight: textLineHeight(14, 1.4) }}>{option().label}</Text>
                   <If when={option().description ?? ""}>
-                    {text => <Text style={{ color: palette().textSecondary, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4) }}>{text()}</Text>}
+                    {text => <Text style={{ ...FLEX_BOUNDED, color: palette().textSecondary, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4) }}>{text()}</Text>}
                   </If>
                 </View>
               </View>
@@ -1429,14 +1474,16 @@ function GenChoice(props: { node: GenElement; ctx: GenContext }) {
         </View>
       }
     >
-      <View style={{ gap: themeSpace.chip, alignSelf: truthy(p().block) ? "stretch" : "flex-start", minWidth: 0, maxWidth: "100%" }}>
+      <View style={{ gap: themeSpace.chip, alignSelf: truthy(p().block) ? "stretch" : "flex-start", ...FLEX_BOUNDED }}>
         {fieldLabel({ label: p().label })}
-        <SegmentedTabs
-          options={options().map(option => ({ value: option.value, label: option.label }))}
-          value={current()}
-          size="sm"
-          onChange={value => choose(value)}
-        />
+        <Scroll smoothWheel horizontal scrollbar={false} style={{ maxWidth: "100%", minWidth: 0 }}>
+          <SegmentedTabs
+            options={options().map(option => ({ value: option.value, label: option.label }))}
+            value={current()}
+            size="sm"
+            onChange={value => choose(value)}
+          />
+        </Scroll>
       </View>
     </If>
   );
@@ -1681,22 +1728,23 @@ function GenTable(props: { node: GenElement; ctx: GenContext }) {
   const numeric = computed(() =>
     columns().map((_, column) => rows().length > 0 && rows().every(row => typeof row.cells[column] === "number")),
   );
+  const wideTable = computed(() => columns().length > 4);
   const cellStyle = (column: number) => ({
     flex: 1,
-    minWidth: compactLayout() ? 112 : 96,
+    minWidth: wideTable() ? (compactLayout() ? 112 : 96) : 0,
     paddingHorizontal: themeSpace.md,
     paddingVertical: themeSpace.sm,
     alignItems: numeric()[column] ? ("flex-end" as const) : ("flex-start" as const),
   });
   return (
     <View style={{ width: "100%", ...FLEX_BOUNDED, borderRadius: radii.md, borderCurve: "continuous", borderWidth: 1, borderColor: palette().borderSubtle, overflow: "hidden" }}>
-      <Scroll smoothWheel horizontal style={{ width: "100%", minWidth: 0, minHeight: 0 }} contentStyle={{ minWidth: "100%" }}>
-        <View style={{ minWidth: "100%" }}>
+      <Scroll smoothWheel horizontal style={{ width: "100%", minWidth: 0, minHeight: 0 }} contentStyle={{ width: wideTable() ? undefined : "100%", minWidth: "100%" }}>
+        <View style={{ width: wideTable() ? undefined : "100%", minWidth: "100%" }}>
           <View style={{ flexDirection: "row", backgroundColor: palette().surfaceSubtle }}>
             <Each of={columns().map((name, index) => ({ name, index }))} key={column => `${column.index}`}>
               {column => (
                 <View style={cellStyle(column().index)}>
-                  <Text style={{ color: palette().textSecondary, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.3), fontWeight: "600" }}>
+                  <Text style={{ ...FLEX_BOUNDED, color: palette().textSecondary, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.3), fontWeight: "600" }}>
                     {column().name}
                   </Text>
                 </View>
@@ -1714,6 +1762,7 @@ function GenTable(props: { node: GenElement; ctx: GenContext }) {
                         else={
                           <Text
                             style={{
+                              ...FLEX_BOUNDED,
                               color: palette().text,
                               fontSize: textSize(13),
                               lineHeight: textLineHeight(13, 1.4),
@@ -1977,6 +2026,7 @@ function GenFlashcard(props: { node: GenElement; ctx: GenContext }) {
         backgroundColor: flipped() ? palette().surfaceSubtle : palette().panelRaised,
         alignItems: "center",
         justifyContent: "center",
+        overflow: "hidden",
         cursor: "pointer",
         userSelect: "none",
         ...pressTransition(MOTION_DURATION.fast),

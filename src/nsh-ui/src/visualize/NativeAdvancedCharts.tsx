@@ -380,7 +380,13 @@ function NativeCartesianAdvanced(props: {
           if (!rows.length || !keys.length) return;
 
           if (isHorizontal) {
-            const left = 112;
+            cx.font = "11px system-ui";
+            const maxLbl = rows.reduce((m, row) => {
+              const s = text(row[props.xKey]).slice(0, 16);
+              const wMeasure = typeof cx.measureText === "function" ? cx.measureText(s).width : s.length * 6.5;
+              return Math.max(m, wMeasure);
+            }, 36);
+            const left = Math.max(56, Math.min(Math.round(size.width * 0.36), Math.ceil(maxLbl) + 16));
             const right = 20;
             const top = 12;
             const bottom = 26;
@@ -853,8 +859,11 @@ function NativeHeatmap(props: { spec: RecordRow; rows: RecordRow[]; columns: str
 
           cx.fillStyle = p.textMuted;
           cx.textAlign = "center";
+          const xStep = Math.max(1, Math.ceil(42 / Math.max(1, cellW)));
           xCats.forEach((xc, xi) => {
-            cx.fillText(xc.slice(0, 8), left + xi * cellW + cellW / 2, size.height - 8);
+            if (xi % xStep === 0 || xi === xCats.length - 1) {
+              cx.fillText(xc.slice(0, 8), left + xi * cellW + cellW / 2, size.height - 8);
+            }
           });
           cx.textAlign = "left";
         }}
@@ -1170,18 +1179,21 @@ function NativeSankey(props: { spec: RecordRow; rows: RecordRow[]; columns: stri
 
         // Draw nodes & labels
         cx.font = "500 11px system-ui";
+        const colStep = availW / Math.max(1, maxDepth);
+        const maxLabelChars = Math.max(6, Math.floor((colStep - nodeW - 14) / 6.5));
         for (const [id, box] of layout.entries()) {
           const rect = new Path2D();
           rect.roundRect(box.x, box.y, nodeW, box.h, 3);
           cx.fillStyle = box.color;
           cx.fill(rect);
 
-          const label = labelMap.get(id) ?? id;
+          const fullLabel = `${labelMap.get(id) ?? id} (${formatAxisTick(nodeTotal.get(id) ?? 0)})`;
+          const label = fullLabel.length > maxLabelChars ? `${fullLabel.slice(0, maxLabelChars - 1)}…` : fullLabel;
           const isRightmost = (depthOf.get(id) ?? 0) === maxDepth;
           cx.fillStyle = p.text;
           cx.textAlign = isRightmost ? "right" : "left";
           cx.fillText(
-            `${label} (${formatAxisTick(nodeTotal.get(id) ?? 0)})`,
+            label,
             isRightmost ? box.x - 6 : box.x + nodeW + 6,
             box.y + box.h / 2 + 4,
           );
