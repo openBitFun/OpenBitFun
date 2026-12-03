@@ -135,8 +135,9 @@ Use the OpenUI envelope for custom interactive dashboards, timelines, KPI strips
 
 ## 4. Explicit WebView escape hatch
 
-For continuous physics/pendulum simulations, particle systems, mini-games, interactive `<canvas>`, or custom `requestAnimationFrame` animations, emit a self-contained offline HTML fragment with `data-openbitfun-renderer="webview"` (or wrap it in OpenUI `HtmlView(html, height, title)`).
+For continuous physics/pendulum simulations, particle systems, mini-games, interactive `<canvas>`, or custom `requestAnimationFrame` animations ONLY, emit a self-contained offline HTML fragment explicitly marked with `data-openbitfun-renderer="webview"` (or wrap it in OpenUI `HtmlView(html, height, title)`). Never use raw HTML/CSS for cards, grids, tabs, timelines, or standard charts — those are rejected by the publisher unless written as Native OpenUI or declarative JSON.
 
-- Use injected CSS variables: `--background`, `--foreground`, `--card`, `--surface`, `--border`, `--muted-foreground`, `--accent`, `--blue`, `--green`, `--red`, `--viz-series-1..12`.
+- **Mandatory theme adaptation**: never hard-code dark/light hex backgrounds or text colors (`#0d1117`, `#0f172a`, `#111`, `#fff`), and never set `min-height: 100vh`. Always use injected host CSS variables: `--background`, `--foreground`, `--card`, `--surface`, `--surface-raised`, `--border`, `--muted-foreground`, `--primary`, `--accent`, `--blue`, `--green`, `--red`, `--orange`, `--viz-series-1..12`.
+- When drawing on `<canvas>`, read colors via `getComputedStyle(document.documentElement).getPropertyValue(...)` and listen to `window.addEventListener("openbitfun:figure-appearance", redraw)` so Light/Dark switches update immediately.
 - Use `window.openai`: `notifyIntrinsicHeight(px)`, `setWidgetState(state)`, `sendFollowUpMessage(prompt)`, `openExternal(href)`.
-- For custom ECharts scripting inside HTML, call `echarts.init(...)` (offline ECharts is injected automatically when referenced) and resize with the container. Do not load external network scripts or stylesheets.
+- Do not load external network scripts or stylesheets.

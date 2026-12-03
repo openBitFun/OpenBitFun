@@ -44,13 +44,23 @@ function scriptLiteral(value: unknown): string {
 
 /** The CSS variables the visualize skill tells the Agent to use, from the reader's palette. */
 export function figureStyleVariables(p: Palette, dark: boolean, fontFamily: string): Record<string, string> {
-  const series = [p.accent, p.brandWarm, p.success, p.warning, p.danger, p.accentBorder, p.textSecondary];
+  const series = p.gitLanes?.length
+    ? [...p.gitLanes]
+    : [p.accent, p.brandWarm, p.success, p.warning, p.danger, p.accentBorder, p.textSecondary];
   const vars: Record<string, string> = {
     "color-scheme": dark ? "dark" : "light",
     "--background": p.canvas,
+    "--bg": p.canvas,
     "--foreground": p.text,
+    "--fg": p.text,
+    "--text": p.text,
+    "--text-secondary": p.textSecondary,
+    "--text-muted": p.textMuted,
     "--card": p.panelRaised,
     "--card-foreground": p.text,
+    "--surface": p.surfaceSubtle,
+    "--surface-subtle": p.surfaceSubtle,
+    "--surface-raised": p.surfaceTertiary,
     "--popover": p.popoverBg,
     "--popover-foreground": p.text,
     "--muted": p.surfaceTertiary,
@@ -60,10 +70,20 @@ export function figureStyleVariables(p: Palette, dark: boolean, fontFamily: stri
     "--primary": p.accent,
     "--primary-foreground": p.actionPrimaryFg,
     "--border": p.border,
+    "--border-subtle": p.borderSubtle,
     "--input": p.border,
     "--ring": p.borderFocus,
     "--blue": p.accent,
+    "--green": p.success,
+    "--red": p.danger,
+    "--orange": p.warning,
+    "--yellow": p.warning,
+    "--viz-success": p.success,
+    "--viz-warning": p.warning,
+    "--viz-danger": p.danger,
+    "--viz-info": series[3 % series.length],
     "--font-sans": fontFamily,
+    "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
     "--openbitfun-color-action-primary-background": p.actionPrimaryBg,
     "--openbitfun-color-action-primary-hover": p.actionPrimaryHover,
     "--openbitfun-color-action-primary-content": p.actionPrimaryFg,
@@ -73,8 +93,8 @@ export function figureStyleVariables(p: Palette, dark: boolean, fontFamily: stri
 }
 
 const BASE_STYLE = `
-:root{background:transparent!important}
-html,body{margin:0;padding:0;overflow:hidden}
+:root{background:var(--background)}
+html,body{margin:0;padding:0;height:auto!important;min-height:0!important;overflow:hidden;background:var(--background);color:var(--foreground)}
 body{display:flow-root;color:var(--foreground);font-family:var(--font-sans);font-size:14px;line-height:1.5}
 :where(figure,h1,h2,h3,p){margin:0}
 h1{font-size:20px}h2{font-size:17px}h3{font-size:15px}
@@ -125,14 +145,18 @@ const GUEST = `(() => {
   window.__openbitfunApplyAppearance = (vars) => {
     const root = document.documentElement;
     for (const [name, value] of Object.entries(vars)) {
-      if (name === 'color-scheme') { root.style.colorScheme = value; root.dataset.theme = value; }
+      if (name === 'color-scheme') { root.style.colorScheme = value; root.dataset.theme = value; root.dataset.scheme = value; }
       else root.style.setProperty(name, value);
     }
     dispatchEvent(new Event('openbitfun:figure-appearance'));
   };
   addEventListener('error', (event) => post({ type: 'error', message: String(event.message || 'error') }));
-  const report = () => api.notifyIntrinsicHeight(document.documentElement.getBoundingClientRect().height);
-  new ResizeObserver(report).observe(document.documentElement);
+  const report = () => {
+    const body = document.body;
+    const measured = body ? Math.max(body.getBoundingClientRect().height, body.scrollHeight) : document.documentElement.getBoundingClientRect().height;
+    api.notifyIntrinsicHeight(measured);
+  };
+  new ResizeObserver(report).observe(document.body || document.documentElement);
   addEventListener('load', report);
   function tabsFor(tab) { return [...tab.closest('[role=tablist]').querySelectorAll('[role=tab]')]; }
   function select(tab) {
@@ -222,8 +246,9 @@ export function figureDocument(options: {
     options.echarts && usesEcharts(options.fragment)
       ? `<script>${inlineSafe(options.echarts)}</script><script>${CHART_THEME}</script>`
       : "";
+  const scheme = options.vars["color-scheme"] === "dark" ? "dark" : "light";
   return (
-    `<!doctype html><html lang="${lang}" style="${rootStyle.replace(/"/g, "&quot;")}"><head><meta charset="utf-8">` +
+    `<!doctype html><html lang="${lang}" data-theme="${scheme}" data-scheme="${scheme}" style="${rootStyle.replace(/"/g, "&quot;")}"><head><meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${OFFLINE_CSP}">` +
     `<meta name="referrer" content="no-referrer">` +
     `<meta name="viewport" content="width=device-width, initial-scale=1">` +

@@ -113,11 +113,12 @@ pub fn register_figure_verifier(verifier: FigureVerifier) {
 ///
 /// Accepts:
 /// - Native OpenUI JSON (`kind == "openui-lang"`, nonempty `content`, including explicit `HtmlView`)
-/// - Declarative figure JSON (`kind`, `type`, `charts`, or `renderer == "webview"`)
-/// - `<figure data-openbitfun-visualize>` envelopes (validating any `data-openbitfun-openui` script)
-/// - Explicit free-form HTML / Canvas / animation documents for the WebView escape hatch
+/// - Declarative figure JSON (`kind`, `type`, `spec.type`, `charts`, or `renderer == "webview"`)
+/// - `<figure data-openbitfun-visualize>` envelopes with a valid `data-openbitfun-openui` or declarative `application/json` script
+/// - Explicit WebView escape hatch markup (`data-openbitfun-renderer="webview"`, `data-renderer="webview"`, or `<canvas>`)
 ///
-/// Rejects empty, malformed JSON, or broken OpenUI envelopes so they cannot silently degrade.
+/// Rejects empty, malformed JSON, broken OpenUI envelopes, and unmarked generic HTML+CSS pages
+/// that bypass Native OpenUI / declarative widgets.
 pub(super) fn publishable_figure_payload(source: &str) -> bool {
     fn valid_openui_json(json: &str) -> bool {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
@@ -158,27 +159,63 @@ pub(super) fn publishable_figure_payload(source: &str) -> bool {
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|t| !t.trim().is_empty())
             || obj
+                .get("spec")
+                .and_then(serde_json::Value::as_object)
+                .and_then(|spec| spec.get("type"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|t| !t.trim().is_empty())
+            || obj
                 .get("charts")
                 .and_then(serde_json::Value::as_array)
                 .is_some_and(|charts| !charts.is_empty())
     }
 
-    fn validate_openui_scripts(node: &htmd::node::Node<'_>, saw_openui: &mut bool) -> bool {
-        if node.tag_name() == Some("script") && node.attr("data-openbitfun-openui").is_some() {
-            *saw_openui = true;
-            let is_json = node
-                .attr("type")
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
-            return is_json
-                && node
-                    .children()
-                    .first()
-                    .and_then(|n| n.text().map(|t| valid_openui_json(&t)))
-                    .unwrap_or(false);
+    #[derive(Default)]
+    struct ScanState {
+        saw_openui: bool,
+        saw_declarative_json: bool,
+        saw_explicit_webview: bool,
+    }
+
+    fn scan_markup(node: &htmd::node::Node<'_>, state: &mut ScanState) -> bool {
+        if let Some(tag) = node.tag_name() {
+            if node
+                .attr("data-openbitfun-renderer")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("webview"))
+                || node
+                    .attr("data-renderer")
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("webview"))
+                || tag == "canvas"
+            {
+                state.saw_explicit_webview = true;
+            }
+            if tag == "script" {
+                let is_json = node
+                    .attr("type")
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+                if node.attr("data-openbitfun-openui").is_some() {
+                    state.saw_openui = true;
+                    return is_json
+                        && node
+                            .children()
+                            .first()
+                            .and_then(|n| n.text().map(|t| valid_openui_json(&t)))
+                            .unwrap_or(false);
+                }
+                if is_json
+                    && node
+                        .children()
+                        .first()
+                        .and_then(|n| n.text().map(|t| valid_direct_json(&t)))
+                        .unwrap_or(false)
+                {
+                    state.saw_declarative_json = true;
+                }
+            }
         }
         let children = node.children();
         for child in children.iter() {
-            if !validate_openui_scripts(&child, saw_openui) {
+            if !scan_markup(&child, state) {
                 return false;
             }
         }
@@ -195,15 +232,11 @@ pub(super) fn publishable_figure_payload(source: &str) -> bool {
     let Ok(tree) = htmd::HtmlToMarkdown::new().html_to_tree(source) else {
         return false;
     };
-    let mut saw_openui_script = false;
-    if !validate_openui_scripts(&tree.root(), &mut saw_openui_script) {
+    let mut state = ScanState::default();
+    if !scan_markup(&tree.root(), &mut state) {
         return false;
     }
-    if saw_openui_script {
-        return true;
-    }
-    // Non-JSON figures must contain markup rather than bare unstructured text.
-    trimmed.contains('<') && trimmed.contains('>')
+    state.saw_openui || state.saw_declarative_json || state.saw_explicit_webview
 }
 
 pub(super) async fn verify_written_figure(
@@ -230,7 +263,7 @@ pub(super) async fn verify_written_figure(
     }
     if !publishable_figure_payload(source) {
         data["visualization_checked"] = false.into();
-        message.push_str(&format!("\nThis figure was not published. Use Write or Edit at {uri} to supply a valid native OpenUI JSON object (kind openui-lang with nonempty content), a declarative figure, or a self-contained HTML figure for interactive simulations/animations."));
+        message.push_str(&format!("\nThis figure was not published. Standard cards, grids, tabs, timelines, charts, and architecture views must use native OpenUI (<script type=\"application/json\" data-openbitfun-openui>) or a declarative JSON figure at {uri} so they render natively and follow the host light/dark theme. Only use raw HTML for browser-runtime <canvas>/animation figures explicitly marked with data-openbitfun-renderer=\"webview\" using host CSS variables (var(--background), var(--card), var(--foreground), var(--border))."));
         return;
     }
     let Some(verifier) = VERIFIER.get() else {
@@ -314,6 +347,9 @@ mod tests {
 
         assert!(!publishable_figure_payload(""));
         assert!(!publishable_figure_payload("plain text only"));
+        assert!(!publishable_figure_payload(
+            r#"<style>body{background:#0d1117;color:#fff}</style><div class="grid">Unmarked HTML dashboard</div>"#
+        ));
         assert!(!publishable_figure_payload("{broken json"));
         assert!(!publishable_figure_payload(
             r#"{"kind":"openui-lang","content":"   "}"#

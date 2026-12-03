@@ -359,7 +359,6 @@ export function NativeRequestWaterfall(props: { stateKey: string; spec: Record<s
         {visible().map((span, idx) => {
           const isSelected = () => selectedId() === span.id;
           const isCollapsed = () => collapsed().has(span.id);
-          const color = barColor(span);
           const s = windowStart();
           const w = windowWidth() || 1;
           const segments: Array<[number, number]> = directOnly() === "1"
@@ -412,6 +411,7 @@ export function NativeRequestWaterfall(props: { stateKey: string; spec: Record<s
                 style={{ flex: 1, minWidth: 80, height: 18 }}
                 draw={(cx, size) => {
                   const p = palette();
+                  const color = barColor(span);
                   cx.clearRect(0, 0, size.width, size.height);
                   cx.fillStyle = p.surfaceSubtle;
                   const track = new Path2D();

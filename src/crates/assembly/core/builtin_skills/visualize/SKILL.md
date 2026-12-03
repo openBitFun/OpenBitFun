@@ -22,6 +22,14 @@ Choose the format from what the reader needs to see or do:
 - **Fenced `mermaid`**: use only when the user explicitly asks for Mermaid or when a plain text diagram is the complete requested deliverable.
 - **Standalone webpage**: when explicitly requested, implement it in the workspace and link the entry file.
 
+## Theme adaptation (mandatory)
+
+Every figure MUST adapt seamlessly to both Light and Dark host themes:
+
+- **Never hard-code dark or light backgrounds, card fills, or ink hex colors** (no `#0d1117`, `#0f172a`, `#111827`, `#1e293b`, `#ffffff`, `rgba(0,0,0,...)` page shells).
+- **Standard cards, grids, tabs, comparisons, timelines, tables, and charts MUST use Native OpenUI (`data-openbitfun-openui`) or a declarative JSON figure (`layers`, `tabs`, `calendar`, `request-waterfall`, `flame-chart`, `stack-trace`, charts)** — never raw HTML/CSS. Native components automatically inherit the host theme.
+- **Explicit WebView escape hatch (`data-openbitfun-renderer="webview"` / `HtmlView`)**: style exclusively with host CSS variables (`var(--background)`, `var(--card)`, `var(--surface)`, `var(--foreground)`, `var(--muted-foreground)`, `var(--border)`, `var(--primary)`, `var(--viz-series-1..12)`), never set `min-height: 100vh`, and redraw `<canvas>` on `window.addEventListener("openbitfun:figure-appearance", ...)` using `getComputedStyle(document.documentElement)`.
+
 ## Visual design rules
 
 Match the visual structure to the content instead of defaulting to a wall of identical text cards:
