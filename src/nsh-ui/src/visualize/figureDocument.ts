@@ -50,12 +50,7 @@ export function figureStyleVariables(p: Palette, dark: boolean, fontFamily: stri
   const vars: Record<string, string> = {
     "color-scheme": dark ? "dark" : "light",
     "--background": p.canvas,
-    "--bg": p.canvas,
     "--foreground": p.text,
-    "--fg": p.text,
-    "--text": p.text,
-    "--text-secondary": p.textSecondary,
-    "--text-muted": p.textMuted,
     "--card": p.panelRaised,
     "--card-foreground": p.text,
     "--surface": p.surfaceSubtle,
@@ -160,10 +155,11 @@ const GUEST = `(() => {
   addEventListener('load', report);
   function tabsFor(tab) { return [...tab.closest('[role=tablist]').querySelectorAll('[role=tab]')]; }
   function select(tab) {
+    const activePanelId = tab.getAttribute('aria-controls');
     for (const item of tabsFor(tab)) {
-      const panel = document.getElementById(item.getAttribute('aria-controls'));
-      if (!panel) continue;
-      panel.hidden = item !== tab;
+      const panelId = item.getAttribute('aria-controls');
+      const panel = panelId ? document.getElementById(panelId) : null;
+      if (panel) panel.hidden = panelId !== activePanelId;
       item.tabIndex = item === tab ? 0 : -1;
       item.setAttribute('aria-selected', String(item === tab));
       item.classList.toggle('active', item === tab);
