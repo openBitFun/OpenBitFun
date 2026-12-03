@@ -13,9 +13,9 @@ import type { Palette } from "../theme";
 /** Messages the page posts (JSON in `window.nsh.postMessage`). */
 export type FigureMessage =
   | { type: "height"; height: number }
-  | { type: "follow-up"; prompt?: string }
-  | { type: "open-external"; href?: string }
-  | { type: "widget-state"; state?: string }
+  | { type: "follow-up"; prompt: string }
+  | { type: "open-external"; href: string }
+  | { type: "widget-state"; state: string }
   | { type: "error"; message?: string };
 
 const OFFLINE_CSP = [
@@ -240,12 +240,54 @@ export function appearanceScript(vars: Record<string, string>): string {
   return `window.__openbitfunApplyAppearance && window.__openbitfunApplyAppearance(${scriptLiteral(vars)}); true;`;
 }
 
+const MAX_MESSAGE_BYTES = 32768;
+const MAX_FOLLOW_UP_CHARS = 4000;
+const MAX_EXTERNAL_URL_CHARS = 2048;
+const MAX_WIDGET_STATE_CHARS = 16384;
+const MAX_ERROR_CHARS = 500;
+
 export function parseFigureMessage(data: unknown): FigureMessage | null {
-  if (typeof data !== "string" || !data.startsWith("{")) return null;
+  if (typeof data !== "string" || !data.startsWith("{") || data.length > MAX_MESSAGE_BYTES) return null;
+  let parsed: unknown;
   try {
-    const value = JSON.parse(data) as FigureMessage;
-    return value && typeof value === "object" && typeof value.type === "string" ? value : null;
+    parsed = JSON.parse(data);
   } catch {
     return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const raw = parsed as Record<string, unknown>;
+  switch (raw.type) {
+    case "height": {
+      const height = Number(raw.height);
+      if (!Number.isFinite(height) || height <= 0) return null;
+      return { type: "height", height };
+    }
+    case "follow-up": {
+      if (typeof raw.prompt !== "string") return null;
+      const prompt = raw.prompt.trim();
+      if (!prompt || prompt.length > MAX_FOLLOW_UP_CHARS) return null;
+      return { type: "follow-up", prompt };
+    }
+    case "open-external": {
+      if (typeof raw.href !== "string") return null;
+      const href = raw.href.trim();
+      if (!href || href.length > MAX_EXTERNAL_URL_CHARS || !/^https?:\/\//i.test(href)) return null;
+      return { type: "open-external", href };
+    }
+    case "widget-state": {
+      if (typeof raw.state !== "string" || raw.state.length > MAX_WIDGET_STATE_CHARS) return null;
+      try {
+        JSON.parse(raw.state);
+      } catch {
+        return null;
+      }
+      return { type: "widget-state", state: raw.state };
+    }
+    case "error": {
+      const message = typeof raw.message === "string" ? raw.message.trim().slice(0, MAX_ERROR_CHARS) : undefined;
+      return { type: "error", ...(message ? { message } : {}) };
+    }
+    default:
+      return null;
   }
 }

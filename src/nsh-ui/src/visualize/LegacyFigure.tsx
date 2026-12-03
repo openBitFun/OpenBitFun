@@ -9,7 +9,7 @@ export function regenerateFigure(reference: string, appendDraft: (message: strin
 }
 
 export function LegacyFigure(props: { text: string; onRegenerate: () => void; title?: string }) {
-  return <View style={{ gap: space.sm }}>
+  return <View style={{ width: "100%", minWidth: 0, maxWidth: "100%", flexShrink: 1, gap: space.sm }}>
     <If when={props.title}><Text style={textStyle("label")}>{props.title}</Text></If>
     <If when={props.text}><Text style={textStyle("body")}>{props.text}</Text></If>
     <Text style={textStyle("caption", { color: palette().textMuted })}>{tr("chat.figures.savedContent")}</Text>

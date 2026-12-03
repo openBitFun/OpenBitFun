@@ -381,7 +381,7 @@ switcher in the main flow.
   on the live tool. State a user changes lives per card for the transcript's
   lifetime; nothing is persisted. Images, maps and HTML are shown without
   network or scripts and say so.
-- The shared visualize reader loads sealed sources from the producing turn. FigureFrame draws OpenUI programs and supported historical declarations with NSH. Old HTML and unsupported charts show recoverable text and observations. Regeneration appends the turn and artifact reference to the owning session draft. Keep all transcript paths, including nested HtmlView and display math, on native views.
+- The shared visualize reader loads sealed sources from the producing turn. `FigureFrame` routes via `resolveFigureRenderer(source, capabilities)` (Native-first + Explicit WebView Escape Hatch): OpenUI programs and supported Stage-1 declarative figures (`line`, `area`, `bar`, `pie`, `donut`, `scatter`, `table`, `tabs`, `layers`, `calendar`) draw with NSH (`GenUIApplication` / `NativeFigure`, with `figureKey`-persisted interactive state); explicit free-form HTML/Canvas/animations and `HtmlView` run in the controlled offline `WebViewFigure` when the host has WebView capability and degrade cleanly to `LegacyFigure` otherwise; unsupported/invalid payloads show a reference card with recoverable text/observations. Follow-ups from every path route only to the owning session draft.
 - `src/nativeui/` and `genui-kit/`: `NativeUI` cards (TSX the Agent writes,
   compiled by `openbitfun-native-ui`). A host that runs them installs
   `installNativeCardHost` (the desktop's `openbitfun.genui-card` native

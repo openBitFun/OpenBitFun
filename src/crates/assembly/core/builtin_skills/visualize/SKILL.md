@@ -9,28 +9,35 @@ description: "Show a visual or an interactive tool in the conversation. Use for 
 
 Use the current artifact and reference formats in every new response. Write figures under `openbitfun://current-session/artifacts/visualizations/v2/`. Put an inline reference on its own line only as `visualize{"path":"openbitfun://current-session/artifacts/visualizations/v2/<slug>.html"}`. Do not use the legacy `visualizations/v1/` namespace, and do not emit a fenced `visualize{"path":...}` line. Existing v1 figures remain readable when a user asks to revise or reuse one, but new writes and new references must use v2.
 
-Choose the format from what the reader needs to see or do.
+Choose the format from what the reader needs to see or do:
 
-- Use a Markdown table for a comparison the reader can understand by scanning rows and columns.
-- Use a native OpenUI figure for visual output inside the conversation. This is the default for charts, tables, diagrams, architecture views, maps, simulations, comparisons and interactive explanations. Desktop and mobile readers evaluate the OpenUI source into NSH components, so controls, layout, theme and accessibility stay native.
-- Use a fenced `mermaid` diagram only when the user explicitly asks for Mermaid or when a plain text diagram is the complete requested deliverable. A visual answer that needs interaction belongs in a native OpenUI figure.
-- For an explicitly requested standalone webpage, implement it in the workspace and link the entry file.
+- **Markdown table**: use for a comparison the reader can understand by scanning rows and columns.
+- **Native declarative figure (preferred for editorial visuals & specialist views)**:
+  - `version: 2, kind: "layers"` — interactive 3D stacked architecture layers with dependency direction, selected-layer path, and representative modules. Use this single figure for a layered system overview.
+  - `version: 2, kind: "tabs"` — illustrated introduction with flow `nodes` (built-in isometric icons or custom `drawing` SVG paths), selectable `variants`, editorial milestone `outline`, tables, progress indicators, and form controls.
+  - `version: 2, kind: "calendar"` — day/week/month schedule with tone-coded events.
+  - Standard chart configurations & specialist widgets (`bar`, `line`, `area`, `pie`, `scatter`, `stackedBar`, `stackedArea`, `heatmap`, `sankey`, `boxPlot`, `waterfall`, `funnel`, `histogram`, `sparkline`, `simulation`, `request-waterfall`, `flame-chart`, `stack-trace`). Simple charts render natively; advanced charts and traces render through the built-in offline renderer automatically.
+- **Native OpenUI figure (`kind: "openui-lang"`)**: default for custom interactive layouts, KPI strips, dashboards, timelines (`List(..., true)`), responsive card grids (`Grid(..., 240)`), forms, pickers, tables, maps, and custom `Svg` schematics. Desktop and mobile readers evaluate OpenUI directly into native NSH components with native theme, layout, and accessibility.
+- **Explicit WebView escape hatch**: use only for free-form content that needs a browser runtime — pendulums, particle/physics simulations, mini-games, complex `requestAnimationFrame` animations, interactive `<canvas>`, or custom DOM/SVG scripting. Emit a self-contained offline HTML fragment with `data-openbitfun-renderer="webview"` (or wrap it in OpenUI `HtmlView(...)`). Never use WebView as a fallback for standard UI.
+- **Fenced `mermaid`**: use only when the user explicitly asks for Mermaid or when a plain text diagram is the complete requested deliverable.
+- **Standalone webpage**: when explicitly requested, implement it in the workspace and link the entry file.
 
-For a layered overview, draw the endpoints of the actual edges in an OpenUI `Svg`. If the dependencies are between layers, use one node per layer and connect them with `Line` or `Path`. List member packages in the selected layer's details. Use `$state` and `@Set` when selecting a layer changes the highlighted path. Use Mermaid only for an explicitly requested text diagram.
+## Visual design rules
 
-## Native OpenUI figures
+Match the visual structure to the content instead of defaulting to a wall of identical text cards:
 
-Write one session artifact whose body is a native OpenUI envelope. The outer figure keeps the existing artifact URI and replay contract. Its JSON payload carries the OpenUI program, which the NSH reader renders without a WebView.
+- **Evolution, history, or milestones**: prefer a single editorial vertical timeline (`kind: "tabs"` with `outline`, or OpenUI `List(..., true)` paired with a summary KPI strip and trend `Chart`), rather than stacking 6–10 plain text cards.
+- **Layered architecture**: use `version: 2, kind: "layers"` (2–12 ordered layers, short name, one-sentence summary, optional `path` and representative `modules`).
+- **Workflows & system walkthroughs**: use `version: 2, kind: "tabs"` with `nodes` (2–5 stages with built-in icons or custom 146 × 95 `drawing` paths) and optional `variants` for mode comparison.
+- **Card hierarchy**: when using OpenUI `Card`, keep each card title short (3–6 words) using `Title(..., "sm")` or `Title(..., "md")`. Put step numbers, dates, and tags in `Caption` or `Badge` above the title — never cram `"01 · 2025-04-16  Title..."` into a single oversized heading.
+- **Responsive grids**: use `Grid(items, 240)` for 3+ cards so narrow panes wrap cleanly. Reserve `Row([a, b])` for 2 balanced sibling cards or compact horizontal strips.
+- **Charts & diagrams**: use ordered observations, explicit axis units/labels, and theme tokens (`accent`, `surface`, `border`, `foreground`, `muted`, `blue`, `green`, `orange`, `red`) instead of hard-coded hex colors.
 
-    <figure data-openbitfun-visualize>
-      <figcaption>Architecture</figcaption>
-      <script type="application/json" data-openbitfun-openui>
-      {"kind":"openui-lang","content":"root = Col([title, diagram])\ntitle = Title(\"Architecture\", \"lg\")\ndiagram = Svg([Rect(10,10,220,48,\"surface\",\"border\",1,1,8), SvgText(\"Runtime\",120,38,14,\"foreground\",\"middle\",\"semibold\")], \"0 0 240 80\")"}
-      </script>
-    </figure>
+## Writing figures
 
-The OpenUI program is plain text inside the JSON `content` string. Use the component signatures in `references/components.md` and the OpenUI library. Keep state in `$variables`, derive repeated content with `@Each`, and use `@Set` or `@ToAssistant` for actions. Use `Svg`, `G`, `Rect`, `Line`, `Path`, `Polygon` and `SvgText` for diagrams instead of writing raw SVG or JavaScript.
+See `references/components.md` for full schemas and examples of:
+1. Native OpenUI (`kind: "openui-lang"`),
+2. Interactive declarative figures v1/v2 (`layers`, illustrated `tabs`, `calendar`, `request-waterfall`, `flame-chart`, `stack-trace`, `simulation`, and standard chart configurations), and
+3. Explicit WebView escape hatch (`data-openbitfun-renderer="webview"` and `window.openai` APIs).
 
-For a time series, use Chart with ordered observations, a time column, numeric series and explicit units. Use Table for detailed values. Map presents saved coordinates and place links. Use sourced geometry in Svg when a geographic drawing is needed. Keep data in the sealed program and drive controls with OpenUI state. Use native components for every inline figure, including revisions of historical HTML.
-
-Write the complete artifact with one Write payload whose first line is +++ followed by its v2 URI. A direct JSON object with kind, content and optional title and values also works. Read the receipt. If publication fails, repair the same URI before replying. FlowChat attaches the published figure automatically.
+Write the complete artifact with one `Write` payload whose first line is `+++` followed by its v2 URI (`+++ openbitfun://current-session/artifacts/visualizations/v2/<slug>.html`). Read the receipt; if publication fails, repair the same URI before replying. FlowChat attaches the published figure automatically.

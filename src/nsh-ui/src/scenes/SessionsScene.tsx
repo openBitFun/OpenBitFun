@@ -3232,7 +3232,7 @@ function MarkdownBody(props: { text: string; live?: boolean; itemKey?: string; t
         />
       </If>
       <If when={figures().length > 0}>
-        <View style={{ gap: space.xs }}>
+        <View style={{ width: "100%", minWidth: 0, gap: space.xs }}>
           <Each of={figures()} key={fig => fig.path}>
             {fig => (
               <InlineFigure
@@ -4601,7 +4601,7 @@ function TranscriptBlockCell(props: {
 
         <If when={figuresRow()}>
           {r => (
-            <View style={{ gap: space.xs }}>
+            <View style={{ width: "100%", minWidth: 0, gap: space.xs }}>
               <Each of={r().figures} key={fig => fig.path}>
                 {fig => (
                   <InlineFigure

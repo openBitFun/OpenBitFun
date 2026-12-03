@@ -264,7 +264,7 @@ impl FileWriteTool {
             "properties": {
                 "payload": {
                     "type": "string",
-                    "description": "A path-first Write payload in the format `+++ {file_path}\n{file_content}` (workspace-relative path, absolute path inside the workspace, or exact `openbitfun://...` URI). New inline figures contain native OpenUI JSON (kind openui-lang and a nonempty content program) and must use the `openbitfun://current-session/artifacts/visualizations/v2/` namespace. Content lines do not need a leading `+`."
+                    "description": "A path-first Write payload in the format `+++ {file_path}\n{file_content}` (workspace-relative path, absolute path inside the workspace, or exact `openbitfun://...` URI). New inline figures must use the `openbitfun://current-session/artifacts/visualizations/v2/` namespace, defaulting to native OpenUI JSON (kind openui-lang with nonempty content) and using self-contained HTML only when browser runtime capabilities (Canvas/animations/games) are needed. Content lines do not need a leading `+`."
                 }
             },
             "required": ["payload"],
@@ -278,7 +278,7 @@ impl FileWriteTool {
 Accepts ONLY the single `payload` string in format:
 `+++ {file_path}\n{file_content}`
 - Line 1 must start with `+++ ` followed by a workspace-relative path, an absolute path inside the workspace, or an exact `openbitfun://...` URI; everything after the first newline is written verbatim (do NOT add leading `+` or diff headers; do NOT pass `file_path` or `content` as separate keys).
-- New inline figures contain native OpenUI JSON (kind openui-lang and a nonempty content program) and must use `openbitfun://current-session/artifacts/visualizations/v2/<slug>.html`. The `v1` namespace is read-compatible only and is normalized to `v2` for new writes.
+- New inline figures must use `openbitfun://current-session/artifacts/visualizations/v2/<slug>.html` (native OpenUI JSON by default, or self-contained HTML for free-form browser simulations/animations). The `v1` namespace is read-compatible only and is normalized to `v2` for new writes.
 - If `+++ {file_path}` is missing, the payload is saved to `__OPENBITFUN_WRITE_FALLBACK_DIRECTORY__/write_{suffix}.tmp`.
 - Prefer `Edit` for existing files; if overwriting an existing file, use the Read tool first.
 - Do not create unsolicited documentation/README files or add emojis unless requested.
@@ -826,8 +826,10 @@ mod tests {
         for body in [
             "".into(),
             "x".repeat(1024 * 1024 + 1),
-            "<p>old HTML</p>".into(),
-            json!({"kind":"openui-lang","content":"root = HtmlView()"}).to_string(),
+            "plain text without markup".into(),
+            "{not valid json".into(),
+            json!({"kind":"openui-lang","content":"   "}).to_string(),
+            "<figure data-openbitfun-visualize><script type=\"application/json\" data-openbitfun-openui>{\"kind\":\"openui-lang\",\"content\":\"\"}</script></figure>".into(),
         ] {
             let result = FileWriteTool::new()
                 .call_impl(&write(&body), &context)
@@ -838,6 +840,22 @@ mod tests {
             };
             assert_eq!(data["visualization_uri"], uri);
             assert_eq!(data["visualization_checked"], false);
+        }
+        // Valid native OpenUI (including explicit HtmlView escape hatch) and free-form Canvas HTML publish.
+        for valid_body in [
+            json!({"kind":"openui-lang","content":"root = Text(\"ok\")"}).to_string(),
+            json!({"kind":"openui-lang","content":"root = HtmlView(\"<canvas id='sim'></canvas>\", 300, \"Pendulum\")"}).to_string(),
+            "<figure data-openbitfun-renderer=\"webview\"><canvas id=\"pendulum\"></canvas><script>requestAnimationFrame(() => {})</script></figure>".to_string(),
+        ] {
+            let result = FileWriteTool::new()
+                .call_impl(&write(&valid_body), &context)
+                .await
+                .unwrap();
+            let ToolResult::Result { data, .. } = &result[0] else {
+                panic!("missing receipt")
+            };
+            assert_eq!(data["visualization_uri"], uri);
+            assert_ne!(data["visualization_checked"], false);
         }
         context.custom_data.insert(
             openbitfun_agent_runtime::remote_file_delivery::TOOL_CONTEXT_REMOTE_FILE_DELIVERY_KEY

@@ -345,7 +345,7 @@ impl PersistenceManager {
             } else {
                 let source = tokio::task::spawn_blocking(move || {
                     completed_figure_source(&session, &filename, since).filter(|s| {
-                        attested || crate::agentic::inline_figure::native_figure_payload(s)
+                        attested || crate::agentic::inline_figure::publishable_figure_payload(s)
                     })
                 })
                 .await

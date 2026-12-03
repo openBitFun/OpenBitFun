@@ -109,80 +109,101 @@ pub fn register_figure_verifier(verifier: FigureVerifier) {
     let _ = VERIFIER.set(verifier);
 }
 
-/// Accept one native program per new publication. Historical snapshots skip this gate.
-pub(super) fn native_figure_payload(source: &str) -> bool {
-    fn native_json(json: &str) -> bool {
+/// Validate a figure payload under the Native-first + Explicit WebView Escape Hatch contract.
+///
+/// Accepts:
+/// - Native OpenUI JSON (`kind == "openui-lang"`, nonempty `content`, including explicit `HtmlView`)
+/// - Declarative figure JSON (`kind`, `type`, `charts`, or `renderer == "webview"`)
+/// - `<figure data-openbitfun-visualize>` envelopes (validating any `data-openbitfun-openui` script)
+/// - Explicit free-form HTML / Canvas / animation documents for the WebView escape hatch
+///
+/// Rejects empty, malformed JSON, or broken OpenUI envelopes so they cannot silently degrade.
+pub(super) fn publishable_figure_payload(source: &str) -> bool {
+    fn valid_openui_json(json: &str) -> bool {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
             return false;
         };
-        let Some(program) = value["content"].as_str() else {
+        value.is_object()
+            && value["kind"] == "openui-lang"
+            && value["content"]
+                .as_str()
+                .is_some_and(|program| !program.trim().is_empty())
+    }
+    fn valid_direct_json(json: &str) -> bool {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
             return false;
         };
-        // Ignore literals and line comments when checking OpenUI component calls.
-        static TOKENS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(
-                r#"(?s:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|//[^\n]*|\bHtmlView\s*\("#,
-            )
-            .unwrap()
-        });
-        value["kind"] == "openui-lang"
-            && !program.trim().is_empty()
-            && !TOKENS
-                .find_iter(program)
-                .any(|token| token.as_str().starts_with("HtmlView"))
+        let Some(obj) = value.as_object() else {
+            return false;
+        };
+        if obj.get("kind").and_then(serde_json::Value::as_str) == Some("openui-lang") {
+            return obj
+                .get("content")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|program| !program.trim().is_empty());
+        }
+        if obj.get("kind").and_then(serde_json::Value::as_str) == Some("html-document") {
+            return obj
+                .get("html")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|html| !html.trim().is_empty());
+        }
+        obj.get("renderer").and_then(serde_json::Value::as_str) == Some("webview")
+            || obj
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|k| !k.trim().is_empty())
+            || obj
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|t| !t.trim().is_empty())
+            || obj
+                .get("charts")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|charts| !charts.is_empty())
     }
-    if source.trim_start().starts_with('{') {
-        return native_json(source);
+
+    fn validate_openui_scripts(node: &htmd::node::Node<'_>, saw_openui: &mut bool) -> bool {
+        if node.tag_name() == Some("script") && node.attr("data-openbitfun-openui").is_some() {
+            *saw_openui = true;
+            let is_json = node
+                .attr("type")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+            return is_json
+                && node
+                    .children()
+                    .first()
+                    .and_then(|n| n.text().map(|t| valid_openui_json(&t)))
+                    .unwrap_or(false);
+        }
+        let children = node.children();
+        for child in children.iter() {
+            if !validate_openui_scripts(&child, saw_openui) {
+                return false;
+            }
+        }
+        true
+    }
+
+    let trimmed = source.trim();
+    if trimmed.is_empty() || source.len() > MAX_SOURCE_BYTES {
+        return false;
+    }
+    if trimmed.starts_with('{') {
+        return valid_direct_json(trimmed);
     }
     let Ok(tree) = htmd::HtmlToMarkdown::new().html_to_tree(source) else {
         return false;
     };
-    let root = tree.root();
-    let html_children = root.children();
-    let Some(html) = html_children.iter().find(|n| n.tag_name() == Some("html")) else {
-        return false;
-    };
-    let sections = html.children();
-    let Some(body) = sections.iter().find(|n| n.tag_name() == Some("body")) else {
-        return false;
-    };
-    let contents = body.children();
-    let mut figures = contents
-        .iter()
-        .filter(|n| n.tag_name().is_some() || n.text().is_some_and(|t| !t.trim().is_empty()));
-    let Some(figure) = figures.next() else {
-        return false;
-    };
-    if figures.next().is_some()
-        || figure.tag_name() != Some("figure")
-        || figure.attr("data-openbitfun-visualize").is_none()
-    {
+    let mut saw_openui_script = false;
+    if !validate_openui_scripts(&tree.root(), &mut saw_openui_script) {
         return false;
     }
-    let mut found = false;
-    for child in figure.children().iter() {
-        match child.tag_name() {
-            None | Some("figcaption") => continue,
-            Some("script")
-                if !found
-                    && child.attr("data-openbitfun-openui").is_some()
-                    && child
-                        .attr("type")
-                        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json")) =>
-            {
-                let nodes = child.children();
-                found = nodes
-                    .first()
-                    .and_then(|n| n.text().map(|t| native_json(&t)))
-                    .unwrap_or(false);
-                if !found {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
+    if saw_openui_script {
+        return true;
     }
-    found
+    // Non-JSON figures must contain markup rather than bare unstructured text.
+    trimmed.contains('<') && trimmed.contains('>')
 }
 
 pub(super) async fn verify_written_figure(
@@ -207,9 +228,9 @@ pub(super) async fn verify_written_figure(
         message.push_str("\nThis revision cannot be published. Write a nonempty figure of at most 1 MiB before replying.");
         return;
     }
-    if !native_figure_payload(source) {
+    if !publishable_figure_payload(source) {
         data["visualization_checked"] = false.into();
-        message.push_str(&format!("\nThis figure was not published. Use Write or Edit at {uri} to supply a native OpenUI JSON object with kind openui-lang and a nonempty content program. Replace HtmlView and browser scripts with native components."));
+        message.push_str(&format!("\nThis figure was not published. Use Write or Edit at {uri} to supply a valid native OpenUI JSON object (kind openui-lang with nonempty content), a declarative figure, or a self-contained HTML figure for interactive simulations/animations."));
         return;
     }
     let Some(verifier) = VERIFIER.get() else {
@@ -270,8 +291,37 @@ pub(super) async fn verify_written_figure(
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical_figure_write_path, figure_uri};
+    use super::{canonical_figure_write_path, figure_uri, publishable_figure_payload};
     use std::path::Path;
+
+    #[test]
+    fn validates_native_openui_declarative_and_explicit_webview_payloads() {
+        assert!(publishable_figure_payload(
+            r#"{"kind":"openui-lang","content":"root = Text(\"ok\")"}"#
+        ));
+        assert!(publishable_figure_payload(
+            r#"{"kind":"openui-lang","content":"root = HtmlView(\"<canvas></canvas>\", 320, \"Sim\")"}"#
+        ));
+        assert!(publishable_figure_payload(
+            r#"<figure data-openbitfun-visualize><script data-openbitfun-openui type="application/json">{"kind":"openui-lang","content":"root = Title(\"Hi\")"}</script></figure>"#
+        ));
+        assert!(publishable_figure_payload(
+            r#"<figure data-openbitfun-renderer="webview"><canvas id="pendulum"></canvas><script>requestAnimationFrame(()=>{})</script></figure>"#
+        ));
+        assert!(publishable_figure_payload(
+            r#"{"kind":"line","rows":[{"x":"A","y":1}]}"#
+        ));
+
+        assert!(!publishable_figure_payload(""));
+        assert!(!publishable_figure_payload("plain text only"));
+        assert!(!publishable_figure_payload("{broken json"));
+        assert!(!publishable_figure_payload(
+            r#"{"kind":"openui-lang","content":"   "}"#
+        ));
+        assert!(!publishable_figure_payload(
+            r#"<figure data-openbitfun-visualize><script data-openbitfun-openui type="application/json">{"kind":"openui-lang","content":""}</script></figure>"#
+        ));
+    }
 
     #[test]
     fn canonicalizes_legacy_and_current_figure_uris() {

@@ -1766,7 +1766,9 @@ test("visualize native figure paths render layers, variants, data views, maps an
   await app.press("Remote");
   await app.waitFor("Routes to the owner device.");
   await app.press("Contracts");
-  await app.waitFor("1. events — Representative module");
+  await app.waitFor("Stable facts");
+  expect(app.texts().join("\n")).toContain("events");
+  expect(app.texts().join("\n")).toContain("runtime-ports");
 });
 
 test("native visualize figures hydrate their sealed source from a summary transcript", async () => {

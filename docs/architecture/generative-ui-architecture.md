@@ -1,10 +1,13 @@
 # 对话可视化与历史 GenUI
 
-## FlowChat 的原生可视化
+## FlowChat 的原生可视化与显式 WebView 通道
 
-桌面和 NSH 手机控制端共用同一套会话视图。visualize 把 OpenUI 程序写入 v2 会话产物，Write 和 Edit 在发布前校验格式。扩展名沿用 .html，正文可以是直接 JSON 或包含 JSON 的 figure。FlowChat 按来源设备、会话、轮次及 URI 读取封存的修订，通过 NSH 控件、Canvas 和 TextView 展示图表、公式、表格和可交互布局。见[编写示例](../../src/crates/assembly/core/builtin_skills/visualize/references/components.md)。
+桌面和 NSH 手机控制端共用同一套会话视图与能力驱动路由（`RendererCapabilities` + `resolveFigureRenderer`），遵循 **Native-first + Explicit WebView Escape Hatch**：
 
-历史 v1 引用和旧声明式图表仍可回放。旧 HTML、HtmlView 和无法准确绘制的图表使用原生视图显示可恢复的文字与数据。读者可以点「重新生成原生图」，在图表所属会话的草稿中追加请求，确认后发送。机器人和旧移动中继通道继续使用工作区文件下载。
+- **标准生成式 UI 默认走 NSH 原生链路**：`visualize` 默认把 OpenUI 程序（`openui-lang`）写入 v2 会话产物，FlowChat 按来源设备、会话、轮次及 URI 读取封存的修订，通过 NSH 控件、Canvas 和 TextView 展示布局、表单、图表、公式、表格和可交互面板。见[编写示例](../../src/crates/assembly/core/builtin_skills/visualize/references/components.md)。
+- **声明式 figure 按白名单走原生渲染**：`line`、`area`、`bar`、`pie`、`donut`、`scatter`、`table`、`tabs`、`layers`、`calendar` 由 `NativeFigure` 渲染，交互状态按 `figureKey` 持久化，重挂载不丢失；尚未实现原生 renderer 的声明式图表不会误用通用图表替代。
+- **自由绘制/动画/小游戏保留显式 WebView escape hatch**：钟摆、粒子、小游戏、交互式 `<canvas>` 或显式 `HtmlView` 在宿主具备 WebView 能力时进入离线受控 WebView（`incognito`、离线 CSP、`FigureMessage` 校验、主题变量原地同步、follow-up 仅写入所属会话草稿）；在无 WebView 能力的阅读端自动降级为可恢复文本的 reference card，并支持「重新生成原生图」。
+- **历史兼容**：v1 引用在内存中按严格前缀规范化为 v2 并继续回放；机器人和旧移动中继通道继续使用工作区文件下载。
 
 ## NativeUI 卡片（试验）
 

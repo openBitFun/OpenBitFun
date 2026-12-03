@@ -19,7 +19,15 @@ import { Input, Slider, TextView } from "nsh/base";
 import type { ToolCallView } from "../format";
 import { tr } from "../i18n";
 import { LegacyFigure } from "../visualize/LegacyFigure";
-import { staticHtmlText, observationText } from "../visualize/figureSpec";
+import { WebViewFigure } from "../visualize/WebViewFigure";
+import { formatAxisTick, niceAxisScale } from "../visualize/chartScale";
+import {
+  defaultRendererCapabilities,
+  observationText,
+  staticHtmlText,
+  type RendererCapabilities,
+} from "../visualize/figureSpec";
+import { documentWebViewsAvailable } from "../ui/markdownEditor";
 import { compactLayout, controlHeight, fontMono, inputFontSans, layout, palette, radii, space as themeSpace, textLineHeight, textSize, typeScale } from "../theme";
 import { Icon, type IconName } from "../ui/icons";
 import { ChoiceIndicator } from "../ui/ChoiceIndicator";
@@ -63,6 +71,10 @@ export function resetGenUIState(): void {
 }
 
 interface GenContext {
+  stateKey: string;
+  capabilities: () => RendererCapabilities;
+  inCard?: boolean;
+  stretchCard?: boolean;
   regenerate(): void;
   set(name: string, value: unknown): void;
   run(action: GenAction | null, fallbackMessage?: string): void;
@@ -102,7 +114,28 @@ export function GenUIToolItem(props: {
       }
     >
       {current => (
-        <If when={current().kind === "openui-lang"} else={<LegacyFigure title={current().title} text={staticHtmlText(current().content)} onRegenerate={props.onRegenerate} />}>
+        <If
+          when={current().kind === "openui-lang"}
+          else={
+            <If
+              when={documentWebViewsAvailable() === true}
+              else={<LegacyFigure title={current().title} text={staticHtmlText(current().content)} onRegenerate={props.onRegenerate} />}
+            >
+              <WebViewFigure
+                figureKey={`genui-html:${props.sessionKey ?? ""}:${props.turnId}:${props.call.id || props.cardId}`}
+                source={current().css ? `<style>${current().css}</style>${current().content}` : current().content}
+                title={current().title || undefined}
+                initialHeight={420}
+                onFollowUp={text => {
+                  if (!props.sessionKey) return false;
+                  void props.onSubmit(props.sessionKey, text);
+                  return true;
+                }}
+                onRegenerate={props.onRegenerate}
+              />
+            </If>
+          }
+        >
           <Each of={identities()} key={identity => identity.key}>
             {identity => {
               const origin = identity().sessionKey;
@@ -126,6 +159,9 @@ function GenUIPlaceholder() {
     <View
       accessibilityLabel="genui-generating"
       style={{
+        width: "100%",
+        minWidth: 0,
+        maxWidth: "100%",
         gap: themeSpace.sm,
         paddingVertical: themeSpace.md,
         paddingHorizontal: themeSpace.lg,
@@ -147,6 +183,7 @@ export function GenUIApplication(props: {
   doc: GenUIDocument;
   cardId: string;
   stateKey: string;
+  capabilities?: RendererCapabilities;
   onRegenerate: () => void;
   submit: (message: string) => Promise<boolean>;
 }) {
@@ -158,7 +195,11 @@ export function GenUIApplication(props: {
     const root = evaluation().root;
     return root ? [root] : [];
   });
+  const capabilities = () =>
+    props.capabilities ?? defaultRendererCapabilities({ webView: documentWebViewsAvailable() === true });
   const ctx: GenContext = {
+    stateKey: props.stateKey,
+    capabilities,
     regenerate: () => props.onRegenerate(),
     interactive: () => !props.doc.streaming,
     set(name, value) {
@@ -204,7 +245,7 @@ export function GenUIApplication(props: {
     },
   };
   return (
-    <View accessibilityLabel={`genui-${props.cardId}`} style={{ gap: 8 }}>
+    <View accessibilityLabel={`genui-${props.cardId}`} style={{ width: "100%", minWidth: 0, maxWidth: "100%", gap: 8 }}>
       <If when={props.doc.title}>
         <Text
           style={{
@@ -308,23 +349,38 @@ const JUSTIFY: Record<string, "flex-start" | "center" | "flex-end" | "space-betw
   between: "space-between",
 };
 
-/** A model-named color: a palette role, else the literal CSS color. */
+/** A model-named color: a palette role or semantic diagram token, else the literal CSS color. */
 function colorOf(value: unknown, fallback: string): string {
   if (typeof value !== "string" || !value.trim()) return fallback;
   const p = palette();
   const roles: Record<string, string> = {
     primary: p.accent,
     accent: p.accent,
+    blue: p.accent,
     secondary: p.textSecondary,
     muted: p.textMuted,
+    "muted-foreground": p.textMuted,
+    foreground: p.text,
+    text: p.text,
+    surface: p.panelRaised,
+    card: p.panelRaised,
+    background: p.canvas,
+    canvas: p.canvas,
+    border: p.border,
+    borderSubtle: p.borderSubtle,
+    rule: p.borderSubtle,
     success: p.success,
+    green: p.success,
     warning: p.warning,
+    orange: p.warning,
+    yellow: p.warning,
     danger: p.danger,
     error: p.danger,
+    red: p.danger,
     info: p.accent,
     neutral: p.textSecondary,
   };
-  return roles[value] ?? value;
+  return roles[value.trim()] ?? value;
 }
 
 function radiusOf(value: unknown, fallback: number): number {
@@ -340,12 +396,20 @@ function dimension(value: unknown): number | `${number}%` | undefined {
 }
 
 const TITLE_SIZES: Record<string, number> = {
-  sm: typeScale.prose,
-  md: typeScale.modalTitle,
-  lg: typeScale.pageTitle,
-  xl: typeScale.pageTitle,
-  "2xl": typeScale.display,
-  "3xl": typeScale.display,
+  sm: typeScale.body,
+  md: typeScale.prose,
+  lg: 18,
+  xl: 20,
+  "2xl": typeScale.pageTitle,
+  "3xl": 24,
+};
+const CARD_TITLE_SIZES: Record<string, number> = {
+  sm: typeScale.label,
+  md: typeScale.body,
+  lg: typeScale.prose,
+  xl: typeScale.modalTitle,
+  "2xl": 18,
+  "3xl": 20,
 };
 const TEXT_SIZES: Record<string, number> = {
   xs: typeScale.caption,
@@ -359,6 +423,15 @@ function hasMarkdown(text: string): boolean {
   return /\*\*|\*[^*\s]|`|\[[^\]]+\]\(|^#{1,6}\s|^\s*[-*]\s/m.test(text);
 }
 
+/**
+ * NSH views default to `flexShrink: 0`, whereas OpenUI Lang assumes CSS Flexbox
+ * (`flex-shrink: 1`). Apply this to containers and wrappable text so items inside
+ * `Row` or `Box(direction="row")` shrink and wrap instead of overflowing the column.
+ */
+const FLEX_BOUNDED = { flexShrink: 1, minWidth: 0, maxWidth: "100%" } as const;
+const COMPACT_ROW_ITEMS = new Set(["Badge", "Button", "IconButton", "Link"]);
+const EQUAL_ROW_CARDS = new Set(["Card", "Flashcard"]);
+
 function InlineText(props: { text: string; inline?: boolean; size?: number; color?: string; weight?: string }) {
   return (
     <If
@@ -366,6 +439,7 @@ function InlineText(props: { text: string; inline?: boolean; size?: number; colo
       else={
         <Text
           style={{
+            ...FLEX_BOUNDED,
             color: props.color ?? palette().text,
             fontSize: textSize(props.size ?? 14),
             lineHeight: textLineHeight(props.size ?? 14, 1.5),
@@ -377,15 +451,17 @@ function InlineText(props: { text: string; inline?: boolean; size?: number; colo
         </Text>
       }
     >
-      <TextView
-        markdown={props.text}
-        selectable
-        links="report"
-        onLinkPress={event => {
-          if (/^https?:/i.test(event.url)) void openUrl(event.url).catch(() => undefined);
-        }}
-        styles={createMarkdownStyles({ compact: true, baseFontSize: props.size ?? 14 })}
-      />
+      <View style={FLEX_BOUNDED}>
+        <TextView
+          markdown={props.text}
+          selectable
+          links="report"
+          onLinkPress={event => {
+            if (/^https?:/i.test(event.url)) void openUrl(event.url).catch(() => undefined);
+          }}
+          styles={createMarkdownStyles({ compact: true, baseFontSize: props.size ?? 14 })}
+        />
+      </View>
     </If>
   );
 }
@@ -410,6 +486,7 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
       return (
         <View
           style={{
+            ...FLEX_BOUNDED,
             flexDirection: "column",
             gap: space(p().gap, 12),
             alignItems: ALIGN[String(p().align)] ?? "stretch",
@@ -418,21 +495,51 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
           <Children value={p().children} parentKey={key()} ctx={ctx} />
         </View>
       );
-    case "Row":
+    case "Row": {
+      const kids = () => childrenOf(p().children, key());
+      const equalCards = () => {
+        if (truthy(p().wrap)) return false;
+        const list = kids();
+        return list.length > 1 && list.every(child => child.kind === "element" && EQUAL_ROW_CARDS.has(child.component));
+      };
+      const wrap = () => {
+        if (p().wrap !== undefined && p().wrap !== null) return truthy(p().wrap);
+        const list = kids();
+        return list.length > 1 && list.every(child => child.kind === "element" && COMPACT_ROW_ITEMS.has(child.component));
+      };
+      const rowCtx = (): GenContext => (equalCards() ? { ...ctx, stretchCard: true } : ctx);
       return (
         <View
           style={{
+            ...FLEX_BOUNDED,
+            width: equalCards() ? "100%" : undefined,
             flexDirection: "row",
-            gap: space(p().gap, 8),
-            alignItems: ALIGN[String(p().align)] ?? "center",
+            gap: space(p().gap, equalCards() ? 10 : 8),
+            alignItems: ALIGN[String(p().align)] ?? (equalCards() ? "stretch" : "center"),
             justifyContent: JUSTIFY[String(p().justify)] ?? "flex-start",
-            flexWrap: truthy(p().wrap) ? "wrap" : "nowrap",
+            flexWrap: wrap() ? "wrap" : "nowrap",
           }}
         >
-          <Children value={p().children} parentKey={key()} ctx={ctx} inline />
+          <If when={equalCards()} else={<Children value={p().children} parentKey={key()} ctx={ctx} inline />}>
+            <Each of={kids()} key={child => `${child.key}|${child.kind}`}>
+              {child => (
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <GenNode node={child() as GenElement} ctx={rowCtx()} />
+                </View>
+              )}
+            </Each>
+          </If>
         </View>
       );
-    case "Box":
+    }
+    case "Box": {
+      const boxWidth = () => dimension(p().width);
+      const hasFlex = () => typeof p().flex === "number";
+      const boxShrink = () => {
+        if (hasFlex()) return undefined;
+        const w = boxWidth();
+        return typeof w === "number" && w <= 64 ? 0 : 1;
+      };
       return (
         <View
           style={{
@@ -443,9 +550,12 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
             borderRadius: radiusOf(p().radius, 0),
             borderWidth: truthy(p().border) ? 1 : 0,
             borderColor: palette().borderSubtle,
-            width: dimension(p().width),
+            width: boxWidth(),
             height: dimension(p().height),
-            flex: typeof p().flex === "number" ? (p().flex as number) : undefined,
+            flex: hasFlex() ? (p().flex as number) : undefined,
+            flexShrink: boxShrink(),
+            minWidth: 0,
+            maxWidth: "100%",
             alignItems: ALIGN[String(p().align)] ?? (p().direction === "row" ? "center" : "stretch"),
             justifyContent: JUSTIFY[String(p().justify)] ?? "flex-start",
             flexWrap: truthy(p().wrap) ? "wrap" : "nowrap",
@@ -455,27 +565,32 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
           <Children value={p().children} parentKey={key()} ctx={ctx} />
         </View>
       );
+    }
     case "Grid":
       return <GenGrid node={props.node} ctx={ctx} />;
-    case "Card":
+    case "Card": {
+      const cardCtx: GenContext = { ...ctx, inCard: true, stretchCard: false };
       return (
         <View
           style={{
-            gap: space(p().gap, themeSpace.md),
-            padding: space(p().padding, themeSpace.lg),
-            borderRadius: radii.lg,
+            ...FLEX_BOUNDED,
+            flexGrow: ctx.stretchCard ? 1 : undefined,
+            gap: space(p().gap, themeSpace.sm),
+            padding: space(p().padding, themeSpace.md),
+            borderRadius: radii.md,
             borderCurve: "continuous",
             borderWidth: p().variant === "soft" ? 0 : 1,
             borderColor: palette().borderSubtle,
             backgroundColor: p().variant === "soft" ? palette().surfaceSubtle : palette().panelRaised,
           }}
         >
-          <Children value={p().children} parentKey={key()} ctx={ctx} />
+          <Children value={p().children} parentKey={key()} ctx={cardCtx} />
         </View>
       );
+    }
     case "Carousel":
       return (
-        <Scroll smoothWheel horizontal style={{ minHeight: 0 }}>
+        <Scroll smoothWheel horizontal style={{ width: "100%", ...FLEX_BOUNDED, minHeight: 0 }}>
           <View style={{ flexDirection: "row", gap: space(p().gap, 12) }}>
             <Each of={childrenOf(p().children, key())} key={child => `${child.key}|${child.kind}`}>
               {child => (
@@ -495,13 +610,19 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
       return <View style={{ height: 1, alignSelf: "stretch", backgroundColor: palette().borderSubtle }} />;
     case "Spacer":
       return <View style={{ flex: 1 }} />;
-    case "Title":
+    case "Title": {
+      const titlePx = () => {
+        const table = ctx.inCard ? CARD_TITLE_SIZES : TITLE_SIZES;
+        const fallback = ctx.inCard ? typeScale.body : typeScale.sectionTitle;
+        return table[String(p().size)] ?? fallback;
+      };
       return (
         <Text
           style={{
+            ...FLEX_BOUNDED,
             color: colorOf(p().color, palette().text),
-            fontSize: textSize(TITLE_SIZES[String(p().size)] ?? 17),
-            lineHeight: textLineHeight(TITLE_SIZES[String(p().size)] ?? 17, 1.3),
+            fontSize: textSize(titlePx()),
+            lineHeight: textLineHeight(titlePx(), 1.35),
             fontWeight: "600",
             userSelect: "text",
           }}
@@ -509,16 +630,19 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
           {display(p().text)}
         </Text>
       );
-    case "Text":
+    }
+    case "Text": {
+      const bodyPx = () => TEXT_SIZES[String(p().size)] ?? (ctx.inCard ? typeScale.label : typeScale.body);
       return (
         <If
           when={Array.isArray(p().text)}
           else={
             <Text
               style={{
-                color: colorOf(p().color, palette().text),
-                fontSize: textSize(TEXT_SIZES[String(p().size)] ?? 14),
-                lineHeight: textLineHeight(TEXT_SIZES[String(p().size)] ?? 14, 1.5),
+                ...FLEX_BOUNDED,
+                color: colorOf(p().color, ctx.inCard ? palette().textSecondary : palette().text),
+                fontSize: textSize(bodyPx()),
+                lineHeight: textLineHeight(bodyPx(), 1.55),
                 fontWeight: p().weight === "semibold" ? "600" : p().weight === "medium" ? "500" : "400",
                 fontStyle: truthy(p().italic) ? "italic" : "normal",
                 textDecorationLine: truthy(p().lineThrough) ? "line-through" : "none",
@@ -532,20 +656,21 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
             </Text>
           }
         >
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
+          <View style={{ ...FLEX_BOUNDED, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
             <Children value={p().text} parentKey={key()} ctx={ctx} inline />
           </View>
         </If>
       );
+    }
     case "Caption":
       return (
-        <Text style={{ color: colorOf(p().color, palette().textMuted), fontSize: textSize(12), lineHeight: textLineHeight(12, 1.45) }}>
+        <Text style={{ ...FLEX_BOUNDED, color: colorOf(p().color, palette().textMuted), fontSize: textSize(12), lineHeight: textLineHeight(12, 1.45) }}>
           {display(p().text)}
         </Text>
       );
     case "Label":
       return (
-        <Text style={{ color: palette().textSecondary, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.4), fontWeight: "600" }}>
+        <Text style={{ ...FLEX_BOUNDED, color: palette().textSecondary, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.4), fontWeight: "600" }}>
           {display(p().text)}
         </Text>
       );
@@ -558,6 +683,7 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
           accessibilityLabel={`genui-link-${display(p().text)}`}
           onPress={() => ctx.run({ kind: "action", steps: [{ kind: "fn", name: "OpenUrl", args: [{ kind: "literal", value: display(p().url) }] }], scope: { vars: {} } })}
           style={{
+            ...FLEX_BOUNDED,
             minHeight: compactLayout() ? layout.touchTarget : undefined,
             justifyContent: "center",
             borderRadius: radii.xs,
@@ -569,7 +695,7 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
           activeStyle={tactileActiveStyle(0.98)}
           focusVisibleStyle={focusRingStyle()}
         >
-          <Text style={{ color: palette().accent, fontSize: textSize(14), lineHeight: textLineHeight(14, 1.5) }}>
+          <Text style={{ ...FLEX_BOUNDED, color: palette().accent, fontSize: textSize(14), lineHeight: textLineHeight(14, 1.5) }}>
             {display(p().text) || display(p().url)}
           </Text>
         </View>
@@ -582,10 +708,10 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
       return <InlineText text={`${display(p().text)}\n`} />;
     case "Quote":
       return (
-        <View style={{ paddingLeft: 12, borderLeftWidth: 2, borderColor: palette().borderStrong, gap: 4 }}>
+        <View style={{ ...FLEX_BOUNDED, paddingLeft: 12, borderLeftWidth: 2, borderColor: palette().borderStrong, gap: 4 }}>
           <InlineText text={display(p().text)} color={palette().textSecondary} />
           <If when={display(p().cite)}>
-            {cite => <Text style={{ color: palette().textMuted, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4) }}>{`— ${cite()}`}</Text>}
+            {cite => <Text style={{ ...FLEX_BOUNDED, color: palette().textMuted, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4) }}>{`— ${cite()}`}</Text>}
           </If>
         </View>
       );
@@ -594,7 +720,7 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
     case "Math": {
       const tex = () => display(p().tex);
       return (
-        <View accessibilityLabel="genui-math" style={{ minWidth: 0 }}>
+        <View accessibilityLabel="genui-math" style={FLEX_BOUNDED}>
           <TextView document={{ blocks: truthy(p().inline)
             ? [{ type: "paragraph", content: [{ type: "math", tex: tex() }] }]
             : [{ type: "math", tex: tex() }] }} selectable styles={createMarkdownStyles({ compact: true })} />
@@ -603,7 +729,7 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
     }
     case "Button":
       return (
-        <View style={{ alignSelf: truthy(p().block) ? "stretch" : "flex-start" }}>
+        <View style={{ alignSelf: truthy(p().block) ? "stretch" : "flex-start", maxWidth: "100%" }}>
           <Button
             label={display(p().label)}
             variant={genUIButtonVariant(p().variant, p().color)}
@@ -641,6 +767,7 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
             if (ctx.interactive() && isGenAction(p().action)) ctx.run(p().action as GenAction);
           }}
           style={{
+            ...FLEX_BOUNDED,
             padding: space(p().padding, 0),
             borderRadius: radiusOf(p().radius, radii.md),
             borderCurve: "continuous",
@@ -710,8 +837,33 @@ function GenNode(props: { node: GenElement; ctx: GenContext }): JSX.Element {
       );
     case "Svg":
       return <GenSvg node={props.node} />;
-    case "HtmlView":
-      return <LegacyFigure text={staticHtmlText(display(p().html))} title={display(p().title)} onRegenerate={props.ctx.regenerate} />;
+    case "HtmlView": {
+      const html = () => display(p().html);
+      const title = () => display(p().title) || undefined;
+      const initialHeight = () => {
+        const raw = p().height;
+        return typeof raw === "number" && raw > 0 ? raw : 320;
+      };
+      return (
+        <If
+          when={ctx.capabilities().webView}
+          else={<LegacyFigure text={staticHtmlText(html())} title={title()} onRegenerate={ctx.regenerate} />}
+        >
+          <WebViewFigure
+            figureKey={`${ctx.stateKey}:html:${key()}`}
+            source={html()}
+            title={title()}
+            initialHeight={initialHeight()}
+            allowExternalLinks={ctx.capabilities().externalLinks}
+            onFollowUp={text => {
+              ctx.run(null, text);
+              return true;
+            }}
+            onRegenerate={ctx.regenerate}
+          />
+        </If>
+      );
+    }
     default:
       // SVG shapes outside an Svg, and anything else this renderer has no drawing for.
       return <View />;
@@ -728,31 +880,56 @@ function iconNameOf(value: unknown): IconName | null {
 }
 
 function GenGrid(props: { node: GenElement; ctx: GenContext }) {
-  const columns = () => Math.max(1, Math.min(6, Math.floor(toNumber(props.node.props.columns) || 2)));
+  const containerWidth = signal(0);
+  const gapPx = () => space(props.node.props.gap, 12);
+  const items = computed(() => childrenOf(props.node.props.children, props.node.key));
+  const columns = () => {
+    const rawCols = Math.floor(toNumber(props.node.props.columns));
+    const minChild = toNumber(props.node.props.minChildWidth);
+    const maxCols = rawCols > 0
+      ? Math.max(1, Math.min(6, rawCols))
+      : minChild > 0
+        ? Math.max(1, Math.min(6, items().length || 1))
+        : 2;
+    const width = containerWidth();
+    if (minChild > 0 && width > 0) {
+      const gap = gapPx();
+      const fit = Math.max(1, Math.floor((width + gap) / (minChild + gap)));
+      return Math.min(maxCols, fit);
+    }
+    return maxCols;
+  };
   const rows = computed(() => {
-    const items = childrenOf(props.node.props.children, props.node.key);
+    const list = items();
+    const cols = columns();
     const out: Array<{ key: string; items: ChildNode[] }> = [];
-    for (let index = 0; index < items.length; index += columns()) {
-      out.push({ key: `${props.node.key}/row${index}`, items: items.slice(index, index + columns()) });
+    for (let index = 0; index < list.length; index += cols) {
+      out.push({ key: `${props.node.key}/row${index}`, items: list.slice(index, index + cols) });
     }
     return out;
   });
   return (
-    <View style={{ gap: space(props.node.props.gap, 12) }}>
+    <View
+      onLayout={event => {
+        const next = Math.round(event.bounds.size.width);
+        if (next > 0 && next !== containerWidth()) containerWidth.set(next);
+      }}
+      style={{ width: "100%", ...FLEX_BOUNDED, gap: gapPx() }}
+    >
       <Each of={rows()} key={row => row.key}>
         {row => (
-          <View style={{ flexDirection: "row", gap: space(props.node.props.gap, 12), alignItems: "stretch" }}>
+          <View style={{ flexDirection: "row", width: "100%", minWidth: 0, gap: gapPx(), alignItems: "stretch" }}>
             <Each of={row().items} key={child => `${child.key}|${child.kind}`}>
               {child => (
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <If when={child().kind === "element"} else={<InlineText text={(child() as { text: string }).text} />}>
-                    <GenNode node={child() as GenElement} ctx={props.ctx} />
+                    <GenNode node={child() as GenElement} ctx={{ ...props.ctx, stretchCard: true }} />
                   </If>
                 </View>
               )}
             </Each>
             <Each of={Array.from({ length: columns() - row().items.length }, (_, index) => index)} key={index => String(index)}>
-              {() => <View style={{ flex: 1 }} />}
+              {() => <View style={{ flex: 1, minWidth: 0 }} />}
             </Each>
           </View>
         )}
@@ -832,6 +1009,7 @@ function GenBadge(props: { node: GenElement }) {
         flexDirection: "row",
         alignItems: "center",
         alignSelf: "flex-start",
+        maxWidth: "100%",
         gap: 4,
         paddingHorizontal: 8,
         paddingVertical: 2,
@@ -851,38 +1029,143 @@ function GenBadge(props: { node: GenElement }) {
 
 function GenList(props: { node: GenElement; ctx: GenContext }) {
   const items = computed(() => childrenOf(props.node.props.items, props.node.key));
+  const timeline = () => truthy(props.node.props.timeline);
   const marker = (index: number) =>
     props.node.props.marker === "none" ? "" : props.node.props.marker === "number" ? `${index + 1}.` : "•";
   return (
-    <View style={{ gap: 6 }}>
-      <Each of={items()} key={child => `${child.key}|${child.kind}`}>
-        {(child, index) => (
-          <If
-            when={child().kind === "element" && (child() as GenElement).component === "ListItem"}
-            else={
-              <View style={{ flexDirection: "row", gap: 8, alignItems: "flex-start" }}>
-                <Text style={{ width: 18, color: palette().textMuted, fontSize: textSize(14), lineHeight: textLineHeight(14, 1.5) }}>
-                  {marker(index())}
-                </Text>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <If when={child().kind === "element"} else={<InlineText text={(child() as { text: string }).text} />}>
-                    <GenNode node={child() as GenElement} ctx={props.ctx} />
+    <If
+      when={timeline()}
+      else={
+        <View style={{ ...FLEX_BOUNDED, gap: 6 }}>
+          <Each of={items()} key={child => `${child.key}|${child.kind}`}>
+            {(child, index) => (
+              <If
+                when={child().kind === "element" && (child() as GenElement).component === "ListItem"}
+                else={
+                  <View style={{ flexDirection: "row", gap: 8, alignItems: "flex-start", minWidth: 0 }}>
+                    <Text style={{ width: 18, color: palette().textMuted, fontSize: textSize(14), lineHeight: textLineHeight(14, 1.5) }}>
+                      {marker(index())}
+                    </Text>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <If when={child().kind === "element"} else={<InlineText text={(child() as { text: string }).text} />}>
+                        <GenNode node={child() as GenElement} ctx={props.ctx} />
+                      </If>
+                    </View>
+                  </View>
+                }
+              >
+                <GenListItem node={child() as GenElement} ctx={props.ctx} marker={marker(index())} />
+              </If>
+            )}
+          </Each>
+        </View>
+      }
+    >
+      <View accessibilityLabel={`genui-timeline-${props.node.key}`} style={{ ...FLEX_BOUNDED, gap: 0 }}>
+        <Each of={items()} key={child => `${child.key}|${child.kind}`}>
+          {(child, index) => {
+            const first = () => index() === 0;
+            const last = () => index() === items().length - 1;
+            const listItem = () =>
+              child().kind === "element" && (child() as GenElement).component === "ListItem"
+                ? (child() as GenElement)
+                : null;
+            return (
+              <View style={{ flexDirection: "row", alignItems: "stretch", minWidth: 0 }}>
+                <View style={{ width: 18, alignItems: "center" }}>
+                  <View style={{ width: 1, height: 14, backgroundColor: first() ? "transparent" : palette().border }} />
+                  <View
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: radii.pill,
+                      borderWidth: 1.5,
+                      borderColor: first() ? palette().accent : palette().borderStrong,
+                      backgroundColor: first() ? palette().accent : palette().canvas,
+                    }}
+                  />
+                  <View style={{ width: 1, flex: 1, backgroundColor: last() ? "transparent" : palette().border }} />
+                </View>
+                <View
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    paddingLeft: themeSpace.md,
+                    paddingTop: themeSpace.sm,
+                    paddingBottom: last() ? themeSpace.xs : themeSpace.md,
+                    borderBottomWidth: last() ? 0 : 1,
+                    borderColor: palette().borderSubtle,
+                    gap: themeSpace.xs,
+                  }}
+                >
+                  <If
+                    when={listItem()}
+                    else={
+                      <If when={child().kind === "element"} else={<InlineText text={(child() as { text: string }).text} />}>
+                        <GenNode node={child() as GenElement} ctx={props.ctx} />
+                      </If>
+                    }
+                  >
+                    {item => (
+                      <View style={{ ...FLEX_BOUNDED, gap: themeSpace.hair }}>
+                        <If when={display(item().props.marker)}>
+                          {badge => (
+                            <Text
+                              style={{
+                                color: palette().textMuted,
+                                fontFamily: fontMono(),
+                                fontSize: textSize(11),
+                                lineHeight: textLineHeight(11, 1.35),
+                              }}
+                            >
+                              {badge()}
+                            </Text>
+                          )}
+                        </If>
+                        <Text
+                          style={{
+                            ...FLEX_BOUNDED,
+                            color: palette().text,
+                            fontSize: textSize(14),
+                            lineHeight: textLineHeight(14, 1.4),
+                            fontWeight: "600",
+                            userSelect: "text",
+                          }}
+                        >
+                          {display(item().props.title)}
+                        </Text>
+                        <If when={display(item().props.description)}>
+                          {desc => (
+                            <Text
+                              style={{
+                                ...FLEX_BOUNDED,
+                                color: palette().textSecondary,
+                                fontSize: textSize(13),
+                                lineHeight: textLineHeight(13, 1.55),
+                                userSelect: "text",
+                              }}
+                            >
+                              {desc()}
+                            </Text>
+                          )}
+                        </If>
+                        <Children value={item().props.children} parentKey={item().key} ctx={props.ctx} />
+                      </View>
+                    )}
                   </If>
                 </View>
               </View>
-            }
-          >
-            <GenListItem node={child() as GenElement} ctx={props.ctx} marker={marker(index())} />
-          </If>
-        )}
-      </Each>
-    </View>
+            );
+          }}
+        </Each>
+      </View>
+    </If>
   );
 }
 
 function GenListItem(props: { node: GenElement; ctx: GenContext; marker: string }) {
   return (
-    <View style={{ flexDirection: "row", gap: 8, alignItems: "flex-start" }}>
+    <View style={{ ...FLEX_BOUNDED, flexDirection: "row", gap: 8, alignItems: "flex-start" }}>
       <Text style={{ minWidth: 18, color: palette().textMuted, fontSize: textSize(13), lineHeight: textLineHeight(14, 1.5) }}>
         {display(props.node.props.marker) || props.marker}
       </Text>
@@ -909,7 +1192,7 @@ function GenCode(props: { node: GenElement }) {
     }
   });
   return (
-    <View style={{ borderRadius: radii.md, borderCurve: "continuous", backgroundColor: palette().surfaceSubtle, padding: themeSpace.md, gap: themeSpace.chip }}>
+    <View style={{ width: "100%", ...FLEX_BOUNDED, borderRadius: radii.md, borderCurve: "continuous", backgroundColor: palette().surfaceSubtle, padding: themeSpace.md, gap: themeSpace.chip }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
         <Text style={{ color: palette().textMuted, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.3) }}>
           {display(props.node.props.language)}
@@ -932,7 +1215,7 @@ function GenCode(props: { node: GenElement }) {
           }}
         />
       </View>
-      <Scroll smoothWheel horizontal style={{ minHeight: 0 }}>
+      <Scroll smoothWheel horizontal style={{ width: "100%", minWidth: 0, minHeight: 0 }}>
         <Text style={{ color: palette().text, fontFamily: fontMono(), fontSize: textSize(12), lineHeight: textLineHeight(12, 1.55), userSelect: "text" }}>
           {display(props.node.props.code)}
         </Text>
@@ -959,7 +1242,7 @@ function GenField(props: { node: GenElement; ctx: GenContext }) {
   const binding = () => props.node.bindings.value;
   const multiline = props.node.component === "TextArea";
   return (
-    <View style={{ gap: themeSpace.chip }}>
+    <View style={{ ...FLEX_BOUNDED, gap: themeSpace.chip }}>
       {fieldLabel({ label: p().label })}
       <Input
         value={display(p().value)}
@@ -1040,7 +1323,7 @@ function GenChoice(props: { node: GenElement; ctx: GenContext }) {
   );
   if (props.node.component === "Select") {
     return (
-      <View style={{ gap: themeSpace.chip, alignSelf: "flex-start" }}>
+      <View style={{ gap: themeSpace.chip, alignSelf: "flex-start", minWidth: 0, maxWidth: "100%" }}>
         {fieldLabel({ label: p().label })}
         <SelectDropdown
           options={options().map(option => ({ value: option.value, label: option.label }))}
@@ -1056,7 +1339,7 @@ function GenChoice(props: { node: GenElement; ctx: GenContext }) {
     <If
       when={useSegmented()}
       else={
-        <View style={{ gap: themeSpace.chip }}>
+        <View style={{ ...FLEX_BOUNDED, gap: themeSpace.chip }}>
           {fieldLabel({ label: p().label })}
           <Each of={options()} key={option => option.value}>
             {option => (
@@ -1097,7 +1380,7 @@ function GenChoice(props: { node: GenElement; ctx: GenContext }) {
         </View>
       }
     >
-      <View style={{ gap: themeSpace.chip, alignSelf: truthy(p().block) ? "stretch" : "flex-start" }}>
+      <View style={{ gap: themeSpace.chip, alignSelf: truthy(p().block) ? "stretch" : "flex-start", minWidth: 0, maxWidth: "100%" }}>
         {fieldLabel({ label: p().label })}
         <SegmentedTabs
           options={options().map(option => ({ value: option.value, label: option.label }))}
@@ -1121,7 +1404,7 @@ function GenSlider(props: { node: GenElement; ctx: GenContext }) {
     return unit === "$" ? `$${text}` : unit ? `${text}${unit === "%" ? "" : " "}${unit}` : text;
   };
   return (
-    <View style={{ gap: themeSpace.chip }}>
+    <View style={{ ...FLEX_BOUNDED, gap: themeSpace.chip }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
         {fieldLabel({ label: p().label })}
         <Text style={{ color: palette().textSecondary, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.4), fontVariant: ["tabular-nums"] }}>
@@ -1161,6 +1444,7 @@ function GenCheckbox(props: { node: GenElement; ctx: GenContext }) {
         if (name && props.ctx.interactive()) props.ctx.set(name, !checked());
       }}
       style={{
+        ...FLEX_BOUNDED,
         flexDirection: "row",
         alignItems: "center",
         minHeight: compactLayout() ? layout.touchTarget : undefined,
@@ -1178,6 +1462,8 @@ function GenCheckbox(props: { node: GenElement; ctx: GenContext }) {
       <ChoiceIndicator kind="checkbox" checked={checked()} />
       <Text
         style={{
+          flexShrink: 1,
+          minWidth: 0,
           color: checked() && truthy(props.node.props.lineThrough) ? palette().textMuted : palette().text,
           fontSize: textSize(14),
           lineHeight: textLineHeight(14, 1.4),
@@ -1263,6 +1549,7 @@ function GenMediaTile(props: { icon: IconName; caption: string; url: string; not
   return (
     <View
       style={{
+        ...FLEX_BOUNDED,
         flexDirection: "row",
         alignItems: "center",
         gap: themeSpace.sm,
@@ -1304,7 +1591,7 @@ function GenMap(props: { node: GenElement }) {
     ),
   );
   return (
-    <View style={{ gap: themeSpace.xs, padding: themeSpace.md, borderRadius: radii.md, borderCurve: "continuous", backgroundColor: palette().surfaceSubtle }}>
+    <View style={{ width: "100%", ...FLEX_BOUNDED, gap: themeSpace.xs, padding: themeSpace.md, borderRadius: radii.md, borderCurve: "continuous", backgroundColor: palette().surfaceSubtle }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: themeSpace.sm }}>
         <Icon name="compass" size={16} color={palette().textMuted} />
         <Text style={{ flex: 1, color: palette().textSecondary, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4) }}>
@@ -1353,8 +1640,8 @@ function GenTable(props: { node: GenElement; ctx: GenContext }) {
     alignItems: numeric()[column] ? ("flex-end" as const) : ("flex-start" as const),
   });
   return (
-    <View style={{ borderRadius: radii.md, borderCurve: "continuous", borderWidth: 1, borderColor: palette().borderSubtle, overflow: "hidden" }}>
-      <Scroll smoothWheel horizontal style={{ minHeight: 0 }} contentStyle={{ minWidth: "100%" }}>
+    <View style={{ width: "100%", ...FLEX_BOUNDED, borderRadius: radii.md, borderCurve: "continuous", borderWidth: 1, borderColor: palette().borderSubtle, overflow: "hidden" }}>
+      <Scroll smoothWheel horizontal style={{ width: "100%", minWidth: 0, minHeight: 0 }} contentStyle={{ minWidth: "100%" }}>
         <View style={{ minWidth: "100%" }}>
           <View style={{ flexDirection: "row", backgroundColor: palette().surfaceSubtle }}>
             <Each of={columns().map((name, index) => ({ name, index }))} key={column => `${column.index}`}>
@@ -1405,13 +1692,11 @@ function GenTable(props: { node: GenElement; ctx: GenContext }) {
 
 const SERIES_COLORS = (): string[] => {
   const p = palette();
-  return [p.accent, p.success, p.warning, p.danger, p.textSecondary, p.brandWarm];
+  return p.gitLanes?.length ? [...p.gitLanes] : [p.accent, p.success, p.warning, p.danger, p.textSecondary, p.brandWarm];
 };
 
 function formatChartValue(value: number, format: unknown, currency: unknown): string {
-  if (format === "percent") return `${display(Math.round(value * 10) / 10)}%`;
-  if (format === "currency") return `${currency === "EUR" ? "€" : currency === "GBP" ? "£" : "$"}${display(Math.round(value * 100) / 100)}`;
-  return display(Math.round(value * 100) / 100);
+  return formatAxisTick(value, format, currency);
 }
 
 function GenChart(props: { node: GenElement; onRegenerate: () => void }) {
@@ -1428,7 +1713,7 @@ function GenChart(props: { node: GenElement; onRegenerate: () => void }) {
   const empty = computed(() => data().length === 0 || series().length === 0);
   return (
     <If when={["line", "bar", "area", "pie", "donut", "scatter"].includes(type())} else={<LegacyFigure text={observationText(p())} onRegenerate={props.onRegenerate} />}>
-    <View style={{ gap: themeSpace.sm }} accessibilityLabel={`genui-chart-${type()}`}>
+    <View style={{ width: "100%", ...FLEX_BOUNDED, gap: themeSpace.sm }} accessibilityLabel={`genui-chart-${type()}`}>
       <If
         when={!empty()}
         else={
@@ -1482,61 +1767,81 @@ function GenChart(props: { node: GenElement; onRegenerate: () => void }) {
             }
             const stacked = truthy(p().stacked);
             const totals = rows.map(row => keys.reduce((sum, key) => sum + Math.max(0, toNumber(row[key])), 0));
-            const maxValue = Math.max(1, ...(stacked && kind === "bar" ? totals : rows.flatMap(row => keys.map(key => toNumber(row[key])))));
-            const minValue = Math.min(0, ...rows.flatMap(row => keys.map(key => toNumber(row[key]))));
+            const rawMax = Math.max(1, ...(stacked && kind === "bar" ? totals : rows.flatMap(row => keys.map(key => toNumber(row[key])))));
+            const rawMin = Math.min(0, ...rows.flatMap(row => keys.map(key => toNumber(row[key]))));
+            const axis = niceAxisScale(rawMin, rawMax, 4);
+            const minValue = axis.min;
+            const maxValue = axis.max;
             cx.font = `${textSize(11)}px sans-serif`;
-            const yLabels: Array<{ value: number; text: string }> = [];
+            const yLabels = axis.ticks.map(value => ({
+              value,
+              text: formatChartValue(value, p().format, p().currency),
+            }));
             let maxLabelWidth = 24;
-            for (let step = 0; step <= 4; step += 1) {
-              const value = minValue + ((maxValue - minValue) * step) / 4;
-              const label = formatChartValue(value, p().format, p().currency);
-              yLabels.push({ value, text: label });
+            for (const entry of yLabels) {
               const measured =
-                typeof cx.measureText === "function" ? cx.measureText(label).width : label.length * 6.5;
+                typeof cx.measureText === "function" ? cx.measureText(entry.text).width : entry.text.length * 6.5;
               if (measured > maxLabelWidth) maxLabelWidth = measured;
             }
-            const left = Math.max(36, Math.min(Math.round(size.width * 0.35), Math.ceil(maxLabelWidth) + 12));
-            const bottom = 20;
-            const plotWidth = Math.max(24, size.width - left - 8);
-            const plotHeight = Math.max(24, size.height - bottom - 8);
-            const yOf = (value: number) => 8 + plotHeight - ((value - minValue) / (maxValue - minValue || 1)) * plotHeight;
-            cx.strokeStyle = pal.borderSubtle;
+            const left = Math.max(38, Math.min(Math.round(size.width * 0.3), Math.ceil(maxLabelWidth) + 14));
+            const topPad = 12;
+            const rightPad = 12;
+            const bottom = 24;
+            const plotWidth = Math.max(24, size.width - left - rightPad);
+            const plotHeight = Math.max(24, size.height - topPad - bottom);
+            const yOf = (value: number) => topPad + plotHeight - ((value - minValue) / (maxValue - minValue || 1)) * plotHeight;
             cx.lineWidth = 1;
-            cx.fillStyle = pal.textMuted;
             for (const entry of yLabels) {
               const y = yOf(entry.value);
+              cx.strokeStyle = entry.value === 0 ? pal.border : pal.borderSubtle;
               cx.beginPath();
               cx.moveTo(left, y);
-              cx.lineTo(size.width - 8, y);
+              cx.lineTo(size.width - rightPad, y);
               cx.stroke();
-              cx.fillText(entry.text, 2, y + 4);
+              cx.fillStyle = pal.textMuted;
+              cx.textAlign = "right";
+              cx.fillText(entry.text, left - 8, y + 3.5);
             }
+            cx.textAlign = "left";
             const slot = plotWidth / rows.length;
-            const maxXLabels = Math.max(1, Math.floor(plotWidth / 52));
+            const maxXLabels = Math.max(1, Math.floor(plotWidth / 56));
             const xStep = Math.max(1, Math.ceil(rows.length / maxXLabels));
             rows.forEach((row, index) => {
               const label = display(row[xKey()]);
               if (index % xStep === 0) {
                 cx.fillStyle = pal.textMuted;
-                cx.fillText(label.slice(0, 10), left + index * slot + 2, size.height - 4);
+                cx.textAlign = "center";
+                cx.fillText(label.slice(0, 10), left + index * slot + slot / 2, size.height - 6);
               }
             });
+            cx.textAlign = "left";
             if (kind === "bar") {
               rows.forEach((row, index) => {
                 let base = 0;
-                const groupWidth = Math.max(2, slot * 0.7);
+                const groupWidth = Math.max(4, Math.min(48, slot * 0.64));
+                const groupOffset = (slot - groupWidth) / 2;
                 keys.forEach((key, seriesIndex) => {
                   const value = toNumber(row[key]);
                   cx.fillStyle = colors[seriesIndex % colors.length];
                   if (stacked) {
                     const top = yOf(base + value);
-                    cx.fillRect(left + index * slot + slot * 0.15, top, groupWidth, yOf(base) - top);
+                    const barHeight = Math.max(0, yOf(base) - top);
+                    cx.fillRect(left + index * slot + groupOffset, top, groupWidth, barHeight);
                     base += value;
                   } else {
                     const width = groupWidth / keys.length;
                     const barWidth = Math.max(2, width - 2);
                     const top = yOf(Math.max(0, value));
-                    cx.fillRect(left + index * slot + slot * 0.15 + seriesIndex * width, top, barWidth, Math.abs(yOf(value) - yOf(0)));
+                    const barHeight = Math.abs(yOf(value) - yOf(0));
+                    const x = left + index * slot + groupOffset + seriesIndex * width;
+                    const r = Math.min(3, barWidth / 2, barHeight);
+                    if (r > 0 && value >= 0) {
+                      const barPath = new Path2D();
+                      barPath.roundRect(x, top, barWidth, barHeight, r);
+                      cx.fill(barPath);
+                    } else {
+                      cx.fillRect(x, top, barWidth, barHeight);
+                    }
                   }
                 });
               });
@@ -1549,24 +1854,37 @@ function GenChart(props: { node: GenElement; onRegenerate: () => void }) {
                 cx.fillStyle = color;
                 for (const [x, y] of points) {
                   cx.beginPath();
-                  cx.arc(x, y, 3, 0, Math.PI * 2);
+                  cx.arc(x, y, 4, 0, Math.PI * 2);
                   cx.fill();
                 }
                 return;
+              }
+              if (kind === "area" && points.length > 1) {
+                cx.beginPath();
+                points.forEach(([x, y], index) => (index === 0 ? cx.moveTo(x, y) : cx.lineTo(x, y)));
+                cx.lineTo(points[points.length - 1][0], yOf(0));
+                cx.lineTo(points[0][0], yOf(0));
+                cx.closePath();
+                cx.globalAlpha = 0.14;
+                cx.fillStyle = color;
+                cx.fill();
+                cx.globalAlpha = 1;
               }
               cx.beginPath();
               points.forEach(([x, y], index) => (index === 0 ? cx.moveTo(x, y) : cx.lineTo(x, y)));
               cx.strokeStyle = color;
               cx.lineWidth = 2;
               cx.stroke();
-              if (kind === "area" && points.length > 1) {
-                cx.lineTo(points[points.length - 1][0], yOf(0));
-                cx.lineTo(points[0][0], yOf(0));
-                cx.closePath();
-                cx.globalAlpha = 0.15;
-                cx.fillStyle = color;
-                cx.fill();
-                cx.globalAlpha = 1;
+              if (points.length <= 24) {
+                for (const [x, y] of points) {
+                  cx.fillStyle = pal.canvas;
+                  cx.beginPath();
+                  cx.arc(x, y, 3.2, 0, Math.PI * 2);
+                  cx.fill();
+                  cx.strokeStyle = color;
+                  cx.lineWidth = 1.6;
+                  cx.stroke();
+                }
               }
             });
           }}
@@ -1598,6 +1916,8 @@ function GenFlashcard(props: { node: GenElement; ctx: GenContext }) {
       accessibilityLabel={`genui-flashcard-${props.node.key}`}
       onPress={() => flipped.set(!flipped())}
       style={{
+        ...FLEX_BOUNDED,
+        flexGrow: props.ctx.stretchCard ? 1 : undefined,
         minHeight: 120,
         padding: themeSpace.xl,
         gap: themeSpace.sm,
@@ -1650,8 +1970,8 @@ type CanvasRenderingContext2DLike = Parameters<NonNullable<Parameters<typeof Can
 
 function paint(cx: CanvasRenderingContext2DLike, shape: GenElement, fallbackColor: string): void {
   const p = shape.props;
-  const fill = typeof p.fill === "string" && p.fill !== "none" ? p.fill : null;
-  const stroke = typeof p.stroke === "string" && p.stroke !== "none" ? p.stroke : null;
+  const fill = typeof p.fill === "string" && p.fill !== "none" ? colorOf(p.fill, fallbackColor) : null;
+  const stroke = typeof p.stroke === "string" && p.stroke !== "none" ? colorOf(p.stroke, fallbackColor) : null;
   cx.save();
   if (typeof p.opacity === "number") cx.globalAlpha = Math.max(0, Math.min(1, p.opacity));
   cx.lineWidth = typeof p.strokeWidth === "number" ? p.strokeWidth : 1;
@@ -1733,11 +2053,24 @@ function GenSvg(props: { node: GenElement }) {
     const parts = display(props.node.props.viewBox).split(/[\s,]+/).map(Number);
     return parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 0 && parts[3] > 0 ? parts : [0, 0, 100, 100];
   };
-  const width = () => dimension(props.node.props.width) ?? "100%";
+  const ratio = () => {
+    const [, , w, h] = box();
+    const rawW = dimension(props.node.props.width);
+    const rawH = dimension(props.node.props.height);
+    if (typeof rawW === "number" && typeof rawH === "number") return rawW / rawH;
+    return w / h;
+  };
+  const width = (): number | `${number}%` => {
+    const rawW = dimension(props.node.props.width);
+    if (rawW !== undefined) return rawW;
+    const rawH = dimension(props.node.props.height);
+    if (typeof rawH === "number") return Math.round(rawH * ratio());
+    return "100%";
+  };
   return (
     <Canvas
       accessibilityLabel={`genui-svg-${props.node.key}`}
-      style={{ width: width(), aspectRatio: box()[2] / box()[3], maxWidth: "100%" }}
+      style={{ width: width(), aspectRatio: ratio(), ...FLEX_BOUNDED }}
       draw={(cx, size) => {
         if (size.width <= 0 || size.height <= 0) return;
         const [x, y, w, h] = box();
