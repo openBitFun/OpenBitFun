@@ -10,6 +10,7 @@ const CODEX_ACP_ARGS: &[&str] = &["--yes", "@agentclientprotocol/codex-acp@lates
 const LEGACY_CODEX_ACP_ARGS: &[&str] = &["--yes", "@zed-industries/codex-acp@latest"];
 
 const PI_ACP_PACKAGE: &str = "pi-acp@0.0.35";
+const LEGACY_GEMINI_ARGS: &[&str] = &["--acp"];
 
 pub(crate) struct BuiltinAcpClientPreset {
     pub(crate) id: &'static str,
@@ -84,12 +85,12 @@ const BUILTIN_ACP_CLIENT_PRESETS: &[BuiltinAcpClientPreset] = &[
         bundled_profile: None,
     },
     BuiltinAcpClientPreset {
-        id: "gemini",
-        name: "Gemini CLI",
-        command: "gemini",
-        args: &["--acp"],
-        tool_command: "gemini",
-        install_package: Some("@google/gemini-cli"),
+        id: "antigravity",
+        name: "Antigravity CLI",
+        command: "agy",
+        args: &["acp"],
+        tool_command: "agy",
+        install_package: None,
         adapter_package: None,
         adapter_bin: None,
         bundled_profile: None,
@@ -120,6 +121,19 @@ const LEGACY_OMP_PRESET: BuiltinAcpClientPreset = BuiltinAcpClientPreset {
     bundled_profile: None,
 };
 
+// Older remote sessions could select Gemini CLI without storing a local entry.
+const LEGACY_GEMINI_PRESET: BuiltinAcpClientPreset = BuiltinAcpClientPreset {
+    id: "gemini",
+    name: "Gemini CLI",
+    command: "gemini",
+    args: LEGACY_GEMINI_ARGS,
+    tool_command: "gemini",
+    install_package: Some("@google/gemini-cli"),
+    adapter_package: None,
+    adapter_bin: None,
+    bundled_profile: None,
+};
+
 pub(crate) fn builtin_client_ids() -> impl Iterator<Item = &'static str> {
     BUILTIN_ACP_CLIENT_PRESETS.iter().map(|preset| preset.id)
 }
@@ -139,6 +153,9 @@ pub(crate) fn default_config_for_builtin_client(client_id: &str) -> Option<AcpCl
 pub(crate) fn default_config_for_remote_client(client_id: &str) -> Option<AcpClientConfig> {
     if client_id == LEGACY_OMP_PRESET.id {
         return Some(config_from_preset(&LEGACY_OMP_PRESET));
+    }
+    if client_id == LEGACY_GEMINI_PRESET.id {
+        return Some(config_from_preset(&LEGACY_GEMINI_PRESET));
     }
     default_config_for_builtin_client(client_id)
 }
@@ -216,6 +233,19 @@ mod tests {
         assert!(config.enabled);
         assert!(!builtin_client_ids().any(|id| id == "omp"));
         assert!(default_config_for_builtin_client("omp").is_none());
+    }
+
+    #[test]
+    fn antigravity_preset_uses_the_native_acp_command() {
+        let preset = builtin_acp_client_preset("antigravity").expect("Antigravity preset");
+        assert_eq!(preset.name, "Antigravity CLI");
+        assert_eq!(preset.command, "agy");
+        assert_eq!(preset.args, &["acp"]);
+        assert_eq!(preset.tool_command, "agy");
+        assert!(preset.install_package.is_none());
+        assert!(preset.adapter_package.is_none());
+        assert!(!builtin_client_ids().any(|id| id == "gemini"));
+        assert!(default_config_for_builtin_client("gemini").is_none());
     }
 
     #[test]

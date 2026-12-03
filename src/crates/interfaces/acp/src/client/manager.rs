@@ -4030,6 +4030,12 @@ mod tests {
         }
 
         let empty = AcpClientConfigFile::default();
+        let legacy_gemini = resolve_config_for_client(&empty, "gemini", Some("remote-host"))
+            .expect("legacy remote Gemini session command");
+        assert_eq!(legacy_gemini.command, "gemini");
+        assert_eq!(legacy_gemini.args, vec!["--acp"]);
+        assert!(resolve_config_for_client(&empty, "gemini", None).is_none());
+
         let remote = resolve_config_for_client(&empty, "omp", Some("remote-host"))
             .expect("legacy remote session command");
         assert_eq!(remote.command, "omp");

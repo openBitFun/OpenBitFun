@@ -26,10 +26,10 @@ Connect external CLI coding agents into OpenBitFun over Agent Client Protocol (A
 
 ## 完整功能清单 / Everything included
 
-- **智能体可直接控制 / Direct Agent control** · 启用 OpenCode、DeepSeek Harness、Gemini CLI、Pi、Claude Code 或 Codex 预设
-  - Enable an OpenCode, DeepSeek Harness, Gemini CLI, Pi, Claude Code, or Codex preset
-  - 说明：OpenCode 和 Gemini CLI 原生支持 ACP，DeepSeek Harness 使用 OpenBitFun 随附的 ACP 配置。Pi 通过 `pi-acp` 接入，Claude Code 和 Codex 使用各自的 ACP 适配器。
-  - Why & how: OpenCode and Gemini CLI speak ACP natively. DeepSeek Harness uses the bundled ACP profile. Pi connects through `pi-acp`, and Claude Code and Codex use their own ACP adapters.
+- **智能体可直接控制 / Direct Agent control** · 启用 OpenCode、DeepSeek Harness、Antigravity CLI、Pi、Claude Code 或 Codex 预设
+  - Enable an OpenCode, DeepSeek Harness, Antigravity CLI, Pi, Claude Code, or Codex preset
+  - 说明：OpenCode 和 Antigravity CLI 原生支持 ACP，DeepSeek Harness 使用 OpenBitFun 随附的 ACP 配置。Pi 通过 `pi-acp` 接入，Claude Code 和 Codex 使用各自的 ACP 适配器。
+  - Why & how: OpenCode and Antigravity CLI speak ACP natively. DeepSeek Harness uses the bundled ACP profile. Pi connects through `pi-acp`, and Claude Code and Codex use their own ACP adapters.
 - **智能体可直接控制 / Direct Agent control** · 一键探测 CLI 可执行路径、版本号、适配器状态与连接就绪度
   - Probe CLI binary paths, versions, adapter cache status, and connection readiness
   - 说明：不确定为什么某个外部智能体置灰不可选？点一下探测即可逐项看清是缺 CLI、缺 Node/`npx` 适配器，还是尚未在对应终端完成账号登录。
@@ -63,8 +63,8 @@ Connect external CLI coding agents into OpenBitFun over Agent Client Protocol (A
 
 1. 按 ⌘,（Windows / Linux 按 Ctrl+,）打开设置，进入“工具与集成 → ACP”
    Press ⌘, (Ctrl+, on Windows/Linux) to open Settings, then go to Tools & Integrations → ACP
-2. 从预设中添加 OpenCode、DeepSeek Harness、Gemini CLI、Pi、Claude Code 或 Codex，按提示安装 CLI 或下载适配器
-   Add an OpenCode, DeepSeek Harness, Gemini CLI, Pi, Claude Code, or Codex preset and install its CLI or download its adapter as prompted
+2. 从预设中添加 OpenCode、DeepSeek Harness、Antigravity CLI、Pi、Claude Code 或 Codex，按提示安装 CLI 或下载适配器
+   Add an OpenCode, DeepSeek Harness, Antigravity CLI, Pi, Claude Code, or Codex preset and install its CLI or download its adapter as prompted
 3. 点击探测确认可执行文件与登录状态就绪，并按习惯将该智能体的工具确认设为“询问”或“自动通过”
    Run Probe to confirm the binary and account login are ready, then pick Ask or Auto-approve for that agent’s tool calls
 4. 连接 SSH 远程项目时可切到“SSH”页签刷新远端可用智能体；自定义命令参数则切到“高级 JSON”页签保存
@@ -76,7 +76,7 @@ Connect external CLI coding agents into OpenBitFun over Agent Client Protocol (A
 
 | 操作 / Action | 中文说明 | English description |
 | --- | --- | --- |
-| 列出外部 ACP 智能体客户端 / List ACP external agent clients | 查看已配置的 Claude Code、Codex、Gemini CLI 等 ACP 客户端及其状态。 | List configured external ACP agent clients and their status. |
+| 列出外部 ACP 智能体客户端 / List ACP external agent clients | 查看已配置的 Claude Code、Codex、Antigravity CLI 等 ACP 客户端及其状态。 | List configured external ACP agent clients and their status. |
 | 探测 ACP 客户端依赖状态 / Probe ACP client requirements | 检测本机或指定远程连接上各 ACP CLI 与适配器的安装就绪状态。 | Probe installation readiness of ACP CLIs and adapters locally or on a remote connection. |
 | 安装 ACP 客户端或适配器 / Install ACP client CLI or adapter | 自动安装指定 ACP 客户端 CLI 或预下载其适配器。 | Install an ACP client CLI or predownload its adapter. |
 | 设置 ACP 客户端权限模式 / Set ACP client permission mode | 更新指定 ACP 客户端的默认权限模式。 | Set the default permission mode for one configured ACP client. |
