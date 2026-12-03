@@ -175,10 +175,25 @@ pub(super) fn publishable_figure_payload(source: &str) -> bool {
         saw_openui: bool,
         saw_declarative_json: bool,
         saw_explicit_webview: bool,
+        saw_style: bool,
+    }
+
+    fn uses_host_theme_tokens(source: &str) -> bool {
+        let lower = source.to_ascii_lowercase();
+        lower.contains("var(--background)")
+            || lower.contains("var(--foreground)")
+            || lower.contains("var(--card)")
+            || lower.contains("var(--surface)")
+            || lower.contains("var(--muted-foreground)")
+            || lower.contains("var(--border)")
+            || lower.contains("getcomputedstyle")
     }
 
     fn scan_markup(node: &htmd::node::Node<'_>, state: &mut ScanState) -> bool {
         if let Some(tag) = node.tag_name() {
+            if tag == "style" {
+                state.saw_style = true;
+            }
             if node
                 .attr("data-openbitfun-renderer")
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("webview"))
@@ -236,7 +251,14 @@ pub(super) fn publishable_figure_payload(source: &str) -> bool {
     if !scan_markup(&tree.root(), &mut state) {
         return false;
     }
-    state.saw_openui || state.saw_declarative_json || state.saw_explicit_webview
+    if state.saw_openui || state.saw_declarative_json {
+        return true;
+    }
+    if state.saw_explicit_webview {
+        // Styled WebView figures must bind to host theme tokens instead of hard-coding dark/light shells.
+        return !state.saw_style || uses_host_theme_tokens(source);
+    }
+    false
 }
 
 pub(super) async fn verify_written_figure(
@@ -342,6 +364,9 @@ mod tests {
             r#"<figure data-openbitfun-renderer="webview"><canvas id="pendulum"></canvas><script>requestAnimationFrame(()=>{})</script></figure>"#
         ));
         assert!(publishable_figure_payload(
+            r#"<figure data-openbitfun-renderer="webview"><style>body{background:var(--background);color:var(--foreground)}</style><canvas id="pendulum"></canvas><script>requestAnimationFrame(()=>{})</script></figure>"#
+        ));
+        assert!(publishable_figure_payload(
             r#"{"kind":"line","rows":[{"x":"A","y":1}]}"#
         ));
 
@@ -349,6 +374,9 @@ mod tests {
         assert!(!publishable_figure_payload("plain text only"));
         assert!(!publishable_figure_payload(
             r#"<style>body{background:#0d1117;color:#fff}</style><div class="grid">Unmarked HTML dashboard</div>"#
+        ));
+        assert!(!publishable_figure_payload(
+            r#"<figure data-openbitfun-renderer="webview"><style>body{background:#0d1016;color:#fff}</style><canvas id="pendulum"></canvas></figure>"#
         ));
         assert!(!publishable_figure_payload("{broken json"));
         assert!(!publishable_figure_payload(
