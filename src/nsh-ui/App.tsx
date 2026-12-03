@@ -4,9 +4,12 @@ import {
   computed,
   effect,
   ErrorBoundary,
+  keyboardFrame,
+  keymap,
   lifecycle,
   mount,
   PanResponder,
+  platform,
   safeArea,
   Scroll,
   signal,
@@ -3635,6 +3638,10 @@ function StudioApp() {
           marginLeft: canvasLeftInset(),
           paddingLeft: compactShell() ? safeArea().left : 0,
           paddingRight: compactShell() ? safeArea().right : 0,
+          // Reserve room for the entire composer, including its toolbar.
+          paddingBottom: platform.os === "ios" && compactShell() && activeScene() === "sessions"
+            ? keyboardFrame().height
+            : 0,
           borderRadius: floatingCanvas() ? layout.canvasRadius : 0,
           borderCurve: "continuous",
           borderWidth: floatingCanvas() ? 1 : 0,
