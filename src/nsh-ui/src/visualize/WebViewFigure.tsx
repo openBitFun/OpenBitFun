@@ -21,6 +21,7 @@ import { LegacyFigure } from "./LegacyFigure";
 
 const FONT_SANS = "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', system-ui, sans-serif";
 const INITIAL_HEIGHT = 260;
+const CANVAS_INITIAL_HEIGHT = 460;
 const MAX_HEIGHT = 4000;
 
 /** Persisted WebView widget state keyed by `figureKey` across virtual-list remounts. */
@@ -99,7 +100,8 @@ export function WebViewFigure(props: {
   onUnavailable?: () => void;
   testID?: string;
 }) {
-  const minHeight = Math.max(space.x4l, Math.min(MAX_HEIGHT, Math.round(props.initialHeight ?? INITIAL_HEIGHT)));
+  const defaultHeight = /<canvas\b/i.test(props.source) ? CANVAS_INITIAL_HEIGHT : INITIAL_HEIGHT;
+  const minHeight = Math.max(space.x4l, Math.min(MAX_HEIGHT, Math.round(props.initialHeight ?? defaultHeight)));
   const height = signal(figureHeights.get(props.figureKey) ?? minHeight);
   const failed = signal(false);
   const pageError = signal("");

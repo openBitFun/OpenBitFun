@@ -89,7 +89,7 @@ export function figureStyleVariables(p: Palette, dark: boolean, fontFamily: stri
 
 const BASE_STYLE = `
 :root{background:var(--background)}
-html,body{margin:0;padding:0;height:auto!important;min-height:0!important;overflow:hidden;background:var(--background);color:var(--foreground)}
+html,body{margin:0;padding:0;overflow:hidden}
 body{display:flow-root;color:var(--foreground);font-family:var(--font-sans);font-size:14px;line-height:1.5}
 :where(figure,h1,h2,h3,p){margin:0}
 h1{font-size:20px}h2{font-size:17px}h3{font-size:15px}
@@ -146,12 +146,31 @@ const GUEST = `(() => {
     dispatchEvent(new Event('openbitfun:figure-appearance'));
   };
   addEventListener('error', (event) => post({ type: 'error', message: String(event.message || 'error') }));
+  const isViewportStage = () => {
+    const body = document.body;
+    if (!body) return false;
+    const canvas = body.querySelector('canvas');
+    if (!canvas) return false;
+    const flowChildren = [...body.children].filter((el) => {
+      if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE') return false;
+      const pos = getComputedStyle(el).position;
+      return pos !== 'absolute' && pos !== 'fixed';
+    });
+    if (flowChildren.length === 0) return true;
+    const cs = getComputedStyle(canvas);
+    return cs.position === 'absolute' || cs.position === 'fixed' || body.scrollHeight < 80;
+  };
   const report = () => {
+    if (isViewportStage()) {
+      const target = Math.max(420, Math.min(540, Math.round((window.innerWidth || 720) * 0.62)));
+      api.notifyIntrinsicHeight(target);
+      return;
+    }
     const body = document.body;
     const measured = body ? Math.max(body.getBoundingClientRect().height, body.scrollHeight) : document.documentElement.getBoundingClientRect().height;
-    api.notifyIntrinsicHeight(measured);
+    if (measured > 0) api.notifyIntrinsicHeight(measured);
   };
-  new ResizeObserver(report).observe(document.body || document.documentElement);
+  new ResizeObserver(report).observe(document.documentElement);
   addEventListener('load', report);
   function tabsFor(tab) { return [...tab.closest('[role=tablist]').querySelectorAll('[role=tab]')]; }
   function select(tab) {
