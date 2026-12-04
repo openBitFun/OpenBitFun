@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { applyPatch } from './nsh-motion-runtime.mjs';
+import { applyPatch, prepare } from './nsh-motion-runtime.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -59,6 +59,32 @@ test('applyPatch reports the failing patch path on mismatch', () => {
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('prepare rebuilds an incomplete cached runtime', () => {
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'openbitfun-nsh-runtime-'));
+  let builds = 0;
+  const build = (stage) => {
+    builds += 1;
+    writeFileSync(path.join(stage, 'complete'), 'runtime');
+  };
+  const options = {
+    cacheDir,
+    isComplete: (runtime) => existsSync(path.join(runtime, 'complete')),
+  };
+
+  try {
+    const runtime = prepare('web', [], build, options);
+    rmSync(path.join(runtime, 'complete'));
+
+    const rebuiltRuntime = prepare('web', [], build, options);
+
+    assert.equal(rebuiltRuntime, runtime);
+    assert.equal(builds, 2);
+    assert.equal(existsSync(path.join(rebuiltRuntime, 'complete')), true);
+  } finally {
+    rmSync(cacheDir, { recursive: true, force: true });
   }
 });
 
