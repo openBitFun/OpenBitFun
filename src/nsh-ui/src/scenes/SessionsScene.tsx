@@ -61,6 +61,7 @@ import {
 } from "../agentEvents";
 import {
   TRANSCRIPT_ESTIMATED_ITEM_SIZE,
+  TRANSCRIPT_TURN_GAP,
   buildLiveDisplayBlocks,
   buildTranscriptBlockProjection,
   figureSourceOf,
@@ -389,6 +390,7 @@ import {
   sendTurn,
   SESSION_SPLIT_DEFAULT_RATIO,
   SESSION_PANE_MIN_WIDTH,
+  sessionIdOfKey,
   sessionKey,
   sessionSplitRatio,
   sessionTurns,
@@ -482,9 +484,11 @@ import {
   extractVisualizeDirectives,
   hasVisualizeDirective,
   inferCodeLanguage,
+  resolveOpenBitFunFileUri,
   resolveWorkspaceMarkdownLink,
   stripVisualizeDirectives,
   type InlineFigureDirective,
+  type SessionArtifactContext,
 } from "../ui/markdown";
 import {
   ActiveFlowText,
@@ -2447,13 +2451,27 @@ function userImagesToAttachments(images: ReadonlyArray<UserImage>): ImageAttachm
   });
 }
 
-function UserImageStrip(props: { images: UserImage[] }) {
+function UserImageStrip(props: { images: UserImage[]; pane?: 0 | 1; sessionKey?: string | null }) {
+  const previewOwner = () => {
+    const secondary = props.pane === 1;
+    const sessionId = props.sessionKey
+      ? sessionIdOfKey(props.sessionKey)
+      : (secondary ? secondarySessionId() : activeSessionId());
+    const deviceId = secondary ? secondarySessionDevice() : activeSessionDevice();
+    const workspaceId = secondary
+      ? (secondaryWorkspaceId() ?? activeWorkspaceId())
+      : ((fleetActive() && sessionId && fleetSessionRow(deviceId, sessionId)?.workspaceId)
+        || activeSession()?.workspaceId
+        || activeWorkspaceId());
+    const workspace = secondary ? secondaryWorkspaceRecord() : activeWorkspace();
+    return { workspaceId, deviceId, sessionId, workspace };
+  };
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 6 }}>
       <Each of={props.images} key={image => image.id}>
         {image => (
           <If
-            when={attachmentPreviewSrc(image())}
+            when={attachmentPreviewSrc(image(), previewOwner())}
             else={
               <View
                 style={{
@@ -2483,7 +2501,7 @@ function UserImageStrip(props: { images: UserImage[] }) {
                 role="button"
                 accessibilityLabel={`user-image-preview-${image().name}`}
                 tooltip={<TooltipBubble text={image().name} />}
-                onPress={() => void openImageLightboxFromRef({ src: src(), title: image().name }, thumbRef)}
+                onPress={() => void openImageLightboxFromRef({ src: () => src(), title: image().name }, thumbRef)}
                 style={{
                   borderRadius: radii.md,
                   borderCurve: "continuous",
@@ -2597,7 +2615,7 @@ function UserBubble(props: {
       }}
     >
       <If when={(props.images?.length ?? 0) > 0}>
-        <UserImageStrip images={props.images ?? []} />
+        <UserImageStrip images={props.images ?? []} pane={pane} sessionKey={props.historyAction?.sessionKey} />
       </If>
       <If when={edit()}>{current => <UserMessageEditComposer edit={current()} />}</If>
       <If when={!edit() && parsed().files.length > 0}>
@@ -3228,15 +3246,35 @@ function isRemoteActiveWorkspace(): boolean {
   return isRemoteWorkspace(activeWorkspace());
 }
 
+function sessionLinkContext(pane?: 0 | 1, key?: string | null): SessionArtifactContext {
+  const secondary = pane === 1;
+  const sessionId = key
+    ? sessionIdOfKey(key)
+    : (secondary ? secondarySessionId() : activeSessionId());
+  const deviceId = secondary ? secondarySessionDevice() : activeSessionDevice();
+  const workspaceId = secondary
+    ? (secondaryWorkspaceId() ?? activeWorkspaceId())
+    : ((fleetActive() && sessionId && fleetSessionRow(deviceId, sessionId)?.workspaceId)
+      || activeSession()?.workspaceId
+      || activeWorkspaceId());
+  return {
+    workspaceId: workspaceId ?? undefined,
+    sessionId: sessionId || undefined,
+  };
+}
+
 /** A link in a reply: external links open via OS, relative or file paths resolve against the workspace root. */
-function handleMarkdownLink(event: { url: string }): void {
-  const resolved = resolveWorkspaceMarkdownLink(event.url, activeWorkspaceRoot(), isRemoteActiveWorkspace());
+function handleMarkdownLink(event: { url: string }, pane?: 0 | 1, key?: string | null): void {
+  const workspace = pane === 1 ? secondaryWorkspaceRecord() ?? activeWorkspace() : activeWorkspace();
+  const root = workspace?.rootPath ?? activeWorkspaceRoot();
+  const remote = workspace ? isRemoteWorkspace(workspace) : isRemoteActiveWorkspace();
+  const resolved = resolveWorkspaceMarkdownLink(event.url, root, remote, sessionLinkContext(pane, key));
   if (resolved.kind === "external") {
     void openUrl(resolved.url).catch(() => undefined);
     return;
   }
   if (resolved.kind === "workspace") {
-    openInAuxPane("files", resolved.path, focusedPane());
+    openInAuxPane("files", resolved.path, pane ?? focusedPane());
   }
 }
 
@@ -3283,8 +3321,14 @@ function InlineFigure(props: {
   </If>;
 }
 
-function openFigurePath(path: string) {
-  openInAuxPane("files", path, focusedPane());
+function openFigurePath(path: string, pane?: 0 | 1, key?: string | null) {
+  if (/^openbitfun:\/\//i.test(path.trim())) {
+    const resolved = resolveOpenBitFunFileUri(path, sessionLinkContext(pane, key));
+    if (!resolved) return;
+    openInAuxPane("files", resolved.path, pane ?? focusedPane());
+    return;
+  }
+  openInAuxPane("files", path, pane ?? focusedPane());
 }
 
 function captureFigureSession(pane: 0 | 1, sessionKey: string | null | undefined) {
@@ -3366,7 +3410,7 @@ function MarkdownBody(props: { text: string; live?: boolean; itemKey?: string; t
           onSelectionChange={selection.changed}
           selectable
           links="report"
-          onLinkPress={handleMarkdownLink}
+          onLinkPress={event => handleMarkdownLink(event, props.pane, props.sessionKey)}
           onImagePress={handleMarkdownImagePress}
           extensions={extensions()}
           renderImage={image => <MarkdownImageView image={image} containerWidth={() => transcriptColumnWidth()} />}
@@ -3395,7 +3439,7 @@ function MarkdownBody(props: { text: string; live?: boolean; itemKey?: string; t
                 turn={props.turn}
                 sessionKey={props.sessionKey}
                 turnId={props.turn?.turnId ?? turnIdOfItemKey(props.itemKey)}
-                onOpenPath={openFigurePath}
+                onOpenPath={path => openFigurePath(path, props.pane, props.sessionKey)}
                 captureSession={() => captureFigureSession(props.pane ?? 0, props.sessionKey)}
               />
             )}
@@ -3507,9 +3551,11 @@ function SessionToolCard(props: {
     if (!target || !["CodeReview", "DeepReview"].includes(agentTypeOf(target.sessionId, target.deviceId))) return null;
     return target;
   };
+  const toolSessionId = () => (props.sessionKey ? sessionIdOfKey(props.sessionKey) : (props.pane === 1 ? secondarySessionId() : activeSessionId()));
+  const toolWorkspaceId = () => owner()?.workspace.workspaceId ?? (props.pane === 1 ? secondaryWorkspaceId() : activeWorkspaceId());
   return <If when={artifact()} else={
     <If when={toolKindOf(props.call) === "question" && state() !== "running" && state() !== "confirmation"}
-      else={<ToolCard call={props.call} cardId={props.cardId} status={state()} reviewTarget={reportTarget()} live={props.live} activateFileWorkspace={activateFileWorkspace} />}>
+      else={<ToolCard call={props.call} cardId={props.cardId} status={state()} reviewTarget={reportTarget()} live={props.live} activateFileWorkspace={activateFileWorkspace} sessionId={toolSessionId()} workspaceId={toolWorkspaceId()} />}>
       <QuestionOutcomeCard call={props.call} id={props.call.id ?? props.cardId} sessionKey={props.sessionKey}
         turnId={props.turnId} send={(origin, message) => sendSessionCardMessage(origin, message, "immediate")}
         fallback={<ToolCard call={props.call} cardId={props.cardId} status={state()} live={props.live} />} />
@@ -5252,7 +5298,7 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
 
   const renderHeader = () => (
     <If when={activeSnapshot().hasEarlier && activeSnapshot().visibleTurnCount > 0}>
-      <View style={{ width: "100%", alignItems: "center", paddingBottom: space.lg }}>
+      <View style={{ width: "100%", alignItems: "center", paddingTop: TRANSCRIPT_TURN_GAP }}>
         <View style={{ width: "100%", maxWidth: contentWidth(), gap: space.md }}>
           <View style={{ alignSelf: "center" }}>
             <Button
@@ -5320,7 +5366,7 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
               }}
               contentStyle={{
                 paddingHorizontal: paneColumnPadX(activeSnapshot().railRows.length >= 2),
-                paddingTop: space.xl,
+                paddingTop: space.xl - TRANSCRIPT_TURN_GAP,
                 paddingBottom: space.x3l + space.md,
                 gap: 0,
               }}
@@ -5437,6 +5483,8 @@ function Transcript() {
   let skipNextPrimarySessionReset: string | null = null;
   let lastLiveTurnId = liveTurn()?.turnId ?? "";
   let lastFollowStructureKey = "";
+  let lastFollowTailKey = "";
+  let lastFollowStructuralCount = 0;
   const stopSplitTransfer = onSplitPaneTransfer(event => {
     skipNextPrimarySessionReset = event.previousSecondaryKey;
     turnChangesReview.set(null);
@@ -5492,8 +5540,13 @@ function Transcript() {
         lastPromptKey = untracked(promptTriggerKey);
         lastLiveTurnId = untracked(liveTurn)?.turnId ?? "";
         lastFollowStructureKey = "";
+        lastFollowTailKey = "";
+        lastFollowStructuralCount = 0;
       } else {
         skipNextPrimarySessionReset = null;
+        lastFollowStructureKey = "";
+        lastFollowTailKey = "";
+        lastFollowStructuralCount = 0;
         resetTranscriptScrollTracking();
         turnChangesReview.set(null);
         // The previous transcript's rows are disposed with their keys; drop the
@@ -5554,10 +5607,9 @@ function Transcript() {
     const liveStepCount = currentLiveId
       ? (live?.rounds ?? []).reduce((sum, round) => sum + round.tools.length + (round.thinking ? 1 : 0), 0)
       : 0;
-    const nextFollowKey = [
+    const nextTailKey = [
       activeId ?? "",
       activeDev,
-      blocks.structuralRowCount,
       blocks.lastStructuralRowKey,
       currentLiveId,
       currentLiveId ? live?.rounds.length ?? 0 : 0,
@@ -5565,9 +5617,20 @@ function Transcript() {
       currentLiveId ? live?.steeredMessages?.length ?? 0 : 0,
       primaryAwaitingResponse() ? 1 : 0,
     ].join("|");
+    const nextFollowKey = `${nextTailKey}|${blocks.structuralRowCount}`;
     if (nextFollowKey !== lastFollowStructureKey) {
+      const prependedOnly =
+        lastFollowStructureKey !== "" &&
+        nextTailKey === lastFollowTailKey &&
+        blocks.structuralRowCount > lastFollowStructuralCount;
       lastFollowStructureKey = nextFollowKey;
-      primaryScroll.notifyContentChanged();
+      lastFollowTailKey = nextTailKey;
+      lastFollowStructuralCount = blocks.structuralRowCount;
+      if (prependedOnly) {
+        primaryScroll.notifyPrepended();
+      } else {
+        primaryScroll.notifyContentChanged();
+      }
     }
   });
 
@@ -7063,6 +7126,22 @@ function ComposerAttachmentStrip(props: {
 }) {
   const prefix = props.idPrefix ?? "";
   const noticeText = () => props.notice?.() ?? "";
+  const previewOwner = () => {
+    const secondary = prefix === "secondary-";
+    return secondary
+      ? {
+          workspaceId: secondaryWorkspaceId() ?? activeWorkspaceId(),
+          deviceId: secondarySessionDevice(),
+          sessionId: secondarySessionId(),
+          workspace: secondaryWorkspaceRecord(),
+        }
+      : {
+          workspaceId: activeSession()?.workspaceId ?? activeWorkspaceId(),
+          deviceId: activeSessionDevice(),
+          sessionId: activeSessionId(),
+          workspace: activeWorkspace(),
+        };
+  };
   return (
     <>
       <FloatingNotice tone="warning" message={noticeText() ? localizeHostError(noticeText()) : ""} />
@@ -7098,7 +7177,7 @@ function ComposerAttachmentStrip(props: {
               }}
             >
               <If
-                when={attachmentPreviewSrc(entry())}
+                when={attachmentPreviewSrc(entry(), previewOwner())}
                 else={
                   <View
                     style={{
@@ -7119,7 +7198,7 @@ function ComposerAttachmentStrip(props: {
                     ref={el => { thumbRef = el; }}
                     role="button"
                     accessibilityLabel={`${prefix}attachment-preview-${entry().id}`}
-                    onPress={() => void openImageLightboxFromRef({ src: src(), title: entry().name }, thumbRef)}
+                    onPress={() => void openImageLightboxFromRef({ src: () => src(), title: entry().name }, thumbRef)}
                     style={{
                       width: "100%",
                       height: "100%",
@@ -11517,12 +11596,16 @@ function SecondaryTranscript() {
   };
   let lastSecPromptKey = secPromptTriggerKey();
   let lastSecFollowStructureKey = "";
+  let lastSecFollowTailKey = "";
+  let lastSecFollowStructuralCount = 0;
 
   const commitSecondarySessionSwitch = (nextStageKey: string) => {
     const key = nextStageKey === "empty" ? null : nextStageKey;
     if (key !== lastSessionKey) {
       lastSessionKey = key;
       lastSecFollowStructureKey = "";
+      lastSecFollowTailKey = "";
+      lastSecFollowStructuralCount = 0;
       hoveredSecondaryTurnKey.set("");
       if (key && key === skipNextSecondarySessionReset) {
         skipNextSecondarySessionReset = null;
@@ -11560,10 +11643,9 @@ function SecondaryTranscript() {
     const liveStepCount = currentLiveId
       ? liveRounds.reduce((sum, round) => sum + round.tools.length + (round.thinking ? 1 : 0), 0)
       : 0;
-    const nextFollowKey = [
+    const nextTailKey = [
       id ?? "",
       dev,
-      blocks.structuralRowCount,
       blocks.lastStructuralRowKey,
       currentLiveId,
       currentLiveId ? liveRounds.length : 0,
@@ -11571,9 +11653,20 @@ function SecondaryTranscript() {
       currentLiveId ? live?.steeredMessages?.length ?? 0 : 0,
       secondaryAwaitingResponse() ? 1 : 0,
     ].join("|");
+    const nextFollowKey = `${nextTailKey}|${blocks.structuralRowCount}`;
     if (nextFollowKey !== lastSecFollowStructureKey) {
+      const prependedOnly =
+        lastSecFollowStructureKey !== "" &&
+        nextTailKey === lastSecFollowTailKey &&
+        blocks.structuralRowCount > lastSecFollowStructuralCount;
       lastSecFollowStructureKey = nextFollowKey;
-      secScroll.notifyContentChanged();
+      lastSecFollowTailKey = nextTailKey;
+      lastSecFollowStructuralCount = blocks.structuralRowCount;
+      if (prependedOnly) {
+        secScroll.notifyPrepended();
+      } else {
+        secScroll.notifyContentChanged();
+      }
     }
   });
 
@@ -12683,7 +12776,15 @@ export function SessionsScene(props?: {
           const current = turnChangesReview();
           if (current) turnChangesReview.set({ ...current, selectedPath: filePath });
         }}
-        onOpenFile={filePath => openInAuxPane("files", filePath)}
+        onOpenFile={filePath => {
+          if (/^openbitfun:\/\//i.test(filePath.trim())) {
+            const resolved = resolveOpenBitFunFileUri(filePath, sessionLinkContext(focusedPane()));
+            if (!resolved) return;
+            openInAuxPane("files", resolved.path);
+            return;
+          }
+          openInAuxPane("files", filePath);
+        }}
         onClose={() => turnChangesReview.set(null)}
       />
     </View>
