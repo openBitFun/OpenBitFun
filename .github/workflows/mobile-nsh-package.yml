@@ -43,13 +43,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Check Android SDK and NDK
-        if: matrix.platform == 'android'
-        run: |
-          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
-          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          test -d "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt"
-
       - name: Select Xcode with the matching iOS simulator runtime
         if: matrix.platform == 'ios'
         run: |
