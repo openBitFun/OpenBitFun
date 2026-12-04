@@ -41,6 +41,20 @@ fn local_update_supported() -> bool {
     cfg!(any(target_os = "macos", windows, target_os = "linux"))
 }
 
+fn is_v2_beta(version: &semver::Version) -> bool {
+    (version.major, version.minor, version.patch) == (2, 0, 0)
+        && version.build.is_empty()
+        && version
+            .pre
+            .as_str()
+            .strip_prefix("beta.")
+            .is_some_and(|number| {
+                !number.is_empty()
+                    && !number.starts_with('0')
+                    && number.bytes().all(|byte| byte.is_ascii_digit())
+            })
+}
+
 pub(crate) fn start_automatic_updates(host: &Arc<NativeHost>) {
     if !local_update_supported() || release_pubkey().is_none() {
         return;
@@ -130,7 +144,11 @@ fn current_version() -> Result<semver::Version, String> {
 }
 
 fn cache_dir() -> Result<PathBuf, String> {
-    let cache_name = "app-updates-nsh";
+    let cache_name = if current_version().is_ok_and(|version| is_v2_beta(&version)) {
+        "app-updates-nsh-v2-beta"
+    } else {
+        "app-updates-nsh"
+    };
     if crate::e2e_storage_guard_enabled() {
         return Ok(openbitfun_core::infrastructure::get_path_manager_arc()
             .user_data_dir()
@@ -176,6 +194,9 @@ fn release_from_manifest(
 ) -> Result<Option<Release>, String> {
     let version = semver::Version::parse(manifest.version.trim_start_matches('v'))
         .map_err(|error| format!("The update manifest has an invalid version: {error}"))?;
+    if is_v2_beta(current) && !is_v2_beta(&version) {
+        return Err("The 2.0 Beta update feed returned a version outside its channel".into());
+    }
     if version <= *current {
         return Ok(None);
     }
@@ -758,6 +779,26 @@ mod tests {
             "futureField": true,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn v2_beta_only_accepts_newer_numbered_betas() {
+        let current = semver::Version::parse("2.0.0-beta.1").unwrap();
+        let platforms = json!({
+            "windows-x86_64-nsh": { "url": "https://example.test/update.zip", "signature": "s" },
+        });
+        let check = |version| {
+            release_from_manifest(
+                manifest(version, platforms.clone()),
+                &current,
+                "windows-x86_64-nsh",
+            )
+        };
+        assert!(check("2.0.0-beta.2").unwrap().unwrap().platform.is_some());
+        assert!(check("2.0.0-beta.1").unwrap().is_none());
+        for version in ["1.0.13", "2.0.0", "2.0.0-beta.2+other", "2.0.1-beta.1"] {
+            assert!(check(version).is_err(), "{version}");
+        }
     }
 
     #[test]
