@@ -1,6 +1,12 @@
 import { platform, shadersAvailable, View, type JSX, type ViewStyle } from "nsh";
 import { palette } from "../../theme";
 
+export const phoneGlassStyle = {
+  glassEffect: "regular",
+  backdropFilter: "blur(24px)",
+  borderCurve: "continuous",
+} satisfies ViewStyle;
+
 export type PhoneMaterialTone = "canvas" | "chrome" | "surface" | "overlay";
 
 interface PhoneMaterialProps {

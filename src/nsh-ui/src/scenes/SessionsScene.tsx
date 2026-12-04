@@ -457,6 +457,8 @@ import { searchOpen, searchRevealTurn } from "../globalSearchStore";
 import { RemoteWorkspaceStatusBanner } from "../ui/RemoteWorkspaceStatusBanner";
 import { agentModeIcon, Icon, type IconName } from "../ui/icons";
 import { CHAT_COMPOSER_MAX_LINES, ChatComposer, chatComposerMetrics } from "../ui/ChatComposer";
+import { phoneGlassStyle } from "../ui/phone/PhoneMaterial";
+import { nativeIOSPhone } from "../ui/phone/phoneTokens";
 import { SessionReferenceChip } from "../ui/SessionReferenceChip";
 import { PromptReferenceText } from "../ui/PromptReferenceText";
 import { PromptReferenceEditor, type ComposerInputHandle, type ComposerPaste } from "../ui/PromptReferenceEditor";
@@ -1956,6 +1958,7 @@ function ThreadMenuTrigger() {
  * toggle, and ⋯ (split view stays desktop-only).
  */
 function ConversationHeader(props: { paneToRight: () => boolean; auxPaneHosted?: boolean }) {
+  const glass = nativeIOSPhone();
   const toggleSplit = () => {
     if (splitPaneOpen()) closeSplitPane(1);
     else openSplitPane();
@@ -2187,16 +2190,17 @@ function ConversationHeader(props: { paneToRight: () => boolean; auxPaneHosted?:
           testID="session-header"
           style={{
             height: layout.phoneTopBarHeight,
-            paddingHorizontal: space.xs,
+            paddingHorizontal: glass ? space.sm : space.xs,
             flexDirection: "row",
             alignItems: "center",
-            gap: space.xs,
+            gap: glass ? space.sm : space.xs,
             backgroundColor: palette().canvas,
           }}
         >
           <TouchTargetButton
             icon="chevron-left"
             tone="ghost"
+            glass={glass}
             accessibilityLabel="session-back"
             onPress={() => (canGoBack() ? goBackScene() : navigateScene("all-sessions"))}
           />
@@ -2226,7 +2230,16 @@ function ConversationHeader(props: { paneToRight: () => boolean; auxPaneHosted?:
             </View>
           </View>
           <BackgroundCommandsButton />
-          <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0 }}>
+          <View style={{
+            flexDirection: "row",
+            alignItems: "center",
+            flexShrink: 0,
+            ...(glass ? {
+              ...phoneGlassStyle,
+              borderRadius: radii.pill,
+              boxShadow: palette().shadowComposer,
+            } : {}),
+          }}>
             <TouchTargetButton
               icon="panel-right"
               tone={auxPaneOpen() ? "active" : "ghost"}
@@ -6805,6 +6818,7 @@ function toggleComposerPlus(): void {
 function TouchTargetButton(props: {
   icon: IconName;
   tone: "ghost" | "active" | "primary" | "subtle";
+  glass?: boolean;
   accessibilityLabel: string;
   testID?: string;
   expanded?: boolean;
@@ -6830,6 +6844,11 @@ function TouchTargetButton(props: {
         justifyContent: "center",
         cursor: props.disabled ? "default" : "pointer",
         userSelect: "none",
+        ...(props.glass ? {
+          ...phoneGlassStyle,
+          borderRadius: radii.pill,
+          boxShadow: palette().shadowComposer,
+        } : {}),
         ...pressTransition(MOTION_DURATION.fast),
       }}
       activeStyle={props.disabled ? undefined : tactileActiveStyle(0.97)}
@@ -7846,7 +7865,7 @@ function SessionComposer(props: SessionComposerProps) {
                 >
                   <TouchTargetButton
                     icon="plus"
-                    tone={localPlusOpen() ? "active" : "ghost"}
+                    tone={localPlusOpen() || nativeIOSPhone() ? "active" : "ghost"}
                     accessibilityLabel={props.plusAccessibilityLabel}
                     onPress={togglePlus}
                   />
