@@ -34,7 +34,7 @@ backend (`scripts/ci/desktop-release-env.mjs`). Each release publishes:
 | Platform | Release assets | In-app update |
 |---|---|---|
 | macOS arm64 / x64 | `OpenBitFun_<version>_<aarch64\|x64>.dmg` (+ `.sig`); `OpenBitFun-nsh_<version>_<aarch64\|x86_64>.app.tar.gz` (+ `.sig`) | yes, from the `.app.tar.gz` |
-| Windows x64 | `OpenBitFun-nsh_<version>_x64-windows.zip` (+ `.sig`) | 2.0 Beta portable install in a user-writable directory |
+| Windows x64 | `OpenBitFun-nsh_<version>_x64-windows-installer.exe` and `OpenBitFun-nsh_<version>_x64-windows.zip` (both with `.sig`) | 2.0 Beta uses the ZIP |
 | Linux x64 / arm64 | `OpenBitFun-nsh_<version>_<x86_64\|aarch64>-linux.tar.gz` (+ `.sig`) | 2.0 Beta portable install on a writable filesystem supporting atomic directory exchange |
 
 `scripts/ci/package-native-macos-release.sh` signs the app with Developer ID
@@ -123,11 +123,12 @@ For the optional Homebrew notification from `CLI Package`, set
 
 ## Recovering one Desktop package
 
-For an existing immutable tag, dispatch `Desktop Package` from the current
-`main` workflow with `target_platform=macos-arm64`, `macos-x64`, or `windows-x64`. Keep
+For an existing immutable tag, dispatch `Desktop Package` from that release's
+workflow branch (`main` for 1.x, `2.0.0-beta-prerelease` for 2.0 Beta) with
+`target_platform=macos-arm64`, `macos-x64`, or `windows-x64`. Keep
 `release_channel` equal to the original build and enable `upload_to_release`
 to require release signing and produce updater signatures. This target option
-uploads only the selected platform's Actions artifact; it never publishes a
+uploads Actions artifacts for the selected platform; it never publishes a
 GitHub Release, rebuilds Linux binaries, pushes the Relay image, or changes an
 update feed. `all`, the default, retains the complete release gate.
 
@@ -136,6 +137,13 @@ finish alongside an existing full matrix without cancelling it. Build source
 still resolves to the original tag SHA. macOS signature verification uses the
 pinned workflow revision, allowing verification fixes to apply without moving
 that tag.
+
+To add a Windows installer to an already public release, use `target_platform=windows-x64`
+with `upload_to_release=true`. After the installer passes Authenticode verification
+and the install-and-launch test, download the `openbitfun-<tag>-windows-x64-installer`
+artifact and attach its `.exe` and `.sig` to that release. The installer recovery
+artifact contains only those two files.
+
 After recovery, dispatch the same workflow with `target_platform=all`, the
 original tag/channel, `upload_to_release=true`, and `artifact_run_ids` containing
 the original and recovery run IDs separated by commas. This skips all builders
