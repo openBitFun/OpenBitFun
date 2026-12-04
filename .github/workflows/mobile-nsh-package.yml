@@ -13,7 +13,9 @@ jobs:
   package:
     name: Package (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # The unsigned iOS device build can exceed one hour on a cold macOS
+    # runner while compiling the Rust native bridge and NSH runtime.
+    timeout-minutes: 120
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/mobile-nsh-native
     strategy:
