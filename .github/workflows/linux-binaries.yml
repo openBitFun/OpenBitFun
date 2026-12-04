@@ -50,8 +50,54 @@ permissions:
   contents: read
 
 jobs:
+  web-ui:
+    name: Build CLI Web UI
+    # The NSH build tool needs glibc 2.39. Its browser output is portable;
+    # keep both native binary builds on Jammy for the glibc 2.35 floor.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.checkout_ref }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+
+      - name: Install LLVM tools for the NSH browser runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the CLI's web UI
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          node scripts/set-build-version.mjs --version "${RELEASE_VERSION%%+*}"
+          node scripts/ci/build-cli-web-ui.mjs
+
+      - name: Upload CLI web bundle for native builds
+        uses: actions/upload-artifact@v6
+        with:
+          name: openbitfun-cli-web-${{ inputs.artifact_prefix }}
+          path: ${{ env.OPENBITFUN_CLI_WEB_UI_DIR }}/
+          retention-days: ${{ inputs.artifact_retention_days }}
+          if-no-files-found: error
+
   build:
     name: Linux Binaries (${{ matrix.platform.name }})
+    needs: web-ui
     runs-on: ${{ matrix.platform.os }}
     timeout-minutes: 90
 
@@ -181,15 +227,16 @@ jobs:
       - name: Verify projected Cargo metadata
         run: cargo metadata --locked --no-deps
 
-      - name: Build the CLI's web UI
-        # Browsers load the web UI from the device they control, so the CLI
-        # embeds the one built from this commit (src/apps/cli/build.rs).
-        shell: bash
-        run: node scripts/ci/build-cli-web-ui.mjs
+      - name: Download CLI web bundle
+        uses: actions/download-artifact@v7
+        with:
+          name: openbitfun-cli-web-${{ inputs.artifact_prefix }}
+          path: target/cli-web-ui/embedded
 
       - name: Build CLI and Relay Server
         shell: bash
         env:
+          OPENBITFUN_CLI_WEB_UI_DIR: ${{ github.workspace }}/target/cli-web-ui/embedded
           # Compiled into the CLI; its presence makes signature verification
           # mandatory for self-update. Unset on forks, which then fall back to
           # checksum-only.

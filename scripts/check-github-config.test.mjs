@@ -1052,6 +1052,19 @@ test('Linux binary packaging uses the shared locked version projection contract'
   );
   const inputs = workflow.on.workflow_call.inputs;
   const steps = workflow.jobs.build.steps;
+  const web = workflow.jobs['web-ui'];
+  const webBuild = web.steps.find((step) => step.name === "Build the CLI's web UI");
+  const webInstall = web.steps.find((step) => step.name === 'Install frontend dependencies');
+  const webUpload = web.steps.find((step) => step.name === 'Upload CLI web bundle for native builds');
+  const webDownload = steps.find((step) => step.name === 'Download CLI web bundle');
+  assert.equal(web['runs-on'], 'ubuntu-24.04');
+  assert.equal(workflow.jobs.build.needs, 'web-ui');
+  assert.equal(web.steps[0].with.ref, steps[0].with.ref);
+  assert.equal(webInstall.run, 'pnpm install --frozen-lockfile');
+  assert.ok(web.steps.indexOf(webInstall) < web.steps.indexOf(webBuild));
+  assert.match(webBuild.run, /set-build-version\.mjs[^\n]+\n.*build-cli-web-ui\.mjs/);
+  assert.equal(webUpload.with.name, webDownload.with.name);
+  assert.equal(webUpload.with.path, '${{ env.OPENBITFUN_CLI_WEB_UI_DIR }}/');
   const nodeSteps = steps.filter(
     (step) => step.name === 'Setup Node.js',
   );
@@ -1070,6 +1083,8 @@ test('Linux binary packaging uses the shared locked version projection contract'
   const buildIndex = steps.findIndex(
     (step) => step.name === 'Build CLI and Relay Server',
   );
+  assert.ok(steps.indexOf(webDownload) < buildIndex);
+  assert.equal(steps[buildIndex].env.OPENBITFUN_CLI_WEB_UI_DIR, `\${{ github.workspace }}/${webDownload.with.path}`);
 
   assert.equal(inputs.artifact_retention_days.default, 7);
   assert.equal(inputs.upload_artifacts.default, true);
@@ -1587,7 +1602,7 @@ test('stable and beta publication require every producer, while artifact-only ru
   const results = ['success', 'failure', 'cancelled', 'skipped'];
   for (const channel of ['stable', 'beta']) {
     for (const upload of ['true', 'false']) {
-      for (const target of ['all', 'macos-arm64', 'macos-x64']) {
+      for (const target of ['all', 'macos-arm64', 'macos-x64', 'linux-release-assets']) {
         for (const desktop of results) for (const linux of results) for (const image of results) {
           const needs = {
             prepare: { result: 'success', outputs: { release_channel: channel, upload_to_release: upload, relay_image_only: 'false', target_platform: target } },
@@ -1595,8 +1610,9 @@ test('stable and beta publication require every producer, while artifact-only ru
             'linux-binaries': { result: linux },
             'publish-relay-image': { result: image },
           };
-          assert.equal(condition(jobs['linux-binaries'], needs), target === 'all');
-          assert.equal(condition(jobs['publish-relay-image'], needs), target === 'all' && upload === 'true' && linux === 'success');
+          const buildLinux = target === 'all' || target === 'linux-release-assets';
+          assert.equal(condition(jobs['linux-binaries'], needs), buildLinux);
+          assert.equal(condition(jobs['publish-relay-image'], needs), buildLinux && upload === 'true' && linux === 'success');
           assert.equal(condition(jobs['upload-release-assets'], needs),
             target === 'all' && upload === 'true' && [desktop, linux, image].every((result) => result === 'success'),
             JSON.stringify(needs));
@@ -1653,6 +1669,8 @@ test('Desktop release and nightly share native Linux desktop build dependencies 
 
   assert.ok(dependencies(release), 'desktop-package.yml must install native Linux desktop dependencies');
   assert.equal(dependencies(release).run, dependencies(nightly).run);
+  assert.match(dependencies(release).run, /\bclang\b/);
+  assert.match(dependencies(release).run, /\bllvm\b/);
   assert.match(dependencies(release).run, /libgtk-4-dev/);
   assert.match(dependencies(release).run, /libwebkitgtk-6\.0-dev/);
 
@@ -1676,7 +1694,7 @@ test('Desktop recovery selects one platform and cannot publish an incomplete rel
   assert.match(windows.run, /OpenBitFun-nsh_\$\{env:RELEASE_VERSION\}_x64-windows\.zip/);
   const root = mkdtempSync(path.join(tmpdir(), 'openbitfun-platform-recovery-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const target of ['all', 'macos-arm64', 'macos-x64', 'windows-x64', 'unknown']) {
+  for (const target of ['all', 'macos-arm64', 'macos-x64', 'windows-x64', 'linux-release-assets', 'unknown']) {
     for (const relay of ['true', 'false']) {
       const output = path.join(root, `${target}-${relay}`);
       const result = spawnSync('bash', ['-c', step.run], {
@@ -1690,7 +1708,8 @@ test('Desktop recovery selects one platform and cannot publish an incomplete rel
       assert.equal(result.status, 0, result.stderr);
       const matrix = JSON.parse(readFileSync(output, 'utf8').trim().slice('matrix='.length));
       assert.deepEqual(matrix.map((platform) => platform.name), target === 'all'
-        ? ['linux-x64', 'linux-arm64', 'macos-arm64', 'macos-x64', 'windows-x64'] : [target]);
+        ? ['linux-x64', 'linux-arm64', 'macos-arm64', 'macos-x64', 'windows-x64']
+        : target === 'linux-release-assets' ? ['linux-x64', 'linux-arm64'] : [target]);
       for (const platform of matrix) {
         assert.ok(platform.os && platform.target && platform.build_command);
       }
@@ -1700,6 +1719,7 @@ test('Desktop recovery selects one platform and cannot publish an incomplete rel
   for (const [target, relay, runs, success] of [
     ['all', 'false', '123,456', true], ['all', 'false', 'not-a-run', false],
     ['macos-arm64', 'false', '123', false], ['windows-x64', 'false', '123', false],
+    ['linux-release-assets', 'false', '123', false],
     ['all', 'true', '123', false],
   ]) {
     const result = spawnSync('bash', ['-c', step.run], {
