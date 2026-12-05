@@ -137,6 +137,20 @@ test('desktop:dev keeps the installed data by default and isolates it on request
   assert.doesNotMatch(stampCheck.stderr, /unsettled top-level await/i);
 });
 
+test('stamps the Windows icon before the dev bundle directory exists', async (t) => {
+  const { stampDevAppIdentity } = await import('../desktop-nsh-package-common.mjs');
+  const work = mkdtempSync(path.join(tmpdir(), 'openbitfun-stamp-dev-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const appDir = path.join(work, 'target', 'nsh');
+
+  stampDevAppIdentity(appDir, root, 'win32');
+
+  assert.deepEqual(
+    readFileSync(path.join(appDir, 'icon.ico')),
+    readFileSync(path.join(root, 'src/apps/desktop/icons/openbitfun-app-icon.ico')),
+  );
+});
+
 test('install-nsh ensure/postinstall reuses existing versions, skips in CI/opt-out, and links node_modules/.bin', async (t) => {
   assert.equal(parseNshVersion('nsh 0.6.1 (2f51d86)'), 'v0.6.1');
   assert.equal(parseNshVersion('nsh v0.6.1'), 'v0.6.1');
