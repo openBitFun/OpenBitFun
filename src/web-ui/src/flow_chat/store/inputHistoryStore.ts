@@ -5,7 +5,7 @@
  */
 
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
 
 export interface InputHistoryState {
   /** Map of sessionId to list of previously sent messages (most recent first) */
@@ -90,8 +90,21 @@ export const useInputHistoryStore = create<InputHistoryState>()(
       },
     }),
     {
-      name: 'openbitfun-input-history',
-      version: 2, // Bump version to migrate from old format
+  name: 'openbitfun-input-history',
+  storage: createJSONStorage(() => ({
+    getItem: (name) => localStorage.getItem(name),
+
+    setItem: (name, value) => {
+      try {
+        localStorage.setItem(name, value);
+      } catch {
+        console.warn('Failed to persist input history');
+      }
+    },
+
+    removeItem: (name) => localStorage.removeItem(name),
+  })),
+  version: 2, // Bump version to migrate from old format
       migrate: (persistedState: any, version: number) => {
         if (version < 2) {
           // Migrate from old global format to new session-scoped format
