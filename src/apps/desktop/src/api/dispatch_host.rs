@@ -130,8 +130,42 @@ fn discover_cli() -> Option<PathBuf> {
     candidates.into_iter().find_map(resolve_cli_candidate)
 }
 
+fn is_current_executable(candidate: &Path) -> bool {
+    let Ok(current) = std::env::current_exe() else {
+        return false;
+    };
+    let current = current.canonicalize().unwrap_or(current);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        let Ok(candidate_metadata) = std::fs::metadata(candidate) else {
+            return false;
+        };
+        let Ok(current_metadata) = std::fs::metadata(&current) else {
+            return false;
+        };
+        candidate_metadata.dev() == current_metadata.dev()
+            && candidate_metadata.ino() == current_metadata.ino()
+    }
+    #[cfg(windows)]
+    {
+        candidate
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&current.to_string_lossy())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        candidate == current
+    }
+}
+
 fn resolve_cli_candidate(candidate: PathBuf) -> Option<PathBuf> {
     let canonical = candidate.canonicalize().ok()?;
+    if is_current_executable(&canonical) {
+        return None;
+    }
     std::fs::symlink_metadata(&canonical)
         .is_ok_and(|metadata| !metadata.file_type().is_symlink() && metadata.is_file())
         .then_some(canonical)
@@ -175,6 +209,14 @@ mod tests {
                 assert_eq!(op.peer, PeerStance::HostControlPlane, "{}", op.id);
             }
         }
+    }
+
+    #[test]
+    fn cli_discovery_rejects_the_current_executable() {
+        let current = std::env::current_exe().expect("current executable");
+        let canonical = current.canonicalize().expect("canonical executable");
+
+        assert_eq!(resolve_cli_candidate(canonical), None);
     }
 
     #[cfg(unix)]
