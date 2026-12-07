@@ -28,13 +28,14 @@ const checksum = {
 };
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function prepare(name, inputs, build) {
+export function prepare(name, inputs, build, { cacheDir = cache, isComplete = existsSync } = {}) {
   const hash = createHash('sha256').update(readFileSync(fileURLToPath(import.meta.url)));
   for (const input of inputs) hash.update(readFileSync(input));
-  const dest = path.join(cache, `${name}-${hash.digest('hex').slice(0, 20)}`);
-  if (!existsSync(dest)) {
-    mkdirSync(cache, { recursive: true });
-    const stage = mkdtempSync(path.join(cache, `.${name}-`));
+  const dest = path.join(cacheDir, `${name}-${hash.digest('hex').slice(0, 20)}`);
+  if (!isComplete(dest)) {
+    rmSync(dest, { recursive: true, force: true });
+    mkdirSync(cacheDir, { recursive: true });
+    const stage = mkdtempSync(path.join(cacheDir, `.${name}-`));
     try {
       build(stage);
       try { renameSync(stage, dest); }
@@ -184,6 +185,8 @@ export function webRuntimeEnv(env, development = false) {
     cpSync(source, web, { recursive: true });
     applyPatch(web, patch);
     buildWebModule(web, development, env);
+  }, {
+    isComplete: runtime => existsSync(path.join(runtime, 'web', 'nsh.js')) && existsSync(path.join(runtime, 'web', module)),
   });
   return { ...env, NSH_RUNTIME: runtime };
 }
