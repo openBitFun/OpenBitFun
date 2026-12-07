@@ -33,6 +33,10 @@ on:
         description: "Finalize from complete verified artifacts in previous Desktop Package runs (comma-separated IDs); skips rebuilding."
         required: false
         type: string
+      linux_artifact_run_id:
+        description: "When replacing Linux assets, select their producer from artifact_run_ids."
+        required: false
+        type: string
       verification_recovery_run_id:
         description: "Restore a failed Mac verification archive and verify without compiling; select one Mac target."
         required: false
@@ -190,6 +194,7 @@ jobs:
           TARGET_PLATFORM: ${{ inputs.target_platform || 'all' }}
           RELAY_IMAGE_ONLY: ${{ inputs.relay_image_only }}
           ARTIFACT_RUN_IDS: ${{ inputs.artifact_run_ids }}
+          LINUX_ARTIFACT_RUN_ID: ${{ inputs.linux_artifact_run_id }}
           VERIFICATION_RECOVERY_RUN_ID: ${{ inputs.verification_recovery_run_id }}
           UPLOAD_TO_RELEASE: ${{ steps.meta.outputs.upload_to_release }}
         run: |
@@ -200,6 +205,10 @@ jobs:
           if (process.env.ARTIFACT_RUN_IDS &&
               (!/^\d+(,\d+)*$/.test(process.env.ARTIFACT_RUN_IDS) || target !== 'all' || process.env.RELAY_IMAGE_ONLY === 'true')) {
             throw new Error('Artifact finalization requires run IDs, target all, and no relay_image_only');
+          }
+          if (process.env.LINUX_ARTIFACT_RUN_ID &&
+              !process.env.ARTIFACT_RUN_IDS?.split(',').includes(process.env.LINUX_ARTIFACT_RUN_ID)) {
+            throw new Error('The Linux artifact run must appear in artifact_run_ids');
           }
           if (!['all', 'macos-arm64', 'macos-x64', 'windows-x64', 'linux-release-assets'].includes(target)) {
             throw new Error(`Unsupported Desktop recovery target: ${target}`);
@@ -972,10 +981,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_RUN_IDS: ${{ inputs.artifact_run_ids }}
+          LINUX_ARTIFACT_RUN_ID: ${{ inputs.linux_artifact_run_id }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
         run: |
           node scripts/download-desktop-release-artifacts.mjs \
-            --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --run-ids "$ARTIFACT_RUN_IDS"
+            --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --run-ids "$ARTIFACT_RUN_IDS" \
+            --linux-run-id "$LINUX_ARTIFACT_RUN_ID"
 
       - name: List release assets
         run: |

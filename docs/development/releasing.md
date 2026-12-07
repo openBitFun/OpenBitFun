@@ -155,6 +155,11 @@ Missing, duplicate, expired, or unverified producers stop finalization before
 publication. Do not combine `artifact_run_ids` with a single-platform target or
 `relay_image_only`.
 
+If a `linux-release-assets` recovery replaces an earlier Linux build, pass its
+run ID in `linux_artifact_run_id` as well as `artifact_run_ids`. The release
+takes both Linux desktop bundles, the CLI and Relay archives, and the Relay
+image descriptor from that run.
+
 macOS verification uploads a DMG once, records its submission ID and SHA256 in
 `<dmg>.notary-submission.json`, then waits for that submission. A transient
 `NSURLErrorDomain` connection loss (`-1005`) or offline response (`-1009`)

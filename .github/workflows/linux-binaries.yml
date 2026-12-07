@@ -100,6 +100,10 @@ jobs:
     needs: web-ui
     runs-on: ${{ matrix.platform.os }}
     timeout-minutes: 90
+    env:
+      # The installer test builds the same CLI again and needs both inputs.
+      OPENBITFUN_CLI_WEB_UI_DIR: ${{ github.workspace }}/target/cli-web-ui/embedded
+      OPENBITFUN_RELEASE_PUBKEY: ${{ secrets.release_pubkey }}
 
     strategy:
       fail-fast: false
@@ -235,12 +239,6 @@ jobs:
 
       - name: Build CLI and Relay Server
         shell: bash
-        env:
-          OPENBITFUN_CLI_WEB_UI_DIR: ${{ github.workspace }}/target/cli-web-ui/embedded
-          # Compiled into the CLI; its presence makes signature verification
-          # mandatory for self-update. Unset on forks, which then fall back to
-          # checksum-only.
-          OPENBITFUN_RELEASE_PUBKEY: ${{ secrets.release_pubkey }}
         run: |
           cargo build --locked --release \
             --target ${{ matrix.platform.target }} \
@@ -262,12 +260,6 @@ jobs:
             "$rel/openbitfun" \
             "$rel/openbitfun"
 
-      - name: Test CLI installer
-        shell: bash
-        env:
-          CARGO_BUILD_TARGET: ${{ matrix.platform.target }}
-        run: bash scripts/cli/test-install-unix.sh "${{ matrix.platform.target }}"
-
       - name: Package CLI
         id: cli-stage
         shell: bash
@@ -281,6 +273,13 @@ jobs:
         env:
           TARGET: ${{ matrix.platform.target }}
         run: bash scripts/relay/package-unix.sh "$ASSET_VERSION" "$TARGET"
+
+      - name: Test CLI installer
+        # It runs cargo build, so stage the verified release binaries first.
+        shell: bash
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.platform.target }}
+        run: bash scripts/cli/test-install-unix.sh "${{ matrix.platform.target }}"
 
       - name: Sign release archives
         shell: bash

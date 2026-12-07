@@ -1084,7 +1084,8 @@ test('Linux binary packaging uses the shared locked version projection contract'
     (step) => step.name === 'Build CLI and Relay Server',
   );
   assert.ok(steps.indexOf(webDownload) < buildIndex);
-  assert.equal(steps[buildIndex].env.OPENBITFUN_CLI_WEB_UI_DIR, `\${{ github.workspace }}/${webDownload.with.path}`);
+  assert.equal(workflow.jobs.build.env.OPENBITFUN_CLI_WEB_UI_DIR, `\${{ github.workspace }}/${webDownload.with.path}`);
+  assert.equal(workflow.jobs.build.env.OPENBITFUN_RELEASE_PUBKEY, '${{ secrets.release_pubkey }}');
 
   assert.equal(inputs.artifact_retention_days.default, 7);
   assert.equal(inputs.upload_artifacts.default, true);
@@ -1111,6 +1112,12 @@ test('Linux binary packaging uses the shared locked version projection contract'
   assert.equal(rustCache?.with?.['save-if'], restoreOnlyOnPr);
   assert.equal(rustCache?.with?.['cache-on-failure'], restoreOnlyOnPr);
   const upload = steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'));
+  const packageCli = steps.find((step) => step.name === 'Package CLI');
+  const testInstaller = steps.find((step) => step.name === 'Test CLI installer');
+  const signArchives = steps.find((step) => step.name === 'Sign release archives');
+  assert.ok(buildIndex < steps.indexOf(packageCli));
+  assert.ok(steps.indexOf(packageCli) < steps.indexOf(testInstaller));
+  assert.ok(steps.indexOf(testInstaller) < steps.indexOf(signArchives));
   const verifyOutputs = steps.find((step) => step.name === 'Verify Linux binary outputs');
   const validateImage = steps.find((step) => step.name === 'Validate Relay runtime image');
   assert.match(verifyOutputs?.run ?? '', /sha256sum --check/);
@@ -2016,6 +2023,17 @@ test('release finalization requires the complete unique successful producer set'
   assert.equal(planReleaseArtifactDownloads(repo, tag, [original, recovery]).filter((item) => item.runId === '456').length, 1);
   assert.throws(() => planReleaseArtifactDownloads(repo, tag, [original]), /Missing verified/);
   assert.throws(() => planReleaseArtifactDownloads(repo, tag, [source, recovery]), /Duplicate/);
+  const linuxRecovery = structuredClone(source);
+  linuxRecovery.run.id = 789;
+  const linuxEntries = entries.filter(([name]) => /-linux-|^openbitfun-relay-image-/.test(name));
+  linuxRecovery.artifacts = linuxRecovery.artifacts.filter(({ name }) => linuxEntries.some(([linuxName]) => name === linuxName));
+  const replacement = planReleaseArtifactDownloads(repo, tag, [source, linuxRecovery], '789');
+  assert.equal(replacement.length, 8);
+  assert.deepEqual(replacement.filter(({ runId }) => runId === '789').map(({ name }) => name), linuxEntries.map(([name]) => name));
+  assert.throws(() => planReleaseArtifactDownloads(repo, tag, [source, linuxRecovery]), /Duplicate/);
+  assert.throws(() => planReleaseArtifactDownloads(repo, tag, [source, linuxRecovery], '000'), /must appear in artifact_run_ids/);
+  linuxRecovery.artifacts.pop();
+  assert.throws(() => planReleaseArtifactDownloads(repo, tag, [source, linuxRecovery], '789'), /Missing verified release artifacts/);
   for (const [name, job] of entries) {
     const bad = structuredClone(source);
     bad.jobs.find((item) => item.name === job).conclusion = 'failure';

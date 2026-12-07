@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { desktopReleaseBranch, isDesktopReleaseRun } from './release-channel.mjs';
 
 // Recovery runs must satisfy the same complete producer set as a normal run.
-export function planReleaseArtifactDownloads(repository, tag, runs) {
+export function planReleaseArtifactDownloads(repository, tag, runs, linuxRunId = '') {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(tag)) {
     throw new Error('Invalid release repository or tag');
   }
@@ -13,13 +13,17 @@ export function planReleaseArtifactDownloads(repository, tag, runs) {
     ...['windows-x64', 'linux-x64', 'linux-arm64', 'macos-arm64', 'macos-x64'].map((platform) => ({
       name: `openbitfun-${tag}-${platform}-bundle`,
       job: `Package (${platform})`, directory: `release-assets/${platform}`,
+      linux: platform.startsWith('linux-'),
     })),
     ...['linux-x64', 'linux-arm64'].map((platform) => ({
       name: `openbitfun-linux-${tag}-${platform}`,
-      job: `Linux CLI and Relay Server / Linux Binaries (${platform})`, directory: 'linux-release-assets',
+      job: `Linux CLI and Relay Server / Linux Binaries (${platform})`, directory: 'linux-release-assets', linux: true,
     })),
-    { name: `openbitfun-relay-image-${tag}`, job: 'Publish Relay Server Image', directory: 'relay-image-assets' },
+    { name: `openbitfun-relay-image-${tag}`, job: 'Publish Relay Server Image', directory: 'relay-image-assets', linux: true },
   ];
+  if (linuxRunId && !runs.some(({ run }) => String(run.id) === linuxRunId)) {
+    throw new Error('The Linux artifact run must appear in artifact_run_ids');
+  }
   const found = new Map();
   for (const { run, jobs, artifacts } of runs) {
     if (!/^\d+$/.test(String(run.id)) || run.repository?.full_name !== repository ||
@@ -31,6 +35,7 @@ export function planReleaseArtifactDownloads(repository, tag, runs) {
       throw new Error(`Untrusted or unprepared Desktop Package run: ${run.id}`);
     }
     for (const item of expected) {
+      if (linuxRunId && item.linux && String(run.id) !== linuxRunId) continue;
       const artifact = artifacts.find((entry) => entry.name === item.name);
       if (!artifact) continue;
       if (artifact.expired !== false || !jobs.some((job) => job.name === item.job && job.conclusion === 'success')) {
@@ -62,7 +67,7 @@ function main() {
   const tag = option('--tag');
   const runIds = option('--run-ids');
   if (!/^\d+(,\d+)*$/.test(runIds || '') || !repository || !tag) {
-    throw new Error('Usage: --repo OWNER/REPO --tag TAG --run-ids RUN[,RUN]');
+    throw new Error('Usage: --repo OWNER/REPO --tag TAG --run-ids RUN[,RUN] [--linux-run-id RUN]');
   }
   const api = (endpoint) => JSON.parse(command('gh', ['api', `repos/${repository}/${endpoint}`]));
   const runs = runIds.split(',').map((id) => ({
@@ -70,7 +75,7 @@ function main() {
     jobs: api(`actions/runs/${id}/jobs?per_page=100`).jobs,
     artifacts: api(`actions/runs/${id}/artifacts?per_page=100`).artifacts,
   }));
-  const plan = planReleaseArtifactDownloads(repository, tag, runs);
+  const plan = planReleaseArtifactDownloads(repository, tag, runs, option('--linux-run-id'));
   const branch = desktopReleaseBranch(tag);
   const origin = `origin/${branch}`;
   command('git', ['fetch', 'origin', branch, '--tags']);
