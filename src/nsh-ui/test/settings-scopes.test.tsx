@@ -147,6 +147,22 @@ test("the device scope chip lists runtime devices, disables an offline one and m
   await app.waitUntil(() => host.fleetCalls.some(call => call.target === "dev-a" && call.command === "get_mcp_servers"));
 });
 
+test("MCP page and editor share the small action button height", async () => {
+  const { app } = await openSettings();
+  await app.press("nav-settings-page-mcp");
+  await app.waitFor("mcp-add");
+  const height = designTokens.metrics.controlHeight.sm;
+  expect(app.layout("mcp-add")?.height).toBe(height);
+
+  await app.press("mcp-add");
+  await app.waitFor("mcp-draft-save");
+  expect(app.layout("mcp-draft-cancel")?.height).toBe(height);
+  expect(app.layout("mcp-draft-save")?.height).toBe(height);
+
+  await app.press("mcp-draft-cancel");
+  await app.waitFor("mcp-draft-modal", { state: "gone" });
+});
+
 test("MCP ignores delayed catalog and config responses from the previous device", async () => {
   const host = fleetObpHost(createBackend(), {
     fleet: { protocol: 1, cursorState: {}, deviceId: "dev-a" }, navigator: fleetNavigator(),
@@ -663,6 +679,7 @@ test("Permissions names the modes in plain words and writes the OpenBitFun devic
   await app.waitFor("Accept jobs from Super Agent");
   await app.waitFor("Full access");
   await app.waitFor("Ask first");
+  await app.press("label:permission-mode-ask");
   // Both switches are on unless the device stored exactly false, so a press writes false,
   // as the device's own typed command (it applies the rule), never a leaf config write.
   await app.press("superagent-accept-dispatch");
@@ -846,6 +863,7 @@ test("the phone lists the scopes first, hides desktop-only Pet, and pushes one p
   await app.waitFor("settings-compact-pages");
   expect(app.shows("settings-compact-back")).toBe(false);
   await app.waitFor("Full access");
+  await app.press("label:permission-mode-ask");
   await app.press("settings-compact-pages");
   await app.waitFor("settings-compact-page-general");
 });
@@ -1119,7 +1137,7 @@ test("memory settings group advanced fields and send paired changes and settings
     String((call.args.request as { path?: string }).path).startsWith("memories"))).toBe(false);
 
   await app.press("memory-manage");
-  expect(app.enabled("memory-open-folder")).toBe(false);
+  expect(app.enabled("memory-open-folder")).toBe(true);
   await app.press("memory-reset-settings");
   await app.waitFor("memory-reset-settings-confirm");
   expect(host.fleetCalls.some(call => call.command === "reset_config")).toBe(false);
@@ -1132,7 +1150,7 @@ test("memory settings group advanced fields and send paired changes and settings
   expect(host.fleetCalls.some(call => call.command === "reset_memory" || call.command === "get_memory_paths")).toBe(false);
 });
 
-test("a peer device's storage page never scans or cleans the controller's snapshot store", async () => {
+test("a peer device without snapshot_storage_v1 never scans or cleans the controller's snapshot store", async () => {
   const { app, host, backend } = await openSettings();
   await app.press("settings-scope-chip");
   await app.press("settings-scope-device-dev-b");
@@ -1143,6 +1161,62 @@ test("a peer device's storage page never scans or cleans the controller's snapsh
     expect(backend.actions()).not.toContain(command);
     expect(host.fleetCalls.some(call => call.command === command)).toBe(false);
   }
+});
+
+test("a peer device advertising snapshot_storage_v1 inspects and cleans its own snapshot store via fleet_call", async () => {
+  let cleaned = false;
+  const { app, host, backend } = await openSettings({
+    peerCapabilities: ["fleet_v1", "snapshot_storage_v1"],
+    onInvoke: (action, request) => {
+      if (action === "inspect_snapshot_storage") {
+        return {
+          ok: true,
+          value: {
+            totalBytes: cleaned ? 0 : 12_582_912,
+            unidentifiedBytes: 0,
+            scanErrors: [],
+            workspaces: [
+              {
+                workspaceId: "workspace-2",
+                name: "infra",
+                location: "/srv/infra",
+                bytes: cleaned ? 0 : 12_582_912,
+                sharedBytes: 0,
+                estimatedBytes: cleaned ? 0 : 12_582_912,
+                skippedSessions: 0,
+                candidates: cleaned ? [] : [
+                  { sessionId: "sess-old", name: "Old deploy", activeAt: 1700000000000, revision: "rev-1" },
+                ],
+                warning: null,
+                unverifiedReferences: false,
+              },
+            ],
+          },
+        };
+      }
+      if (action === "clean_snapshot_storage") {
+        cleaned = true;
+        return {
+          ok: true,
+          value: { removedSessions: 1, skippedSessions: 0, freedBytes: 12_582_912, errors: [] },
+        };
+      }
+      return undefined;
+    },
+  });
+  await app.press("settings-scope-chip");
+  await app.press("settings-scope-device-dev-b");
+  await app.press("nav-settings-page-storage");
+  await app.waitFor("snapshot-storage-clean");
+  expect(app.enabled("snapshot-storage-clean")).toBe(true);
+  expect(host.fleetCalls.some(call => call.command === "inspect_snapshot_storage" && call.target === "dev-b")).toBe(true);
+  expect(backend.actions()).not.toContain("inspect_snapshot_storage");
+
+  await app.press("snapshot-storage-clean");
+  await app.waitFor("snapshot-storage-confirm");
+  await app.press("snapshot-storage-confirm");
+  await app.waitUntil(() => host.fleetCalls.some(call => call.command === "clean_snapshot_storage" && call.target === "dev-b"));
+  expect(backend.actions()).not.toContain("clean_snapshot_storage");
 });
 
 test("a long device name in the Device scope chip truncates inside its column without overlapping the Device label", async () => {

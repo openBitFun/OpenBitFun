@@ -139,6 +139,20 @@ export function deviceMenuItems(node: DeviceTreeNode): DropdownMenuItem[] {
       onSelect: () => void sshConnectionsOf(node),
     },
   );
+  if (!controllerPort() && !compactLayout()) {
+    items.push(
+      {
+        id: `device-overview-${id}`, icon: "home", label: tr("nav.overview"),
+        accessibilityLabel: `device-overview-${id}`, disabled: unreachable, separator: true,
+        onSelect: async () => { await onDevice(node); navigateScene("overview"); },
+      },
+      {
+        id: `device-task-board-${id}`, icon: "clock", label: tr("nav.taskBoard"),
+        accessibilityLabel: `device-task-board-${id}`, disabled: unreachable,
+        onSelect: async () => { await onDevice(node); navigateScene("task-board"); },
+      },
+    );
+  }
   // The jobs this computer sent: controller-local commands, so only this desktop draws them.
   if ((node.isClient || !fleetActive()) && !controllerPort() && !compactLayout() && deviceJobsAvailable()) {
     items.push({
@@ -213,11 +227,11 @@ export function DeviceRenameDialog(): JSX.Element {
       onClose={() => renameTarget.set(null)}
       footer={
         <>
-          <Button label={tr("common.cancel")} variant="secondary" size="md" onPress={() => renameTarget.set(null)} />
+          <Button label={tr("common.cancel")} variant="secondary" size="sm" onPress={() => renameTarget.set(null)} />
           <Button
             label={tr("common.save")}
             variant="primary"
-            size="md"
+            size="sm"
             disabled={!canSave()}
             accessibilityLabel="device-rename-save"
             onPress={submit}
@@ -250,7 +264,7 @@ function UpdateDialog(): JSX.Element {
       title={updateTarget()?.name ?? ""}
       accessibilityLabel="device-update-dialog"
       onClose={() => updateTarget.set(null)}
-      footer={<Button label={tr("common.close")} variant="secondary" size="md" onPress={() => updateTarget.set(null)} />}
+      footer={<Button label={tr("common.close")} variant="secondary" size="sm" onPress={() => updateTarget.set(null)} />}
     >
       <View style={{ gap: space.md }}>
         <Text style={textStyle("body", { color: stateColor("needs_you") })}>

@@ -832,16 +832,13 @@ impl RoundExecutor {
 
         let round_id = lifecycle.round_id.clone();
 
-        // Create or reuse cancellation token
+        // Create or reuse cancellation token and bind it into the round context
+        // so downstream reconciliation and tool options observe the real turn token.
         let cancel_token = self
             .cancellation_tokens
             .get_or_insert_new(&context.dialog_turn_id);
+        context.cancellation_token = cancel_token.clone();
 
-        // A calibrated text estimate belongs to the original model and prefix.
-        // Replay projection can strip signed reasoning before the send.
-        let calibrated_model = (context.model_request_context.minimum_non_image_input_tokens > 0
-            && !crate::infrastructure::ai::channel_client_source::ChannelClientSource::has_nonportable_history(&ai_messages))
-            .then(|| (context.model_config_id.clone(), ai_client.config.model.clone()));
         let channels = context.channel_client_source.clone();
         let lineage = context.model_request_context.prompt_cache_route_key.clone();
         let mut excluded_channels = Vec::new();
@@ -1188,12 +1185,7 @@ impl RoundExecutor {
             let request_trace_config = trace_config
                 .clone()
                 .map(|config| config.with_round_attempt(attempt_id.clone(), attempt_number));
-            let mut request_context = context.model_request_context.clone();
-            if !calibrated_model.as_ref().is_some_and(|(id, model)| {
-                id == &context.model_config_id && model == &ai_client.config.model
-            }) {
-                request_context.minimum_non_image_input_tokens = 0;
-            }
+            let request_context = context.model_request_context.clone();
             let send_future = self.models.send_once(
                 &ai_client,
                 ai_messages.clone(),
@@ -2116,6 +2108,7 @@ impl RoundExecutor {
                     Vec::new()
                 },
                 permission_user_input_available,
+                parent_cancellation_token: Some(context.cancellation_token.clone()),
                 ..ToolExecutionOptions::default()
             };
 
@@ -3387,9 +3380,6 @@ pub(super) mod tests {
                 .into();
             let mut followup = super::AIMessage::user("Continue from that result".into());
             if manual {
-                // The primary's text calibration must not reject pixels on
-                // the selected backup before its transport is reached.
-                context.model_request_context.minimum_non_image_input_tokens = 64_000;
                 let image = crate::agentic::image_analysis::attachments::test_image();
                 followup.content = Some(
                     json!([

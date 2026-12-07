@@ -54,6 +54,7 @@ import type { WorkspaceActionTarget } from "./ui/workspaceActions";
 /** A session row of the device tree. */
 export interface DeviceTreeSession {
   sessionId: string;
+  agentType?: string;
   source?: string;
   followsSource?: boolean;
   title: string;
@@ -72,6 +73,7 @@ export interface DeviceTreeWorkspace {
   connectionId?: string;
   connectionName?: string;
   iconGlyph?: string;
+  assistantAvatar?: string;
   directoryUnavailable?: boolean;
   sessions: DeviceTreeSession[];
   /** Sessions the workspace holds in all; more than `sessions` when the rest is a page away. */
@@ -257,6 +259,7 @@ function pagedRow(
   }
   return {
     sessionId: row.sessionId,
+    ...(row.agentType ? { agentType: row.agentType } : {}),
     source: row.customMetadata?.importedFrom,
     followsSource: row.customMetadata?.externalHistoryMode === "follow",
     title: row.sessionName || untitled,
@@ -279,8 +282,8 @@ function fleetPreviewMark(
   if (live?.kind === "running" || row.status === "running") return "working";
   if (live?.kind === "queued") return "queued";
   const acked = isSessionAcknowledged(row.sessionId, row.lastActivityMs, deviceId);
-  if (live?.kind === "failed") return "failed";
   if (acked) return "idle";
+  if (live?.kind === "failed") return "failed";
   return sessionMarkState(row);
 }
 
@@ -340,6 +343,7 @@ function buildDeviceTree(): DeviceTreeNode[] {
             const page = pages[pageKey(device.deviceId, workspace.workspaceId)];
             const preview = workspace.sessions.map(row => ({
               sessionId: row.sessionId,
+              ...(row.agentType ? { agentType: row.agentType } : {}),
               title: row.title || untitled,
               mark: fleetPreviewMark(row, device.deviceId, status),
               ageMs: row.lastActivityMs,
@@ -354,6 +358,7 @@ function buildDeviceTree(): DeviceTreeNode[] {
               connectionId: workspace.connectionId,
               connectionName: workspace.connectionName,
               iconGlyph: workspace.iconGlyph,
+              assistantAvatar: workspace.assistantAvatar,
               directoryUnavailable: workspace.directoryUnavailable,
               total: Math.max(workspace.sessionTotal, page?.total ?? 0),
               sessions: withPage(preview, page, untitled, status, device.deviceId),
@@ -387,6 +392,7 @@ function buildDeviceTree(): DeviceTreeNode[] {
           connectionId: workspace.connectionId ?? (workspace as { remoteConnectionId?: string }).remoteConnectionId,
           connectionName: workspace.connectionName,
           iconGlyph: workspace.iconGlyph,
+          assistantAvatar: workspace.identity?.avatar ?? undefined,
           directoryUnavailable: workspace.directoryUnavailable,
           total: Math.max(rows.length, page?.total ?? 0),
           sessions: open ? withPage(preview, page, untitled, status, "") : preview,

@@ -6,7 +6,7 @@ import type { UserSkillGroup } from "../skillGroups";
 import { compactLayout, layout, palette, space, textStyle } from "../theme";
 import { ChoiceCheckbox } from "../ui/ChoiceIndicator";
 import { FloatingNotice, ModalDialog } from "../ui/overlays";
-import { Button, InlineBanner, InlineConfirmBar, InputBox, SearchInput } from "../ui/primitives";
+import { Button, InlineBanner, InlineConfirmBar, InputBox, SearchField } from "../ui/primitives";
 import { InsetGroup } from "../ui/studio";
 import { LibraryModalField, LibraryPresetChip } from "./LibraryChrome";
 
@@ -84,7 +84,7 @@ export function SkillGroupEditor(props: {
                   <Button
                     label={tr("common.cancel")}
                     variant="ghost"
-                    size="md"
+                    size="sm"
                     disabled={props.saving}
                     accessibilityLabel="skill-group-editor-close"
                     onPress={close}
@@ -92,7 +92,7 @@ export function SkillGroupEditor(props: {
                   <Button
                     label={tr("skills.groups.save")}
                     variant="primary"
-                    size="md"
+                    size="sm"
                     pill={false}
                     loading={props.saving}
                     disabled={props.saving}
@@ -105,7 +105,7 @@ export function SkillGroupEditor(props: {
               <Button
                 label={tr("skills.groups.copy")}
                 variant="primary"
-                size="md"
+                size="sm"
                 pill={false}
                 accessibilityLabel="skill-group-editor-copy"
                 onPress={props.onCopy}
@@ -153,7 +153,7 @@ export function SkillGroupEditor(props: {
         >
           <View style={{ gap: space.sm }}>
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-              <SearchInput
+              <SearchField
                 size="sm"
                 pill={false}
                 value={query()}

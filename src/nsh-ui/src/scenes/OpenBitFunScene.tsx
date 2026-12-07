@@ -50,7 +50,7 @@ import {
 import { compactLayout, controlHeight, layout, palette, radii, space, textStyle } from "../theme";
 import { openAccountAuthModal } from "../ui/AccountAuthModal";
 import { Icon } from "../ui/icons";
-import { CaptionDragStrip, SceneAtWindowTop, SceneCaptionInset } from "../ui/titleBar";
+import { CaptionDragStrip, SceneAtWindowTop, SceneCaptionInset, SceneLeadingNavigation, SceneToolbarBottomPadding } from "../ui/titleBar";
 import { MarkdownImageView, openMarkdownImageInLightbox } from "../ui/markdownMedia";
 import {
   CitationChip,
@@ -197,13 +197,9 @@ function modelMenuItems(): DropdownMenuItem[] {
 
 function ModelPicker() {
   const open = signal(false);
-  let anchor: ViewRef | undefined;
+  const anchor = signal<ViewRef | null>(null);
   return (
-    <View
-      ref={node => {
-        anchor = node;
-      }}
-    >
+    <View ref={anchor.set}>
       <Button
         label={modelSelectionLabel(currentModelSelection())}
         variant="ghost"
@@ -219,7 +215,7 @@ function ModelPicker() {
       />
       <DropdownMenu
         open={open()}
-        anchor={anchor}
+        anchor={anchor()}
         placement="top"
         align="end"
         items={modelMenuItems()}
@@ -569,8 +565,10 @@ function ThinkingLine() {
 function ConversationHeader() {
   const captionInset = SceneCaptionInset();
   const atWindowTop = SceneAtWindowTop();
+  const leading = SceneLeadingNavigation();
+  const toolbarBottomPadding = SceneToolbarBottomPadding();
   const menuOpen = signal(false);
-  let anchor: ViewRef | undefined;
+  const anchor = signal<ViewRef | null>(null);
   const title = () => conversationView()?.conversation.title || tr("sa.newConversation");
   return (
     <View
@@ -580,18 +578,16 @@ function ConversationHeader() {
         flexDirection: "row",
         alignItems: "center",
         minHeight: compactLayout() ? layout.phoneTopBarHeight : layout.topBarHeight,
-        paddingLeft: compactLayout() ? space.lg : space.xxl,
+        paddingLeft: leading()?.inset() ?? (compactLayout() ? space.lg : space.xxl),
         paddingRight: captionInset() > 0 ? captionInset() + space.sm : compactLayout() ? space.lg : space.xxl,
+        paddingBottom: toolbarBottomPadding(),
         gap: space.md,
         flexShrink: 0,
       }}
     >
+      <If when={leading()}>{navigation => navigation().actions()}</If>
       <Text style={{ ...textStyle("sectionTitle"), flex: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis" }}>{title()}</Text>
-      <View
-        ref={node => {
-          anchor = node;
-        }}
-      >
+      <View ref={anchor.set}>
         <IconButton
           icon="more"
           size="sm"
@@ -602,7 +598,7 @@ function ConversationHeader() {
       </View>
       <DropdownMenu
         open={menuOpen()}
-        anchor={anchor}
+        anchor={anchor()}
         align="end"
         items={conversationMenuItems(activeConversationId() ?? "", conversationView()?.conversation.title ?? "")}
         onClose={() => menuOpen.set(false)}

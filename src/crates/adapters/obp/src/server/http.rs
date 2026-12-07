@@ -29,12 +29,14 @@ use super::{ObpServer, OBP_PROTOCOL_VERSION};
 /// Largest inbound message (a call carrying an attachment).
 const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 
-/// The page's Content-Security-Policy. NSH's web runtime needs
-/// `script-src 'self' 'wasm-unsafe-eval'` and `img-src 'self' blob: data:`.
+/// The page's Content-Security-Policy. NSH 0.8+'s web runtime needs
+/// `script-src 'self' 'wasm-unsafe-eval' blob: 'unsafe-inline'` (it injects an
+/// inline importmap and `blob:` ES module facades in its hidden realm iframe)
+/// and `img-src 'self' blob: data:`.
 pub(crate) const CONTENT_SECURITY_POLICY: &str =
-    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'unsafe-inline'; \
 style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; \
-connect-src 'self'; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; \
+connect-src 'self' blob: data:; worker-src 'self' blob:; frame-src 'self' blob: data:; object-src 'none'; \
 base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
 /// Content-Security-Policy for the sandboxed MiniApp iframe host at
@@ -141,6 +143,7 @@ const MINIAPP_FRAME_HTML: &str = r#"<!doctype html>
 pub(crate) enum ListenerKind {
     Loopback {
         port: u16,
+        allow_lan: bool,
     },
     /// The account-mesh listener, reached on this device's mesh virtual IP.
     Mesh {
@@ -158,7 +161,7 @@ impl ListenerKind {
 
     fn cookie_name(self) -> String {
         match self {
-            Self::Loopback { port } => format!("obf_owner_{port}"),
+            Self::Loopback { port, .. } => format!("obf_owner_{port}"),
             Self::Mesh { port } => format!("obf_mesh_client_{port}"),
         }
     }
@@ -281,10 +284,28 @@ fn header_str<'a>(headers: &'a HeaderMap, name: header::HeaderName) -> Option<&'
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
+fn is_allowed_lan_host_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (a == 100 && (64..=127).contains(&b))
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || ((v6.segments()[0] & 0xffc0) == 0xfe80)
+                || ((v6.segments()[0] & 0xfe00) == 0xfc00)
+        }
+    }
+}
+
 impl ListenerState {
-    /// Loopback answers only to loopback host names (DNS rebinding guard).
+    /// Local listener answers only to loopback names (and private/LAN IP
+    /// literals when `allow_lan` is enabled) to block DNS rebinding.
     fn check_host(&self, headers: &HeaderMap) -> Result<(), Response> {
-        let ListenerKind::Loopback { port } = self.kind else {
+        let ListenerKind::Loopback { port, allow_lan } = self.kind else {
             return Ok(());
         };
         let host = header_str(headers, header::HOST).unwrap_or_default();
@@ -297,18 +318,28 @@ impl ListenerState {
             .iter()
             .any(|candidate| candidate.eq_ignore_ascii_case(host))
         {
-            Ok(())
-        } else {
-            log::warn!(
-                "OBP loopback request with a foreign Host refused: host={}",
-                host
-            );
-            Err(problem(
-                StatusCode::MISDIRECTED_REQUEST,
-                "bad_host",
-                "this listener only answers to 127.0.0.1 or localhost",
-            ))
+            return Ok(());
         }
+        if allow_lan {
+            if let Ok(sock) = host.parse::<std::net::SocketAddr>() {
+                if sock.port() == port && is_allowed_lan_host_ip(sock.ip()) {
+                    return Ok(());
+                }
+            }
+        }
+        log::warn!(
+            "OBP local request with a foreign Host refused: host={}",
+            host
+        );
+        Err(problem(
+            StatusCode::MISDIRECTED_REQUEST,
+            "bad_host",
+            if allow_lan {
+                "this listener only answers to loopback or local network IP addresses"
+            } else {
+                "this listener only answers to 127.0.0.1 or localhost"
+            },
+        ))
     }
 
     /// A browser request must come from this listener's own origin.
@@ -681,33 +712,13 @@ async fn static_files(
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return response;
     }
-    let Some(root) = state.server.web_root() else {
-        return page(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "The web UI is not bundled with this build",
-            "This OpenBitFun backend is running, but it has no web UI bundle to serve. Build it with `pnpm run desktop-nsh:web` (development) or install a package that includes it.",
-        );
-    };
     let path = uri.path();
+    let Some(root) = state.server.web_root() else {
+        return serve_bundle_file(&state, &headers, path).await;
+    };
     if path == "/" || path == "/index.html" {
         return match tokio::fs::read_to_string(root.join("index.html")).await {
-            Ok(index) => {
-                let url = header_str(&headers, header::HOST).map(|host| {
-                    let scheme = match state.kind {
-                        ListenerKind::Loopback { .. } => "ws",
-                        ListenerKind::Mesh { .. } => "wss",
-                    };
-                    format!("{scheme}://{host}/obp")
-                });
-                let mut response = inject_params(&index, url.as_deref()).into_response();
-                let headers = response.headers_mut();
-                headers.insert(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static("text/html; charset=utf-8"),
-                );
-                headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-                response
-            }
+            Ok(index) => html_index_response(&state, &headers, &index),
             Err(error) => page(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "The web UI could not be read",
@@ -754,9 +765,36 @@ async fn static_files(
         }
     };
     let mime = mime_guess::from_path(&file).first_or_octet_stream();
-    let mut response = Response::new(Body::from(bytes));
+    build_static_asset_response(path, bytes, mime.essence_str(), encoding)
+}
+
+fn html_index_response(state: &ListenerState, headers: &HeaderMap, index: &str) -> Response {
+    let url = header_str(headers, header::HOST).map(|host| {
+        let scheme = match state.kind {
+            ListenerKind::Loopback { .. } => "ws",
+            ListenerKind::Mesh { .. } => "wss",
+        };
+        format!("{scheme}://{host}/obp")
+    });
+    let mut response = inject_params(index, url.as_deref()).into_response();
+    let res_headers = response.headers_mut();
+    res_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    res_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
+fn build_static_asset_response(
+    path: &str,
+    bytes: impl Into<Body>,
+    mime: &str,
+    encoding: Option<&'static str>,
+) -> Response {
+    let mut response = Response::new(bytes.into());
     let headers = response.headers_mut();
-    if let Ok(value) = HeaderValue::from_str(mime.essence_str()) {
+    if let Ok(value) = HeaderValue::from_str(mime) {
         headers.insert(header::CONTENT_TYPE, value);
     }
     if let Some(encoding) = encoding {
@@ -774,6 +812,66 @@ async fn static_files(
         }),
     );
     response
+}
+
+async fn serve_bundle_file(state: &ListenerState, headers: &HeaderMap, path: &str) -> Response {
+    let source = Arc::clone(state.server.ui_bundle());
+    let bundle = match tokio::task::spawn_blocking(move || source.current()).await {
+        Ok(Ok(bundle)) => bundle,
+        Ok(Err(reason)) => {
+            return page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The web UI is not bundled with this build",
+                &reason,
+            );
+        }
+        Err(error) => {
+            return page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The web UI could not be loaded",
+                &error.to_string(),
+            );
+        }
+    };
+    if path == "/" || path == "/index.html" {
+        let entry = bundle.manifest().entry.clone();
+        let Some(file) = bundle.read_path(&entry, false) else {
+            return page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The web UI entry could not be read",
+                "The web UI bundle is missing its entry HTML file.",
+            );
+        };
+        return match std::str::from_utf8(file.bytes.as_ref()) {
+            Ok(index) => html_index_response(state, headers, index),
+            Err(error) => page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The web UI entry is not valid UTF-8",
+                &error.to_string(),
+            ),
+        };
+    }
+    let accepts = header_str(headers, header::ACCEPT_ENCODING).unwrap_or_default();
+    let accept_br = accepts
+        .split(',')
+        .any(|item| item.trim().split(';').next() == Some("br"));
+    let Some(file) = bundle.read_path(path, accept_br) else {
+        return page(
+            StatusCode::NOT_FOUND,
+            "Not found",
+            "No such file in the web UI bundle.",
+        );
+    };
+    let mime = mime_guess::from_path(path.trim_start_matches('/')).first_or_octet_stream();
+    let encoding = match file.encoding {
+        crate::ui_bundle::FileEncoding::Identity => None,
+        crate::ui_bundle::FileEncoding::Brotli => Some("br"),
+    };
+    let body: Body = match file.bytes {
+        std::borrow::Cow::Borrowed(slice) => Body::from(slice),
+        std::borrow::Cow::Owned(vec) => Body::from(vec),
+    };
+    build_static_asset_response(path, body, mime.essence_str(), encoding)
 }
 
 #[cfg(test)]

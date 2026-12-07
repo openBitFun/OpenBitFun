@@ -5,7 +5,7 @@ import { localizeHostError, tr } from "../i18n";
 import { compactLayout, layout, palette, space, textStyle } from "../theme";
 import { ChoiceCheckbox } from "../ui/ChoiceIndicator";
 import { FloatingNotice, ModalDialog } from "../ui/overlays";
-import { Badge, Button, IconButton, InlineConfirmBar, InlineDeleteConfirm, InputBox, SearchInput } from "../ui/primitives";
+import { Badge, Button, IconButton, InlineConfirmBar, InlineDeleteConfirm, InputBox, SearchField } from "../ui/primitives";
 import { InsetGroup } from "../ui/studio";
 import { LibraryModalField, libraryTouchStyle } from "./LibraryChrome";
 
@@ -161,7 +161,7 @@ export function ToolGroupManager(props: ToolGroupManagerProps) {
                     label={tr("agents.toolGroups.createGroup")}
                     leadingIcon="plus"
                     variant="secondary"
-                    size="md"
+                    size="sm"
                     pill={false}
                     disabled={saving()}
                     accessibilityLabel="agent-tool-group-add"
@@ -170,7 +170,7 @@ export function ToolGroupManager(props: ToolGroupManagerProps) {
                   <Button
                     label={tr("common.done")}
                     variant="primary"
-                    size="md"
+                    size="sm"
                     pill={false}
                     disabled={saving()}
                     accessibilityLabel="agent-tool-group-done"
@@ -182,7 +182,7 @@ export function ToolGroupManager(props: ToolGroupManagerProps) {
               <Button
                 label={tr("common.cancel")}
                 variant="ghost"
-                size="md"
+                size="sm"
                 disabled={saving()}
                 accessibilityLabel="agent-tool-group-cancel"
                 onPress={backToList}
@@ -190,7 +190,7 @@ export function ToolGroupManager(props: ToolGroupManagerProps) {
               <Button
                 label={tr("agents.toolGroups.saveGroup")}
                 variant="primary"
-                size="md"
+                size="sm"
                 pill={false}
                 loading={saving()}
                 disabled={saving()}
@@ -333,7 +333,7 @@ export function ToolGroupManager(props: ToolGroupManagerProps) {
               >
                 <View style={{ gap: space.sm }}>
                   <If when={props.toolNames.length > 0}>
-                    <SearchInput
+                    <SearchField
                       size="sm"
                       pill={false}
                       value={query()}

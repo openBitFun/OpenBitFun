@@ -142,10 +142,10 @@ test("spacing, radii and control heights are on their scales", () => {
     else expect(SPACE_SCALE).toContain(value);
   }
   expect([radii.xs, radii.sm, radii.md, radii.lg, radii.xl, radii.pill]).toEqual([4, 6, 8, 12, 16, 9999]);
-  expect(layout.canvasRadius).toBe(24);
+  expect(layout.canvasRadius).toBe(radii.lg);
   expect(radii.surface).toBe(layout.canvasRadius);
   expect(controlHeight).toEqual({ xs: 24, sm: 32, md: 40, lg: 48 });
-  expect(layout.navDefaultWidth).toBe(264);
+  expect([layout.navMinWidth, layout.navDefaultWidth, layout.navMaxWidth]).toEqual([216, 300, 480]);
   expect(layout.navItemHeight).toBe(30);
   expect(layout.navItemGap).toBe(1);
   expect(layout.conversationWidth).toBe(900);

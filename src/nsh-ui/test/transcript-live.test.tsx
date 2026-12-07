@@ -86,6 +86,42 @@ test("a Task card lists the subagent's steps from the transcript view", async ()
   expect(app.texts()).toContain("Every module is small.");
 });
 
+for (const name of ["RunCode", "ExecCommand"]) {
+  test(`${name} expands and copies its complete input with the appropriate labels`, async () => {
+    const backend = createBackend();
+    const source = name === "RunCode"
+      ? 'const value = 1;\ntext(value);\ntext("finished");'
+      : 'printf "first"\nprintf "finished"';
+    const displayed = name === "RunCode" ? source : `$ ${source}`;
+    withTurns(backend, {
+      "session-1": [{
+        turnId: "turn-full-input",
+        userMessage: { content: "Run the full input" },
+        modelRounds: [{
+          toolItems: [{
+            id: "full-input", toolName: name,
+            toolCall: { input: name === "RunCode" ? { code: source } : { cmd: source } },
+            toolResult: { result: "finished", success: true },
+          }],
+          textItems: [{ id: "done", content: "Full input completed." }],
+        }],
+      }],
+    });
+    const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+    await openSession(app, "NSH skeleton");
+    await app.waitFor("Full input completed.");
+    await app.press("label:explore-group-explore:tool:full-input");
+    await app.press(`label:tool-card-${name}`);
+    await app.waitFor(`text:${displayed}`);
+    expect(app.texts()).toContain(name === "RunCode" ? "Code" : "Command");
+    expect(app.texts()).toContain(name === "RunCode" ? "Result" : "Output");
+    expect(app.texts()).not.toContain(name === "RunCode" ? "Command" : "Code");
+    expect(app.texts()).not.toContain(name === "RunCode" ? "Output" : "Result");
+    await app.press("label:copy-explore:tool:full-input|full-input-command");
+    await app.waitUntil(() => app.clipboard() === displayed);
+  });
+}
+
 for (const commands of [1, 2]) {
   test(`PTC command counts stay at ${commands} on transcript replacement`, async () => {
     const backend = createBackend();
@@ -158,7 +194,7 @@ test("a turn already running when the session opens is hydrated from the view", 
       },
     ],
   });
-  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  const app = await open("../App.tsx", { ...DESKTOP, clock: {}, host: { handlers: backend.handlers } });
   await openSession(app, "NSH skeleton");
   await app.waitFor("Half of the answer");
   expect(app.texts()).toContain("Is it still running?");
@@ -166,6 +202,9 @@ test("a turn already running when the session opens is hydrated from the view", 
   expect(app.texts().join("")).toContain("1 command");
   await app.press("label:explore-group-explore:tool:t-run");
   await app.waitFor("cargo test");
+  // The replay contains no original start times for this running group or tool.
+  await app.clock!.fastForward(8_000);
+  expect(app.texts().filter(text => /^\d+s$/.test(text))).toEqual([]);
   // The surface knows the turn runs: the composer offers Stop.
   await app.waitFor("Stop");
 
@@ -399,6 +438,112 @@ test("waiting hands off cleanly to live thinking and SmoothDisclosure toggles wi
   await app.waitFor("The pipeline routes events through OBP.");
   expect(app.texts()).toContain("Thinking");
   expect(app.texts()).not.toContain("Thinking…");
+});
+
+test("thinking rows settle in place while a multi-round tool group stays open", async () => {
+  const sessionId = "session-rounds";
+  const turnId = "turn-rounds";
+  const backend = createBackend({
+    sessions: [{ sessionId, sessionName: "Four rounds", lastUpdated: 1763150000000, messageCount: 0, agentType: "Standard" }],
+  });
+  withTurns(backend, { [sessionId]: [] });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "Four rounds");
+  const send = (event: string, payload: Record<string, unknown>) =>
+    app.host.send("openbitfun.event", { event, payload: { sessionId, turnId, ...payload } });
+
+  backend.setRunningTurn(sessionId, turnId);
+  await send("agentic://dialog-turn-started", { userInput: "Inspect three files" });
+  for (let round = 1; round <= 4; round++) {
+    const roundId = `r${round}`;
+    await send("agentic://model-round-started", { roundId });
+    await send("agentic://text-chunk", { roundId, contentType: "thinking", text: `Reasoning in ${roundId}` });
+    if (round > 1) await app.waitFor(`label:thinking-live-thinking-${roundId}`);
+    if (round === 4) break;
+
+    await send("agentic://text-chunk", { roundId, contentType: "thinking", isThinkingEnd: true });
+    if (round === 1) {
+      await send("agentic://text-chunk", { roundId, text: "I will inspect the files." });
+      await app.waitFor("I will inspect the files.");
+    }
+    const tool = { tool_id: `read-${round}`, tool_name: "Read" };
+    await send("agentic://tool-event", {
+      roundId, toolEvent: { ...tool, event_type: "Started", params: { file_path: `/file-${round}` } },
+    });
+    await send("agentic://tool-event", { roundId, toolEvent: { ...tool, event_type: "Completed", result: "ok" } });
+    await send("agentic://model-round-completed", { roundId });
+    if (round === 1) {
+      const group = "label:explore-group-explore:tool:read-1";
+      await app.waitFor(group);
+      await app.press(group);
+    }
+  }
+
+  // Only the group heading and the fourth round still show an active label and clock.
+  expect(app.texts().filter(text => text === "Thinking…")).toHaveLength(2);
+  expect(app.texts().filter(text => text === "Thinking")).toHaveLength(3);
+  await app.waitUntil(() => app.texts().filter(text => /^\d+s$/.test(text)).length === 2);
+});
+
+test("each tool group and thinking step keeps its own elapsed time across disclosure", async () => {
+  const sessionId = "session-clocks";
+  const turnId = "turn-clocks";
+  const backend = createBackend({
+    sessions: [{ sessionId, sessionName: "Group clocks", lastUpdated: 1763150000000, messageCount: 0, agentType: "Standard" }],
+  });
+  withTurns(backend, { [sessionId]: [] });
+  const app = await open("../App.tsx", { ...DESKTOP, clock: {}, host: { handlers: backend.handlers } });
+  await openSession(app, "Group clocks");
+  const send = (event: string, payload: Record<string, unknown>) =>
+    app.host.send("openbitfun.event", { event, payload: { sessionId, turnId, ...payload } });
+  const read = (roundId: string, event_type: "Started" | "Completed") => send("agentic://tool-event", {
+    roundId, toolEvent: { event_type, tool_id: roundId, tool_name: "Read", params: { file_path: "/example" }, result: "ok" },
+  });
+  const group = "label:explore-group-explore:tool:r2";
+  const thought = "label:thinking-live-thinking-r3";
+  const captions = () => app.texts().filter(text => /^\d+(?:s|m(?: \d+s)?)$/.test(text));
+
+  backend.setRunningTurn(sessionId, turnId);
+  await send("agentic://dialog-turn-started", { userInput: "Inspect the files" });
+  await read("r1", "Started");
+  await app.clock!.fastForward(120_000);
+  await read("r1", "Completed");
+  await send("agentic://model-round-completed", { roundId: "r1" });
+  await send("agentic://text-chunk", { roundId: "r2", text: "First group finished." });
+  await app.waitFor("First group finished.");
+
+  await read("r2", "Started");
+  await read("r2", "Completed");
+  await send("agentic://model-round-completed", { roundId: "r2" });
+  await app.waitFor(group);
+  await app.clock!.fastForward(50_000);
+  await send("agentic://text-chunk", { roundId: "r3", attemptId: "a1", contentType: "thinking", text: "Considering the next step" });
+  await app.press(group);
+  await app.waitFor(thought);
+  expect(captions()).toEqual(["50s"]);
+  await app.clock!.fastForward(10_000);
+  expect(captions()).toEqual(["1m", "10s"]);
+  await send("agentic://text-chunk", { roundId: "r3", attemptId: "a1", contentType: "thinking", text: " in detail" });
+  await app.press(group);
+  await app.waitFor(thought, { state: "gone" });
+  await app.clock!.fastForward(5_000);
+  await app.press(group);
+  await app.waitFor(thought);
+  expect(captions()).toEqual(["1m 5s", "15s"]);
+  await send("agentic://model-round-attempt-superseded", { roundId: "r3", diagnostic: { attemptId: "a1" } });
+  await send("agentic://text-chunk", { roundId: "r3", attemptId: "a2", contentType: "thinking", text: "Trying again" });
+  await app.waitFor(thought);
+  await app.clock!.fastForward(4_000);
+  expect(captions()).toEqual(["1m 9s", "4s"]);
+
+  await send("agentic://text-chunk", { roundId: "r3", text: "Next group." });
+  await app.waitFor("Next group.");
+  await send("agentic://text-chunk", { roundId: "r4", contentType: "thinking", text: "Choosing a file" });
+  await app.clock!.fastForward(12_000);
+  expect(captions()).toEqual(["12s"]);
+  await read("r4", "Started");
+  await app.waitFor("label:explore-group-explore:tool:r4");
+  expect(captions()).toEqual(["12s"]);
 });
 
 test("live-to-settled handoff keeps unified cells, TurnJumpRail geometry, and answer position steady with zero jump", async () => {

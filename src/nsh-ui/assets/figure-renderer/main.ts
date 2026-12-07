@@ -4,9 +4,10 @@ import { chartInspection } from './chartInspection';
 import { chartOptions } from './chartOptions';
 import { withOverlays } from './chartOverlays';
 import { filterVisualTable, parseBoundChart, parseVisualDocument, type BoundChart, type VisualDocument, type VisualSpec, type VisualTable } from './document';
-import { decodeFigureReaderState, MAX_FIGURE_READER_BYTES, type FigureChartState, type FigureReaderEvent, type FigureReaderState } from './readerState';
-import { mountLegacyView, mountWidget } from './mountWidget';
-import type { WidgetMessages } from './widgetI18n';
+import { decodeFigureReaderState, MAX_FIGURE_READER_BYTES, type FigureChartState, type FigureReaderEvent, type FigureReaderState } from '../../src/visualize/readerState';
+import { mountLegacyView } from './mountWidget';
+import { renderBrowserCalendar } from '../../../../design-system/packages/nsh-ui/src/calendarWeb';
+import { dateFormatterAtLocale } from '../../../shared/i18n/formatDate';
 
 export interface FigureLabels {
   previewTitle?: string;
@@ -21,7 +22,7 @@ export interface FigureLabels {
   followUp: string;
   draftUnavailable: string;
   saveFailed: string;
-  widget: WidgetMessages;
+  widget: Record<`visualize.${'day' | 'week' | 'month' | 'previous' | 'next' | 'view'}`, string>;
 }
 
 type ChartView = Pick<BoundChart, 'title' | 'spec'> & Partial<Pick<BoundChart, 'description' | 'summary' | 'height' | 'showHeader'>> & {
@@ -67,16 +68,6 @@ function filterControl(field: string, groups: readonly string[], all: string, se
 
 function renderDeclaration(root: HTMLElement, source: string, labels: FigureLabels, reader: FigureReader) {
   const declaration = parseVisualDocument(source);
-  if (declaration.kind === 'widget') {
-    mountWidget(root, {
-      data: declaration.widget, title: declaration.title, messages: labels.widget, unavailable: labels.unavailable,
-      showCaption: declaration.title !== labels.previewTitle?.trim(),
-      initial: reader.state?.widget ?? {},
-      save: widget => notifyHost(reader.nonce, { type: 'state', state: { group: null, charts: [], widget } }),
-      follow: reader.followUp ? message => notifyHost(reader.nonce, { type: 'followUp', message }) : undefined,
-    });
-    return;
-  }
   if (declaration.kind !== 'visual' && declaration.kind !== 'charts') throw new Error('Unsupported figure declaration');
   const parsed: Extract<VisualDocument, { kind: 'visual' | 'charts' }> = declaration;
 
@@ -273,19 +264,32 @@ function renderDeclaration(root: HTMLElement, source: string, labels: FigureLabe
       if (index < 0 || index >= table.rows.length) return;
       selection.row = index;
       if (rowSelect) rowSelect.value = String(index);
-      legacy?.setSelected?.(index);
+      legacy?.setSelected(index);
       save();
     }
     const restoredRow = selection.row === undefined ? undefined : table.rows[selectedRow()];
     const selectPoint = (row: VisualTable['rows'][number]) => selectRow(table.rows.indexOf(row));
     if (!table.rows.length) section.append(node('p', labels.empty));
     else if (spec.kind === 'table') section.append(renderTable(table));
-    else if (spec.kind === 'calendar' || spec.kind === 'stack-trace') {
+    else if (spec.kind === 'calendar') {
+      const formatDate = dateFormatterAtLocale(document.documentElement.lang);
+      section.append(renderBrowserCalendar(document, {
+        events: table.rows.map(([start, end, title]) => ({ start: String(start), end: String(end), title: String(title) })),
+        labels: {
+          previous: labels.widget['visualize.previous'], next: labels.widget['visualize.next'],
+          view: labels.widget['visualize.view'], day: labels.widget['visualize.day'],
+          week: labels.widget['visualize.week'], month: labels.widget['visualize.month'],
+        },
+        formatDate: date => formatDate(date, { month: 'short', day: 'numeric', weekday: 'short' }),
+      }));
+    }
+    else if (spec.kind === 'stack-trace') {
       const container = node('div');
       section.append(container);
       legacy = mountLegacyView(container, {
-        kind: spec.kind, table, messages: labels.widget, unavailable: labels.unavailable,
+        table, unavailable: labels.unavailable,
         selected: selectedRow(), select: selectRow,
+        formatLine: line => formatNumber(line, { useGrouping: false }),
       });
       legacyViews.push(legacy.dispose);
     }

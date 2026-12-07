@@ -38,7 +38,7 @@ import { backendConnection, entryDeviceId, fleetActive, invokeCommand, windowShe
 import { fleetDeviceById, fleetDevices, refreshFleetNavigator } from "../fleetStore";
 import { confirmBtwClose, setConfirmBtwClose } from "../btwStore";
 import { isCommandUnavailable } from "../hostCommands";
-import { isRemotePeerContext } from "../shared/deviceScope";
+import { isDeviceOnThisMachine, isRemotePeerContext } from "../shared/deviceScope";
 import { isRemoteWorkspace } from "../shared/workspaceUtils";
 import { errorMessageOf } from "../shared/errorUtils";
 import { ImageGenerationSettings } from "./ImageGenerationSettings";
@@ -49,7 +49,7 @@ import {
   type UsageActivityView,
 } from "../usageActivity";
 import { StateMark, deviceGlyphIcon, stateColor } from "../ui/fleet";
-import { CaptionDragStrip, SceneCaptionInset } from "../ui/titleBar";
+import { CaptionDragStrip } from "../ui/titleBar";
 import { AccountDevicesPage } from "./AccountDevicesPage";
 import { WebSearchProtocol } from "./WebSearchProtocol";
 import { ExternalAppHooks, ExternalAppSkills, externalSkillRows, type ExternalAppHookBatchState } from "./ExternalAppAssets";
@@ -68,7 +68,9 @@ import { McpJsonEditor } from "./McpJsonEditor";
 import { McpServerEditor } from "./McpServerEditor";
 import { McpImportDialog } from "./McpImportDialog";
 import { ExternalMcpImportGroup } from "./ExternalMcpImports";
-import { Bar, Cell, Grid, Plot, PlotAxis } from "nsh/base/plot";
+import { Bar, Grid, Plot, PlotAxis } from "nsh/base/plot";
+import { UsageCalendar, usageCalendarColors } from "../ui/UsageCalendar";
+import { CalendarHeatmapLegend } from "../../../../design-system/packages/nsh-ui/src/calendar";
 import {
   EXTERNAL_SESSION_NAMES,
   canSetSessionDiscovery,
@@ -200,7 +202,6 @@ import {
   formatPercent,
   formatPlural,
   formatTokens,
-  weekdayShortLabels,
 } from "../format";
 import {
   SUPPORTED_LOCALES,
@@ -496,6 +497,9 @@ import {
   appearanceId,
   appearanceMode,
   compactLayout,
+  componentChromeAppearance,
+  componentAppearance,
+  componentWorkbenchAppearance,
   concentricRadius,
   controlHeight,
   designControlColors,
@@ -513,9 +517,17 @@ import {
   textTracking,
   touchSlop,
   inputFontSans,
+  isAppearanceId,
   type AppearanceId,
 } from "../theme";
-import { chooseAppearancePreset, setFollowSystemAppearance } from "../themeStore";
+import { UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearance";
+import { Button as SharedButton, FIELD_SAVE_MIN_WIDTH } from "../../../../design-system/packages/nsh-ui/src/controls";
+import { AppearancePreviewCard, PageHeader } from "../../../../design-system/packages/nsh-ui/src/content";
+import { Empty } from "../../../../design-system/packages/nsh-ui/src/feedback";
+import { FieldChoiceRow } from "../../../../design-system/packages/nsh-ui/src/formLayout";
+import { NavigationHeading, NavigationItem } from "../../../../design-system/packages/nsh-ui/src/navigation";
+import { applyAppearance, chooseAppearancePreset, currentAppearanceSelection, setFollowSystemAppearance } from "../themeStore";
+import { rendererAssets } from "../documentRenderers";
 import { designTokens } from "../generated/designTokens";
 // wave24-replica: MCP servers from the account that still need a secret here.
 import { loadAccountRecords } from "../accountRecordsStore";
@@ -534,6 +546,8 @@ import { openAccountAuthModal } from "../ui/AccountAuthModal";
 import { Icon, type IconName } from "../ui/icons";
 import {
   MOTION_DURATION,
+  SmoothDisclosure,
+  SmoothSwap,
   paintTransition,
   pressTransition,
   rotatingChevronStyle,
@@ -555,7 +569,7 @@ import { ExternalBrowserSection } from "../ui/externalBrowser";
 // wave22-p5 settings parity: shortcut remapping, desktop control permissions, settings export/import.
 import { keymap } from "nsh";
 import { bindPickerNavigation } from "../ui/pickerNavigation";
-import { resolveTooltip, EmptyStateCard, TextField } from "../ui/primitives";
+import { FieldInput, resolveTooltip, EmptyStateCard, TextField } from "../ui/primitives";
 import {
   effectiveKeystroke,
   keystrokeReservedReason,
@@ -611,7 +625,7 @@ import {
   configRowInset,
   InlineFieldSaveGroup,
   InputBox,
-  SearchInput,
+  SearchField,
   SegmentedTabs,
   StatusDot,
   ToggleSwitch,
@@ -622,8 +636,11 @@ import {
   activeWorkspace,
   archiveSessionRow,
   auxPaneDisplayMode,
+  canGoBack,
   deviceContext,
+  goBackScene,
   isSessionArchived,
+  landingScene,
   loadSessions,
   navigateScene,
   openLibrary,
@@ -718,11 +735,12 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         id: "general",
         labelKey: "settings.page.general",
         descriptionKey: "settings.page.generalDesc",
-        icon: "settings",
-        keywords: ["startup", "launch", "update", "sleep", "window", "notification", "language", "locale"],
+        icon: "settings-2",
+        keywords: ["startup", "launch", "update", "sleep", "window", "notification", "language", "locale", "启动", "更新", "休眠", "窗口", "通知", "语言", "中文", "英文", "常规"],
         anchors: [
           { id: "general-language", labelKey: "settings.section.language" },
           { id: "general", labelKey: "settings.section.startup" },
+          { id: "general-window", labelKey: "settings.section.windowNotifications" },
         ],
       },
       {
@@ -730,7 +748,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.appearance",
         descriptionKey: "settings.page.appearanceDesc",
         icon: "palette",
-        keywords: ["theme", "font", "size", "dark", "light", "content", "width"],
+        keywords: ["theme", "font", "size", "dark", "light", "content", "width", "外观", "主题", "配色", "字体", "字号", "深色", "暗黑", "浅色", "亮色", "内容宽度", "宽度"],
         anchors: [],
       },
       {
@@ -738,7 +756,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.input",
         descriptionKey: "settings.page.inputDesc",
         icon: "command",
-        keywords: ["selection", "send", "queue", "btw"],
+        keywords: ["selection", "send", "queue", "btw", "输入", "选区", "发送", "队列", "顺便问"],
         anchors: [
           { id: "input", labelKey: "settings.section.input" },
           { id: "send-policy", labelKey: "settings.sendPolicy.title" },
@@ -750,7 +768,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.shortcuts",
         descriptionKey: "settings.page.shortcutsDesc",
         icon: "command",
-        keywords: ["keyboard", "shortcut", "keybinding", "hotkey"],
+        keywords: ["keyboard", "shortcut", "keybinding", "hotkey", "快捷键", "热键", "键盘", "按键"],
         anchors: [{ id: "shortcuts", labelKey: "settings.shortcuts.title" }],
       },
       {
@@ -758,7 +776,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.pet",
         descriptionKey: "settings.page.petDesc",
         icon: "bot",
-        keywords: ["pet", "companion", "desktop", "cards"],
+        keywords: ["pet", "companion", "desktop", "cards", "桌宠", "宠物", "桌面", "卡片"],
         // Listed everywhere; phones and browsers say "Desktop only" (wave22-p3).
         anchors: [],
       },
@@ -773,7 +791,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.profile",
         descriptionKey: "settings.page.profileDesc",
         icon: "user",
-        keywords: ["account", "sign in", "email", "profile"],
+        keywords: ["account", "sign in", "email", "profile", "账号", "账户", "登录", "邮箱", "个人资料"],
         anchors: [],
       },
       {
@@ -781,7 +799,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.devices",
         descriptionKey: "settings.page.devicesDesc",
         icon: "smartphone",
-        keywords: ["devices", "phone", "browser", "telegram", "feishu", "wechat", "bot", "chat"],
+        keywords: ["devices", "phone", "browser", "telegram", "feishu", "wechat", "bot", "chat", "设备", "手机", "浏览器", "远程", "飞书", "微信", "机器人"],
         anchors: [],
       },
       {
@@ -789,7 +807,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.openbitfun",
         descriptionKey: "settings.page.openbitfunDesc",
         icon: "sparkles",
-        keywords: ["openbitfun", "super agent", "cloud", "agent", "conversation"],
+        keywords: ["openbitfun", "super agent", "cloud", "agent", "conversation", "超级代理", "云端"],
         anchors: [],
       },
       {
@@ -797,7 +815,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.activity",
         descriptionKey: "settings.page.activityDesc",
         icon: "activity",
-        keywords: ["activity", "heatmap", "tokens", "insights"],
+        keywords: ["activity", "heatmap", "tokens", "insights", "活跃", "热力图", "洞察", "统计"],
         anchors: [],
       },
     ],
@@ -811,7 +829,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.models",
         descriptionKey: "settings.page.modelsDesc",
         icon: "cpu",
-        keywords: ["model", "provider", "api key", "base url", "proxy", "pool", "default", "primary", "fast"],
+        keywords: ["model", "provider", "api key", "base url", "proxy", "pool", "default", "primary", "fast", "模型", "供应商", "提供商", "密钥", "代理", "网络", "默认模型", "模型池"],
         anchors: [
           { id: "default-models", labelKey: "settings.defaultModels.title" },
           { id: "models", labelKey: "settings.models.title" },
@@ -824,7 +842,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.permissions",
         descriptionKey: "settings.page.permissionsDesc",
         icon: "shield",
-        keywords: ["permission", "approval", "rules", "allow", "deny", "full access", "openbitfun"],
+        keywords: ["permission", "approval", "rules", "allow", "deny", "full access", "openbitfun", "权限", "审批", "规则", "允许", "拒绝", "完全访问"],
         anchors: [],
       },
       {
@@ -832,7 +850,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.execution",
         descriptionKey: "settings.page.executionDesc",
         icon: "play",
-        keywords: ["tool", "presentation", "ptc", "timeout", "parallel", "subagent", "swarm", "quick actions", "hooks", "automation"],
+        keywords: ["tool", "presentation", "ptc", "timeout", "parallel", "subagent", "swarm", "quick actions", "hooks", "automation", "执行", "工具", "超时", "并发", "子代理", "快捷操作", "钩子", "自动化"],
         anchors: [
           { id: "quick-actions", labelKey: "settings.quickActions.title" },
           { id: "agent-hooks", labelKey: "settings.section.agentHooks" },
@@ -843,7 +861,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.sessionMemory",
         descriptionKey: "settings.page.sessionMemoryDesc",
         icon: "sparkles",
-        keywords: ["session", "memory", "title", "remember", "recall", "task model", "commit message"],
+        keywords: ["session", "memory", "title", "remember", "recall", "task model", "commit message", "会话", "记忆", "标题", "任务模型", "提交信息"],
         anchors: [
           { id: "session", labelKey: "settings.section.session" },
           { id: "task-models", labelKey: "settings.taskModels.title" },
@@ -858,7 +876,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.editor",
         descriptionKey: "settings.page.editorDesc",
         icon: "code",
-        keywords: ["editor", "font", "indent", "minimap", "word wrap"],
+        keywords: ["editor", "font", "indent", "minimap", "word wrap", "编辑器", "字体", "字号", "缩进", "小地图", "自动换行"],
         anchors: [
           { id: "editor", labelKey: "settings.editor.appearance" },
           { id: "editor-behavior", labelKey: "settings.editor.behavior" },
@@ -870,7 +888,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.terminal",
         descriptionKey: "settings.page.terminalDesc",
         icon: "terminal-square",
-        keywords: ["terminal", "shell", "pwsh", "powershell", "zsh", "bash", "cursor"],
+        keywords: ["terminal", "shell", "pwsh", "powershell", "zsh", "bash", "cursor", "终端", "命令行", "光标"],
         anchors: [],
       },
       {
@@ -878,7 +896,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.workspace",
         descriptionKey: "settings.page.workspaceDesc",
         icon: "git-branch",
-        keywords: ["workspace", "git", "worktree", "isolation", "branch", "search", "commit"],
+        keywords: ["workspace", "git", "worktree", "isolation", "branch", "search", "commit", "工作区", "分支", "隔离", "搜索", "提交"],
         anchors: [
           { id: "workspace", labelKey: "settings.section.workspace" },
           { id: "workspace-search", labelKey: "settings.section.workspaceSearch" },
@@ -890,7 +908,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.mcp",
         descriptionKey: "settings.page.mcpDesc",
         icon: "plug",
-        keywords: ["mcp", "server", "tools", "oauth", "acp", "external agent", "claude code", "codex", "gemini"],
+        keywords: ["mcp", "server", "tools", "oauth", "acp", "external agent", "claude code", "codex", "gemini", "外部代理", "服务器", "工具"],
         anchors: [
           { id: "mcp", labelKey: "settings.page.mcp" },
           { id: "acp", labelKey: "settings.page.externalAgents" },
@@ -901,7 +919,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.webSearch",
         descriptionKey: "settings.page.webSearchDesc",
         icon: "globe",
-        keywords: ["web search", "exa", "tavily", "deepseek", "keenable", "provider", "api key"],
+        keywords: ["web search", "exa", "tavily", "deepseek", "keenable", "provider", "api key", "网页搜索", "联网", "搜索引擎"],
         anchors: [],
       },
       {
@@ -909,7 +927,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.desktopControl",
         descriptionKey: "settings.page.desktopControlDesc",
         icon: "monitor",
-        keywords: ["computer use", "browser", "desktop", "chrome", "HTTP", "token"],
+        keywords: ["computer use", "browser", "desktop", "chrome", "HTTP", "token", "桌面控制", "浏览器", "接管"],
         anchors: [{ id: "external-control", labelKey: "externalControl.title" }],
       },
       {
@@ -917,7 +935,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.externalImport",
         descriptionKey: "settings.page.externalImportDesc",
         icon: "download",
-        keywords: ["external import", "opencode", "claude code", "codex"],
+        keywords: ["external import", "opencode", "claude code", "codex", "外部导入", "导入", "迁移"],
         anchors: [],
       },
       {
@@ -925,7 +943,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.usage",
         descriptionKey: "settings.page.usageDesc",
         icon: "bar-chart",
-        keywords: ["usage", "tokens", "cost", "statistics"],
+        keywords: ["usage", "tokens", "cost", "statistics", "用量", "统计", "费用", "消耗"],
         anchors: [],
       },
       {
@@ -933,7 +951,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.storage",
         descriptionKey: "settings.page.storageDesc",
         icon: "hard-drive",
-        keywords: ["storage", "disk", "snapshot", "cleanup", "space"],
+        keywords: ["storage", "disk", "snapshot", "cleanup", "space", "存储", "磁盘", "快照", "清理", "空间"],
         anchors: [
           { id: "snapshot-cleanup", labelKey: "storage.cleanup" },
         ],
@@ -943,7 +961,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.archived",
         descriptionKey: "settings.page.archivedDesc",
         icon: "folder",
-        keywords: ["archived", "archive", "restore", "session"],
+        keywords: ["archived", "archive", "restore", "session", "归档", "恢复", "历史会话"],
         anchors: [],
       },
       {
@@ -951,7 +969,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.diagnostics",
         descriptionKey: "settings.page.diagnosticsDesc",
         icon: "activity",
-        keywords: ["log", "diagnostics", "debug", "export"],
+        keywords: ["log", "diagnostics", "debug", "export", "日志", "诊断", "调试", "导出"],
         anchors: [],
       },
     ],
@@ -1004,7 +1022,7 @@ export function canOpenSettingsSearchTarget(id: SettingsPageId, anchor?: string)
   const pageId = resolveSettingsPage(id);
   const page = ALL_SETTINGS_PAGES.find(entry => entry.id === pageId);
   if (!page || !settingsPageVisible(page)) return false;
-  if (pageId === "storage" && !localSnapshotStorageAvailable()) return false;
+  if (pageId === "storage" && !snapshotStorageAvailable()) return false;
   const section = anchor ?? SETTINGS_PAGE_ALIASES[id]?.anchor;
   return !section || page.anchors.some(entry => entry.id === section) ||
     SETTINGS_SECTIONS.some(entry => resolveSettingsPage(entry.page) === pageId && entry.id === section);
@@ -1553,9 +1571,8 @@ const SETTINGS_ROW_MIN = layout.settingsRowMinHeight;
 const SETTINGS_ROW_INSET = space.lg;
 const SETTINGS_LIST_WIDTH = layout.navMediumWidth;
 // ConfigPageLayout uses the content panel, not the application window, as its container.
-const SETTINGS_FORM_STACK_WIDTH = 520;
+const SETTINGS_FORM_STACK_WIDTH = 560;
 const SETTINGS_FIELD_WIDTH = designTokens.metrics.menu.width;
-const SETTINGS_SAVE_BUTTON_WIDTH = 64;
 const settingsNavigationMetrics = designTokens.metrics.navigationPanel;
 
 /** The scene's own laid-out width (used to tune list width and gutters at narrow desktop sizes). */
@@ -1573,15 +1590,31 @@ export function settingsCompact(): boolean {
   return compactLayout() || horizontalSizeClass() === "compact";
 }
 
+/** Active page title while compact mobile Settings has drilled down into a subpage. */
+export function compactSubpageTitle(): string | null {
+  if (!settingsCompact() || !compactPageOpen()) return null;
+  return tr(settingsPageEntry(selectedSettingsPage()).labelKey);
+}
+
+/** Pops from a mobile Settings subpage back to the Settings index list. */
+export function popSettingsCompactPage(): boolean {
+  if (!settingsCompact() || !compactPageOpen()) return false;
+  requestSettingsTransition({ kind: "compact-list" });
+  return true;
+}
+
 function settingsListWidth(): number {
   const width = settingsSceneWidth();
-  if (width > 0 && width < 800) return 216;
+  if (width > 0 && width < 860) return 212;
   return SETTINGS_LIST_WIDTH;
 }
 
 function settingsGutter(): number {
   const width = settingsSceneWidth();
-  return width > 0 ? Math.min(space.xl, Math.max(space.md, Math.round(width * 0.03))) : space.xl;
+  const gutter = width > 0 ? Math.min(space.xl, Math.max(space.md, Math.round(width * 0.03))) : space.xl;
+  // The reference settings page reserves equal rails for the scrollbar.
+  // NSH overlays its scrollbar without reserving any layout space.
+  return gutter + (windowShellId() === "nsh-desktop" && !settingsCompact() ? space.sm + space.hair : 0);
 }
 
 /** A hairline separator inset 16 from the left, drawn over the top or bottom edge of a row. */
@@ -1610,6 +1643,7 @@ function SettingsRow(props: {
   first?: boolean;
   stacked?: boolean;
   controlWidth?: number;
+  padding?: number;
   /** Action aligned to the right of the label/description header when `stacked` is true. */
   headerExtra?: JSX.Element;
   children?: JSX.Element;
@@ -1741,6 +1775,7 @@ function SettingsGroup(props: {
   return (
     <ConfigSection title={props.hideTitle ? "" : props.title}
       subtitle={props.description} extra={props.extra} flush inline={props.inline}
+      fieldSurface={props.inline ? "default" : "ambient"}
       anchorRef={node => registerSectionAnchor(props.id, node)}
       notice={<SectionNoticeBanner notice={props.notice ?? ""} onDismiss={props.onDismissNotice} />}>
       {props.children}
@@ -1776,53 +1811,21 @@ function SettingsSection(props: {
  */
 function RowSaveButton(props: { spec: FieldSpec; dirty: boolean; onPress: () => void }) {
   const spec = props.spec;
-  const active = (): boolean => props.dirty && !fieldSaving(spec);
   return (
-    <View
-      role="button"
-      testID={`${spec.id}-save`}
-      accessibilityLabel={tr("settings.field.saveField", { label: fieldLabel(spec) })}
-      accessibilityState={{ disabled: !active(), busy: fieldSaving(spec) }}
-      disabled={!active()}
-      hitSlop={touchSlop(controlHeight.sm)}
-      onPress={() => {
-        if (active()) props.onPress();
-      }}
-      style={{
-        boxSizing: "border-box",
-        minHeight: compactLayout() ? layout.touchTarget : controlHeight.sm,
-        minWidth: SETTINGS_SAVE_BUTTON_WIDTH,
-        paddingHorizontal: space.md,
-        flexShrink: 0,
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: space.xs,
-        borderRadius: radii.md,
-        borderCurve: "continuous",
-        borderWidth: 1,
-        borderColor: props.dirty ? "transparent" : palette().borderSubtle,
-        backgroundColor: props.dirty ? palette().actionPrimaryBg : palette().buttonSecondaryBg,
-        cursor: active() ? "pointer" : "default",
-        userSelect: "none",
-        ...pressTransition(MOTION_DURATION.fast),
-      }}
-      hoverStyle={props.dirty ? { backgroundColor: palette().actionPrimaryHover } : undefined}
-      activeStyle={tactileActiveStyle()}
-      focusVisibleStyle={focusRingStyle()}
-    >
-      <If when={fieldSaving(spec)}>
-        <Spinner size={11} color={props.dirty ? palette().actionPrimaryFg : palette().textMuted} />
-      </If>
-      <Text
-        style={{
-          ...textStyle("caption", { color: props.dirty ? palette().actionPrimaryFg : palette().textMuted }),
-          fontWeight: "600",
-        }}
-      >
-        {tr("settings.field.saveShort")}
-      </Text>
-    </View>
+    <UiTheme.Provider value={componentWorkbenchAppearance()}>
+      <SharedButton
+        variant="field-save"
+        size="sm"
+        touch={compactLayout()}
+        label={tr("settings.field.saveShort")}
+        testID={`${spec.id}-save`}
+        accessibilityLabel={tr("settings.field.saveField", { label: fieldLabel(spec) })}
+        disabled={!props.dirty}
+        loading={fieldSaving(spec)}
+        hitSlop={touchSlop(controlHeight.sm)}
+        onPress={props.onPress}
+      />
+    </UiTheme.Provider>
   );
 }
 
@@ -2114,7 +2117,7 @@ function SettingsNumberStepper(props: {
           }}
         >
           <If when={editable()}>
-            <Input
+            <FieldInput
               value={props.text}
               testID={props.id}
               accessibilityLabel={props.label ?? props.id}
@@ -2401,12 +2404,12 @@ function FieldRow(props: { spec: FieldSpec; first?: boolean; disabled?: boolean;
   const disabled = () => props.disabled || props.unsupported;
   const controlWidth = () => {
     if (spec.kind === "boolean" || (spec.kind === "select" && segmentedFits(spec))) return undefined;
-    if (spec.kind === "text") return SETTINGS_FIELD_WIDTH + SETTINGS_SAVE_BUTTON_WIDTH + space.sm;
+    if (spec.kind === "text") return SETTINGS_FIELD_WIDTH + FIELD_SAVE_MIN_WIDTH + space.sm;
     return SETTINGS_FIELD_WIDTH;
   };
   return (
     <SettingsRow testID={`settings-row-${spec.id}`} label={fieldLabel(spec)} description={description()}
-      first={props.first} controlWidth={controlWidth()}>
+      first={props.first} wrap={spec.kind === "boolean" ? false : undefined} controlWidth={controlWidth()}>
       <If when={spec.kind === "boolean"}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
           <FieldStatus saving={saving()} saved={fieldJustSaved(spec.id)} />
@@ -2615,94 +2618,13 @@ function SelectableChip(props: {
   );
 }
 
-/** A choice drawn as a list row with a trailing check when it is the current one. */
-function ChoiceRow(props: {
-  label: string;
-  detail?: string;
-  icon?: IconName;
-  selected: boolean;
-  /** The check and label take the warning color (a risky choice). */
-  warning?: boolean;
-  first: boolean;
-  disabled?: boolean;
-  accessibilityLabel: string;
-  onPress: () => void;
-}) {
-  return (
-    <View
-      role="button"
-      accessibilityLabel={props.accessibilityLabel}
-      accessibilityState={{ selected: props.selected, disabled: Boolean(props.disabled) }}
-      onPress={() => {
-        if (!props.disabled) props.onPress();
-      }}
-      style={{
-        position: "relative",
-        minHeight: SETTINGS_ROW_MIN,
-        paddingHorizontal: SETTINGS_ROW_INSET,
-        paddingVertical: props.detail ? space.md : space.xs,
-        ...configInlineRowStyle,
-        gap: space.md,
-        cursor: props.disabled ? undefined : "pointer",
-        userSelect: "none",
-        opacity: props.disabled ? 0.5 : 1,
-        ...paintTransition(MOTION_DURATION.fast),
-      }}
-      hoverStyle={props.disabled ? undefined : { backgroundColor: palette().panelHover }}
-      activeStyle={props.disabled ? undefined : tactileActiveStyle(0.985)}
-      focusVisibleStyle={focusRingStyle()}
-    >
-      <If when={!props.first}>
-        <RowSeparator edge="top" inset={props.icon ? 44 : SETTINGS_ROW_INSET} />
-      </If>
-      {/* Glyph and check sit on the label line; the detail hangs under the label. */}
-      <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "flex-start", gap: space.md }}>
-        <If when={props.icon ?? ""}>
-          {icon => (
-            <View style={{ height: settingsRowLabelLineHeight(), flexShrink: 0, justifyContent: "center" }}>
-              <Icon
-                name={icon() as IconName}
-                size={16}
-                color={props.selected && props.warning ? stateColor("needs_you") : palette().textMuted}
-              />
-            </View>
-          )}
-        </If>
-        <View style={{ flex: 1, minWidth: 0, gap: space.hair }}>
-          <Text
-            style={{
-              ...textStyle("body", {
-                color: props.selected && props.warning ? stateColor("needs_you") : palette().text,
-              }),
-              fontWeight: props.selected ? "500" : "400",
-            }}
-          >
-            {props.label}
-          </Text>
-          <If when={props.detail ?? ""}>
-            {detail => (
-              <Text style={textStyle("caption")}>
-                {detail()}
-              </Text>
-            )}
-          </If>
-        </View>
-        <View style={{ width: 16, height: settingsRowLabelLineHeight(), alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-          <If when={props.selected}>
-            <Icon name="check" size={14} color={props.warning ? stateColor("needs_you") : palette().accent} />
-          </If>
-        </View>
-      </View>
-    </View>
-  );
-}
-
 /** Line height of a settings row's label (`body`); glyphs and the check centre on it. */
 function settingsRowLabelLineHeight(): number {
   return textStyle("body").lineHeight as number;
 }
 
 function PermissionsSection() {
+  cleanup(cancelFullAccess);
   useDeviceScopedLoad("permissions", ensurePermissions, () => {
     void loadPermissions();
   });
@@ -2722,64 +2644,28 @@ function PermissionsSection() {
           notice={permissionsNotice()}
           onDismissNotice={() => permissionsNotice.set("")}
         >
-          <Each of={PERMISSION_MODES} key={entry => entry.value}>
-            {(entry, index) => (
-              <ChoiceRow
-                label={modeLabel(entry().value)}
-                detail={modeHint(entry().value)}
+          <UiTheme.Provider value={componentAppearance()}>
+            <Each of={PERMISSION_MODES} key={entry => entry.value}>
+              {(entry, index) => <FieldChoiceRow
+                label={modeLabel(entry().value)} description={modeHint(entry().value)}
                 icon={PERMISSION_MODE_META[entry().value].icon}
-                selected={permissionMode() === entry().value}
-                first={index() === 0}
+                selected={permissionMode() === entry().value} divider={index() > 0}
+                disabled={permissionMode() === null || pendingFullAccess()}
                 accessibilityLabel={`permission-mode-${entry().value}`}
-                onPress={() => void choosePermissionMode(entry().value)}
-              />
-            )}
-          </Each>
-          <If when={pendingFullAccess()}>
-            <View
-              style={{
-                position: "relative",
-                ...configInlineRowStyle,
-                flexWrap: "wrap",
-                gap: space.md,
-                paddingHorizontal: SETTINGS_ROW_INSET,
-                paddingVertical: space.md,
-                minHeight: SETTINGS_ROW_MIN,
-              }}
-            >
-              <RowSeparator edge="top" />
-              <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm, flex: 1, minWidth: 200 }}>
-                <View style={{ flexShrink: 0, marginTop: space.hair }}>
-                  <Icon name="info" size={14} color={palette().textSecondary} />
-                </View>
-                <Text
-                  style={{
-                    ...textStyle("caption", { color: palette().textSecondary }),
-                    flex: 1,
-                    minWidth: 0,
-                  }}
-                >
-                  {tr("settings.permissions.fullAccessWarning")}
-                </Text>
+                onPress={() => { if (permissionMode() !== entry().value) void choosePermissionMode(entry().value); }}
+              />}
+            </Each>
+            <If when={pendingFullAccess()}>
+              <View style={{ position: "relative" }}>
+                <RowSeparator edge="top" />
+                <InlineConfirmBar variant="plain" message={tr("settings.permissions.fullAccessWarning")}
+                  leading={<Icon name="info" size={14} color={palette().textSecondary} />}
+                  cancelTestID="cancel-full-access" confirmTestID="confirm-full-access"
+                  confirmLabel={tr("settings.permissions.allowEverything")}
+                  onCancel={cancelFullAccess} onConfirm={() => void choosePermissionMode("full_access")} />
               </View>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", flexShrink: 0, gap: space.sm, marginLeft: "auto" }}>
-                <Button
-                  label={tr("common.cancel")}
-                  variant="ghost"
-                  size="sm"
-                  accessibilityLabel="cancel-full-access"
-                  onPress={() => cancelFullAccess()}
-                />
-                <Button
-                  label={tr("settings.permissions.allowEverything")}
-                  variant="primary"
-                  size="sm"
-                  accessibilityLabel="confirm-full-access"
-                  onPress={() => void choosePermissionMode("full_access")}
-                />
-              </View>
-            </View>
-          </If>
+            </If>
+          </UiTheme.Provider>
         </SettingsSection>
 
         <SettingsSection title={tr("settings.polish.globalRules")} flush={true}>
@@ -2803,19 +2689,12 @@ function PermissionsSection() {
           </ConfigRow>
           <If when={permissionModeControl() !== null}>
             <ConfigRow
-              label={
-                permissionModeControl() === true
-                  ? tr("settings.permissions.composerSwitchOn")
-                  : tr("settings.permissions.composerSwitchOff")
-              }
-              description={tr("settings.permissions.composerSwitchHint")}
-              divider={false}
-            >
-              <ToggleSwitch
-                value={permissionModeControl() === true}
-                accessibilityLabel="permission-mode-control"
-                onChange={next => void setPermissionModeControl(next)}
-              />
+              label={permissionModeControl() === true
+                ? tr("settings.permissions.composerSwitchOn")
+                : tr("settings.permissions.composerSwitchOff")}
+              description={tr("settings.permissions.composerSwitchHint")} divider={false}>
+              <ToggleSwitch value={permissionModeControl() === true} accessibilityLabel="permission-mode-control"
+                onChange={next => void setPermissionModeControl(next)} />
             </ConfigRow>
           </If>
         </SettingsSection>
@@ -2832,7 +2711,7 @@ function PermissionsSection() {
               <Button
                 label={tr("settings.permissions.addRule")}
                 variant="secondary"
-                size="md"
+                size="sm"
                 leadingIcon="plus"
                 accessibilityLabel="add-permission-rule"
                 onPress={() => addPermissionRule()}
@@ -2842,14 +2721,14 @@ function PermissionsSection() {
               <Button
                 label={tr("common.discardChanges")}
                 variant="ghost"
-                size="md"
+                size="sm"
                 accessibilityLabel="discard-permission-rules"
                 onPress={() => discardRuleDraft()}
               />
               <Button
                 label={tr("settings.permissions.saveRules")}
                 variant="primary"
-                size="md"
+                size="sm"
                 accessibilityLabel="save-permission-rules"
                 onPress={() => void saveRuleDraft()}
               />
@@ -3625,14 +3504,14 @@ function QuickActionsSection() {
               <Button
                 label={tr("common.cancel")}
                 variant="secondary"
-                size="md"
+                size="sm"
                 accessibilityLabel="quick-action-cancel"
                 onPress={() => closeQuickActionDraft()}
               />
               <Button
                 label={tr("common.save")}
                 variant="primary"
-                size="md"
+                size="sm"
                 accessibilityLabel="quick-action-save"
                 onPress={() => void saveQuickActionDraft()}
               />
@@ -3690,7 +3569,7 @@ function McpPageActions() {
   const anchor = signal<ViewRef | null>(null);
   return <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
     <If when={mcpDocument()}>
-      <Button label={tr("settings.mcp.addServer")} variant="primary" size="md" leadingIcon="plus"
+      <Button label={tr("settings.mcp.addServer")} variant="primary" size="sm" leadingIcon="plus"
         accessibilityLabel="mcp-add" disabled={Boolean(mcpBusy())} onPress={() => openMcpDraft()} />
     </If>
     <IconButton icon="more" size="md" tooltip={tr("settings.mcp.pageActions")} buttonRef={anchor.set}
@@ -3793,7 +3672,7 @@ function McpSection() {
           <Button
             label={tr("common.close")}
             variant="secondary"
-            size="md"
+            size="sm"
             accessibilityLabel="mcp-auth-close"
             disabled={mcpOAuthBusy()}
             onPress={requestCloseMcpAuth}
@@ -3946,14 +3825,14 @@ function McpSection() {
             <Button
               label={tr("common.refresh")}
               variant="secondary"
-              size="md"
+              size="sm"
               accessibilityLabel="mcp-resources-refresh"
               onPress={() => void loadMcpResources()}
             />
             <Button
               label={tr("common.close")}
               variant="secondary"
-              size="md"
+              size="sm"
               accessibilityLabel="mcp-resources-close"
               onPress={() => closeMcpResources()}
             />
@@ -3961,7 +3840,7 @@ function McpSection() {
         }
       >
         <View style={{ gap: space.md }}>
-          <SearchInput
+          <SearchField
             value={mcpResourceQuery()}
             onChange={value => setMcpResourceQuery(value)}
             placeholder={tr("settings.mcp.filterResources")}
@@ -4237,27 +4116,6 @@ function AcpSection() {
 }
 
 const TREND_BUCKETS = 90;
-const USAGE_DAY_ROWS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
-const HEATMAP_HEIGHT = 96;
-const HEATMAP_PADDING_INNER = 0.22;
-
-function heatmapPlotWidth(weekCount: number): number {
-  const pitch = HEATMAP_HEIGHT / (USAGE_DAY_ROWS.length - HEATMAP_PADDING_INNER);
-  return Math.max(120, Math.round((Math.max(1, weekCount) - HEATMAP_PADDING_INNER) * pitch));
-}
-
-/** Shared 5-step heatmap color ramp used 1:1 by `<Plot><Cell />` and legend swatches. */
-function usageHeatmapStepColors(): string[] {
-  const p = palette();
-  return [
-    p.heatmapZero,
-    p.accentSoft,
-    p.accentBorder,
-    p.accentHover,
-    p.accent,
-  ];
-}
-
 interface UsageTrendPlotRow {
   bucket: string;
   shortLabel: string;
@@ -4286,43 +4144,6 @@ const trendBars = computed<UsageTrendPlotRow[]>(() => {
       };
     });
 });
-
-interface UsageHeatmapPlotRow {
-  weekKey: string;
-  dow: string;
-  levelKey: string;
-  dateKey: string;
-  tokens: number;
-}
-
-const usageHeatmapPlotData = computed<{ weeks: string[]; rows: UsageHeatmapPlotRow[] }>(() => {
-  const activity = usageActivity();
-  if (!activity) return { weeks: [], rows: [] };
-  const weekCount = Math.max(1, activity.weekCount);
-  const weeks = Array.from({ length: weekCount }, (_, idx) => `w${idx}`);
-  const rows: UsageHeatmapPlotRow[] = [];
-  activity.days.forEach((day, idx) => {
-    if (!day.inRange) return;
-    const col = Math.floor(idx / 7);
-    const row = idx % 7;
-    rows.push({
-      weekKey: `w${col}`,
-      dow: USAGE_DAY_ROWS[row] ?? "Mon",
-      levelKey: String(day.level),
-      dateKey: day.key,
-      tokens: day.tokens,
-    });
-  });
-  return { weeks, rows };
-});
-
-function activitySpan(): string {
-  const activity = usageActivity();
-  if (!activity) return "";
-  const days = activity.days.filter(day => day.inRange);
-  if (days.length === 0) return "";
-  return `${days[0].key} – ${days[days.length - 1].key}`;
-}
 
 function activityTotal(): string {
   const activity = usageActivity();
@@ -4353,11 +4174,11 @@ function UsageSection() {
     backendConnection();
     untracked(() => void loadUsage());
   });
-  const hoveredUsageActivityIdx = signal<number | null>(null);
+  const hoveredActivityDay = signal<UsageActivityCell | null>(null);
   const hoveredUsageTrendIdx = signal<number | null>(null);
   effect(() => {
     usageActivity();
-    hoveredUsageActivityIdx.set(null);
+    hoveredActivityDay.set(null);
   });
   effect(() => {
     usageBuckets();
@@ -4365,12 +4186,6 @@ function UsageSection() {
   });
   const hourly = (): boolean => usageGranularity() === "hour";
   const hasUsage = () => (usageTotals()?.requests ?? 0) > 0;
-  const hoveredActivityDay = (): UsageHeatmapPlotRow | null => {
-    const idx = hoveredUsageActivityIdx();
-    if (idx === null) return null;
-    const { rows } = usageHeatmapPlotData();
-    return rows[idx] ?? null;
-  };
   const hoveredTrendRow = (): UsageTrendPlotRow | null => {
     const idx = hoveredUsageTrendIdx();
     if (idx === null) return null;
@@ -4378,21 +4193,24 @@ function UsageSection() {
   };
   const distributionPeak = (): number =>
     usageVisibleRows().rows.reduce((max, row) => Math.max(max, row.tokens), 0);
-  const localizedDayAxis = (): string[] => {
-    const labels = weekdayShortLabels(true);
-    return [labels[0] ?? "Mon", "", labels[2] ?? "Wed", "", labels[4] ?? "Fri", "", ""];
+  const activitySpan = () => {
+    const activity = usageActivity();
+    return activity?.startDate && activity.endDate
+      ? activity.startDate + " – " + activity.endDate
+      : tr("settings.usage.lastSixMonths");
   };
 
   return (
     <View style={{ gap: layout.sectionGap }}>
       <If when={usageActivityLoading() || usageActivity() || (!usageUnsupported() && usageActivityNotice())}>
         <ConfigSection
-          title={tr("settings.usage.activityHeading", { span: activitySpan() || tr("settings.usage.lastSixMonths") })}
+          title={tr("settings.usage.activityHeading", { span: activitySpan() })}
           bodyPadding={space.lg}
           bodyStyle={{ gap: space.md }}
           extra={
             <If when={Boolean(usageActivity())}>
               <Text
+                tooltip={usageActivity()?.timeZone ? tr("settings.usage.activityPeriod", { zone: usageActivity()!.timeZone }) : undefined}
                 style={{
                   ...textStyle("caption", {
                     color: hoveredActivityDay() ? palette().text : palette().textMuted,
@@ -4403,7 +4221,7 @@ function UsageSection() {
               >
                 {hoveredActivityDay()
                   ? tr("settings.usage.dayTokens", {
-                      date: hoveredActivityDay()!.dateKey,
+                      date: hoveredActivityDay()!.key,
                       tokens: formatTokens(hoveredActivityDay()!.tokens) || "0",
                     })
                   : tr("settings.usage.hoverToInspect")}
@@ -4413,59 +4231,7 @@ function UsageSection() {
         >
           <If when={usageActivityLoading() && !usageActivity()}><UsageLoadingLine /></If>
           <If when={usageActivity()}>
-            <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm }}>
-              <View style={{ width: 28, height: HEATMAP_HEIGHT, flexShrink: 0, justifyContent: "space-between" }}>
-                <Each of={localizedDayAxis()} key="index">
-                  {label => (
-                    <View style={{ flex: 1, justifyContent: "center" }}>
-                      <Text style={textStyle("micro")}>
-                        {label()}
-                      </Text>
-                    </View>
-                  )}
-                </Each>
-              </View>
-              <Scroll smoothWheel horizontal style={{ flex: 1, minWidth: 0 }}>
-                <Plot<UsageHeatmapPlotRow>
-                  data={usageHeatmapPlotData().rows}
-                  xScale={{
-                    type: "band",
-                    domain: usageHeatmapPlotData().weeks,
-                    paddingInner: HEATMAP_PADDING_INNER,
-                    paddingOuter: 0,
-                  }}
-                  yScale={{
-                    type: "band",
-                    domain: [...USAGE_DAY_ROWS],
-                    paddingInner: HEATMAP_PADDING_INNER,
-                    paddingOuter: 0,
-                  }}
-                  colorScale={{
-                    type: "ordinal",
-                    domain: ["0", "1", "2", "3", "4"],
-                    range: usageHeatmapStepColors(),
-                  }}
-                  accessibilityLabel="usage-activity-heatmap"
-                  onHoverChange={event => hoveredUsageActivityIdx.set(event.index)}
-                  style={{
-                    width: heatmapPlotWidth(usageHeatmapPlotData().weeks.length),
-                    height: HEATMAP_HEIGHT,
-                  }}
-                >
-                  <Cell
-                    x="weekKey"
-                    y="dow"
-                    color="levelKey"
-                    cornerRadii={radii.xs}
-                    hoverCellStyle={{
-                      borderWidth: 1.5,
-                      borderColor: palette().text,
-                      borderRadius: radii.xs,
-                    }}
-                  />
-                </Plot>
-              </Scroll>
-            </View>
+            {activity => <UsageCalendar compact activity={activity()} label="usage-activity-heatmap" onHoverDay={hoveredActivityDay.set} />}
           </If>
           <If when={usageActivity()}>
             <View
@@ -4486,22 +4252,9 @@ function UsageSection() {
                     ? tr("settings.usage.heatmapCaptionLight")
                     : tr("settings.usage.heatmapCaptionDark")}
               </Text>
-              <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.xs }}>
-                <Text style={textStyle("micro")}>{tr("common.less")}</Text>
-                <Each of={[0, 1, 2, 3, 4]} key={lvl => String(lvl)}>
-                  {lvl => (
-                    <View
-                      style={{
-                        width: 10,
-                        height: 10,
-                        borderRadius: radii.xs,
-                        backgroundColor: usageHeatmapStepColors()[lvl()],
-                      }}
-                    />
-                  )}
-                </Each>
-                <Text style={textStyle("micro")}>{tr("common.more")}</Text>
-              </View>
+              <UiTheme.Provider value={componentAppearance()}>
+                <CalendarHeatmapLegend compact colors={usageCalendarColors(true)} start={tr("common.less")} end={tr("common.more")} />
+              </UiTheme.Provider>
             </View>
           </If>
           <If when={usageActivityNotice()}>
@@ -4575,7 +4328,7 @@ function UsageSection() {
             />
         }>
           <SettingsRow label={tr("common.filter")} first>
-            <SearchInput
+            <SearchField
               size="sm"
               value={usageEntryFilter()}
               onChange={setUsageEntryFilter}
@@ -5235,8 +4988,30 @@ function LogFilesSection() {
                 >
                   {info().sessionLogDir || tr("settings.logs.noFolder")}
                 </Text>
+                <If when={Boolean(info().sessionLogDir)}>
+                  <IconButton
+                    icon="copy"
+                    size="sm"
+                    tooltip={tr("files.copyPath")}
+                    accessibilityLabel="logging-copy-folder"
+                    onPress={() => {
+                      const folder = info().sessionLogDir;
+                      if (!folder) return;
+                      void Clipboard.writeText(folder).then(
+                        () => pushToast(tr("shell.ws.pathCopied"), "success"),
+                        () => pushToast(tr("error.unsupported"), "error"),
+                      );
+                    }}
+                  />
+                </If>
                 <Button
-                  label={loggingBusy() === "reveal" ? tr("settings.logs.opening") : tr("common.open")}
+                  label={
+                    loggingBusy() === "reveal"
+                      ? tr("settings.logs.opening")
+                      : !isDeviceOnThisMachine()
+                        ? tr("common.browse")
+                        : tr("common.open")
+                  }
                   tooltip={tr("settings.logs.openFolder")}
                   variant="secondary"
                   size="sm"
@@ -5620,7 +5395,7 @@ function ModelSection() {
           <Button
             label={tr(providerUI() ? "settings.models.addProvider" : "settings.models.addModel")}
             leadingIcon="plus"
-            variant="primary"
+            variant="secondary"
             size="sm"
             disabled={!modelSettingsLoaded()}
             accessibilityLabel="add-model"
@@ -5665,7 +5440,7 @@ function ModelSection() {
               position: "relative",
             }}
           >
-            <SearchInput
+            <SearchField
               value={modelSearchQuery()}
               placeholder={tr("settings.models.searchPlaceholder")}
               accessibilityLabel="models-filter-search"
@@ -5708,119 +5483,123 @@ function ModelSection() {
                 <If when={groupIndex() !== 0}>
                   <RowSeparator edge="top" />
                 </If>
-                <View
-                  style={{
-                    ...configInlineRowStyle,
-                    gap: space.sm,
-                    paddingHorizontal: SETTINGS_ROW_INSET,
-                    paddingVertical: space.sm,
-                    minHeight: SETTINGS_ROW_MIN,
-                    backgroundColor: palette().surfaceTertiary,
-                  }}
+                <SmoothDisclosure
+                  open={expanded}
+                  content={() => (
+                    <View style={{ position: "relative" }}>
+                      <RowSeparator edge="top" />
+                      <Each of={group().models} key={model => model.id}>
+                        {(model, index) => <ModelRow model={model} index={index} lastInProvider={group().total === 1} providerLabel={group().sourceId ? group().label : undefined} />}
+                      </Each>
+                    </View>
+                  )}
                 >
                   <View
-                    role="button"
-                    accessibilityLabel={`provider-group-toggle-${group().key}`}
-                    accessibilityState={{ expanded: expanded() }}
-                    onPress={() => {
-                      const current = expanded();
-                      providerGroupExpanded.update(prev => ({ ...prev, [group().key]: !current }));
-                    }}
                     style={{
-                      flex: 1,
-                      minWidth: 0,
-                      flexDirection: "row",
-                      alignItems: "center",
+                      ...configInlineRowStyle,
                       gap: space.sm,
-                      paddingVertical: 2,
-                      cursor: "pointer",
-                      userSelect: "none",
-                      ...pressTransition(MOTION_DURATION.fast),
+                      paddingHorizontal: SETTINGS_ROW_INSET,
+                      paddingVertical: space.sm,
+                      minHeight: SETTINGS_ROW_MIN,
+                      backgroundColor: palette().surfaceTertiary,
                     }}
-                    activeStyle={tactileActiveStyle(0.99)}
-                    focusVisibleStyle={focusRingStyle()}
                   >
-                    <View style={{ flexShrink: 0, ...rotatingChevronStyle(expanded()) }}>
-                      <Icon name="chevron-right" size={13} color={palette().textMuted} />
-                    </View>
-                    <Text
-                      style={{
-                        ...textStyle("label"),
-                        fontWeight: "600",
-                        flexShrink: 1,
-                        minWidth: 0,
-                        numberOfLines: 1,
-                        textOverflow: "ellipsis",
-                      }}
-                    >
-                      {group().label}
-                    </Text>
                     <View
-                      accessibilityLabel={`provider-model-count-${group().key}`}
-                      tooltip={<TooltipBubble text={groupCountText(group())} />}
-                      style={{
-                        flexShrink: 0,
-                        minWidth: 18,
-                        height: 18,
-                        paddingHorizontal: 5,
-                        borderRadius: radii.pill,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        backgroundColor: palette().surfaceSubtle,
-                        borderWidth: 1,
-                        borderColor: palette().borderSubtle,
+                      role="button"
+                      accessibilityLabel={`provider-group-toggle-${group().key}`}
+                      accessibilityState={{ expanded: expanded() }}
+                      onPress={() => {
+                        const current = expanded();
+                        providerGroupExpanded.update(prev => ({ ...prev, [group().key]: !current }));
                       }}
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: space.sm,
+                        paddingVertical: 2,
+                        cursor: "pointer",
+                        userSelect: "none",
+                        ...pressTransition(MOTION_DURATION.fast),
+                      }}
+                      activeStyle={tactileActiveStyle(0.99)}
+                      focusVisibleStyle={focusRingStyle()}
                     >
+                      <View style={{ flexShrink: 0, ...rotatingChevronStyle(expanded()) }}>
+                        <Icon name="chevron-right" size={13} color={palette().textMuted} />
+                      </View>
                       <Text
                         style={{
-                          color: palette().textMuted,
-                          fontSize: textSize(11),
-                          lineHeight: textLineHeight(11, 1),
-                          fontWeight: "500",
-                          fontVariant: ["tabular-nums"],
-                          numberOfLines: 1,
-                        }}
-                      >
-                        {String(group().total ?? group().models.length)}
-                      </Text>
-                    </View>
-                    <If when={Boolean(group().host) && (Boolean(group().sourceId) || group().host !== group().label)}>
-                      <Text
-                        style={{
-                          ...textStyle("caption", { color: palette().textMuted }),
-                          flexShrink: 2,
+                          ...textStyle("label"),
+                          fontWeight: "600",
+                          flexShrink: 1,
                           minWidth: 0,
                           numberOfLines: 1,
                           textOverflow: "ellipsis",
                         }}
                       >
-                        {group().sourceId ? [group().host !== group().label ? group().host : "", FORMAT_DISPLAY_LABELS[group().format] ?? group().format].filter(Boolean).join(" · ") : group().host}
+                        {group().label}
                       </Text>
+                      <View
+                        accessibilityLabel={`provider-model-count-${group().key}`}
+                        tooltip={<TooltipBubble text={groupCountText(group())} />}
+                        style={{
+                          flexShrink: 0,
+                          minWidth: 18,
+                          height: 18,
+                          paddingHorizontal: 5,
+                          borderRadius: radii.pill,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          backgroundColor: palette().surfaceSubtle,
+                          borderWidth: 1,
+                          borderColor: palette().borderSubtle,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: palette().textMuted,
+                            fontSize: textSize(11),
+                            lineHeight: textLineHeight(11, 1),
+                            fontWeight: "500",
+                            fontVariant: ["tabular-nums"],
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {String(group().total ?? group().models.length)}
+                        </Text>
+                      </View>
+                      <If when={Boolean(group().host) && (Boolean(group().sourceId) || group().host !== group().label)}>
+                        <Text
+                          style={{
+                            ...textStyle("caption", { color: palette().textMuted }),
+                            flexShrink: 2,
+                            minWidth: 0,
+                            numberOfLines: 1,
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {group().sourceId ? [group().host !== group().label ? group().host : "", FORMAT_DISPLAY_LABELS[group().format] ?? group().format].filter(Boolean).join(" · ") : group().host}
+                        </Text>
+                      </If>
+                    </View>
+                    <If when={group().sourceId}>
+                      <IconButton icon="settings" size="sm" tooltip={tr("settings.models.providerSettings")}
+                        disabled={unavailable()}
+                        accessibilityLabel={`provider-settings-${group().key}`}
+                        onPress={() => openGroupEditor("update")} />
                     </If>
-                  </View>
-                  <If when={group().sourceId}>
-                    <IconButton icon="settings" size="sm" tooltip={tr("settings.models.providerSettings")}
+                    <IconButton
+                      icon="plus"
+                      size="sm"
+                      tooltip={tr("settings.models.addInProvider", { provider: group().label })}
                       disabled={unavailable()}
-                      accessibilityLabel={`provider-settings-${group().key}`}
-                      onPress={() => openGroupEditor("update")} />
-                  </If>
-                  <IconButton
-                    icon="plus"
-                    size="sm"
-                    tooltip={tr("settings.models.addInProvider", { provider: group().label })}
-                    disabled={unavailable()}
-                    accessibilityLabel={`provider-add-model-${group().key}`}
-                    onPress={() => openGroupEditor("addModels")}
-                  />
-                </View>
-                <If when={expanded()}>
-                  <View style={{ position: "relative" }}>
-                    <RowSeparator edge="top" />
-                    <Each of={group().models} key={model => model.id}>
-                      {(model, index) => <ModelRow model={model} index={index} lastInProvider={group().total === 1} providerLabel={group().sourceId ? group().label : undefined} />}
-                    </Each>
+                      accessibilityLabel={`provider-add-model-${group().key}`}
+                      onPress={() => openGroupEditor("addModels")}
+                    />
                   </View>
-                </If>
+                </SmoothDisclosure>
               </View>
             );
           }}
@@ -5848,7 +5627,7 @@ function ModelSection() {
             >
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flex: 1, minWidth: 140 }}>
                 <If when={action() === "create" && firstModelStep()}>
-                  <Button label={tr("common.back")} variant="ghost" size="md" disabled={modelEditorSaving()}
+                  <Button label={tr("common.back")} variant="ghost" size="sm" disabled={modelEditorSaving()}
                     accessibilityLabel="model-provider-back" onPress={() => { firstModelStep.set(false); modelEditorError.set(""); }} />
                 </If>
                 <If when={action() === "update" && providerModelIds().length > 0}>
@@ -5858,7 +5637,7 @@ function ModelSection() {
                       : tr("settings.models.deleteProvider")}
                     leadingIcon="trash"
                     variant={providerDeleteArmed() ? "danger" : "ghost"}
-                    size="md"
+                    size="sm"
                     loading={providerDeleting()}
                     disabled={busy()}
                     accessibilityLabel="model-provider-delete"
@@ -5869,7 +5648,7 @@ function ModelSection() {
                   <Button
                     label={testStatus().status === "testing" ? tr("common.testing") : tr("common.test")}
                     variant="secondary"
-                    size="md"
+                    size="sm"
                     disabled={choosingModels() ? chosenCount() === 0 : Boolean(action()) && !modelDraft().modelName.trim()}
                     loading={testStatus().status === "testing"}
                     accessibilityLabel="model-draft-test"
@@ -5893,7 +5672,7 @@ function ModelSection() {
                 <Button
                   label={tr("common.cancel")}
                   variant="ghost"
-                  size="md"
+                  size="sm"
                   accessibilityLabel="model-editor-cancel"
                   disabled={busy()}
                   onPress={closeEditor}
@@ -5901,7 +5680,7 @@ function ModelSection() {
                 <Button
                   label={submitLabel()}
                   variant="primary"
-                  size="md"
+                  size="sm"
                   accessibilityLabel="save-model"
                   disabled={!canSubmit()}
                   loading={modelEditorSaving()}
@@ -5921,7 +5700,7 @@ function ModelSection() {
               <View style={{ gap: space.sm }}>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
                   <View style={{ flex: 1, minWidth: 200 }}><ModelFieldLabel text={tr("settings.models.discoverHint")} /></View>
-                  <SearchInput
+                  <SearchField
                     size="sm"
                     value={modelCatalogQuery()}
                     placeholder={tr("common.filter")}
@@ -6057,7 +5836,7 @@ function ModelSection() {
                   <View style={{ flex: 1, minWidth: 120 }}>
                     <ModelFieldLabel text={tr("settings.models.chooseFromEndpoint")} />
                   </View>
-                  <SearchInput
+                  <SearchField
                     size="sm"
                     value={discoverySearchQuery()}
                     placeholder={tr("settings.models.discoverSearch")}
@@ -6331,8 +6110,8 @@ function AppearanceSwatchGallery() {
       <View
         style={{
           display: "grid",
-          gridTemplateColumns: settingsCompact() ? "repeat(2, minmax(0, 1fr))" : "repeat(3, minmax(0, 1fr))",
-          gap: space.md,
+          gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+          gap: settingsCompact() ? space.sm : space.md,
         }}
       >
         <Each of={APPEARANCE_PRESETS} key={preset => preset.id}>
@@ -6508,24 +6287,27 @@ function AppearanceSwatchGallery() {
                   </If>
                 </View>
 
-                <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.xs }}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: settingsCompact() ? "center" : "flex-start", gap: space.xs, paddingHorizontal: space.xs }}>
                   <Text
                     style={{
                       ...textStyle("caption", { color: palette().text }),
-                      flex: 1,
+                      flex: settingsCompact() ? undefined : 1,
                       minWidth: 0,
                       fontWeight: active() ? "600" : "500",
+                      textAlign: settingsCompact() ? "center" : "left",
                       numberOfLines: 1,
                       textOverflow: "ellipsis",
                     }}
                   >
                     {tr(APPEARANCE_PRESET_KEYS[preset().id])}
                   </Text>
-                  <Text style={{ ...textStyle("caption", { color: palette().textSecondary }), flexShrink: 0 }}>
-                    {preset().isLight
-                      ? tr("settings.appearance.schemeLight")
-                      : tr("settings.appearance.schemeDark")}
-                  </Text>
+                  <If when={!settingsCompact()}>
+                    <Text style={{ ...textStyle("caption", { color: palette().textSecondary }), flexShrink: 0 }}>
+                      {preset().isLight
+                        ? tr("settings.appearance.schemeLight")
+                        : tr("settings.appearance.schemeDark")}
+                    </Text>
+                  </If>
                 </View>
               </View>
             );
@@ -6539,8 +6321,9 @@ function AppearanceSwatchGallery() {
 function AppearanceSection() {
   const followSystem = () => appearanceMode() === "system" && appearanceId() === null;
   return (
-    <View style={{ gap: layout.sectionGap }}>
-      <SettingsSection flush title={tr("settings.appearance.themeSection")}>
+    <View style={{ gap: space.x3l + space.xs }}>
+      <If when={windowShellId() === "nsh-desktop" && !settingsCompact()} else={
+        <SettingsSection flush title={tr("settings.appearance.themeSection")}>
         <ConfigRow
           label={tr("settings.appearance.followSystem")}
           description={
@@ -6548,6 +6331,7 @@ function AppearanceSection() {
               ? tr("settings.appearance.showingLight")
               : tr("settings.appearance.showingDark")
           }
+          wrap={false}
           divider={false}
         >
           <ToggleSwitch
@@ -6562,10 +6346,39 @@ function AppearanceSection() {
             <AppearanceSwatchGallery />
           </View>
         </If>
-      </SettingsSection>
+        </SettingsSection>
+      }>
+        <SettingsGroup id="appearance-theme" title={tr("settings.page.appearance")}>
+          <UiTheme.Provider value={componentAppearance()}>
+            <AppearancePreviewCard image={rendererAssets()?.defaultAppearancePreview} title={tr("settings.appearance.defaultPackage")}
+              description={tr("settings.appearance.chooseBuiltinTheme")} compact={ConfigFormCompactContext()()}
+              action={
+                <View style={{ width: SETTINGS_FIELD_WIDTH, maxWidth: "100%", flexShrink: 0 }}>
+                  <SelectDropdown size="sm" align="end" fullWidth
+                    value={currentAppearanceSelection()} testID="appearance-builtin-theme-select"
+                    accessibilityLabel={tr("settings.appearance.builtinTheme")}
+                    options={[
+                      { value: "system", label: tr("settings.appearance.systemTheme"), accessibilityLabel: "appearance-theme-system" },
+                      ...APPEARANCE_PRESETS.map(preset => ({
+                        value: preset.id,
+                        label: tr(APPEARANCE_PRESET_KEYS[preset.id]),
+                        accessibilityLabel: `appearance-theme-${preset.id}`,
+                      })),
+                    ]}
+                    onChange={value => {
+                      if (value === "system") applyAppearance(value);
+                      else if (isAppearanceId(value)) chooseAppearancePreset(value);
+                    }} />
+                </View>
+              } />
+          </UiTheme.Provider>
+        </SettingsGroup>
+      </If>
       <FontPreferencesSection />
-      <ContentWidthSection />
-      <SessionPanelLayoutSection />
+      <If when={!settingsCompact()}>
+        <ContentWidthSection />
+        <SessionPanelLayoutSection />
+      </If>
     </View>
   );
 }
@@ -6751,9 +6564,9 @@ function PoolsSection() {
             size="md" accessibilityLabel="pool-editor-modal" closeOnBackdropPress={false} onClose={close}
             footer={
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-                <Button label={tr("common.cancel")} variant="secondary" size="md" accessibilityLabel="pool-cancel"
+                <Button label={tr("common.cancel")} variant="secondary" size="sm" accessibilityLabel="pool-cancel"
                   disabled={poolBusy()} onPress={close} />
-                <Button label={tr(poolDraft()?.id ? "settings.pools.savePool" : "settings.pools.createPool")} variant="primary" size="md"
+                <Button label={tr(poolDraft()?.id ? "settings.pools.savePool" : "settings.pools.createPool")} variant="primary" size="sm"
                   accessibilityLabel="save-pool" loading={poolBusy()} disabled={!canSavePoolDraft()}
                   onPress={() => void savePoolDraft()} />
               </View>
@@ -6790,9 +6603,9 @@ function PoolRow(props: { pool: () => ModelPool; first: boolean }) {
     <ModalDialog open={confirmOpen()} title={tr("settings.pools.deleteTitle", { name: pool().name })}
       size="sm" accessibilityLabel="pool-delete-dialog" onClose={close} closeOnBackdropPress={false}
       footer={<View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-        <Button label={tr("common.cancel")} variant="secondary" size="md" accessibilityLabel="pool-delete-cancel"
+        <Button label={tr("common.cancel")} variant="secondary" size="sm" accessibilityLabel="pool-delete-cancel"
           disabled={poolBusy()} onPress={close} />
-        <Button label={tr("common.delete")} variant="danger" size="md" accessibilityLabel="pool-delete-confirm"
+        <Button label={tr("common.delete")} variant="danger" size="sm" accessibilityLabel="pool-delete-confirm"
           loading={poolBusy()} disabled={busy()} onPress={() => void remove()} />
       </View>}>
       <View style={{ gap: space.sm }}>
@@ -7048,64 +6861,68 @@ function DefaultModelsSection() {
       </View>
       <View style={{ position: "relative" }}>
         <RowSeparator edge="top" />
-        <View
-          role="button"
-          accessibilityLabel="default-models-more-slots"
-          accessibilityState={{ expanded: defaultModelMoreSlotsOpen() }}
-          onPress={() => defaultModelMoreSlotsOpen.update(v => !v)}
-          style={{
-            ...configInlineRowStyle,
-            justifyContent: "space-between",
-            gap: space.sm,
-            paddingHorizontal: SETTINGS_ROW_INSET,
-            paddingVertical: space.sm,
-            minHeight: SETTINGS_ROW_MIN,
-            cursor: "pointer",
-            userSelect: "none",
-            ...pressTransition(MOTION_DURATION.fast),
-          }}
-          hoverStyle={{ backgroundColor: palette().surfaceSubtle }}
-          activeStyle={tactileActiveStyle(0.99)}
-          focusVisibleStyle={focusRingStyle()}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-            <View style={{ flexShrink: 0, ...rotatingChevronStyle(defaultModelMoreSlotsOpen()) }}>
-              <Icon name="chevron-right" size={12} color={palette().textMuted} />
-            </View>
-            <Text style={textStyle("caption", { color: palette().textSecondary })}>
-              {tr("settings.defaultModels.moreSlots", { count: SECONDARY_DEFAULT_SLOTS.length })}
-            </Text>
-          </View>
-          <If when={configuredSecondaryCount() > 0}>
-            <Text style={textStyle("caption", { color: palette().textMuted, tabular: true })}>
-              {tr("settings.defaultModels.moreSlotsConfigured", { count: configuredSecondaryCount() })}
-            </Text>
-          </If>
-        </View>
-        <If when={defaultModelMoreSlotsOpen()}>
-          <View
-            style={{
-              position: "relative",
-              paddingHorizontal: SETTINGS_ROW_INSET,
-              paddingBottom: space.md,
-              paddingTop: space.sm,
-            }}
-          >
-            <RowSeparator edge="top" />
+        <SmoothDisclosure
+          open={defaultModelMoreSlotsOpen}
+          content={() => (
             <View
               style={{
-                display: "grid",
-                gridTemplateColumns: settingsCompact() ? "minmax(0, 1fr)" : "repeat(2, minmax(0, 1fr))",
-                gap: space.md,
+                position: "relative",
+                paddingHorizontal: SETTINGS_ROW_INSET,
+                paddingBottom: space.md,
                 paddingTop: space.sm,
               }}
             >
-              <Each of={[...SECONDARY_DEFAULT_SLOTS]} key={slot => slot}>
-                {slot => renderSlotCell(slot)}
-              </Each>
+              <RowSeparator edge="top" />
+              <View
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: settingsCompact() ? "minmax(0, 1fr)" : "repeat(2, minmax(0, 1fr))",
+                  gap: space.md,
+                  paddingTop: space.sm,
+                }}
+              >
+                <Each of={[...SECONDARY_DEFAULT_SLOTS]} key={slot => slot}>
+                  {slot => renderSlotCell(slot)}
+                </Each>
+              </View>
             </View>
+          )}
+        >
+          <View
+            role="button"
+            accessibilityLabel="default-models-more-slots"
+            accessibilityState={{ expanded: defaultModelMoreSlotsOpen() }}
+            onPress={() => defaultModelMoreSlotsOpen.update(v => !v)}
+            style={{
+              ...configInlineRowStyle,
+              justifyContent: "space-between",
+              gap: space.sm,
+              paddingHorizontal: SETTINGS_ROW_INSET,
+              paddingVertical: space.sm,
+              minHeight: SETTINGS_ROW_MIN,
+              cursor: "pointer",
+              userSelect: "none",
+              ...pressTransition(MOTION_DURATION.fast),
+            }}
+            hoverStyle={{ backgroundColor: palette().surfaceSubtle }}
+            activeStyle={tactileActiveStyle(0.99)}
+            focusVisibleStyle={focusRingStyle()}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+              <View style={{ flexShrink: 0, ...rotatingChevronStyle(defaultModelMoreSlotsOpen()) }}>
+                <Icon name="chevron-right" size={12} color={palette().textMuted} />
+              </View>
+              <Text style={textStyle("caption", { color: palette().textSecondary })}>
+                {tr("settings.defaultModels.moreSlots", { count: SECONDARY_DEFAULT_SLOTS.length })}
+              </Text>
+            </View>
+            <If when={configuredSecondaryCount() > 0}>
+              <Text style={textStyle("caption", { color: palette().textMuted, tabular: true })}>
+                {tr("settings.defaultModels.moreSlotsConfigured", { count: configuredSecondaryCount() })}
+              </Text>
+            </If>
           </View>
-        </If>
+        </SmoothDisclosure>
       </View>
     </SettingsGroup>
   );
@@ -7128,6 +6945,7 @@ function LaunchAtLoginRow() {
             ? tr("settings.field.launchAtLoginUnavailable")
             : tr("settings.field.launchAtLoginDesc")
       }
+      wrap={false}
       first={true}
     >
       <FieldStatus saving={generalControlSaving() === "launch-at-login"} saved={fieldJustSaved("launch-at-login")} />
@@ -7242,7 +7060,7 @@ function MemorySettingsSection() {
   const advanced = memoryProcessingOpen;
   const menuOpen = signal(false);
   const confirm = signal<"settings" | "memories" | null>(null);
-  let menuAnchor: ViewRef | null = null;
+  const menuAnchor = signal<ViewRef | null>(null);
   effect(() => {
     deviceContext();
     untracked(() => { menuOpen.set(false); confirm.set(null); setSectionNotice("memory", ""); });
@@ -7292,15 +7110,16 @@ function MemorySettingsSection() {
         {field => <FieldRow spec={field()} disabled={disabled()} />}
       </Each>
       <SettingsRow label={tr("settings.memory.actions")} description={tr("settings.memory.actionsDesc")}>
-        <View ref={node => { menuAnchor = node; }}>
+        <View ref={menuAnchor.set}>
           <Button label={tr("common.manage")} variant="outline" size="sm" trailingIcon="chevron-down"
             accessibilityLabel="memory-manage" loading={memoryActionBusy() !== null && memoryActionBusy() !== "enabled"}
             disabled={actionsDisabled()} onPress={() => menuOpen.set(!menuOpen())} />
         </View>
-        <DropdownMenu open={menuOpen()} anchor={menuAnchor} align="end" onClose={() => menuOpen.set(false)} items={[
-          { id: "memory-open-folder", label: tr("settings.memory.openFolder"), icon: "folder-open",
-            accessibilityLabel: "memory-open-folder", disabled: isRemotePeerContext(),
-            hint: isRemotePeerContext() ? tr("settings.memory.folderLocalOnly") : undefined, onSelect: () => void openMemoryFolder() },
+        <DropdownMenu open={menuOpen()} anchor={menuAnchor()} align="end" onClose={() => menuOpen.set(false)} items={[
+          { id: "memory-open-folder",
+            label: !isDeviceOnThisMachine() ? tr("settings.memory.browseFolder") : tr("settings.memory.openFolder"),
+            icon: "folder-open",
+            accessibilityLabel: "memory-open-folder", onSelect: () => void openMemoryFolder() },
           { id: "memory-reset-settings", label: tr("settings.memory.resetSettings"), icon: "undo",
             accessibilityLabel: "memory-reset-settings", onSelect: () => confirm.set("settings") },
           { id: "memory-reset", label: tr("settings.memory.reset"), icon: "trash", danger: true,
@@ -7920,7 +7739,7 @@ function InsightsReader() {
               <Button
                 label={tr("settings.insights.regenerate")}
                 variant="secondary"
-                size="md"
+                size="sm"
                 disabled={insightsGenerating()}
                 accessibilityLabel="insights-regenerate"
                 onPress={() => void generateInsightsReport()}
@@ -7929,14 +7748,14 @@ function InsightsReader() {
                 <Button
                   label={tr("settings.insights.showHtml")}
                   variant="secondary"
-                  size="md"
+                  size="sm"
                   disabled={!insightsOnThisDevice()}
                   tooltip={insightsOnThisDevice() ? undefined : tr("settings.insights.htmlElsewhere")}
                   accessibilityLabel="insights-show-html"
                   onPress={() => void revealInsightsHtml(report().htmlPath)}
                 />
               </If>
-              <Button label={tr("common.close")} variant="primary" size="md" onPress={closeInsightsModal} />
+              <Button label={tr("common.close")} variant="primary" size="sm" onPress={closeInsightsModal} />
             </View>
           }
         >
@@ -8056,13 +7875,14 @@ function archivedTargetOptions(): { target: string } | undefined {
 }
 
 async function loadArchivedSessions(): Promise<void> {
+  const ticket = ++archivedLoadTicket;
   const workspace = activeWorkspace();
   if (!workspace) {
     archivedSessionsFromHost.set([]);
     archivedSessionsError.set("");
+    archivedSessionsLoading.set(false);
     return;
   }
-  const ticket = ++archivedLoadTicket;
   archivedSessionsLoading.set(true);
   archivedSessionsError.set("");
   try {
@@ -8146,10 +7966,20 @@ async function deleteAllArchived(): Promise<void> {
   }
 }
 
-/** These commands operate on the desktop's snapshot store, including its local SSH mirrors. */
-function localSnapshotStorageAvailable(): boolean {
-  return windowShellId() === "nsh-desktop" && !isRemotePeerContext()
-    && (!fleetActive() || !deviceContext() || deviceContext() === entryDeviceId());
+/**
+ * Snapshot storage commands run locally on this desktop or over fleet on any
+ * Desktop host that advertises `snapshot_storage_v1` (never leaking controller
+ * storage onto an older peer or CLI host).
+ */
+function snapshotStorageAvailable(): boolean {
+  if (windowShellId() === "nsh-desktop" && !isRemotePeerContext()
+    && (!fleetActive() || !deviceContext() || deviceContext() === entryDeviceId())) {
+    return true;
+  }
+  if (!fleetActive()) return false;
+  const target = deviceContext() || entryDeviceId() || "";
+  if (!target) return false;
+  return fleetDeviceById(target)?.hostCapabilities?.includes("snapshot_storage_v1") === true;
 }
 
 function SnapshotStorageSection() {
@@ -8163,8 +7993,13 @@ function SnapshotStorageSection() {
   const outcome = signal<{ message: string; warning: boolean } | null>(null);
   const expanded = signal<string[]>([]);
   let mounted = true;
-  cleanup(() => { mounted = false; });
+  let scanTicket = 0;
+  cleanup(() => { mounted = false; scanTicket += 1; });
 
+  const storageRoute = () => {
+    const target = deviceContext();
+    return fleetActive() && target ? { target } : undefined;
+  };
   const busy = () => scanning() || cleaning() || confirming();
   const rows = () => (data()?.workspaces ?? []).filter(row => !workspace() || row.workspaceId === workspace());
   const count = () => rows().reduce((sum, row) => sum + row.candidates.length, 0);
@@ -8177,29 +8012,45 @@ function SnapshotStorageSection() {
     ? tr("storage.hostUnsupported") : localizeHostError(errorMessageOf(cause));
 
   async function scan() {
-    if (!mounted || scanning() || !localSnapshotStorageAvailable()) return;
+    if (!mounted || !snapshotStorageAvailable()) return;
+    const ticket = ++scanTicket;
+    const route = storageRoute();
     scanning.set(true);
     error.set("");
     try {
-      const result = await inspectSnapshotStorage(period());
-      if (!mounted) return;
+      const result = await inspectSnapshotStorage(period(), route);
+      if (!mounted || ticket !== scanTicket) return;
       data.set(result);
       if (!result.workspaces.some(row => row.workspaceId === workspace())) workspace.set("");
     } catch (cause) {
-      if (mounted) {
+      if (mounted && ticket === scanTicket) {
         data.set(null);
         error.set(describeError(cause, "inspect_snapshot_storage"));
       }
     } finally {
-      if (mounted) scanning.set(false);
+      if (mounted && ticket === scanTicket) scanning.set(false);
     }
   }
-  untracked(() => void scan());
+  effect(() => {
+    const _device = deviceContext();
+    void _device;
+    untracked(() => {
+      workspace.set("");
+      data.set(null);
+      error.set("");
+      outcome.set(null);
+      expanded.set([]);
+      confirming.set(false);
+      void scan();
+    });
+  });
 
   async function clean() {
-    if (!confirming() || cleaning() || scanning() || !localSnapshotStorageAvailable()) return;
+    if (!confirming() || cleaning() || scanning() || !snapshotStorageAvailable()) return;
     const selected = rows().filter(row => row.candidates.length);
     const reviewedPeriod = period();
+    const route = storageRoute();
+    const ticket = scanTicket;
     cleaning.set(true);
     confirming.set(false);
     outcome.set(null);
@@ -8209,7 +8060,7 @@ function SnapshotStorageSection() {
     const errors: string[] = [];
     for (const row of selected) {
       try {
-        const result = await cleanSnapshotStorage(row.workspaceId, reviewedPeriod, row.candidates);
+        const result = await cleanSnapshotStorage(row.workspaceId, reviewedPeriod, row.candidates, route);
         removed += result.removedSessions;
         skipped += result.skippedSessions;
         freed += result.freedBytes;
@@ -8219,11 +8070,11 @@ function SnapshotStorageSection() {
         errors.push(row.name + " · " + describeError(cause, "clean_snapshot_storage"));
       }
     }
-    if (!mounted) return;
+    if (!mounted || ticket !== scanTicket) return;
     const summary = tr("storage.result", { sessions: formatCount(removed), skipped: formatCount(skipped), size: formatBytes(freed) });
     outcome.set({ message: [summary, ...errors].join("\n"), warning: skipped > 0 || errors.length > 0 });
     await scan();
-    if (mounted) cleaning.set(false);
+    if (mounted && ticket === scanTicket) cleaning.set(false);
   }
 
   return (
@@ -8335,12 +8186,12 @@ function ArchivedSessionsSection() {
   });
   const rows = () => archivedSessionsFromHost();
   return (
-    <View accessibilityLabel="settings-archived" style={{ gap: space.md }}>
-      <If when={archivedSessionsError()}>
-        {error => <Text style={textStyle("caption", { color: palette().danger })}>{error()}</Text>}
-      </If>
-      <If when={rows().length > 1}>
-        <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+    <View accessibilityLabel="settings-archived">
+      <SettingsGroup id="archived" title={tr("settings.page.archived")} extra={<>
+        <IconButton icon="refresh" size="xs" tooltip={tr("common.refresh")}
+          accessibilityLabel="settings-archived-refresh" disabled={archivedSessionsLoading()}
+          onPress={() => void loadArchivedSessions()} />
+        <If when={!archivedSessionsLoading() && rows().length > 1}>
           <InlineDeleteConfirm
             confirming={archivedDeleteAllOpen()}
             onConfirmingChange={next => archivedDeleteAllOpen.set(next)}
@@ -8352,19 +8203,25 @@ function ArchivedSessionsSection() {
             confirmAccessibilityLabel="settings-archived-delete-all-confirm"
             onConfirm={() => void deleteAllArchived()}
           />
-        </View>
-      </If>
-      <If
-        when={rows().length > 0}
-        else={
-          <If when={!archivedSessionsLoading()} else={<Spinner size={14} color={palette().accent} />}>
-            <Text accessibilityLabel="settings-archived-empty" style={textStyle("body", { color: palette().textMuted })}>
-              {tr("settings.archived.empty")}
-            </Text>
+        </If>
+      </>}>
+        <If when={archivedSessionsLoading()} else={
+          <If when={archivedSessionsError()} else={
+            <If when={rows().length === 0}>
+              <View accessibilityLabel="settings-archived-empty">
+                <UiTheme.Provider value={componentAppearance()}>
+                  <Empty description={tr("settings.archived.empty")} icon={<Icon name="inbox" size={26} color={palette().border} />}
+                    style={{ minHeight: 118, justifyContent: "center" }} />
+                </UiTheme.Provider>
+              </View>
+            </If>
+          }>
+            {error => <InlineBanner tone="danger" message={error()} />}
           </If>
-        }
-      >
-        <SettingsGroup id="archived" title={tr("settings.page.archived")} hideTitle={true}>
+        }>
+          <View style={{ alignItems: "center", padding: space.xl }}><Spinner size={14} color={palette().accent} /></View>
+        </If>
+        <If when={!archivedSessionsLoading() && !archivedSessionsError()}>
           <Each of={rows()} key={row => row.sessionId}>
             {(row, index) => (
               <SettingsRow label={row().sessionName || row().sessionId} first={index() === 0}>
@@ -8398,8 +8255,8 @@ function ArchivedSessionsSection() {
               </SettingsRow>
             )}
           </Each>
-        </SettingsGroup>
-      </If>
+        </If>
+      </SettingsGroup>
     </View>
   );
 }
@@ -8815,7 +8672,7 @@ function ExternalImportSection() {
       default: return catalogCount(id) > 0 || hasReviews(id) || (id === "subagent" && hasBindings());
     }
   }
-  const resourceSearch = () => <SearchInput size="sm" value={search()} onChange={search.set}
+  const resourceSearch = () => <SearchField size="sm" value={search()} onChange={search.set}
     placeholder={tr("settings.externalImports.catalog.search")} accessibilityLabel="external-resource-search"
     style={{ width: 214, maxWidth: "100%", flexShrink: 1 }} />;
   const categoryDialog = (id: ExternalResourceDetail, content: JSX.Element) => <ModalDialog open
@@ -9073,11 +8930,14 @@ function SettingsPageBody(props: { pageId: SettingsPageId }) {
   const page = props.pageId;
   if (page === "general") {
     return (
-      <View style={{ gap: layout.sectionGap }}>
+      <View style={{ gap: space.x3l + space.xs }}>
         <SettingsGroup id="general-language" title={tr("settings.section.language")}>
           <LanguageRow />
         </SettingsGroup>
-        <FieldSection sectionId="general" leading={<LaunchAtLoginRow />} />
+        <If when={!settingsCompact()}>
+          <FieldSection sectionId="general" leading={<LaunchAtLoginRow />} />
+          <FieldSection sectionId="general-window" />
+        </If>
       </View>
     );
   }
@@ -9121,7 +8981,7 @@ function SettingsPageBody(props: { pageId: SettingsPageId }) {
   if (page === "openbitfun") return <OpenBitFunSection />;
   if (page === "activity") return <ActivityPage />;
   if (page === "storage") return (
-    <If when={localSnapshotStorageAvailable()} else={
+    <If when={snapshotStorageAvailable()} else={
       <UnsupportedNote title={tr("settings.page.storage")} message={tr("storage.desktopOnly")} />
     }>
       <SnapshotStorageSection />
@@ -9263,7 +9123,7 @@ function UnsavedChangesDialog() {
           <Button
             label={tr("settings.unsaved.keepEditing")}
             variant="ghost"
-            size="md"
+            size="sm"
             accessibilityLabel="settings-unsaved-keep"
             disabled={saving()}
             onPress={keepEditing}
@@ -9271,7 +9131,7 @@ function UnsavedChangesDialog() {
           <Button
             label={tr("settings.unsaved.discard")}
             variant="secondary"
-            size="md"
+            size="sm"
             accessibilityLabel="settings-unsaved-discard"
             disabled={saving()}
             onPress={() => {
@@ -9284,7 +9144,7 @@ function UnsavedChangesDialog() {
           <Button
             label={tr("common.save")}
             variant="primary"
-            size="md"
+            size="sm"
             loading={saving()}
             disabled={!canSave()}
             accessibilityLabel="settings-unsaved-save"
@@ -9326,11 +9186,10 @@ const settingsPageOffsets = new Map<SettingsPageId, number>();
 let settingsScrollDevice: string | null = null;
 let lastSettingsLocale: AppLocale | null = null;
 
-function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string }) {
+function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string; shellBackButton?: boolean }) {
   // The parent keys this viewport by page and device. Save offsets only in the
   // active device context, and let an explicit section request win over an offset.
   const { pageId, deviceId } = props;
-  const captionInset = SceneCaptionInset();
   if (settingsScrollDevice !== deviceId) {
     settingsScrollDevice = deviceId;
     settingsPageOffsets.clear();
@@ -9374,21 +9233,27 @@ function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string 
       <View onLayout={event => { contentHeight = event.bounds.size.height; queueMicrotask(restore); }} style={{
         userSelect: "text", width: "100%", maxWidth: SETTINGS_CONTENT_MAX + settingsGutter() * 2, minWidth: 0,
         paddingHorizontal: settingsGutter(),
-        paddingTop: captionInset() > 0 ? space.sm : settingsCompact() ? space.lg : space.xl,
+        paddingTop: settingsCompact() ? space.lg : space.xl,
         paddingBottom: space.x5l, gap: pageId === "mcp" ? space.xl : settingsCompact() ? space.x3l : space.x3l + space.xs,
       }}>
         <View style={{ flexDirection: "row", flexWrap: pageId === "mcp" ? "wrap" : undefined, alignItems: "center", gap: space.sm }}>
-          <View selectable style={{ flex: 1, flexBasis: pageId === "mcp" ? space.x5l * 3 : undefined, minWidth: 0, gap: space.xs }}>
-            <Text role="header" testID="settings-page-title" style={textStyle("pageTitle")}>{tr(page().labelKey)}</Text>
-            <If when={pageId === "mcp"}>
-              <Text style={textStyle("caption")}>{tr("settings.mcp.subtitle")}</Text>
-            </If>
-            <If when={settingsScopeOf(pageId) === "preferences" && accountSyncCaptionShown()}>
-              <Text accessibilityLabel="settings-synced" style={textStyle("caption", { color: palette().textMuted })}>
-                {tr("settings.synced")}
-              </Text>
-            </If>
-          </View>
+          <If when={!settingsCompact() || pageId === "mcp" || (settingsScopeOf(pageId) === "preferences" && accountSyncCaptionShown())}>
+            <View selectable style={{ flex: 1, flexBasis: pageId === "mcp" ? space.x5l * 3 : undefined, minWidth: 0, gap: space.xs }}>
+              <If when={!settingsCompact()}>
+                <UiTheme.Provider value={componentAppearance()}>
+                  <PageHeader level={2} titleTestID="settings-page-title" title={tr(page().labelKey)} />
+                </UiTheme.Provider>
+              </If>
+              <If when={pageId === "mcp"}>
+                <Text style={textStyle("caption")}>{tr("settings.mcp.subtitle")}</Text>
+              </If>
+              <If when={settingsScopeOf(pageId) === "preferences" && accountSyncCaptionShown()}>
+                <Text accessibilityLabel="settings-synced" style={textStyle("caption", { color: palette().textMuted })}>
+                  {tr("settings.synced")}
+                </Text>
+              </If>
+            </View>
+          </If>
           <If when={pageId === "usage"}>
             <IconButton
               icon="refresh"
@@ -9399,8 +9264,8 @@ function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string 
               onPress={() => void loadUsage(true)}
             />
           </If>
-          <If when={settingsCompact()}>
-            <Button label={tr("common.all")} variant="secondary" size="md" leadingIcon="list"
+          <If when={settingsCompact() && !props.shellBackButton}>
+            <Button label={tr("nav.settings")} variant="ghost" size="sm" leadingIcon="chevron-left"
               accessibilityLabel="settings-compact-pages" style={{ minHeight: layout.touchTarget, flexShrink: 0 }}
               onPress={() => requestSettingsTransition({ kind: "compact-list" })} />
           </If>
@@ -9426,7 +9291,7 @@ function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string 
   );
 }
 
-export function SettingsScene() {
+export function SettingsScene(props: { dockedNavigation?: boolean; shellBackButton?: boolean } = {}) {
   cleanup(registerSettingsExitGuard(proceed => requestSettingsTransition({ kind: "scene", proceed })));
   void loadAccountState();
   // Whether Preferences say "Synced with your account" is the backend's answer.
@@ -9481,19 +9346,39 @@ export function SettingsScene() {
   });
   const currentPage = () => ({ pageId: selectedSettingsPage(), deviceId: deviceContext() });
   const showList = (): boolean => settingsCompact() && !compactPageOpen();
+  const swapKey = () => (showList() ? "compact-list" : JSON.stringify([currentPage().deviceId, currentPage().pageId]));
+  let lastSwapKey = untracked(swapKey);
+  let settingsSwapDir: -1 | 0 | 1 = 0;
+  const resolveSettingsSwapDir = (): -1 | 0 | 1 => {
+    const next = swapKey();
+    if (next === lastSwapKey) return settingsSwapDir;
+    const prev = lastSwapKey;
+    lastSwapKey = next;
+    if (prev === "compact-list" && next !== "compact-list") {
+      settingsSwapDir = 1;
+      return 1;
+    }
+    if (prev !== "compact-list" && next === "compact-list") {
+      settingsSwapDir = -1;
+      return -1;
+    }
+    settingsSwapDir = 0;
+    return 0;
+  };
   return (
     <View
       onLayout={trackSettingsWidth}
       style={{ flex: 1, minHeight: 0, flexDirection: "row", backgroundColor: palette().canvas }}
     >
-      <If when={!settingsCompact()}>
+      <If when={!settingsCompact() && !props.dockedNavigation}>
         <View
           accessibilityLabel="settings-scope-list"
           style={{
             width: settingsListWidth(),
             flexShrink: 0,
             minHeight: 0,
-            backgroundColor: palette().canvasSubtle,
+            borderRightWidth: layout.chromeBorderWidth,
+            borderColor: palette().borderSubtle,
           }}
         >
           <SettingsNavigationPanel />
@@ -9502,20 +9387,45 @@ export function SettingsScene() {
       {/* The page clips to its own column so a long unbroken value never draws over the list. */}
       <View style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", overflow: "hidden" }}>
         <CaptionDragStrip testID="settings-caption-drag-strip" />
-        <If when={showList()} else={
-          <Each of={[currentPage()]} key={entry => JSON.stringify([entry.deviceId, entry.pageId])}>
-            {entry => <SettingsPageViewport pageId={entry().pageId} deviceId={entry().deviceId} />}
-          </Each>
-        }>
-          <SettingsNavigationPanel compact />
-        </If>
+        <SmoothSwap swapKey={swapKey} direction={resolveSettingsSwapDir} skipInitial>
+          {key => {
+            if (key === "compact-list") return <SettingsNavigationPanel compact />;
+            const [deviceId, pageId] = JSON.parse(key) as [string, SettingsPageId];
+            return <SettingsPageViewport pageId={pageId} deviceId={deviceId} shellBackButton={props.shellBackButton} />;
+          }}
+        </SmoothSwap>
       </View>
       <UnsavedChangesDialog />
     </View>
   );
 }
 
-function SettingsNavText(props: { text: string; query?: string; primary: boolean }) {
+export function SettingsDockedNavigation() {
+  const exitSettings = () => {
+    if (canGoBack()) goBackScene();
+    else navigateScene(landingScene());
+  };
+  return <View accessibilityLabel="settings-scope-list" style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+    <View style={{ paddingHorizontal: settingsNavigationMetrics.padding, paddingBottom: space.xs, flexShrink: 0 }}>
+      <UiTheme.Provider value={componentChromeAppearance()}>
+        <NavigationItem
+          label={tr("common.back")}
+          testID="settings-exit-back"
+          height={settingsNavigationMetrics.itemHeight}
+          onPress={exitSettings}
+          leading={<Icon name="arrow-left" size={14} color={palette().chromeTextMuted} />}
+        >
+          <Text style={{ ...textStyle("label", { color: palette().chromeText }), fontWeight: "500" }}>
+            {tr("common.back")}
+          </Text>
+        </NavigationItem>
+      </UiTheme.Provider>
+    </View>
+    <SettingsNavigationPanel docked />
+  </View>;
+}
+
+function SettingsNavText(props: { text: string; query?: string; primary: boolean; selected?: boolean; docked?: boolean }) {
   const match = computed(() => {
     const query = props.query?.trim() ?? "";
     const at = query ? props.text.toLowerCase().indexOf(query.toLowerCase()) : -1;
@@ -9524,7 +9434,10 @@ function SettingsNavText(props: { text: string; query?: string; primary: boolean
   });
   return (
     <Text style={{ ...textStyle(props.primary ? "label" : "caption",
-      { color: props.primary ? palette().text : palette().textMuted }),
+      { color: props.docked
+        ? (props.primary ? palette().chromeText : palette().chromeTextMuted)
+        : (props.primary ? palette().text : palette().textMuted) }),
+      ...(props.selected && props.primary ? { fontWeight: settingsNavigationMetrics.selectedWeight } : {}),
       numberOfLines: 1, textOverflow: "ellipsis" }}>
       <If when={match()} else={props.text}>
         {parts => <>{parts().before}<Text style={{
@@ -9542,6 +9455,7 @@ function SettingsNavRow(props: {
   highlighted?: boolean;
   dirty?: boolean;
   compact?: boolean;
+  docked?: boolean;
   first?: boolean;
   secondary?: string;
   query?: string;
@@ -9552,84 +9466,53 @@ function SettingsNavRow(props: {
 }) {
   const colors = designControlColors;
   const metrics = settingsNavigationMetrics;
+  const hasDescription = () => Boolean(props.secondary);
+  const iconColor = () => props.docked
+    ? (props.active ? palette().chromeText : palette().chromeTextMuted)
+    : (props.active ? palette().text : palette().textSecondary);
   return (
-    <View role="button" ref={node => props.rowRef?.(node)}
-      accessibilityLabel={props.accessibilityLabel} accessibilityState={{ selected: props.active }}
-      onPress={props.onPress} onMouseEnter={props.onHighlight}
-      style={{ position: "relative", flexDirection: "row", alignItems: "center",
-        minHeight: props.compact ? layout.touchTarget : metrics.itemHeight,
-        paddingHorizontal: props.compact ? SETTINGS_ROW_INSET : metrics.itemPadding,
-        paddingVertical: props.secondary ? space.xs + space.hair : 0,
-        borderRadius: props.compact ? 0 : metrics.itemRadius, borderCurve: "continuous",
-        backgroundColor: props.active ? colors()?.rowSelection ?? palette().chromeActive
-          : props.highlighted ? colors()?.navigationHover ?? palette().surfaceSubtle : "transparent",
-        gap: metrics.itemGap, cursor: "pointer", userSelect: "none",
-        ...paintTransition(MOTION_DURATION.fast),
-      }}
-      hoverStyle={{ backgroundColor: props.active ? colors()?.rowSelection ?? palette().chromeActive
-        : colors()?.navigationHover ?? palette().surfaceSubtle }}
-      activeStyle={tactileActiveStyle(0.985, { backgroundColor: colors()?.navigationPressed ?? palette().buttonSecondaryPressed })}
-      focusVisibleStyle={focusRingStyle()}>
-      <If when={props.compact && !props.first}><RowSeparator edge="top" /></If>
-      <Icon name={props.icon} size={metrics.iconSize} color={props.active ? palette().text : palette().textSecondary} />
-      <View style={{ flex: 1, minWidth: 0, gap: space.hair }}>
-        <SettingsNavText text={props.label} query={props.query} primary />
-        <If when={props.secondary ?? ""}>
-          {detail => <SettingsNavText text={detail()} query={props.query} primary={false} />}
-        </If>
+    <UiTheme.Provider value={props.docked ? componentChromeAppearance() : componentAppearance()}>
+      <View style={{ position: "relative" }}>
+        <If when={props.compact && !props.first}><RowSeparator edge="top" /></If>
+        <NavigationItem label={props.accessibilityLabel} selected={props.active} pressRef={props.rowRef}
+          onPress={props.onPress} onHover={props.onHighlight ? over => { if (over) props.onHighlight?.(); } : undefined}
+          height={props.compact || hasDescription() ? layout.touchTarget : metrics.itemHeight - 2}
+          leading={<Icon name={props.icon} size={metrics.iconSize} color={iconColor()} />}
+          style={{
+            paddingHorizontal: props.compact ? SETTINGS_ROW_INSET : metrics.itemPadding,
+            ...(props.compact ? { borderRadius: 0 } : {}),
+            ...(props.highlighted && !props.active
+              ? { backgroundColor: props.docked ? palette().chromeHover : (colors()?.navigationHover ?? palette().surfaceSubtle) } : {}),
+          }}
+          endContent={<>
+            <If when={props.dirty}>
+              <View accessibilityLabel={tr("settings.unsaved.title")} style={{
+                width: space.chip, height: space.chip, flexShrink: 0, borderRadius: radii.pill,
+                backgroundColor: palette().warning,
+              }} />
+            </If>
+            <If when={props.compact}>
+              <Icon name="chevron-right" size={metrics.iconSize} color={palette().textMuted} />
+            </If>
+          </>}>
+          <View style={{ flex: 1, minWidth: 0, gap: space.hair }}>
+            <SettingsNavText text={props.label} query={props.query} primary selected={props.active} docked={props.docked} />
+            <If when={props.secondary ?? ""}>
+              {detail => <SettingsNavText text={detail()} query={props.query} primary={false} docked={props.docked} />}
+            </If>
+          </View>
+        </NavigationItem>
       </View>
-      <If when={props.dirty}>
-        <View accessibilityLabel={tr("settings.unsaved.title")} style={{
-          width: space.chip, height: space.chip, flexShrink: 0, borderRadius: radii.pill,
-          backgroundColor: palette().warning,
-        }} />
-      </If>
-      <If when={props.compact}>
-        <Icon name="chevron-right" size={metrics.iconSize} color={palette().textMuted} />
-      </If>
-    </View>
+    </UiTheme.Provider>
   );
 }
 
-function SettingsNavGroupLabel(props: { label: string; extra?: JSX.Element }) {
-  const metrics = settingsNavigationMetrics;
-  return (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: metrics.headingGap,
-        minHeight: metrics.headingHeight,
-        paddingLeft: metrics.headingPadding,
-        paddingRight: props.extra ? 0 : metrics.headingPadding,
-      }}
-    >
-      <Text
-        role="header"
-        style={{
-          ...textStyle("caption", { color: designControlColors()?.navigationCaption ?? palette().textMuted }),
-          fontWeight: metrics.selectedWeight,
-          flexShrink: 0,
-          numberOfLines: 1,
-        }}
-      >
-        {props.label}
-      </Text>
-      <If when={Boolean(props.extra)}>
-        <View
-          style={{
-            flex: 1,
-            minWidth: 0,
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "flex-end",
-          }}
-        >
-          {props.extra}
-        </View>
-      </If>
-    </View>
-  );
+function SettingsNavGroupLabel(props: { label: string; extra?: JSX.Element; docked?: boolean }) {
+  return <UiTheme.Provider value={props.docked ? componentChromeAppearance() : componentAppearance()}>
+    <NavigationHeading label={props.label} actions={<If when={Boolean(props.extra)}>
+      <View style={{ maxWidth: "68%", minWidth: 0, flexShrink: 1 }}>{props.extra}</View>
+    </If>} />
+  </UiTheme.Provider>;
 }
 
 /** The devices the Device scope may name: runtime devices (including this device), offline ones listed but disabled. */
@@ -9697,7 +9580,7 @@ function DeviceScopeChip() {
   );
 }
 
-function SettingsNavigationPanel(props: { compact?: boolean }) {
+function SettingsNavigationPanel(props: { compact?: boolean; docked?: boolean }) {
   const metrics = settingsNavigationMetrics;
   const highlighted = signal<string | null>(null);
   const activeNode = signal<ViewRef | null>(null);
@@ -9756,9 +9639,9 @@ function SettingsNavigationPanel(props: { compact?: boolean }) {
   });
 
   return (
-    <View style={{ flex: 1, minHeight: 0, minWidth: 0, gap: metrics.gap, paddingTop: inset() }}>
+    <View style={{ flex: 1, minHeight: 0, minWidth: 0, gap: props.docked ? space.sm : metrics.gap, paddingTop: props.docked ? space.xs : inset() }}>
       <View style={{ flexShrink: 0, paddingHorizontal: inset() }}>
-        <SearchInput value={settingsSearchQuery()} onChange={edit} onSubmit={submit} onClear={clear}
+        <SearchField value={settingsSearchQuery()} onChange={edit} onSubmit={submit} onClear={clear}
           inputRef={node => { input = node; }}
           onFocus={() => focused.set(true)}
           onBlur={() => {
@@ -9773,22 +9656,22 @@ function SettingsNavigationPanel(props: { compact?: boolean }) {
       </View>
       <Scroll smoothWheel ref={node => { viewport = node; }} testID="settings-navigation-scroll"
         style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled"
-        contentStyle={{ paddingHorizontal: inset(), paddingBottom: space.x3l }}>
+        contentStyle={{ paddingHorizontal: inset(), paddingBottom: space.xl }}>
         <If when={searchMode()} else={
-          <View style={{ gap: props.compact ? layout.sectionGap : metrics.sectionGap }}>
+          <View style={{ gap: props.compact ? layout.sectionGap : space.md }}>
             <Each of={SETTINGS_PAGE_GROUPS} key={group => group.id}>
               {group => {
                 const heading = () => tr(group().labelKey);
                 const extra = () => group().id === "device" ? <DeviceScopeChip /> : undefined;
                 return <View>
-                  <If when={props.compact} else={<SettingsNavGroupLabel label={heading()} extra={extra()} />}>
+                  <If when={props.compact} else={<SettingsNavGroupLabel label={heading()} extra={extra()} docked={props.docked} />}>
                     <SectionHeader title={heading()} extra={extra()} />
                   </If>
                   <View style={props.compact ? insetGroupStyle() : { gap: space.hair }}>
                     <Each of={visibleSettingsPages(group())} key={entry => entry.id}>
                       {(entry, index) => <SettingsNavRow
-                        label={tr(entry().labelKey)} icon={entry().icon} compact={props.compact} first={index() === 0}
-                        active={selectedSettingsPage() === entry().id} dirty={dirtyPages().has(entry().id)}
+                        label={tr(entry().labelKey)} icon={entry().icon} compact={props.compact} docked={props.docked} first={index() === 0}
+                        active={!props.compact && selectedSettingsPage() === entry().id} dirty={dirtyPages().has(entry().id)}
                         accessibilityLabel={(props.compact ? "settings-compact-page-" : "nav-settings-page-") + entry().id}
                         onPress={() => requestSettingsPage(entry().id)} /> }
                     </Each>
@@ -9808,8 +9691,8 @@ function SettingsNavigationPanel(props: { compact?: boolean }) {
                 {(hit, index) => <SettingsNavRow
                   label={hit().anchor ? hit().context + " › " + hit().label : hit().context}
                   secondary={hit().detail} icon={hit().icon} query={settingsSearchQuery()}
-                  compact={props.compact} first={index() === 0}
-                  active={selectedSettingsPage() === hit().pageId && (hit().anchor ?? null) === activeSettingsAnchor()}
+                  compact={props.compact} docked={props.docked} first={index() === 0}
+                  active={!props.compact && selectedSettingsPage() === hit().pageId && (hit().anchor ?? null) === activeSettingsAnchor()}
                   dirty={dirtyPages().has(hit().pageId)} highlighted={highlighted() === hit().key}
                   accessibilityLabel={(props.compact ? "settings-compact-hit-" : "settings-search-hit-") + hit().key.replace(/:/g, "-")}
                   onHighlight={() => highlight(hit())} onPress={() => openSettingsSearchHit(hit())}
@@ -10087,7 +9970,7 @@ function ExternalControlSection() {
   const origin = signal("");
   const selected = signal<string[]>([]);
   const menuOpen = signal(false);
-  let menuAnchor: ViewRef | null = null;
+  const menuAnchor = signal<ViewRef | null>(null);
   const workspaces = () => settings()?.workspaces ?? [];
   const allSelected = () => workspaces().length > 0 && selected().length === workspaces().length;
   const selectionLabel = () => {
@@ -10152,12 +10035,12 @@ function ExternalControlSection() {
             <TextField size="sm" style={{ width: 220, maxWidth: "100%" }} value={name()} onChange={value => name.set(value)} accessibilityLabel="external-control-name" />
           </SettingsRow>
           <SettingsRow wrap={false} label={tr("externalControl.workspaces")}>
-            <View ref={el => { menuAnchor = el; }} style={{ maxWidth: "100%" }}>
+            <View ref={menuAnchor.set} style={{ maxWidth: "100%" }}>
               <Button label={selectionLabel()} variant="outline" size="sm" trailingIcon="chevron-down"
                 accessibilityLabel="external-control-workspaces" disabled={busy() || !workspaces().length}
                 onPress={() => menuOpen.set(!menuOpen())} />
             </View>
-            <DropdownMenu open={menuOpen()} anchor={menuAnchor} align="end" onClose={() => menuOpen.set(false)}
+            <DropdownMenu open={menuOpen()} anchor={menuAnchor()} align="end" onClose={() => menuOpen.set(false)}
               items={[
                 {
                   id: "all", label: tr("shell.menu.selectAll"), active: allSelected(), keepOpenOnSelect: true,
@@ -10284,17 +10167,17 @@ function ConfigImportDialog() {
           <Button
             label={tr("configTransfer.chooseFile")}
             variant="ghost"
-            size="md"
+            size="sm"
             leadingIcon="file"
             accessibilityLabel="config-import-choose"
             onPress={() => void pickConfigFile().catch(() => undefined)}
           />
           <View style={{ flex: 1 }} />
-          <Button label={tr("common.cancel")} variant="secondary" size="md" onPress={() => closeConfigImport()} />
+          <Button label={tr("common.cancel")} variant="secondary" size="sm" onPress={() => closeConfigImport()} />
           <Button
             label={tr("configTransfer.import")}
             variant="primary"
-            size="md"
+            size="sm"
             loading={configTransferBusy() === "import"}
             disabled={!configImportText().trim()}
             accessibilityLabel="config-import-confirm"

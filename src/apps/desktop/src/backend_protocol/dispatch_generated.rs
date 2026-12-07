@@ -487,6 +487,7 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("obp_create_pairing", NativeCommandSupport::Native),
     ("obp_get_status", NativeCommandSupport::Native),
     ("obp_revoke_paired_client", NativeCommandSupport::Native),
+    ("open_file_in_external_app", NativeCommandSupport::Native),
     ("open_html_file_in_browser", NativeCommandSupport::Adapter),
     ("open_remote_workspace", NativeCommandSupport::Native),
     ("open_workspace", NativeCommandSupport::Native),
@@ -564,6 +565,7 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("reset_workspace_persona_files", NativeCommandSupport::Native),
     ("resize_agent_companion_desktop_pet", NativeCommandSupport::Adapter),
     ("resolve_ai_model_request_url", NativeCommandSupport::Native),
+    ("resolve_file_open_action", NativeCommandSupport::Native),
     ("respond_permission", NativeCommandSupport::Native),
     ("respond_permission_batch", NativeCommandSupport::Native),
     ("restart_app", NativeCommandSupport::Adapter),
@@ -684,6 +686,7 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("ssh_start_port_forward", NativeCommandSupport::Native),
     ("ssh_stop_port_forward", NativeCommandSupport::Native),
     ("ssh_test_connection", NativeCommandSupport::Native),
+    ("stage_controller_attachments", NativeCommandSupport::Native),
     ("start_acp_dialog_turn", NativeCommandSupport::Native),
     ("start_dialog_turn", NativeCommandSupport::Native),
     ("start_file_watch", NativeCommandSupport::Native),
@@ -1231,6 +1234,7 @@ pub(super) fn dispatch<'a>(
         "obp_create_pairing" => command_obp_create_pairing(host, args),
         "obp_get_status" => command_obp_get_status(host, args),
         "obp_revoke_paired_client" => command_obp_revoke_paired_client(host, args),
+        "open_file_in_external_app" => command_open_file_in_external_app(host, args),
         "open_html_file_in_browser" => super::native_commands::open_html_file_in_browser(host, args),
         "open_remote_workspace" => command_open_remote_workspace(host, args),
         "open_workspace" => command_open_workspace(host, args),
@@ -1308,6 +1312,7 @@ pub(super) fn dispatch<'a>(
         "reset_workspace_persona_files" => command_reset_workspace_persona_files(host, args),
         "resize_agent_companion_desktop_pet" => super::native_commands::resize_agent_companion_desktop_pet(host, args),
         "resolve_ai_model_request_url" => command_resolve_ai_model_request_url(host, args),
+        "resolve_file_open_action" => command_resolve_file_open_action(host, args),
         "respond_permission" => command_respond_permission(host, args),
         "respond_permission_batch" => command_respond_permission_batch(host, args),
         "restart_app" => super::native_commands::restart_app(host, args),
@@ -1428,6 +1433,7 @@ pub(super) fn dispatch<'a>(
         "ssh_start_port_forward" => command_ssh_start_port_forward(host, args),
         "ssh_stop_port_forward" => command_ssh_stop_port_forward(host, args),
         "ssh_test_connection" => command_ssh_test_connection(host, args),
+        "stage_controller_attachments" => command_stage_controller_attachments(host, args),
         "start_acp_dialog_turn" => command_start_acp_dialog_turn(host, args),
         "start_dialog_turn" => command_start_dialog_turn(host, args),
         "start_file_watch" => command_start_file_watch(host, args),
@@ -3455,6 +3461,7 @@ fn command_fork_session(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'
     Box::pin(async move {
         let result = crate::fork_session(
             arg(&args, "request", "fork_session")?,
+            host.command_state("fork_session")?,
             host.command_state("fork_session")?,
         ).await;
         CommandResponse(result).finish()
@@ -6238,6 +6245,17 @@ fn command_obp_revoke_paired_client(host: &Arc<NativeHost>, args: Value) -> Disp
 }
 
 #[inline(never)]
+fn command_open_file_in_external_app(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::document_preview_api::open_file_in_external_app(
+            host.command_state("open_file_in_external_app")?,
+            arg(&args, "request", "open_file_in_external_app")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
 fn command_open_remote_workspace(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
     Box::pin(async move {
         let result = crate::open_remote_workspace(
@@ -7036,6 +7054,17 @@ fn command_resolve_ai_model_request_url(host: &Arc<NativeHost>, args: Value) -> 
     Box::pin(async move {
         let result = crate::api::settings_mutation_api::resolve_ai_model_request_url(
             arg(&args, "request", "resolve_ai_model_request_url")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_resolve_file_open_action(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::api::document_preview_api::resolve_file_open_action(
+            host.command_state("resolve_file_open_action")?,
+            arg(&args, "request", "resolve_file_open_action")?,
         ).await;
         CommandResponse(result).finish()
     })
@@ -8303,6 +8332,17 @@ fn command_ssh_test_connection(host: &Arc<NativeHost>, args: Value) -> DispatchF
 }
 
 #[inline(never)]
+fn command_stage_controller_attachments(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::stage_controller_attachments(
+            HostHandle::new(Arc::clone(host)),
+            arg(&args, "request", "stage_controller_attachments")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
 fn command_start_acp_dialog_turn(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
     Box::pin(async move {
         let result = crate::start_acp_dialog_turn(
@@ -8492,6 +8532,8 @@ fn command_submit_user_answers(host: &Arc<NativeHost>, args: Value) -> DispatchF
 fn command_submit_user_message(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
     Box::pin(async move {
         let result = crate::api::session_policy_api::submit_user_message(
+            host.command_state("submit_user_message")?,
+            HostHandle::new(Arc::clone(host)),
             host.command_state("submit_user_message")?,
             host.command_state("submit_user_message")?,
             host.command_state("submit_user_message")?,

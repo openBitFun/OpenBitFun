@@ -9,7 +9,7 @@
 // beyond folding a long stack behind "+{n} more jobs".
 
 import { Scroll, Text, View, cleanup, safeArea, signal, type JSX, type ViewRef, type ViewStyle } from "nsh";
-import { Dialog, Input } from "nsh/base";
+import { Dialog } from "nsh/base";
 import { fleetDeviceById, fleetPromptList, fleetSessionRow, refreshFleetNavigator } from "../fleetStore";
 import { tr, type MessageKey } from "../i18n";
 import { activeScene, navigateScene, showDevice, selectSession } from "../state";
@@ -56,7 +56,7 @@ import { OpenBitFunLogoMark } from "./studio";
 import { Icon } from "./icons";
 import { MOTION_DURATION, MOTION_EASE_STANDARD, drawerEnterMotion, enterMotion, paintTransition, pressTransition, tactileActiveStyle } from "./motion";
 import { FloatingNotice, DropdownMenu, ModalDialog, pushToast, ToastHost, registerEscapeDismiss } from "./overlays";
-import { resolveTooltip, Button, IconButton, TextField, focusRingStyle } from "./primitives";
+import { FieldInput, resolveTooltip, Button, IconButton, TextField, focusRingStyle } from "./primitives";
 
 /** How long a cited card keeps its `accentSoft` highlight while it fades out. */
 export const CITATION_FADE_MS = 600;
@@ -1086,7 +1086,7 @@ export function SuperComposer(props: SuperComposerProps) {
         )}
       </If>
       <View style={{ paddingTop: space.lg, paddingHorizontal: space.lg, paddingBottom: space.sm, minHeight: space.x5l + space.sm }}>
-        <Input
+        <FieldInput
           value={props.value}
           placeholder={props.placeholder}
           accessibilityLabel="super-composer-field"
@@ -1386,11 +1386,11 @@ export function ConversationDialogs() {
         onClose={() => renameTarget.set(null)}
         footer={
           <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-            <Button label={tr("common.cancel")} variant="secondary" size="md" onPress={() => renameTarget.set(null)} />
+            <Button label={tr("common.cancel")} variant="secondary" size="sm" onPress={() => renameTarget.set(null)} />
             <Button
               label={tr("common.save")}
               variant="primary"
-              size="md"
+              size="sm"
               loading={conversationDialogBusy()}
               disabled={!renameDraft().trim()}
               onPress={() => {
@@ -1440,7 +1440,7 @@ export function ConversationRow(props: ConversationRowProps) {
   const menuFocused = signal(false);
   const menuOpen = signal(false);
   const menuClosing = signal(false);
-  let anchor: ViewRef | undefined;
+  const anchor = signal<ViewRef | null>(null);
   const mark = () => conversationMark(props.row);
   return (
     <View
@@ -1486,9 +1486,7 @@ export function ConversationRow(props: ConversationRowProps) {
       </Text>
       <If when={(hovered() || focused() || menuFocused() || menuOpen() || menuClosing()) && !compactLayout()}>
         <View
-          ref={node => {
-            anchor = node;
-          }}
+          ref={anchor.set}
           role="button"
           accessibilityLabel={`conversation-menu-${props.row.id}`}
           onFocus={() => menuFocused.set(true)}
@@ -1513,7 +1511,7 @@ export function ConversationRow(props: ConversationRowProps) {
       </If>
       <DropdownMenu
         open={menuOpen()}
-        anchor={anchor}
+        anchor={anchor()}
         align="end"
         items={conversationMenuItems(props.row.id, props.row.title)}
         onClose={() => { menuClosing.set(true); menuOpen.set(false); }}

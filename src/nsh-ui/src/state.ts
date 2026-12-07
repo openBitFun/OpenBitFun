@@ -48,7 +48,12 @@ import {
   tr,
   type AppLocale,
 } from "./i18n";
-import { markSessionSeen, reconcileSessionReadState, reconcileVisibleFleetReadState } from "./sessionStatusStore";
+import {
+  markSessionSeen,
+  markSessionSeenIfViewing,
+  reconcileSessionReadState,
+  reconcileVisibleFleetReadState,
+} from "./sessionStatusStore";
 import { reuseRows } from "./rowReuse";
 import { isCommandUnavailable as isMissingCommand } from "./hostCommands";
 import { clearPermissionsForSession } from "./permissionStore";
@@ -90,16 +95,16 @@ import {
   type TranscriptTurnView,
   type WorkspaceRecord,
 } from "./api";
-import { compactLayout } from "./theme";
+import { compactLayout, layout } from "./theme";
 import { noteTranscriptSource } from "./toolDetailStore";
 import {
   activeSessionId, activeSessionDevice, activeSessionKey,
-  secondarySessionId, secondarySessionDevice, secondarySessionKey, splitPaneOpen,
+  secondarySessionId, secondarySessionDevice, secondarySessionKey, splitPaneOpen, sideQuestionOpen,
 } from "./sessionIdentity";
 
 export {
   activeSessionId, activeSessionDevice, activeSessionKey,
-  secondarySessionId, secondarySessionDevice, secondarySessionKey, splitPaneOpen,
+  secondarySessionId, secondarySessionDevice, secondarySessionKey, splitPaneOpen, sideQuestionOpen,
 } from "./sessionIdentity";
 
 /**
@@ -117,6 +122,8 @@ export type SceneId =
   | "device"
   | "library"
   | "home"
+  | "overview"
+  | "task-board"
   | "sessions"
   | "assistants"
   | "agents"
@@ -268,8 +275,11 @@ export function showDevice(deviceId: string): void {
   openSessionList();
 }
 
-export function navigateScene(requested: SceneId): void {
-  requestSceneChange(requested, () => commitSceneNavigation(requested));
+export function navigateScene(requested: SceneId, onNavigated?: () => void): void {
+  requestSceneChange(requested, () => batch(() => {
+    commitSceneNavigation(requested);
+    onNavigated?.();
+  }));
 }
 
 const MAX_NAV_HISTORY = 100;
@@ -407,12 +417,12 @@ export function swapAuxPanes(): void {
 }
 
 /** Left NavPanel width & session tree grouping. */
-export const NAV_MIN_WIDTH = 232;
-export const NAV_MAX_WIDTH = 360;
-export const NAV_DEFAULT_WIDTH = 264;
+export const NAV_MIN_WIDTH = layout.navMinWidth;
+export const NAV_MAX_WIDTH = layout.navMaxWidth;
+export const NAV_DEFAULT_WIDTH = layout.navDefaultWidth;
 /** A sidebar dragged narrower than this collapses, as the desktop's does. */
 export const NAV_COLLAPSE_WIDTH = 64;
-export const navWidth = signal(NAV_DEFAULT_WIDTH);
+export const navWidth = signal<number>(NAV_DEFAULT_WIDTH);
 export const sessionGrouping = signal<SessionGrouping>("grouped");
 /** Workspace rows the user folded in the sidebar, by workspace id. */
 export const collapsedWorkspaces = signal<Record<string, boolean>>({});
@@ -437,7 +447,7 @@ export function setSessionSplitRatio(ratio: number): void {
 }
 
 export function focusPane(pane: 0 | 1): void {
-  const next: 0 | 1 = splitPaneOpen() ? pane : 0;
+  const next: 0 | 1 = splitPaneOpen() || sideQuestionOpen() ? pane : 0;
   if (focusedPane() !== next) focusedPane.set(next);
 }
 
@@ -472,9 +482,6 @@ export async function loadShellLayout(): Promise<void> {
       }
       if (doc.auxPaneSide === "left" || doc.auxPaneSide === "right" || doc.auxPaneSide === "bottom") {
         auxPaneSide.set(doc.auxPaneSide);
-      }
-      if (typeof doc.sessionSplitRatio === "number" && Number.isFinite(doc.sessionSplitRatio)) {
-        setSessionSplitRatio(doc.sessionSplitRatio);
       }
       if (doc.sessionGrouping === "grouped" || doc.sessionGrouping === "flat") {
         sessionGrouping.set(doc.sessionGrouping);
@@ -519,7 +526,6 @@ export function persistShellLayout(): void {
     auxPaneWidth: auxPaneWidth(),
     auxPaneHeight: auxPaneHeight(),
     auxPaneSide: auxPaneSide(),
-    sessionSplitRatio: sessionSplitRatio(),
     sessionGrouping: sessionGrouping(),
     collapsedWorkspaces: collapsedWorkspaces(),
   };
@@ -763,6 +769,7 @@ function notifyWorkspaceChanged(): void {
 }
 
 const streamClearedHandlers = new Set<() => void>();
+const secondaryStreamClearedHandlers = new Set<() => void>();
 
 /** Lets `agentEvents` reset live round/tool state whenever streamed text is cleared. */
 export function onStreamCleared(handler: () => void): () => void {
@@ -770,6 +777,23 @@ export function onStreamCleared(handler: () => void): () => void {
   return () => {
     streamClearedHandlers.delete(handler);
   };
+}
+
+export function onSecondaryStreamCleared(handler: () => void): () => void {
+  secondaryStreamClearedHandlers.add(handler);
+  return () => {
+    secondaryStreamClearedHandlers.delete(handler);
+  };
+}
+
+export function clearSecondaryStreamedText(): void {
+  for (const handler of [...secondaryStreamClearedHandlers]) {
+    try {
+      handler();
+    } catch {
+      // Never block stream cleanup.
+    }
+  }
 }
 
 const runningTurnHandlers = new Set<(sessionId: string, snapshot: RunningTurnSnapshot) => void>();
@@ -1394,7 +1418,9 @@ export async function loadSessions(options?: { autoSelect?: boolean; background?
       if (activeWorkspaceKey() !== workspace) return;
       applyFleetWorkspaceRows();
       const first = sessions()[0];
-      if (autoSelect && !activeSessionId() && first) selectSession(first.sessionId, deviceContext());
+      if (autoSelect && !activeSessionId() && first) {
+        selectSession(first.sessionId, deviceContext(), undefined, { autoSelected: true });
+      }
     }, stepOptions);
     return;
   }
@@ -1405,7 +1431,7 @@ export async function loadSessions(options?: { autoSelect?: boolean; background?
     sessionCursor.set(page.nextCursor ?? null);
     sessionHasMore.set(page.hasMore === true);
     if (autoSelect && !activeSessionId() && page.sessions?.length) {
-      selectSession(page.sessions[0].sessionId);
+      selectSession(page.sessions[0].sessionId, undefined, undefined, { autoSelected: true });
     }
   }), stepOptions);
 }
@@ -1486,7 +1512,7 @@ export function selectSession(
   sessionId: string,
   deviceId?: string,
   workspaceId?: string,
-  options?: { freshlyCreated?: boolean },
+  options?: { freshlyCreated?: boolean; autoSelected?: boolean },
 ): void {
   const previous = activeSessionId();
   const previousKey = activeSessionKey();
@@ -1530,16 +1556,18 @@ export function selectSession(
   // A session just returned by `create_session` has zero turns, no unread
   // completion receipt, and no pending interaction mailbox to hydrate.
   if (freshlyCreated) return;
-  // Opening a session is what makes it read; its row compares against this stamp.
+  // Opening a session is what makes it read; automatic workspace-load selection
+  // only marks read when the user is actively viewing the Sessions scene in a
+  // focused window (never while on mobile's list, another scene, or unfocused).
   const row = sessions().find(item => item.sessionId === sessionId);
   const fleetRow = fleetActive() ? fleetSessionRow(device, sessionId) : null;
   const resolvedWs = owner || row?.workspaceId || activeWorkspaceId() || undefined;
-  markSessionSeen(
-    sessionId,
-    sessionLastActivityMs(row) ?? fleetRow?.lastActivityMs,
-    device,
-    resolvedWs,
-  );
+  const seenActivity = sessionLastActivityMs(row) ?? fleetRow?.lastActivityMs;
+  if (options?.autoSelected) {
+    markSessionSeenIfViewing(sessionId, seenActivity, device, resolvedWs);
+  } else {
+    markSessionSeen(sessionId, seenActivity, device, resolvedWs);
+  }
   const accountId = controllerAccount()?.accountId;
   if (accountId && device && resolvedWs) rememberSessionHint(accountId, { deviceId: device, workspaceId: resolvedWs, sessionId });
   const sameSessionWithHistory =
@@ -1560,6 +1588,31 @@ export function selectSession(
   // boot so it never contends with the active session's first transcript fetch).
   runAfterInitialHydration(() => {
     if (activeSessionId() === sessionId) void loadQuestionMailbox(sessionId);
+  });
+}
+
+/** Dismisses the primary transcript while keeping the session and its composer draft. */
+export function closeSessionView(): void {
+  const sessionId = activeSessionId();
+  const key = activeSessionKey();
+  if (!sessionId || !key) return;
+  batch(() => {
+    cancelPendingTranscriptBackfill();
+    turnsLoadSeq += 1;
+    earlierLoadSeq += 1;
+    earlierLoadInFlight = false;
+    setActiveSession(null);
+    notifySessionSwitch("leave", sessionId, key);
+    transcriptCursor = null;
+    transcriptHasEarlier.set(false);
+    sessionTurns.set([]);
+    turnsLoading.set(false);
+    transcriptNotice.set("");
+    attachmentNotice.set("");
+    runningTurnId.set(null);
+    clearPendingTurn();
+    clearStreamedText();
+    turnError.set("");
   });
 }
 
@@ -2072,7 +2125,29 @@ export async function loadTurns(
           activeSessionDevice(),
         );
       });
-      if (view.runningTurn?.activeTurnId) notifyRunningTurn(sessionId, view.runningTurn);
+      if (view.runningTurn?.activeTurnId) {
+        notifyRunningTurn(sessionId, view.runningTurn);
+      } else {
+        // Reconcile stale local running state when the authoritative transcript
+        // view reports no running turn (e.g. missed terminal event or after stop).
+        const staleTurn = runningTurns()[key];
+        const pending = pendingTurnState();
+        const optimisticStart =
+          pending &&
+          matchesPendingSession(pending, sessionId, key) &&
+          (!pending.turnId || pending.turnId === staleTurn);
+        if (staleTurn && !optimisticStart) {
+          runningTurns.update(current => {
+            if (current[key] !== staleTurn) return current;
+            const next = { ...current };
+            delete next[key];
+            return next;
+          });
+          if (activeSessionKey() === key && runningTurnId() === staleTurn) {
+            runningTurnId.set(null);
+          }
+        }
+      }
       if (
         ((view.mode === "full" && view.hasEarlier) || (view.mode === "after" && transcriptHasEarlier())) &&
         shouldAutoBackfillTurns(list)
@@ -2477,33 +2552,57 @@ export async function sendTurn(
  * Stops the turn the host reported as running (`stop_dialog_turn` interrupts
  * when it can and cancels otherwise, so every client stops the same way).
  */
+export const stoppingPrimaryTurn = signal<boolean>(false);
+
+function isNoRunningTurnError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /no running turn to stop/i.test(message);
+}
+
 export async function stopRunningTurn(): Promise<void> {
+  if (stoppingPrimaryTurn()) return;
   const sessionId = activeSessionId();
-  const turnId = runningTurnId();
-  if (!sessionId || !turnId) return;
+  if (!sessionId) return;
   const key = activeSessionKey() ?? sessionKey(sessionId);
   const device = activeSessionDevice();
-  await runStep(async () => {
-    await stopDialogTurn(sessionId, turnId, { target: device });
-    if (runningTurns()[key] && runningTurns()[key] !== turnId) return;
-    if (activeSessionKey() === key && runningTurnId() === turnId) runningTurnId.set(null);
-    clearQuestionsForSession(sessionId, device);
-    clearPermissionsForSession(sessionId, device);
-    runningTurns.update(current => {
-      if (current[key] !== turnId) return current;
-      const next = { ...current };
-      delete next[key];
-      return next;
+  const fleetRunning = fleetActive() && fleetSessionRow(device, sessionId)?.status === "running";
+  const turnId = runningTurnId() ?? runningTurns()[key] ?? null;
+  if (!turnId && !fleetRunning) return;
+
+  stoppingPrimaryTurn.set(true);
+  try {
+    await runStep(async () => {
+      try {
+        await stopDialogTurn(sessionId, turnId ?? undefined, { target: device });
+      } catch (error) {
+        if (!isNoRunningTurnError(error)) throw error;
+      }
+      if (turnId && runningTurns()[key] && runningTurns()[key] !== turnId) return;
+      if (activeSessionKey() === key && (!turnId || runningTurnId() === turnId)) {
+        runningTurnId.set(null);
+      }
+      clearQuestionsForSession(sessionId, device);
+      clearPermissionsForSession(sessionId, device);
+      runningTurns.update(current => {
+        if (turnId && current[key] !== turnId) return current;
+        if (!(key in current)) return current;
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
+      void refreshSessionsSilently();
+      if (activeSessionKey() !== key) return;
+      void loadTurns(sessionId, { silent: true }).then(loaded => {
+        if (!loaded || activeSessionKey() !== key || (runningTurnId() && (!turnId || runningTurnId() !== turnId))) return;
+        const pending = pendingTurnState();
+        if (pending?.turnId && turnId && pending.turnId !== turnId && matchesPendingSession(pending, sessionId, key)) return;
+        clearStreamedText();
+        clearPendingTurn(sessionId, key, turnId ?? undefined);
+      });
     });
-    if (activeSessionKey() !== key) return;
-    void loadTurns(sessionId, { silent: true }).then(loaded => {
-      if (!loaded || activeSessionKey() !== key || (runningTurnId() && runningTurnId() !== turnId)) return;
-      const pending = pendingTurnState();
-      if (pending?.turnId && pending.turnId !== turnId && matchesPendingSession(pending, sessionId, key)) return;
-      clearStreamedText();
-      clearPendingTurn(sessionId, key, turnId);
-    });
-  });
+  } finally {
+    stoppingPrimaryTurn.set(false);
+  }
 }
 
 /** The agent a new session starts as when nothing else was chosen here. */

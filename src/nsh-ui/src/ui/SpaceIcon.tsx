@@ -1,7 +1,7 @@
 import { Text } from "nsh";
+import { iconSvgMarkup } from "../../../../design-system/packages/nsh-ui/src/iconArtwork";
 import { textLineHeight, textSize } from "../theme";
 import { Icon, type IconName } from "./icons";
-import { LUCIDE_PATHS } from "./lucideIcons";
 import { firstAvatarGrapheme } from "./studio";
 
 /**
@@ -60,7 +60,6 @@ export function SpaceIcon(props: { icon: string; color: string; size?: number })
 }
 
 export function spaceSystemIconSvg(icon: string): string {
-  const paths = LUCIDE_PATHS[spaceIconName(icon)] ?? LUCIDE_PATHS.package;
-  const shapes = paths.map(path => `<path d="${path}"/>`).join("");
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${shapes}</svg>`;
+  const svg = iconSvgMarkup(spaceIconName(icon), 1.6) ?? iconSvgMarkup("package", 1.6)!;
+  return svg.replaceAll("currentColor", "white");
 }

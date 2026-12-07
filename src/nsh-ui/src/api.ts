@@ -24,6 +24,7 @@ export interface WorkspaceRecord {
   connectionName?: string;
   sshHost?: string;
   iconGlyph?: string;
+  identity?: { avatar?: string | null } | null;
   directoryUnavailable?: boolean;
   lastAccessed?: number;
 }
@@ -548,6 +549,55 @@ export function pasteWorkspaceFiles(
   );
 }
 
+export interface StagedControllerImage {
+  sourcePath: string;
+  name: string;
+  mimeType: string;
+  fileSize: number;
+  width?: number;
+  height?: number;
+  imagePath?: string;
+  dataUrl?: string;
+}
+
+export interface StagedControllerFile {
+  sourcePath: string;
+  name: string;
+  path: string;
+  relativePath?: string;
+  isDirectory: boolean;
+  sizeBytes: number;
+  mimeType?: string;
+  staged: boolean;
+}
+
+export interface StageControllerAttachmentsResponse {
+  images: StagedControllerImage[];
+  files: StagedControllerFile[];
+  failed: Array<{ path: string; error: string }>;
+}
+
+/**
+ * Stages controller-local files, folders, or images for a composer session on
+ * either the local workspace (zero-copy metadata verification) or a fleet peer /
+ * remote SSH/Docker workspace (inline images + chunked runtime attachment upload).
+ */
+export function stageControllerAttachments(
+  connection: ReturnType<typeof backendConnection>,
+  request: {
+    sourcePaths: string[];
+    workspaceId: string;
+    targetDeviceId?: string;
+    transferId?: string;
+  },
+) {
+  return invokeDesktopPaste<StageControllerAttachmentsResponse>(
+    connection,
+    "stage_controller_attachments",
+    request,
+  );
+}
+
 /**
  * Workspace search. `search_files` streams its progress through events and
  * returns the rows this call already has; the scene renders those and does not
@@ -945,11 +995,18 @@ export const unarchiveSession = (sessionId: string, workspaceId: string, route?:
 export const deletePersistedSession = (sessionId: string, workspaceId: string, route?: InvokeCommandOptions) =>
   invokeCommand<unknown>("delete_persisted_session", { session_id: sessionId, workspace_id: workspaceId }, route);
 
-export const forkSession = (sourceSessionId: string, sourceTurnId: string, workspaceId: string, route?: InvokeCommandOptions) =>
-  invokeCommand<{ sessionId: string }>("fork_session", {
+export const forkSession = (
+  sourceSessionId: string,
+  sourceTurnId: string,
+  workspaceId: string,
+  route?: InvokeCommandOptions,
+  options?: { targetAgentType?: string },
+) =>
+  invokeCommand<{ sessionId: string; sessionName?: string; agentType?: string }>("fork_session", {
     source_session_id: sourceSessionId,
     source_turn_id: sourceTurnId,
     workspace_id: workspaceId,
+    ...(options?.targetAgentType ? { target_agent_type: options.targetAgentType } : {}),
   }, route);
 
 /**
@@ -1092,6 +1149,10 @@ export interface SessionModeCatalogEntry {
   description: string;
   profile: boolean;
   switchable: boolean;
+  runtimeKind?: "native" | "acp" | (string & {});
+  clientId?: string;
+  availability?: "ready" | "needs_setup" | "unavailable" | (string & {});
+  statusHint?: string;
 }
 
 export interface SessionModeCatalog {
@@ -1100,6 +1161,97 @@ export interface SessionModeCatalog {
   sessionModeId?: string;
   sessionStarted?: boolean;
 }
+
+export interface AcpAvailableCommand {
+  name: string;
+  description: string;
+  inputHint?: string;
+}
+
+export interface AcpPlanEntry {
+  content: string;
+  priority: string;
+  status: string;
+}
+
+export interface AcpSessionModelOption {
+  id: string;
+  name: string;
+  providerName?: string;
+  description?: string;
+}
+
+export interface AcpSessionConfigSelectOption {
+  value: string;
+  name: string;
+  description?: string;
+}
+
+export type AcpSessionConfigOption =
+  | {
+      id: string;
+      name: string;
+      description?: string;
+      category?: string;
+      type: "select";
+      currentValue: string;
+      options: AcpSessionConfigSelectOption[];
+    }
+  | {
+      id: string;
+      name: string;
+      description?: string;
+      category?: string;
+      type: "boolean";
+      currentValue: boolean;
+    };
+
+export interface AcpSessionOptions {
+  agentDisconnected?: boolean;
+  needsInitialOptions?: boolean;
+  availableCommands?: AcpAvailableCommand[];
+  currentModelId?: string | null;
+  availableModels: AcpSessionModelOption[];
+  modelConfigId?: string | null;
+  configOptions: AcpSessionConfigOption[];
+}
+
+export const getAcpSessionOptions = (request: {
+  sessionId: string;
+  clientId: string;
+  observeOnly?: boolean;
+  workspaceId?: string;
+  workspacePath?: string;
+}, route?: InvokeCommandOptions) =>
+  invokeCommand<AcpSessionOptions>("get_acp_session_options", request, route);
+
+export const getAcpSessionCommands = (request: {
+  sessionId: string;
+  clientId: string;
+  observeOnly?: boolean;
+  workspaceId?: string;
+  workspacePath?: string;
+}, route?: InvokeCommandOptions) =>
+  invokeCommand<AcpAvailableCommand[]>("get_acp_session_commands", request, route);
+
+export const setAcpSessionModel = (request: {
+  sessionId: string;
+  clientId: string;
+  modelId: string;
+  workspaceId?: string;
+  workspacePath?: string;
+}, route?: InvokeCommandOptions) =>
+  invokeCommand<AcpSessionOptions>("set_acp_session_model", request, route);
+
+export const setAcpSessionConfigOption = (request: {
+  sessionId: string;
+  clientId: string;
+  configId: string;
+  value: { type: "select"; value: string } | { type: "boolean"; value: boolean };
+  workspaceId?: string;
+  workspacePath?: string;
+}, route?: InvokeCommandOptions) =>
+  invokeCommand<AcpSessionOptions>("set_acp_session_config_option", request, route);
 
 export const getSessionModeCatalog = (request: {
   workspaceId?: string;
@@ -1177,10 +1329,15 @@ interface SnapshotCleanupResult {
   errors: string[];
 }
 
-export function inspectSnapshotStorage(period: SnapshotPeriod) {
-  return invokeCommand<SnapshotStorageOverview>("inspect_snapshot_storage", { period });
+export function inspectSnapshotStorage(period: SnapshotPeriod, route?: InvokeCommandOptions) {
+  return invokeCommand<SnapshotStorageOverview>("inspect_snapshot_storage", { period }, route);
 }
 
-export function cleanSnapshotStorage(workspaceId: string, period: SnapshotPeriod, candidates: SnapshotCandidate[]) {
-  return invokeCommand<SnapshotCleanupResult>("clean_snapshot_storage", { workspaceId, period, candidates });
+export function cleanSnapshotStorage(
+  workspaceId: string,
+  period: SnapshotPeriod,
+  candidates: SnapshotCandidate[],
+  route?: InvokeCommandOptions,
+) {
+  return invokeCommand<SnapshotCleanupResult>("clean_snapshot_storage", { workspaceId, period, candidates }, route);
 }

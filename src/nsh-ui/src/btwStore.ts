@@ -5,20 +5,34 @@
 // transcript or sidebar. After confirmation and any required `btw_cancel`
 // acknowledgement, closing the pane releases its ephemeral state.
 
-import { batch, signal, Storage } from "nsh";
+import { batch, signal, Storage, untracked } from "nsh";
 import {
   buildAttachmentContexts,
-  composeMessageWithFileAttachments,
+  composerMessage,
   type FileAttachment,
   type ImageAttachment,
 } from "./attachmentStore";
+import { replayStepStartTime, type StepStartTime } from "./liveToolEvents";
 import type { LiveModelRound } from "./agentEvents";
 import type { SessionTranscriptView, TranscriptTurnView } from "./api";
+import { chooseSessionPermissionMode, contextUsage, restoreContextUsage } from "./composerStatusStore";
+import type { PermissionMode } from "./permissionPolicyStore";
 import { admitRuntimeEvent, type RuntimeReplayFloor } from "./runtimeEventReplay";
+import { sideQuestionOpen, splitPaneOpen } from "./sessionIdentity";
+import {
+  mergeSessionReferences,
+  sessionReferenceDraft,
+  sessionReferenceKey,
+  type SessionReferenceCandidate,
+  type SessionReferenceDraft,
+} from "./sessionReferences";
 import { reduceSideQuestionRounds, SIDE_QUESTION_EVENTS } from "./sideQuestionEvents";
+import { focusedPane, sessionKey, workspaces } from "./state";
 import { noteTranscriptSource } from "./toolDetailStore";
 import { fleetActive, invokeCommand, listenEvent } from "./bridge";
 import { isMissingCommand } from "./settingsMutations";
+
+export { sideQuestionOpen } from "./sessionIdentity";
 
 export type SideQuestionState = "idle" | "running" | "done" | "failed" | "cancelled";
 
@@ -34,16 +48,24 @@ export interface SideQuestion {
   transcript?: TranscriptTurnView;
   startedAt: number;
   images?: ImageAttachment[];
+  referenceDraft?: SessionReferenceDraft;
+  composerPresentation?: unknown;
   answer: string;
   state: SideQuestionState;
   error?: string;
 }
 
-export const sideQuestionOpen = signal(false);
 export const sideQuestionDraft = signal("");
 export const sideQuestionImageAttachments = signal<ImageAttachment[]>([]);
 export const sideQuestionFileAttachments = signal<FileAttachment[]>([]);
+export const sideQuestionSessionReferences = signal<SessionReferenceCandidate[]>([]);
 export const sideQuestionModelOverride = signal<string | null>(null);
+/** `undefined` inherits the parent session's reasoning preset; `null` selects the model default. */
+export const sideQuestionReasoningOverride = signal<string | null | undefined>(undefined);
+/** `null` inherits the parent session's context window length. */
+export const sideQuestionContextLengthOverride = signal<number | null>(null);
+/** Pre-creation permission override applied as soon as the ephemeral child session is admitted. */
+export const sideQuestionPermissionOverride = signal<PermissionMode | null | undefined>(undefined);
 export const sideQuestion = signal<SideQuestion | null>(null);
 /** Multi-turn ephemeral messages inside the active BTW side-question pane. */
 export const sideQuestionHistory = signal<SideQuestion[]>([]);
@@ -57,6 +79,9 @@ export interface SideQuestionTarget {
   workspaceId?: string | null;
   workspacePath?: string | null;
   modelId?: string | null;
+  reasoningPreset?: string | null;
+  hasExplicitReasoning?: boolean;
+  contextWindowOverride?: number | null;
 }
 export const sideQuestionTarget = signal<SideQuestionTarget | null>(null);
 /** Set when the session's host predates `btw_ask_stream`. */
@@ -127,6 +152,7 @@ async function finishSideQuestionClose(request: SideQuestionCloseRequest, skipNe
       if (request.action !== "reset") {
         sideQuestionOpen.set(false);
         sideQuestionTarget.set(null);
+        focusedPane.set(0);
       }
       sideQuestionCloseRequest.set(null);
       if (skipNextTime) setConfirmBtwClose(false);
@@ -153,9 +179,18 @@ export function removeSideQuestionFileAttachment(id: string): void {
   sideQuestionFileAttachments.update(list => list.filter(item => item.id !== id));
 }
 
+export function addSideQuestionSessionReference(reference: SessionReferenceCandidate): void {
+  sideQuestionSessionReferences.update(list => mergeSessionReferences(list, [reference]));
+}
+
+export function removeSideQuestionSessionReference(key: string): void {
+  sideQuestionSessionReferences.update(list => list.filter(item => sessionReferenceKey(item) !== key));
+}
+
 function clearSideQuestionAttachments(): void {
   sideQuestionImageAttachments.set([]);
   sideQuestionFileAttachments.set([]);
+  sideQuestionSessionReferences.set([]);
 }
 
 function newId(prefix: string): string {
@@ -178,9 +213,12 @@ export function openSideQuestion(target: SideQuestionTarget, question: string, o
     requestSideQuestionClose(() => openSideQuestion(target, question, onOpen), "replace");
     return;
   }
-  sideQuestionTarget.set(target);
-  sideQuestionUnsupported.set(false);
-  sideQuestionOpen.set(true);
+  batch(() => {
+    sideQuestionTarget.set(target);
+    sideQuestionUnsupported.set(false);
+    sideQuestionOpen.set(true);
+    focusedPane.set(1);
+  });
   onOpen?.();
   if (question) void askSideQuestion(target, question);
 }
@@ -199,6 +237,9 @@ function resetSideQuestionThread(): void {
     sideQuestionDraft.set("");
     clearSideQuestionAttachments();
     sideQuestionModelOverride.set(null);
+    sideQuestionReasoningOverride.set(undefined);
+    sideQuestionContextLengthOverride.set(null);
+    sideQuestionPermissionOverride.set(undefined);
     sideQuestionUnsupported.set(false);
     sideQuestionStopError.set("");
   });
@@ -224,7 +265,10 @@ export async function askSideQuestion(
   if (sideQuestionClosing() || sideQuestionCloseRequest()) return;
   const outgoingImages = [...sideQuestionImageAttachments()];
   const outgoingFiles = [...sideQuestionFileAttachments()];
-  const text = composeMessageWithFileAttachments(question, outgoingFiles);
+  const outgoingReferences = [...sideQuestionSessionReferences()];
+  const { message } = composerMessage(question, outgoingFiles, outgoingReferences);
+  const { text, displayText, userMessageMetadata } = message;
+  const referenceDraft = sessionReferenceDraft(userMessageMetadata?.composerPresentation);
   if ((!text && outgoingImages.length === 0) || !target.sessionId) return;
   const previous = sideQuestion();
   if (previous?.state === "running") {
@@ -236,8 +280,31 @@ export async function askSideQuestion(
   // start a clean thread if the user switched parent sessions.
   const sameParent = sideQuestionParentId() === target.sessionId && previous?.deviceId === target.deviceId && Boolean(sideQuestionChildId());
   const childSessionId = sameParent ? sideQuestionChildId()! : newId("btw_session");
-  const imageContexts = buildAttachmentContexts(outgoingImages);
-  const modelId = target.modelId ?? sideQuestionModelOverride();
+  const targetWorkspace = target.workspaceId
+    ? (workspaces().find(ws => ws.id === target.workspaceId) ?? null)
+    : null;
+  const imageContexts = buildAttachmentContexts(outgoingImages, {
+    deviceId: target.deviceId,
+    workspace: targetWorkspace,
+  });
+  const modelId = target.modelId !== undefined ? target.modelId : sideQuestionModelOverride();
+  const hasExplicitReasoning = target.hasExplicitReasoning ?? (untracked(sideQuestionReasoningOverride) !== undefined);
+  const reasoningPreset = target.hasExplicitReasoning
+    ? (target.reasoningPreset ?? null)
+    : untracked(sideQuestionReasoningOverride) ?? null;
+  const contextWindowOverride =
+    target.contextWindowOverride !== undefined
+      ? target.contextWindowOverride
+      : untracked(sideQuestionContextLengthOverride);
+  const initialModelSelection =
+    modelId && (hasExplicitReasoning || contextWindowOverride != null)
+      ? {
+          modelId,
+          ...(hasExplicitReasoning ? { reasoningPreset } : {}),
+          ...(contextWindowOverride != null ? { contextWindowOverride } : {}),
+        }
+      : undefined;
+  const pendingPermission = untracked(sideQuestionPermissionOverride);
 
   const requestId = newId("btw");
   const entry: SideQuestion = {
@@ -246,11 +313,13 @@ export async function askSideQuestion(
     childSessionId,
     parentSessionId: target.sessionId,
     deviceId: target.deviceId,
-    question: text,
+    question: displayText || text,
     workspaceId: target.workspaceId ?? undefined,
     rounds: [],
     startedAt: Date.now(),
     ...(outgoingImages.length > 0 ? { images: outgoingImages } : {}),
+    ...(referenceDraft ? { referenceDraft } : {}),
+    ...(userMessageMetadata?.composerPresentation ? { composerPresentation: userMessageMetadata.composerPresentation } : {}),
     answer: "",
     state: "running",
   };
@@ -259,6 +328,7 @@ export async function askSideQuestion(
   replayFloor = undefined;
   batch(() => {
     sideQuestionOpen.set(true);
+    focusedPane.set(1);
     sideQuestionTarget.set(target);
     sideQuestionParentId.set(target.sessionId);
     sideQuestionChildId.set(childSessionId);
@@ -281,10 +351,22 @@ export async function askSideQuestion(
       childSessionId: entry.childSessionId,
       childSessionName: oneLine(text || "image"),
       ...(modelId ? { modelId } : {}),
+      ...(initialModelSelection ? { initialModelSelection } : {}),
       ...(imageContexts.length > 0 ? { imageContexts } : {}),
+      ...(userMessageMetadata ? { userMessageMetadata } : {}),
     },
     fleetActive() && target.deviceId ? { target: target.deviceId } : undefined,
-  ).catch(error => {
+  ).then(() => {
+    if (pendingPermission !== undefined && sideQuestionChildId() === entry.childSessionId) {
+      sideQuestionPermissionOverride.set(undefined);
+      void chooseSessionPermissionMode(pendingPermission, {
+        sessionId: entry.childSessionId,
+        workspaceId: target.workspaceId ?? null,
+        workspacePath: target.workspacePath ?? null,
+        turnId: entry.turnId,
+      });
+    }
+  }).catch(error => {
     if (sideQuestion()?.requestId !== entry.requestId) return;
     if (isMissingCommand(error, "btw_ask_stream")) sideQuestionUnsupported.set(true);
     const message = error instanceof Error ? error.message : String(error ?? "");
@@ -350,14 +432,14 @@ let replayFloor: RuntimeReplayFloor | undefined;
 let refreshRequested = false;
 let pendingRead: { childId: string; events: Array<{ event: string; payload: Record<string, unknown> }> } | null = null;
 
-function applyEvent(entry: SideQuestion, event: string, payload: Record<string, unknown>): SideQuestion {
+function applyEvent(entry: SideQuestion, event: string, payload: Record<string, unknown>, startTime?: StepStartTime): SideQuestion {
   const turnId = payload.turnId ?? payload.turn_id;
   const diagnostic = payload.diagnostic as Record<string, unknown> | undefined;
   if (event === "agentic://model-round-attempt-superseded") {
     const attempt = diagnostic?.attemptId ?? diagnostic?.attempt_id;
     if (typeof attempt === "string") supersededAttempts.add(attempt);
   }
-  const rounds = reduceSideQuestionRounds(entry.rounds, event, payload, supersededAttempts);
+  const rounds = reduceSideQuestionRounds(entry.rounds, event, payload, supersededAttempts, startTime);
   const state: SideQuestionState = event === "agentic://dialog-turn-completed" ? "done"
     : event === "agentic://dialog-turn-failed" ? "failed"
     : event === "agentic://dialog-turn-cancelled" || event === "agentic://dialog-turn-interrupted" ? "cancelled"
@@ -378,6 +460,8 @@ export async function refreshSideQuestionTranscript(): Promise<void> {
   }
   const read = { childId: current.childSessionId, events: [] as Array<{ event: string; payload: Record<string, unknown> }> };
   pendingRead = read;
+  const usageKey = sessionKey(current.childSessionId, current.deviceId);
+  const usageAtStart = untracked(() => contextUsage()[usageKey]);
   try {
     const view = await invokeCommand<SessionTranscriptView>("get_session_transcript_view", {
       session_id: current.childSessionId,
@@ -386,6 +470,7 @@ export async function refreshSideQuestionTranscript(): Promise<void> {
       tool_detail: "summary",
     }, fleetActive() && current.deviceId ? { target: current.deviceId } : undefined);
     if (sideQuestionChildId() !== current.childSessionId || sideQuestion()?.deviceId !== current.deviceId) return;
+    restoreContextUsage(usageKey, view.contextUsage, usageAtStart);
     noteTranscriptSource(view.turns, { sessionId: current.childSessionId, workspaceId: current.workspaceId, deviceId: current.deviceId });
     batch(() => {
       for (const turn of view.turns ?? []) {
@@ -403,13 +488,14 @@ export async function refreshSideQuestionTranscript(): Promise<void> {
           (!active.turnId || active.turnId === snapshot.activeTurnId)) {
         supersededAttempts.clear();
         let restored: SideQuestion = { ...active, rounds: [], answer: "", turnId: snapshot.activeTurnId };
+        const startTime = replayStepStartTime(active.rounds);
         for (const event of snapshot.events ?? []) {
-          if (event.payload && typeof event.payload === "object") restored = applyEvent(restored, event.eventName, event.payload as Record<string, unknown>);
+          if (event.payload && typeof event.payload === "object") restored = applyEvent(restored, event.eventName, event.payload as Record<string, unknown>, startTime);
         }
         replayFloor = { streamId: snapshot.streamId, cursor: snapshot.cursor };
         for (const event of read.events) {
           const admitted = admitRuntimeEvent(event.event, event.payload, replayFloor);
-          if (admitted) restored = applyEvent(restored, event.event, admitted as Record<string, unknown>);
+          if (admitted) restored = applyEvent(restored, event.event, admitted as Record<string, unknown>, startTime);
         }
         updateTurnEntry(active.requestId, () => restored);
       }
@@ -463,5 +549,6 @@ export function resetSideQuestion(): void {
     sideQuestionTarget.set(null);
     sideQuestionOpen.set(false);
     sideQuestionCloseRequest.set(null);
+    if (!untracked(splitPaneOpen)) focusedPane.set(0);
   });
 }

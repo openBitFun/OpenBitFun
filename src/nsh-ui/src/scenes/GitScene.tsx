@@ -2,7 +2,10 @@ import { ToolPaneHeader } from "../ui/toolPane";
 import { Canvas, cleanup, Clipboard, computed, effect, List, Scroll, signal, Text, untracked, View, type JSX, type ViewRef } from "nsh";
 import { ensureWorkspaceWatch, openFileAt } from "../fileStore";
 import { isRemoteWorkspace as isRemoteWorkspaceRecord, joinWorkspacePath } from "../shared/workspaceUtils";
-import { DiffView, Input } from "nsh/base";
+import { DiffView } from "nsh/base";
+import { DesignSystemProvider } from "../../../../design-system/packages/nsh-ui/src/appearance";
+import { ActionItem } from "../../../../design-system/packages/nsh-ui/src/actions";
+import { TabGroup } from "../../../../design-system/packages/nsh-ui/src/controls";
 import { basename, formatCount, formatPlural, formatRelativeTime } from "../format";
 import { currentLocale, localizeHostError, tr } from "../i18n";
 import {
@@ -113,6 +116,8 @@ import { toolDeviceId as deviceContext, toolWorkspace as activeWorkspace } from 
 import { navigateScene, openInAuxPane } from "../state";
 import {
   compactLayout,
+  componentAppearance,
+  componentWorkbenchAppearance,
   fontMono,
   layout,
   palette,
@@ -146,6 +151,7 @@ import {
   type SelectDropdownOption,
 } from "../ui/overlays";
 import {
+  FieldInput,
   Button,
   EmptyStateCard,
   focusRingStyle,
@@ -410,94 +416,16 @@ function GitUnderlineTabs(props: {
   paddingHorizontal?: number;
   onChange: (next: GitTab) => void;
 }) {
-  return (
+  return <DesignSystemProvider appearance={componentAppearance()}>
     <Scroll smoothWheel horizontal scrollbar={false} style={{ width: "100%", minWidth: 0 }}>
-      <View
-        role="tablist"
-        style={{
-          height: compactLayout() ? WORKBENCH_TOUCH_MIN : (props.height ?? 32),
-          flexDirection: "row",
-          alignItems: "stretch",
-          gap: space.lg,
-          paddingHorizontal: props.paddingHorizontal ?? space.md,
-        }}
-      >
-        <Each of={props.options} key={option => option.value}>
-          {option => (
-            <View
-              role="tab"
-              accessibilityLabel={option().accessibilityLabel}
-              accessibilityState={{ selected: option().value === props.value }}
-              hitSlop={touchSlop(32)}
-              onPress={() => props.onChange(option().value)}
-              style={{
-                position: "relative",
-                flexDirection: "row",
-                alignItems: "center",
-                gap: space.xs,
-                paddingVertical: space.xs,
-                cursor: "pointer",
-                userSelect: "none",
-                ...pressTransition(MOTION_DURATION.fast),
-              }}
-              activeStyle={tactileActiveStyle(0.97)}
-              focusVisibleStyle={focusRingStyle()}
-            >
-              <Text
-                style={{
-                  ...textStyle("caption", {
-                    color:
-                      option().value === props.value ? palette().text : palette().textMuted,
-                  }),
-                  fontWeight: option().value === props.value ? "600" : "500",
-                  numberOfLines: 1,
-                }}
-              >
-                {option().label}
-              </Text>
-              <If
-                when={
-                  option().badge !== undefined && option().badge !== null
-                    ? String(option().badge)
-                    : ""
-                }
-              >
-                {badgeText => (
-                  <Text
-                    style={{
-                      ...textStyle("caption", {
-                        color:
-                          option().value === props.value
-                            ? palette().accent
-                            : palette().textMuted,
-                        tabular: true,
-                      }),
-                      fontWeight: "600",
-                    }}
-                  >
-                    {badgeText()}
-                  </Text>
-                )}
-              </If>
-              <If when={option().value === props.value}>
-                <View
-                  style={{
-                    position: "absolute",
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    height: 2,
-                    borderRadius: radii.xs,
-                    backgroundColor: palette().accent,
-                  }}
-                />
-              </If>
-            </View>
-          )}
-        </Each>
-      </View>
+      <TabGroup<GitTab> variant="underline" value={props.value} onChange={props.onChange} wrap={false}
+        style={{ height: compactLayout() ? WORKBENCH_TOUCH_MIN : props.height ?? 32,
+          alignItems: "stretch", gap: space.lg, paddingHorizontal: props.paddingHorizontal ?? space.md }}
+        items={props.options.map(option => ({ value: option.value, label: option.label,
+          accessibilityLabel: option.accessibilityLabel, badge: option.badge == null ? undefined : option.badge,
+        }))} />
     </Scroll>
-  );
+  </DesignSystemProvider>;
 }
 
 function GroupHeader(props: {
@@ -652,62 +580,41 @@ function GitGroupRows<T>(props: {
  * action IconButtons (never nesting interactive controls inside role="button").
  */
 function GitFileRow(props: GitFileRowProps) {
-  const hovered = signal(false);
-  // A virtualized group recycles the row for another file: its hover is not the new file's.
-  effect(() => {
-    void props.rowLabel;
-    hovered.set(false);
-  });
-
   return (
-    <View
-      onMouseEnter={() => hovered.set(true)}
-      onMouseLeave={() => hovered.set(false)}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: space.sm,
-        paddingLeft: space.sm,
-        paddingRight: space.xs,
-        paddingVertical: space.xs,
-        minHeight: props.touch ? WORKBENCH_TOUCH_MIN : 32,
-        borderRadius: radii.xs,
-        borderCurve: "continuous",
-        backgroundColor: props.selected ? palette().accentSoft : "transparent",
-        ...paintTransition(MOTION_DURATION.fast),
-      }}
-      hoverStyle={{
-        backgroundColor: props.selected ? palette().accentSoft : palette().panelHover,
-      }}
-    >
-      <If when={props.checkPath}>
-        {checkPath => (
-          <RowCheckbox
-            path={checkPath()}
-            label={props.displayPath}
-          />
-        )}
-      </If>
-      <View
-        role="button"
+    <DesignSystemProvider appearance={componentWorkbenchAppearance()}>
+      <ActionItem
+        layout="row"
+        touch={props.touch}
         tooltip={<TooltipBubble text={props.displayPath} />}
-        accessibilityLabel={props.rowLabel}
-        accessibilityState={{ selected: props.selected }}
+        label={props.rowLabel}
+        selected={props.selected}
         onPress={props.onSelect}
-        style={{
-          flex: 1,
-          minWidth: 0,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: space.sm,
-          paddingVertical: space.xs,
-          borderRadius: radii.xs,
-          cursor: "pointer",
-          userSelect: "none",
-          ...paintTransition(MOTION_DURATION.fast),
-        }}
-        activeStyle={{ opacity: 0.88 }}
-        focusVisibleStyle={focusRingStyle()}
+        accessory={
+          <If when={props.checkPath}>
+            {checkPath => <RowCheckbox path={checkPath()} label={props.displayPath} />}
+          </If>
+        }
+        actions={<>
+          <IconButton
+            icon={props.primaryIcon}
+            size={props.touch ? "md" : "xs"}
+            iconSize={props.touch ? undefined : 12}
+            accessibilityLabel={props.primaryLabel}
+            tooltip={props.primaryTooltip}
+            disabled={props.disabled}
+            onPress={props.onPrimaryAction}
+          />
+          <IconButton
+            icon={props.discardIcon ?? "undo"}
+            size={props.touch ? "md" : "xs"}
+            iconSize={props.touch ? undefined : 12}
+            tone="danger"
+            accessibilityLabel={props.discardLabel}
+            tooltip={props.discardTooltip}
+            disabled={props.disabled}
+            onPress={props.onDiscard}
+          />
+        </>}
       >
         <View
           style={{
@@ -760,38 +667,8 @@ function GitFileRow(props: GitFileRowProps) {
             )}
           </If>
         </View>
-      </View>
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: space.xs,
-          flexShrink: 0,
-          opacity: props.touch || props.selected || hovered() ? 1 : 0.72,
-          ...paintTransition(MOTION_DURATION.fast),
-        }}
-      >
-        <IconButton
-          icon={props.primaryIcon}
-          size={props.touch ? "md" : "xs"}
-          iconSize={props.touch ? undefined : 12}
-          accessibilityLabel={props.primaryLabel}
-          tooltip={props.primaryTooltip}
-          disabled={props.disabled}
-          onPress={props.onPrimaryAction}
-        />
-        <IconButton
-          icon={props.discardIcon ?? "undo"}
-          size={props.touch ? "md" : "xs"}
-          iconSize={props.touch ? undefined : 12}
-          tone="danger"
-          accessibilityLabel={props.discardLabel}
-          tooltip={props.discardTooltip}
-          disabled={props.disabled}
-          onPress={props.onDiscard}
-        />
-      </View>
-    </View>
+      </ActionItem>
+    </DesignSystemProvider>
   );
 }
 
@@ -1299,7 +1176,7 @@ function WorkingCopyView(props: { compact?: boolean; stacked?: boolean; aux?: bo
                 paddingBottom: space.xs,
               }}
             >
-              <Input
+              <FieldInput
                 value={gitCommitMessage()}
                 multiline={true}
                 placeholder={tr("git.commitPlaceholder")}
@@ -3259,13 +3136,13 @@ export function GitScene(props: GitSceneProps = {}) {
             <Button
               label={tr("common.cancel")}
               variant="secondary"
-              size="md"
+              size="sm"
               onPress={() => closeCreateBranchModal()}
             />
             <Button
               label={tr("git.createAndCheckout")}
               variant="primary"
-              size="md"
+              size="sm"
               leadingIcon="git-branch"
               loading={gitActionBusy()}
               disabled={!newBranchName().trim() || gitActionBusy()}
@@ -3322,13 +3199,13 @@ export function GitScene(props: GitSceneProps = {}) {
             <Button
               label={tr("common.cancel")}
               variant="secondary"
-              size="md"
+              size="sm"
               onPress={() => closeAddWorktreeModal()}
             />
             <Button
               label={tr("git.createWorktree")}
               variant="primary"
-              size="md"
+              size="sm"
               leadingIcon="folder-plus"
               loading={gitActionBusy()}
               disabled={!newWorktreeBranch().trim() || gitActionBusy()}

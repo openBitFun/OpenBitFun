@@ -10,7 +10,6 @@
 
 import { FloatingNotice } from "./overlays";
 import { cleanup, effect, signal, Text, untracked, View, type JSX } from "nsh";
-import { Input } from "nsh/base";
 import { tr } from "../i18n";
 import {
   compactLayout,
@@ -27,7 +26,7 @@ import {
 } from "../theme";
 import { DeviceBadge, type DeviceException } from "./fleet";
 import { enterMotion, MOTION_DURATION, paintTransition, pressTransition, tactileActiveStyle } from "./motion";
-import { Button, TextField, focusRingStyle } from "./primitives";
+import { FieldInput, Button, TextField, focusRingStyle } from "./primitives";
 import { OpenBitFunLogoMark } from "./studio";
 import { superAgentUi } from "../productGates"; // wave23-E
 
@@ -82,6 +81,8 @@ export interface SignInViewProps {
   browserExpired?: boolean;
   onCopyCode?: () => void;
   codeCopied?: boolean;
+  onCopyLink?: () => void;
+  linkCopied?: boolean;
   onOpenPage?: () => void;
   onCheck?: () => void;
   onRestart?: () => void;
@@ -253,7 +254,7 @@ function EmailStep(outer: { p: SignInViewProps }) {
       <Button
         label={tr("signin.continue")}
         variant="primary"
-        size="lg"
+        size="sm"
         fullWidth
         style={tallButton()}
         loading={Boolean(props.busy)}
@@ -265,7 +266,7 @@ function EmailStep(outer: { p: SignInViewProps }) {
         <Button
           label={tr("signin.github")}
           variant="secondary"
-          size="lg"
+          size="sm"
           fullWidth
           style={tallButton()}
           disabled={Boolean(props.busy)}
@@ -347,7 +348,7 @@ function CodeField(outer: { p: SignInViewProps; onSubmit: () => void }) {
       hoverStyle={{ borderColor: props.error ? palette().danger : palette().borderStrong }}
       focusWithinStyle={{ borderColor: props.error ? palette().danger : palette().fieldFocusBorder }}
     >
-      <Input
+      <FieldInput
         value={props.code ?? ""}
         placeholder={"0".repeat(props.codeLength ?? DEFAULT_CODE_LENGTH)}
         autoFocus
@@ -405,7 +406,7 @@ function CodeStep(outer: { p: SignInViewProps }) {
       <Button
         label={tr("signin.signIn")}
         variant="primary"
-        size="lg"
+        size="sm"
         fullWidth
         style={tallButton()}
         loading={Boolean(props.busy)}
@@ -485,7 +486,7 @@ function BrowserStep(outer: { p: SignInViewProps }) {
             <Button
               label={tr("signin.openPage")}
               variant="primary"
-              size="lg"
+              size="sm"
               fullWidth
               style={tallButton()}
               leadingIcon="external-link"
@@ -493,6 +494,13 @@ function BrowserStep(outer: { p: SignInViewProps }) {
               onPress={() => props.onOpenPage?.()}
             />
             <View style={{ flexDirection: "row", justifyContent: "center", flexWrap: "wrap", gap: space.sm }}>
+              <If when={props.onCopyLink ? "1" : ""}>
+                <LinkButton
+                  label={props.linkCopied ? tr("common.copied") : tr("signin.copyLink")}
+                  accessibilityLabel="home-github-copy-link"
+                  onPress={() => props.onCopyLink?.()}
+                />
+              </If>
               <LinkButton
                 label={props.busy ? tr("signin.checking") : tr("signin.checkNow")}
                 accessibilityLabel="home-github-poll"
@@ -512,7 +520,7 @@ function BrowserStep(outer: { p: SignInViewProps }) {
         <Button
           label={tr("signin.startAgain")}
           variant="primary"
-          size="lg"
+          size="sm"
           fullWidth
         style={tallButton()}
           loading={Boolean(props.busy)}
@@ -565,7 +573,7 @@ function ReadyStep(outer: { p: SignInViewProps }) {
             <Button
               label={tr("signin.copyInstall")}
               variant="secondary"
-              size="md"
+              size="sm"
               leadingIcon="copy"
               accessibilityLabel={`${props.idPrefix}-copy-install`}
               onPress={() => props.onCopyInstall?.()}
@@ -575,7 +583,7 @@ function ReadyStep(outer: { p: SignInViewProps }) {
             <Button
               label={tr("signin.phone")}
               variant="secondary"
-              size="md"
+              size="sm"
               leadingIcon="smartphone"
               accessibilityLabel={`${props.idPrefix}-open-phone`}
               onPress={() => props.onOpenPhone?.()}
@@ -586,7 +594,7 @@ function ReadyStep(outer: { p: SignInViewProps }) {
       <Button
         label={tr("signin.start")}
         variant="primary"
-        size="lg"
+        size="sm"
         fullWidth
         style={tallButton()}
         accessibilityLabel={`${props.idPrefix}-start`}
@@ -603,7 +611,7 @@ function ModelStep(outer: { p: SignInViewProps }) {
       <Button
         label={tr("signin.modelTitle")}
         variant="primary"
-        size="lg"
+        size="sm"
         fullWidth
         style={tallButton()}
         accessibilityLabel={`${props.idPrefix}-choose-model`}

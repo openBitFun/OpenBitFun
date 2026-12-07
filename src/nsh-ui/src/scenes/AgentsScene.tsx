@@ -9,6 +9,7 @@ import {
   agentsLoading,
   agentsNotice,
   allCatalogAgents,
+  availableModes,
   builderDraft,
   POOL_TOKEN_PREFIX,
   parentSubagents,
@@ -86,6 +87,7 @@ import {
 } from "./LibraryChrome";
 import { AgentSkillGroups } from "./AgentSkillGroups";
 import { AgentToolGroups } from "./AgentToolGroups";
+import { AgentHarnessOverview } from "./AgentHarnessOverview";
 import { ChoiceCheckbox } from "../ui/ChoiceIndicator";
 import { Icon, type IconName } from "../ui/icons";
 import type { MessageKey } from "../locales/en-US";
@@ -117,7 +119,7 @@ import {
   InlineBanner,
   InlineConfirmBar,
   InputBox,
-  SearchInput,
+  SearchField,
   SegmentedTabs,
 } from "../ui/primitives";
 
@@ -272,7 +274,7 @@ function BotCard(props: { item: AgentCatalogItem }) {
               variant="secondary"
               size="xs"
               pill={false}
-              leadingIcon="chat"
+              leadingIcon="message-circle"
               accessibilityLabel={`agent-start-thread-${props.item.id}`}
               style={libraryTouchStyle()}
               onPress={() => startThreadWithMode(props.item.id)}
@@ -542,7 +544,7 @@ function AgentBuilderModal() {
                 <Button
                   label={tr("common.cancel")}
                   variant="ghost"
-                  size="md"
+                  size="sm"
                   accessibilityLabel="agent-builder-close"
                   onPress={handleClose}
                 />
@@ -556,7 +558,7 @@ function AgentBuilderModal() {
                           : tr("common.saveChanges")
                     }
                     variant="primary"
-                    size="md"
+                    size="sm"
                     pill={false}
                     loading={builderSaving()}
                     disabled={builderSaving() || builderLoading()}
@@ -568,7 +570,7 @@ function AgentBuilderModal() {
                   <Button
                     label={builderSaving() ? tr("common.saving") : tr("agents.saveSubagentConfig")}
                     variant="primary"
-                    size="md"
+                    size="sm"
                     pill={false}
                     loading={builderSaving()}
                     disabled={builderSaving()}
@@ -586,7 +588,7 @@ function AgentBuilderModal() {
                   <Button
                     label={tr("common.resetDefaults")}
                     variant="ghost"
-                    size="md"
+                    size="sm"
                     accessibilityLabel={`${copy().id}-reset`}
                     disabled={
                       busy() ||
@@ -599,7 +601,7 @@ function AgentBuilderModal() {
                   <Button
                     label={tr("common.saveChanges")}
                     variant="primary"
-                    size="md"
+                    size="sm"
                     pill={false}
                     accessibilityLabel={`${copy().id}-save`}
                     loading={saving()}
@@ -1110,6 +1112,7 @@ export function AgentsScene(props: { embedded?: boolean }) {
   const openCreate = () => {
     openCreateBotBuilder("mode");
   };
+  const harnessGalleryOpen = signal(false);
 
   const kindTabs = () => (
     <SegmentedTabs
@@ -1126,7 +1129,7 @@ export function AgentsScene(props: { embedded?: boolean }) {
 
   const filterControls = () => (
     <>
-      <SearchInput
+      <SearchField
         size="sm"
         pill={false}
         value={agentSearchQuery()}
@@ -1181,6 +1184,8 @@ export function AgentsScene(props: { embedded?: boolean }) {
       onPress={openCreate}
     />
   );
+  const harnessButton = () => <LibraryActionButton label={tr("agents.harness.title")} variant="secondary"
+    leadingIcon="layers" accessibilityLabel="agents-open-harnesses" onPress={() => harnessGalleryOpen.set(true)} />;
 
   return (
     <View
@@ -1198,6 +1203,7 @@ export function AgentsScene(props: { embedded?: boolean }) {
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
                   {reloadButton()}
                   {createButton()}
+                  {harnessButton()}
                 </View>
               }
               extra={<StudioToolbar leading={kindTabs()} trailing={filterControls()} />}
@@ -1212,6 +1218,7 @@ export function AgentsScene(props: { embedded?: boolean }) {
                 <>
                   {reloadButton()}
                   {createButton()}
+                  {harnessButton()}
                 </>
               }
             />
@@ -1302,6 +1309,11 @@ export function AgentsScene(props: { embedded?: boolean }) {
           </If>
         </StudioBody>
       </Scroll>
+      <ModalDialog open={harnessGalleryOpen()} size="lg" accessibilityLabel="agents-harness-gallery"
+        title={tr("agents.harness.title")} onClose={() => harnessGalleryOpen.set(false)}>
+        <AgentHarnessOverview agents={availableModes()} loading={agentsLoading()}
+          scope={JSON.stringify([deviceContext(), activeWorkspaceId()])} onManage={() => harnessGalleryOpen.set(false)} />
+      </ModalDialog>
 
       <AgentBuilderModal />
     </View>

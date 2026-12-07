@@ -21,6 +21,7 @@ import {
   type Theme,
 } from "nsh";
 import { Scrollbar } from "nsh/base";
+import { workbenchLayout } from "../../../design-system/packages/nsh-ui/src/workbench";
 import { designTokens } from "./generated/designTokens";
 import { currentLocale } from "./i18n";
 
@@ -993,12 +994,119 @@ export const resolvedAppearanceId = computed<AppearanceId>(() => {
 
 export const palette = computed(() => PRESET_MAP[resolvedAppearanceId()].palette);
 
+/** Workbench content colors used by library controls as well as native scene layouts. */
+const workbenchControlPaint = computed(() => {
+  const colors = palette();
+  return {
+    "color.surface.raised": colors.panelRaised,
+    "color.surface.subtle": colors.surfaceSubtle,
+    "color.border.default": colors.border,
+    "color.border.subtle": colors.borderSubtle,
+    "color.focus.ring": colors.borderFocus,
+    "color.content.primary": colors.text,
+    "color.content.secondary": colors.textSecondary,
+    "color.content.muted": colors.textMuted,
+    "color.action.neutral.surfaceHover": colors.panelHover,
+    "color.action.primary.content": colors.actionPrimaryFg,
+    "component.button.primaryBackground": colors.actionPrimaryBg,
+    "component.button.primaryBackgroundHover": colors.actionPrimaryHover,
+    "component.button.fillBackground": colors.buttonSecondaryBg,
+    "color.accent.default": colors.accent,
+    "color.accent.surfaceSubtle": colors.accentSoft,
+    "color.status.success.content": colors.success,
+    "color.status.warning.content": colors.warning,
+    "color.status.danger.content": colors.danger,
+  };
+});
+
+/** Resolves the component library tokens against the product's active canvas appearance. */
+export const componentAppearance = computed(() => {
+  const scheme = resolvedScheme();
+  const base = { ...designTokens[scheme].skinPaintDefaults, ...designTokens[scheme].componentPaint };
+  const colors = palette();
+  const tokens = resolvedAppearanceId() === `openbitfun-${scheme}` ? base : {
+    ...base,
+    ...workbenchControlPaint(),
+    "color.surface.scene": colors.canvas,
+    "color.surface.workbench": colors.canvasSubtle,
+    "color.surface.panel": colors.canvasSubtle,
+    "color.surface.tertiary": colors.surfaceTertiary,
+    "color.border.strong": colors.borderStrong,
+    "color.field.background": colors.inputBg,
+    "color.field.backgroundHover": colors.inputBg,
+    "color.field.border": colors.border,
+    "color.field.borderHover": colors.borderStrong,
+    "color.field.borderActive": colors.fieldFocusBorder,
+    "color.field.borderFocus": colors.fieldFocusBorder,
+    "color.selection.surface": colors.chromeActive,
+    "color.action.neutral.surface": colors.surfaceSubtle,
+    "color.action.neutral.surfacePressed": colors.surfaceTertiary,
+    "color.action.primary.background": colors.actionPrimaryBg,
+    "color.action.primary.hover": colors.actionPrimaryHover,
+    "color.action.primary.pressed": colors.actionPrimaryPressed,
+    "component.button.content": colors.text,
+    "component.button.primaryBackgroundPressed": colors.actionPrimaryPressed,
+    "component.button.fillBackgroundHover": colors.buttonSecondaryHover,
+    "component.button.fillBackgroundPressed": colors.buttonSecondaryPressed,
+    "color.action.quiet.hover": colors.userBubble,
+    "color.accent.borderSubtle": colors.accentBorder,
+    "color.composer.border": colors.border,
+    "color.status.danger.emphasis": colors.danger,
+    "color.status.danger.border": colors.dangerBorder,
+    "color.status.danger.surface": colors.dangerSoft,
+    "color.status.warning.emphasis": colors.warning,
+    "color.status.warning.border": colors.warningBorder,
+    "color.status.warning.surface": colors.warningSoft,
+    "color.status.success.border": colors.successBorder,
+    "color.status.success.surface": colors.successSoft,
+    "color.keyHint.background": colors.surfaceTertiary,
+    "color.keyHint.content": colors.textMuted,
+    "color.overlay.scrim": colors.scrimBg,
+    "shadow.composer": colors.shadowComposer,
+    "shadow.menu": colors.shadowOverlay,
+    "shadow.overlay": colors.shadowOverlay,
+  };
+  return { tokens: { ...designTokens.componentTokens, ...tokens,
+    "radius.md": String(designTokens.metrics.radius.md), "radius.lg": String(designTokens.metrics.radius.lg) },
+    fontFamily: fontSans(), monospace: fontMono(), scaleText: textSize };
+});
+
+export const componentWorkbenchAppearance = computed(() => {
+  const appearance = componentAppearance();
+  return { ...appearance, tokens: { ...appearance.tokens, ...workbenchControlPaint() } };
+});
+
 /** Component recipes for the shared light and dark appearances. */
 export const designControlColors = computed(() => {
   const id = resolvedAppearanceId();
   return id === "openbitfun-light" || id === "openbitfun-dark"
     ? designTokens[resolvedScheme()].controls
     : undefined;
+});
+
+export const componentChromeAppearance = computed(() => {
+  const appearance = componentAppearance();
+  const colors = palette();
+  return { ...appearance, tokens: { ...appearance.tokens,
+    "color.content.primary": colors.chromeText,
+    "color.content.muted": colors.chromeTextMuted,
+    "color.content.caption": designControlColors()?.navigationCaption ?? colors.chromeTextMuted,
+    "color.content.secondary": colors.chromeTextMuted,
+    "component.button.content": colors.chromeText,
+    "color.field.background": colors.chromeInputBg,
+    "color.field.backgroundHover": colors.chromeInputBg,
+    "color.field.border": colors.chromeBorder,
+    "color.field.borderHover": colors.chromeBorder,
+    "color.field.borderActive": colors.chromeAccent,
+    "color.field.placeholder": colors.chromeTextMuted,
+    ...(isSplitChromePalette(colors) ? {
+      "color.keyHint.background": colors.chromeHover,
+      "color.keyHint.content": colors.chromeTextMuted,
+    } : {}),
+    "color.selection.surface": colors.chromeActive,
+    "color.action.neutral.surface": colors.chromeHover,
+    "color.focus.ring": colors.chromeAccent,
+  } };
 });
 
 /**
@@ -1206,25 +1314,12 @@ export type SpaceStep = keyof typeof space;
 /** The scale as numbers, for tests and for snapping a measured value. */
 export const SPACE_SCALE: ReadonlyArray<number> = [space.hair, ...Object.values(designTokens.metrics.space)];
 
-/** Shell, width and rhythm constants of visual spec §2.2. */
 export const layout = {
-  /** Wide (>= 1200): the sidebar docks at 264 (drag 232–360). */
-  wideMinWidth: 1200,
-  /** Medium (960–1199): the sidebar docks at 240. */
-  mediumDockMinWidth: 960,
-  /** Below 720 the phone layout (`compactLayout`) applies. */
-  phoneMaxWidth: 719,
-  navDefaultWidth: 264,
-  navMinWidth: 232,
-  navMaxWidth: 360,
-  navMediumWidth: 240,
-  /** 720–959: the sidebar is an overlay drawer this wide. */
-  navDrawerWidth: 264,
+  ...workbenchLayout,
   /** Desktop left-sidebar button height (shared navigation panel item height, 30 px). */
   navItemHeight: designTokens.metrics.navigationPanel.itemHeight,
   /** Vertical gap between adjacent left-sidebar buttons (1 px). */
   navItemGap: 1,
-  canvasInset: 8,
   canvasRadius: designTokens.metrics.radius.scene,
   inspectorWidth: 420,
   inspectorMinWidth: 360,
@@ -1234,10 +1329,9 @@ export const layout = {
   canvasMinWidth: 560,
   /** The inspector becomes a sheet when dual split / BTW panes would drop below this combined width. */
   splitCanvasMinWidth: 680,
-  topBarHeight: 44,
   phoneTopBarHeight: 56,
   phoneLargeTitleBarHeight: 96,
-  /** Left space kept for the macOS traffic lights while the sidebar is hidden. */
+  /** Fallback clearance for the compact chat window's macOS traffic lights. */
   trafficLightInset: 76,
   /** UIKit's compact tab bar content height before the home-indicator inset. */
   phoneSystemTabBarHeight: 49,
@@ -1260,6 +1354,13 @@ export const layout = {
   sectionGap: 32,
   sectionHeaderGap: 8,
 } as const;
+
+/** Keep scene toolbars vertically symmetrical inside the floating canvas card while sharing the macOS window-control centerline. */
+export const macToolbarBottomPadding = 0;
+export const macWindowTitleBarHeight =
+  layout.topBarHeight + 2 * layout.canvasInset + layout.chromeBorderWidth - macToolbarBottomPadding;
+const macWindowButtonSize = 14;
+export const macWindowControlsInset = (macWindowTitleBarHeight - macWindowButtonSize) / 2;
 
 /**
  * Unified interactive control height scale locking buttons, inputs, selects,

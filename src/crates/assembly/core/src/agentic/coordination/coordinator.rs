@@ -1137,6 +1137,14 @@ struct SessionExecutionGuard {
     session_id: String,
     turn_id: String,
     lease: Option<SessionExecutionLease>,
+    scheduler_notify_tx: Option<mpsc::UnboundedSender<(String, TurnOutcome)>>,
+    settled: bool,
+}
+
+impl SessionExecutionGuard {
+    fn mark_settled(&mut self) {
+        self.settled = true;
+    }
 }
 
 impl Drop for SessionExecutionGuard {
@@ -1146,6 +1154,17 @@ impl Drop for SessionExecutionGuard {
             .reset_session_state_if_processing(&self.session_id, &self.turn_id);
         self.session_manager
             .clear_active_turn_permission_mode(&self.session_id, &self.turn_id);
+        if !self.settled {
+            if let Some(tx) = self.scheduler_notify_tx.take() {
+                let _ = tx.send((
+                    self.session_id.clone(),
+                    TurnOutcome::Failed {
+                        turn_id: self.turn_id.clone(),
+                        error: "Dialog turn execution task exited before settling".to_string(),
+                    },
+                ));
+            }
+        }
     }
 }
 
@@ -1210,6 +1229,7 @@ struct SubagentExecutionScope {
     execution_engine: Arc<ExecutionEngine>,
     tool_pipeline: Arc<ToolPipeline>,
     session_manager: Arc<SessionManager>,
+    event_queue: Arc<EventQueue>,
     active_subagent_executions: Arc<DashMap<String, ActiveSubagentExecution>>,
     subagent_session_id: String,
     subagent_dialog_turn_id: String,
@@ -1241,10 +1261,13 @@ impl Drop for SubagentExecutionScope {
         self.abort_handle.abort();
         self.active_subagent_executions
             .remove(&self.subagent_session_id);
+        crate::agentic::tools::user_input_manager::get_user_input_manager()
+            .cancel_all_for_session(&self.subagent_session_id);
 
         let execution_engine = self.execution_engine.clone();
         let tool_pipeline = self.tool_pipeline.clone();
         let session_manager = self.session_manager.clone();
+        let event_queue = self.event_queue.clone();
         let subagent_session_id = self.subagent_session_id.clone();
         let subagent_dialog_turn_id = self.subagent_dialog_turn_id.clone();
 
@@ -1269,8 +1292,65 @@ impl Drop for SubagentExecutionScope {
                 );
             }
 
-            session_manager
-                .reset_session_state_if_processing(&subagent_session_id, &subagent_dialog_turn_id);
+            tool_pipeline
+                .cancel_session_permissions(
+                    &subagent_session_id,
+                    "Orphaned subagent execution scope dropped",
+                )
+                .await;
+
+            if let Err(error) = session_manager
+                .cancel_dialog_turn(&subagent_session_id, &subagent_dialog_turn_id)
+                .await
+            {
+                debug!(
+                    "Orphaned subagent turn cancellation persistence skipped or failed: session_id={}, dialog_turn_id={}, error={}",
+                    subagent_session_id, subagent_dialog_turn_id, error
+                );
+            }
+
+            let state_updated = match session_manager
+                .update_session_state_for_turn_if_processing(
+                    &subagent_session_id,
+                    &subagent_dialog_turn_id,
+                    SessionState::Idle,
+                )
+                .await
+            {
+                Ok(updated) => updated,
+                Err(error) => {
+                    warn!(
+                        "Failed to persist orphaned subagent Idle state: session_id={}, dialog_turn_id={}, error={}",
+                        subagent_session_id, subagent_dialog_turn_id, error
+                    );
+                    session_manager.reset_session_state_if_processing(
+                        &subagent_session_id,
+                        &subagent_dialog_turn_id,
+                    );
+                    true
+                }
+            };
+
+            let _ = event_queue
+                .enqueue(
+                    AgenticEvent::DialogTurnCancelled {
+                        session_id: subagent_session_id.clone(),
+                        turn_id: subagent_dialog_turn_id.clone(),
+                    },
+                    Some(EventPriority::Normal),
+                )
+                .await;
+            if state_updated {
+                let _ = event_queue
+                    .enqueue(
+                        AgenticEvent::SessionStateChanged {
+                            session_id: subagent_session_id,
+                            new_state: "idle".to_string(),
+                        },
+                        Some(EventPriority::Normal),
+                    )
+                    .await;
+            }
         });
     }
 }
@@ -3234,23 +3314,28 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             config.agent_route_key.clone()
         };
         let workspace_binding = self.session_manager.build_workspace_binding(&config).await;
-        let external_sources_supported = workspace_binding
-            .as_ref()
-            .is_some_and(|workspace| !workspace.is_remote());
-        let primary_agent_binding = Self::resolve_primary_agent_for_workspace(
-            &agent_type,
-            config.workspace_id.as_deref(),
-            external_sources_supported,
-            None,
-            expected_route_key.as_deref(),
-        )
-        .await?;
-        config.agent_route_owner = primary_agent_binding.route_owner;
-        config.agent_route_key = primary_agent_binding.route_key.clone();
-        apply_primary_agent_model_default(
-            &mut config,
-            primary_agent_binding.model_binding.as_ref(),
-        );
+        if crate::agentic::session_policy::is_acp_mode_id(&agent_type) {
+            config.agent_route_owner = SessionAgentRouteOwner::Local;
+            config.agent_route_key = None;
+        } else {
+            let external_sources_supported = workspace_binding
+                .as_ref()
+                .is_some_and(|workspace| !workspace.is_remote());
+            let primary_agent_binding = Self::resolve_primary_agent_for_workspace(
+                &agent_type,
+                config.workspace_id.as_deref(),
+                external_sources_supported,
+                None,
+                expected_route_key.as_deref(),
+            )
+            .await?;
+            config.agent_route_owner = primary_agent_binding.route_owner;
+            config.agent_route_key = primary_agent_binding.route_key.clone();
+            apply_primary_agent_model_default(
+                &mut config,
+                primary_agent_binding.model_binding.as_ref(),
+            );
+        }
         let has_test_defaults = {
             #[cfg(test)]
             {
@@ -3703,6 +3788,43 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             }
         }
 
+        let state_updated = match session_manager
+            .update_session_state_for_turn_if_processing(session_id, turn_id, SessionState::Idle)
+            .await
+        {
+            Ok(updated) => {
+                if !updated {
+                    debug!(
+                        "Skipped setting session Idle after completion for stale turn: session_id={}, turn_id={}",
+                        session_id, turn_id
+                    );
+                }
+                updated
+            }
+            Err(error) => {
+                error!(
+                    "Failed to set session state to Idle after completion: session_id={}, turn_id={}, error={}",
+                    session_id, turn_id, error
+                );
+                false
+            }
+        };
+
+        if let Some(tx) = scheduler_notify_tx {
+            if let Err(error) = tx.send((
+                session_id.to_string(),
+                TurnOutcome::Completed {
+                    turn_id: turn_id.to_string(),
+                    final_response: final_response.clone(),
+                },
+            )) {
+                error!(
+                    "Failed to notify scheduler of turn completion: session_id={}, turn_id={}, error={}",
+                    session_id, turn_id, error
+                );
+            }
+        }
+
         if persistence_succeeded {
             // Terminal chunks can precede canonical history. This fence covers
             // both persisted sessions and temporary children committed in memory,
@@ -3724,38 +3846,16 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             }
         }
 
-        match session_manager
-            .update_session_state_for_turn_if_processing(session_id, turn_id, SessionState::Idle)
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
-                debug!(
-                    "Skipped setting session Idle after completion for stale turn: session_id={}, turn_id={}",
-                    session_id, turn_id
-                );
-            }
-            Err(error) => {
-                error!(
-                    "Failed to set session state to Idle after completion: session_id={}, turn_id={}, error={}",
-                    session_id, turn_id, error
-                );
-            }
-        }
-
-        if let Some(tx) = scheduler_notify_tx {
-            if let Err(error) = tx.send((
-                session_id.to_string(),
-                TurnOutcome::Completed {
-                    turn_id: turn_id.to_string(),
-                    final_response: final_response.clone(),
-                },
-            )) {
-                error!(
-                    "Failed to notify scheduler of turn completion: session_id={}, turn_id={}, error={}",
-                    session_id, turn_id, error
-                );
-            }
+        if state_updated {
+            let _ = event_queue
+                .enqueue(
+                    AgenticEvent::SessionStateChanged {
+                        session_id: session_id.to_string(),
+                        new_state: "idle".to_string(),
+                    },
+                    Some(EventPriority::Normal),
+                )
+                .await;
         }
 
         (
@@ -3928,6 +4028,52 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             .await;
         }
 
+        session_manager.record_turn_settlement_result(
+            session_id,
+            turn_id,
+            AgentTurnSettlementResult {
+                status: AgentTurnSettlementStatus::Cancelled,
+                final_response: None,
+                finish_reason: Some("cancelled".to_string()),
+            },
+        );
+
+        let state_updated = match session_manager
+            .update_session_state_for_turn_if_processing(session_id, turn_id, SessionState::Idle)
+            .await
+        {
+            Ok(updated) => {
+                if !updated {
+                    debug!(
+                        "Skipped setting session Idle after cancellation for stale turn: session_id={}, turn_id={}",
+                        session_id, turn_id
+                    );
+                }
+                updated
+            }
+            Err(error) => {
+                error!(
+                    "Failed to set session state to Idle after cancellation: session_id={}, turn_id={}, error={}",
+                    session_id, turn_id, error
+                );
+                false
+            }
+        };
+
+        if let Some(tx) = scheduler_notify_tx {
+            if let Err(error) = tx.send((
+                session_id.to_string(),
+                TurnOutcome::Cancelled {
+                    turn_id: turn_id.to_string(),
+                },
+            )) {
+                error!(
+                    "Failed to notify scheduler of turn cancellation: session_id={}, turn_id={}, error={}",
+                    session_id, turn_id, error
+                );
+            }
+        }
+
         if emit_lifecycle_events {
             if let Err(error) = event_queue
                 .enqueue(
@@ -3946,47 +4092,16 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             }
         }
 
-        session_manager.record_turn_settlement_result(
-            session_id,
-            turn_id,
-            AgentTurnSettlementResult {
-                status: AgentTurnSettlementStatus::Cancelled,
-                final_response: None,
-                finish_reason: Some("cancelled".to_string()),
-            },
-        );
-
-        match session_manager
-            .update_session_state_for_turn_if_processing(session_id, turn_id, SessionState::Idle)
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
-                debug!(
-                    "Skipped setting session Idle after cancellation for stale turn: session_id={}, turn_id={}",
-                    session_id, turn_id
-                );
-            }
-            Err(error) => {
-                error!(
-                    "Failed to set session state to Idle after cancellation: session_id={}, turn_id={}, error={}",
-                    session_id, turn_id, error
-                );
-            }
-        }
-
-        if let Some(tx) = scheduler_notify_tx {
-            if let Err(error) = tx.send((
-                session_id.to_string(),
-                TurnOutcome::Cancelled {
-                    turn_id: turn_id.to_string(),
-                },
-            )) {
-                error!(
-                    "Failed to notify scheduler of turn cancellation: session_id={}, turn_id={}, error={}",
-                    session_id, turn_id, error
-                );
-            }
+        if state_updated {
+            let _ = event_queue
+                .enqueue(
+                    AgenticEvent::SessionStateChanged {
+                        session_id: session_id.to_string(),
+                        new_state: "idle".to_string(),
+                    },
+                    Some(EventPriority::Normal),
+                )
+                .await;
         }
 
         crate::service::session::TurnStatus::Cancelled
@@ -4038,20 +4153,27 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             },
         );
 
-        match session_manager
+        let state_updated = match session_manager
             .update_session_state_for_turn_if_processing(session_id, turn_id, SessionState::Idle)
             .await
         {
-            Ok(true) => {}
-            Ok(false) => debug!(
-                "Interrupted turn no longer owns Processing state: session_id={}, turn_id={}",
-                session_id, turn_id
-            ),
-            Err(error) => error!(
-                "Failed to settle interrupted Session as Idle: session_id={}, turn_id={}, error={}",
-                session_id, turn_id, error
-            ),
-        }
+            Ok(updated) => {
+                if !updated {
+                    debug!(
+                        "Interrupted turn no longer owns Processing state: session_id={}, turn_id={}",
+                        session_id, turn_id
+                    );
+                }
+                updated
+            }
+            Err(error) => {
+                error!(
+                    "Failed to settle interrupted Session as Idle: session_id={}, turn_id={}, error={}",
+                    session_id, turn_id, error
+                );
+                false
+            }
+        };
 
         if let Some(interruption_intents) = interruption_intents {
             let key = turn_stop_key(session_id, turn_id);
@@ -4106,6 +4228,18 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 "Failed to emit DialogTurnInterrupted event: session_id={}, turn_id={}, error={}",
                 session_id, turn_id, error
             );
+        }
+
+        if state_updated {
+            let _ = event_queue
+                .enqueue(
+                    AgenticEvent::SessionStateChanged {
+                        session_id: session_id.to_string(),
+                        new_state: "idle".to_string(),
+                    },
+                    Some(EventPriority::Normal),
+                )
+                .await;
         }
 
         crate::service::session::TurnStatus::Cancelled
@@ -4192,6 +4326,60 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             .await;
         }
 
+        session_manager.record_turn_settlement_result(
+            session_id,
+            turn_id,
+            AgentTurnSettlementResult {
+                status: AgentTurnSettlementStatus::Failed,
+                final_response: None,
+                finish_reason: Some("failed".to_string()),
+            },
+        );
+
+        let state_updated = match session_manager
+            .update_session_state_for_turn_if_processing(
+                session_id,
+                turn_id,
+                SessionState::Error {
+                    error: error_text.clone(),
+                    recoverable,
+                },
+            )
+            .await
+        {
+            Ok(updated) => {
+                if !updated {
+                    debug!(
+                        "Skipped setting session Error after failure for stale turn: session_id={}, turn_id={}",
+                        session_id, turn_id
+                    );
+                }
+                updated
+            }
+            Err(state_error) => {
+                error!(
+                    "Failed to set session state to Error: session_id={}, turn_id={}, error={}",
+                    session_id, turn_id, state_error
+                );
+                false
+            }
+        };
+
+        if let Some(tx) = scheduler_notify_tx {
+            if let Err(notify_error) = tx.send((
+                session_id.to_string(),
+                TurnOutcome::Failed {
+                    turn_id: turn_id.to_string(),
+                    error: error_text.clone(),
+                },
+            )) {
+                error!(
+                    "Failed to notify scheduler of turn failure: session_id={}, turn_id={}, error={}",
+                    session_id, turn_id, notify_error
+                );
+            }
+        }
+
         if emit_lifecycle_events {
             if let Err(queue_error) = event_queue
                 .enqueue(
@@ -4213,55 +4401,16 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             }
         }
 
-        session_manager.record_turn_settlement_result(
-            session_id,
-            turn_id,
-            AgentTurnSettlementResult {
-                status: AgentTurnSettlementStatus::Failed,
-                final_response: None,
-                finish_reason: Some("failed".to_string()),
-            },
-        );
-
-        match session_manager
-            .update_session_state_for_turn_if_processing(
-                session_id,
-                turn_id,
-                SessionState::Error {
-                    error: error_text.clone(),
-                    recoverable,
-                },
-            )
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
-                debug!(
-                    "Skipped setting session Error after failure for stale turn: session_id={}, turn_id={}",
-                    session_id, turn_id
-                );
-            }
-            Err(state_error) => {
-                error!(
-                    "Failed to set session state to Error: session_id={}, turn_id={}, error={}",
-                    session_id, turn_id, state_error
-                );
-            }
-        }
-
-        if let Some(tx) = scheduler_notify_tx {
-            if let Err(notify_error) = tx.send((
-                session_id.to_string(),
-                TurnOutcome::Failed {
-                    turn_id: turn_id.to_string(),
-                    error: error_text.clone(),
-                },
-            )) {
-                error!(
-                    "Failed to notify scheduler of turn failure: session_id={}, turn_id={}, error={}",
-                    session_id, turn_id, notify_error
-                );
-            }
+        if state_updated {
+            let _ = event_queue
+                .enqueue(
+                    AgenticEvent::SessionStateChanged {
+                        session_id: session_id.to_string(),
+                        new_state: "error".to_string(),
+                    },
+                    Some(EventPriority::Normal),
+                )
+                .await;
         }
 
         if let Some(coordinator) = get_global_coordinator() {
@@ -6363,23 +6512,15 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             .ok_or_else(|| {
                 OpenBitFunError::NotFound(format!("Session not found: {}", session_id))
             })?;
-        match &initial_session.state {
-            SessionState::Idle => {}
-            SessionState::Processing {
-                current_turn_id,
-                phase,
-            } => {
-                return Err(OpenBitFunError::Validation(format!(
-                    "Session is still processing: current_turn_id={}, phase={:?}",
-                    current_turn_id, phase
-                )));
-            }
-            SessionState::Error { error, .. } => {
-                return Err(OpenBitFunError::Validation(format!(
-                    "Session must be idle before manual compaction: {}",
-                    error
-                )));
-            }
+        if let SessionState::Processing {
+            current_turn_id,
+            phase,
+        } = &initial_session.state
+        {
+            return Err(OpenBitFunError::Validation(format!(
+                "Session is still processing: current_turn_id={}, phase={:?}",
+                current_turn_id, phase
+            )));
         }
 
         let context_messages = self
@@ -6421,16 +6562,45 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         // Once the maintenance turn owns Processing, competing dialog turns
         // can no longer mutate context. Capture the authoritative context only
         // after that atomic admission so a just-completed turn cannot be lost.
-        let context_messages = self
-            .session_manager
-            .get_context_messages(&session_id)
-            .await?;
-        let session = self
-            .session_manager
-            .get_session(&session_id)
-            .ok_or_else(|| {
-                OpenBitFunError::NotFound(format!("Session not found: {}", session_id))
-            })?;
+        let context_messages = match self.session_manager.get_context_messages(&session_id).await {
+            Ok(messages) => messages,
+            Err(error) => {
+                let _ = self
+                    .session_manager
+                    .cancel_dialog_turn(&session_id, &turn_id)
+                    .await;
+                let _ = self
+                    .session_manager
+                    .update_session_state_for_turn_if_processing(
+                        &session_id,
+                        &turn_id,
+                        SessionState::Idle,
+                    )
+                    .await;
+                return Err(error);
+            }
+        };
+        let session = match self.session_manager.get_session(&session_id) {
+            Some(session) => session,
+            None => {
+                let _ = self
+                    .session_manager
+                    .cancel_dialog_turn(&session_id, &turn_id)
+                    .await;
+                let _ = self
+                    .session_manager
+                    .update_session_state_for_turn_if_processing(
+                        &session_id,
+                        &turn_id,
+                        SessionState::Idle,
+                    )
+                    .await;
+                return Err(OpenBitFunError::NotFound(format!(
+                    "Session not found: {}",
+                    session_id
+                )));
+            }
+        };
         let turn_index = session.dialog_turn_ids.len().saturating_sub(1);
 
         let execution_lease = self.register_session_execution(&session_id);
@@ -6697,17 +6867,18 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                         vec![model_round],
                     )
                     .await;
-                let _ = session_manager
+                let state_updated = session_manager
                     .update_session_state_for_turn_if_processing(
                         &session_id,
                         &turn_id,
                         SessionState::Idle,
                     )
-                    .await;
+                    .await
+                    .unwrap_or(false);
                 let _ = event_queue
                     .enqueue(
                         AgenticEvent::DialogTurnFailed {
-                            session_id,
+                            session_id: session_id.clone(),
                             turn_id,
                             error: error_text.clone(),
                             error_category: Some(err.error_category()),
@@ -6716,6 +6887,17 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                         Some(EventPriority::Normal),
                     )
                     .await;
+                if state_updated {
+                    let _ = event_queue
+                        .enqueue(
+                            AgenticEvent::SessionStateChanged {
+                                session_id,
+                                new_state: "idle".to_string(),
+                            },
+                            Some(EventPriority::Normal),
+                        )
+                        .await;
+                }
                 Err(err)
             }
         }
@@ -7344,6 +7526,19 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             self.session_manager.is_transient_session(&session_id),
         );
 
+        let turn_tool_context =
+            crate::agentic::tools::tool_context_runtime::build_tool_description_context(
+                &runtime_agent_type,
+                session_workspace.as_ref(),
+                workspace_services.as_ref(),
+                Some(&session_id),
+                None,
+                None,
+                None,
+                &skill_agent_context_vars,
+                &runtime_tool_restrictions,
+            );
+
         // Materialize references only when a queued turn is actually being
         // dispatched. The agent receives local artifact URIs, never a path to
         // another session's persisted storage.
@@ -7361,6 +7556,14 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 user_message_metadata.as_ref(),
             )
             .await?,
+        );
+        additional_prepended_messages.extend(
+            super::file_attachments::materialize_attached_context_for_turn(
+                &original_user_input,
+                user_message_metadata.as_ref(),
+                &turn_tool_context,
+            )
+            .await,
         );
 
         let wrapped_user_input_payload = self
@@ -7406,23 +7609,11 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         if let Some(images) = image_contexts.as_ref().filter(|images| !images.is_empty()) {
             image_input_messages.push(Message::user_multimodal(String::new(), images.clone()));
         }
-        let image_tool_context =
-            crate::agentic::tools::tool_context_runtime::build_tool_description_context(
-                &runtime_agent_type,
-                session_workspace.as_ref(),
-                workspace_services.as_ref(),
-                Some(&session_id),
-                None,
-                None,
-                None,
-                &skill_agent_context_vars,
-                &runtime_tool_restrictions,
-            );
         let image_requirement = ExecutionEngine::resolve_image_input_requirement(
             &image_input_messages,
             0,
             session.config.enable_tools,
-            &image_tool_context,
+            &turn_tool_context,
         )
         .await;
 
@@ -7690,6 +7881,31 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             Ok(messages) => messages,
             Err(error) => {
                 self.execution_engine.cleanup_cancel_token(&turn_id).await;
+                let _ = self
+                    .session_manager
+                    .cancel_dialog_turn(&session_id, &turn_id)
+                    .await;
+                let _ = self
+                    .session_manager
+                    .update_session_state_for_turn_if_processing(
+                        &session_id,
+                        &turn_id,
+                        SessionState::Idle,
+                    )
+                    .await;
+                self.emit_event(AgenticEvent::DialogTurnFailed {
+                    session_id: session_id.clone(),
+                    turn_id: turn_id.clone(),
+                    error: error.to_string(),
+                    error_category: Some(error.error_category()),
+                    error_detail: Some(error.error_detail()),
+                })
+                .await;
+                self.emit_event(AgenticEvent::SessionStateChanged {
+                    session_id: session_id.clone(),
+                    new_state: "idle".to_string(),
+                })
+                .await;
                 return Err(error);
             }
         };
@@ -7943,11 +8159,13 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             // Because `Drop` is synchronous we use an in-memory-only state
             // update here; the async persistence of the state change is done
             // explicitly in the spawn body below.
-            let _guard = SessionExecutionGuard {
+            let mut _guard = SessionExecutionGuard {
                 session_manager: session_manager.clone(),
                 session_id: session_id_clone.clone(),
                 turn_id: turn_id_clone.clone(),
                 lease: Some(execution_lease),
+                scheduler_notify_tx: scheduler_notify_tx.clone(),
+                settled: false,
             };
 
             // Note: Don't check cancellation here as cancel token hasn't been created yet
@@ -8047,6 +8265,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                     }
                 }
             };
+            _guard.mark_settled();
 
             Self::finalize_persisted_turn_in_workspace_if_needed(
                 session_manager.as_ref(),
@@ -8382,11 +8601,13 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         tokio::spawn(async move {
             let _external_agent_generation_lease = external_agent_generation_lease;
             let _turn_settlement_registration = turn_settlement_registration;
-            let _guard = SessionExecutionGuard {
+            let mut _guard = SessionExecutionGuard {
                 session_manager: session_manager.clone(),
                 session_id: session_id.clone(),
                 turn_id: turn_id.clone(),
                 lease: Some(execution_lease),
+                scheduler_notify_tx: scheduler_notify_tx.clone(),
+                settled: false,
             };
 
             let recovered_dequeue_ack = match event_queue
@@ -8569,6 +8790,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                     )
                 }
             };
+            _guard.mark_settled();
 
             Self::finalize_persisted_turn_in_workspace_if_needed(
                 session_manager.as_ref(),
@@ -8950,6 +9172,11 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         {
             warn!("Failed to cancel tool execution: {}", e);
         }
+        self.tool_pipeline
+            .cancel_turn_permissions(session_id, dialog_turn_id, "Dialog turn cancelled")
+            .await;
+        crate::agentic::tools::user_input_manager::get_user_input_manager()
+            .cancel_all_for_session(session_id);
 
         if cancel_descendants {
             self.cancel_active_subagents_for_parent_turn(session_id, dialog_turn_id);
@@ -9215,6 +9442,11 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         } else {
             native_hooks::clear_session_hook_state(session_id);
         }
+        self.tool_pipeline
+            .cancel_session_permissions(session_id, "Session deleted")
+            .await;
+        crate::agentic::tools::user_input_manager::get_user_input_manager()
+            .cancel_all_for_session(session_id);
         self.session_manager
             .delete_session_locked(workspace_path, session_id)
             .await?;
@@ -11612,6 +11844,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             execution_engine: self.execution_engine.clone(),
             tool_pipeline: self.tool_pipeline.clone(),
             session_manager: self.session_manager.clone(),
+            event_queue: self.event_queue.clone(),
             active_subagent_executions: self.active_subagent_executions.clone(),
             subagent_session_id: session_id.clone(),
             subagent_dialog_turn_id: dialog_turn_id.clone(),
@@ -12427,10 +12660,12 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 )
                 .await?;
         } else if let Some(selection) = initial_model_selection {
-            self.update_session_model_selection(
+            self.update_session_model_selection_with_options(
                 child_session_id,
                 &selection.model_id,
                 selection.reasoning_preset.as_deref(),
+                selection.routing_mode.as_deref(),
+                selection.context_window_override,
             )
             .await?;
         } else if let Some(model_id) = model_id
@@ -14507,6 +14742,11 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             "Starting subagent resource cleanup: session_id={}",
             session_id
         );
+        self.tool_pipeline
+            .cancel_session_permissions(session_id, "Subagent resources cleaned up")
+            .await;
+        crate::agentic::tools::user_input_manager::get_user_input_manager()
+            .cancel_all_for_session(session_id);
 
         // Clean up snapshot system resources
         let session = self.session_manager.get_session(session_id);
@@ -14726,6 +14966,17 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         } else {
             mode_id
         };
+        if crate::agentic::session_policy::is_acp_mode_id(effective_mode_id) {
+            return self
+                .session_manager
+                .update_session_agent_binding(
+                    session_id,
+                    effective_mode_id,
+                    SessionAgentRouteOwner::Local,
+                    None,
+                )
+                .await;
+        }
         let external_sources_supported = workspace
             .as_ref()
             .is_some_and(|workspace| !workspace.is_remote());

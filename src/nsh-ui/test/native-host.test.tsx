@@ -191,13 +191,31 @@ test("the NSH desktop shell owns the window: menu shortcuts, close press, About 
   await app.setViewport(1280, 800);
   await app.window("main").pressClose();
   await app.waitUntil(() => app.window("main").state()?.visible === false);
+  // Clicking the macOS Dock icon dispatches `Application.on("reopen")` and must
+  // restore and focus the hidden main window without quitting or remounting.
+  await app.reopen();
+  await app.waitUntil(() => {
+    const state = app.window("main").state();
+    return state?.visible === true && state?.focused === true;
+  });
+  await app.waitFor("9.8.7");
+  // Closing a second time still hides cleanly and backend `window.show` also restores it.
+  await app.window("main").pressClose();
+  await app.waitUntil(() => app.window("main").state()?.visible === false);
   await app.host.send(
     "openbitfun.wireEvents",
     wire.batch([{ event: "host://shell-request", payload: { id: 1, op: "window.show" } }]),
   );
+  await app.waitUntil(() => app.window("main").state()?.visible === true);
   await app.waitFor("9.8.7");
   await app.window("main").pressClose();
   await app.waitUntil(() => app.window("main").state()?.visible === false);
+  // A repeated Dock reopen still brings the window back after multiple hide/show cycles.
+  await app.reopen();
+  await app.waitUntil(() => {
+    const state = app.window("main").state();
+    return state?.visible === true && state?.focused === true;
+  });
   const commands = wire.invokes.map(call => call.command);
   for (const tauriOnly of ["quit_app", "hide_main_window_after_close_request", "minimize_to_tray"]) {
     expect(commands).not.toContain(tauriOnly);
@@ -424,6 +442,7 @@ test("snapshot storage cleans only confirmed preview revisions and refreshes act
   await app.press("snapshot-storage-clean");
   await app.waitFor("Permanently delete these file snapshots?");
   await app.press("Cancel");
+  await app.waitFor("Permanently delete these file snapshots?", { state: "gone" });
   expect(cleaned).toBe(false);
   await app.press("snapshot-storage-clean");
   await app.press("snapshot-storage-confirm");
@@ -433,4 +452,105 @@ test("snapshot storage cleans only confirmed preview revisions and refreshes act
     args: { request: { workspaceId: "w1", period: "sevenDays", candidates: [{ ...candidate, revision: "sevenDays" }] } },
   }]);
   await app.waitFor("Freed 1.0 KB. Sessions cleaned: 1. Skipped: 0.");
+});
+
+test("macOS Dock reopen restores a closed main window and focuses compact chat when compact mode is active", async () => {
+  const backend = createBackend();
+  const wire = wireHost(backend);
+  const app = await open("./fixtures/nativeApp.tsx", { ...DESKTOP, host: { handlers: wire.handlers } });
+  await showAllSessions(app, "NSH skeleton");
+
+  // 1. Standard red-close on macOS hides the main window; Dock click (`reopen`) brings it back.
+  await app.window("main").pressClose();
+  await app.waitUntil(() => app.window("main").state()?.visible === false);
+  expect(app.quit()).toBe(false);
+  await app.reopen();
+  await app.waitUntil(() => {
+    const state = app.window("main").state();
+    return state?.visible === true && state?.focused === true;
+  });
+
+  // 2. While Compact mode intentionally hides the main window, Dock reopen focuses the compact window.
+  await app.press("label:account-row");
+  await app.press("label:account-menu-compact-mode");
+  await app.waitUntil(() => app.window("openbitfun-compact-chat").state()?.visible === true);
+  await app.waitUntil(() => app.window("main").state()?.visible === false);
+  await app.reopen();
+  await app.waitUntil(() => app.window("openbitfun-compact-chat").state()?.focused === true);
+  expect(app.window("main").state()?.visible).toBe(false);
+
+  // 3. Closing compact chat restores main; closing main again still recovers on Dock reopen.
+  await app.window("openbitfun-compact-chat").pressClose();
+  await app.waitUntil(() => app.window("main").state()?.visible === true);
+  await app.window("main").pressClose();
+  await app.waitUntil(() => app.window("main").state()?.visible === false);
+  await app.reopen();
+  await app.waitUntil(() => {
+    const state = app.window("main").state();
+    return state?.visible === true && state?.focused === true;
+  });
+});
+
+test("account menu omits duplicate Settings and opens the LAN WebUI modal with QR, URL, and browser launch", async () => {
+  const ownerUrl = "http://127.0.0.1:47610/?token=test-owner-token";
+  const lanOwnerUrl = "http://192.168.43.30:47610/?token=test-owner-token";
+  const backend = createBackend();
+  const baseInvoke = backend.handlers["openbitfun.invoke"] as (data: unknown) => unknown;
+  let statusCalls = 0;
+  backend.handlers["openbitfun.invoke"] = (data: unknown) => {
+    const args = (data ?? {}) as { action?: string };
+    if (args.action === "obp_get_status") {
+      statusCalls += 1;
+      return {
+        ok: true,
+        value: {
+          available: true,
+          protocol: 1,
+          webUi: true,
+          loopbackUrl: "http://127.0.0.1:47610/",
+          ownerUrl,
+          lanUrl: "http://192.168.43.30:47610/",
+          lanOwnerUrl,
+          pairedClients: [],
+          ownerConnections: 0,
+          pairedConnections: 0,
+        },
+        transport: "dev",
+      };
+    }
+    return baseInvoke(data);
+  };
+  const wire = wireHost(backend);
+  const app = await open("./fixtures/nativeApp.tsx", { ...DESKTOP, host: { handlers: wire.handlers } });
+  await app.waitFor("label:account-row");
+  expect(app.shows("id:nav-settings-button")).toBe(true);
+
+  await app.press("label:account-row");
+  await app.waitFor("label:account-menu-lan-webui");
+  expect(app.shows("label:account-menu-settings")).toBe(false);
+
+  await app.press("label:account-menu-lan-webui");
+  await app.waitFor("label:lan-webui-modal");
+  await app.waitFor("label:lan-webui-qr");
+  await app.waitFor("label:lan-webui-url");
+  expect(app.shows(`text:${lanOwnerUrl}`)).toBe(true);
+  expect(app.shows("label:lan-webui-copy-url")).toBe(true);
+  expect(app.shows("label:lan-webui-open-browser")).toBe(true);
+  expect(app.shows("label:lan-webui-fallback-note")).toBe(false);
+  expect(statusCalls).toBeGreaterThanOrEqual(1);
+
+  const qrBox = app.layout("label:lan-webui-qr")!;
+  const openBtnBox = app.layout("label:lan-webui-open-browser")!;
+  const urlBox = app.layout("label:lan-webui-url")!;
+  expect(qrBox).toBeTruthy();
+  expect(openBtnBox).toBeTruthy();
+  expect(urlBox).toBeTruthy();
+  expect(qrBox.width).toBe(196);
+  expect(qrBox.height).toBe(196);
+  expect(urlBox.y).toBeGreaterThan(qrBox.y + qrBox.height);
+  expect(openBtnBox.y).toBeGreaterThan(urlBox.y + urlBox.height);
+  expect(openBtnBox.width).toBeGreaterThan(280);
+
+  await app.press("label:lan-webui-open-browser");
+  await app.waitUntil(() => app.openedUrls().includes(lanOwnerUrl));
 });

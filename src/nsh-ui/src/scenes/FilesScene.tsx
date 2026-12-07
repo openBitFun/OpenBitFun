@@ -1,3 +1,6 @@
+import { DesignSystemProvider } from "../../../../design-system/packages/nsh-ui/src/appearance";
+import { ActionItem } from "../../../../design-system/packages/nsh-ui/src/actions";
+import { DataGrid } from "../../../../design-system/packages/nsh-ui/src/dataTable";
 import { PopupOverlay, PopupPresence } from "../ui/popupPresence";
 import { FileMediaPlayer } from "../ui/FileMediaPlayer";
 import { FileBreadcrumbs } from "../ui/FileBreadcrumbs";
@@ -23,7 +26,6 @@ import {
   type ViewRef,
 } from "nsh";
 import {
-  DataTable,
   DiffView,
   Editor,
   Tree,
@@ -44,6 +46,7 @@ import {
   isRemoteWorkspace as isRemoteWorkspaceRecord,
   resolveWorkspaceMarkdownLink,
 } from "../shared/workspaceUtils";
+import { openFileExternally } from "../fileOpenAction";
 import {
   activeFileEditorOptions,
   activeFileEditorConfig,
@@ -91,6 +94,7 @@ import {
   pasteFromClipboard,
   canImportNativeFiles,
   importDroppedFiles,
+  uploadFilesFromPicker,
   fileImportDirectory,
   pdfPreviewSupported,
   pendingEdit,
@@ -153,14 +157,17 @@ import {
   secondaryWorkspaceId,
   splitPaneOpen,
 } from "../state";
-import { secondaryComposerText } from "../splitSessionStore";
+import { attachFileToDraft, attachWorkspaceFileReference } from "../attachmentStore";
+import { primaryComposerDraft, secondaryComposerDraft } from "../composerDraftStore";
+import { secondaryComposerText, secondaryWorkspaceRoot } from "../splitSessionStore";
 import { settingsValues } from "../settingsStore";
 import { entryDeviceId, fleetActive, invokeCommand, windowShellId } from "../bridge";
-import { mentionToken } from "../mentionStore";
 import { openTerminal } from "../terminalStore";
 import type { MarkdownImageWorkspace } from "../ui/markdownDocumentImage";
 import {
   compactLayout,
+  componentAppearance,
+  componentWorkbenchAppearance,
   elevationShadow,
   fontMono,
   layout,
@@ -208,6 +215,7 @@ import { defaultEditorIndentation, editorLanguages, resolveEditorLanguage } from
 import { guessEditorIndentation } from "../ui/editorIndentation";
 import { FloatingNotice, ContextMenuOverlay, DropdownMenu, menuSurfaceStyle, popoverWidth, pushToast, registerEscapeDismiss, type DropdownMenuItem } from "../ui/overlays";
 import { bindShortcutById, codeEditorFocused, markdownVisualFocused, shortcutLabelFor } from "../shortcutsStore";
+import { onMiddleClick } from "../../../../design-system/packages/nsh-ui/src/navigation";
 import { TabGroup } from "../ui/TabGroup";
 import { buildOpenPlan, currentPlanBuild, planBuildBlocked } from "../planBuildActions";
 import { isPlanDocument, readPlanDocument } from "../planDocument";
@@ -224,6 +232,7 @@ import {
   splitDragging,
   TooltipBubble,
 } from "../ui/primitives";
+import { ProgressBar } from "../ui/ProgressBar";
 import { RemoteWorkspaceStatusBanner } from "../ui/RemoteWorkspaceStatusBanner";
 import {
   createSceneWidth,
@@ -487,17 +496,30 @@ async function openHtmlGateway(path: string): Promise<void> {
 }
 
 /**
- * "Open in browser" asks the OS of the device that owns the file: offered only
- * in the desktop app, for a local workspace of this same device.
+ * "Open in browser": on local workspaces of this desktop it opens the local
+ * file directly; on peer or SSH remote workspaces on desktop it opens the
+ * controller's loopback HTML preview gateway URL in the user's browser.
  */
 function canOpenInSystemBrowser(): boolean {
-  if (windowShellId() !== "nsh-desktop" || isRemoteWorkspace()) return false;
-  return !fleetActive() || !deviceContext() || deviceContext() === entryDeviceId();
+  if (windowShellId() !== "nsh-desktop") return false;
+  if (!isRemoteWorkspace() && (!fleetActive() || !deviceContext() || deviceContext() === entryDeviceId())) {
+    return true;
+  }
+  return htmlGatewayAvailable();
 }
 
 async function openHtmlInSystemBrowser(path: string): Promise<void> {
   try {
-    await invokeCommand<unknown>("open_html_file_in_browser", { path });
+    const isLocalOwnFile =
+      !isRemoteWorkspace() && (!fleetActive() || !deviceContext() || deviceContext() === entryDeviceId());
+    if (isLocalOwnFile) {
+      await invokeCommand<unknown>("open_html_file_in_browser", { path });
+      return;
+    }
+    await openHtmlGateway(path);
+    const url = untracked(htmlGateway)?.url;
+    if (!url) throw new Error(untracked(htmlGatewayError) || tr("error.unsupported"));
+    await openUrl(url);
   } catch (error) {
     pushToast(localizeHostError(error instanceof Error ? error.message : String(error)), "error");
   }
@@ -676,6 +698,19 @@ function revealInExplorerDisabledLabel(): string {
   return isRemoteWorkspace() ? tr("files.revealLocalOnly") : tr("files.revealDesktopOnly");
 }
 
+function openExternalDisabledLabel(): string {
+  return isRemoteWorkspace() ? tr("files.openExternalLocalOnly") : tr("files.openExternalDesktopOnly");
+}
+
+async function openInDefaultApp(path: string): Promise<void> {
+  await openFileExternally({
+    path,
+    workspaceId: activeWorkspaceId(),
+    deviceId: deviceContext(),
+    isRemoteWorkspace: isRemoteWorkspace(),
+  });
+}
+
 async function revealInSystemExplorer(path: string): Promise<void> {
   if (revealInExplorerDisabled()) {
     pushToast(revealInExplorerDisabledLabel(), "error");
@@ -702,7 +737,17 @@ async function locateInFileTree(path: string): Promise<void> {
 
 function addPathToChat(path: string, directory: boolean): void {
   const name = basename(path) || path;
-  composerText.update(text => `${text}${text && !text.endsWith(" ") ? " " : ""}${mentionToken({ path, name, directory })}`);
+  const targetIsSplit = splitPaneOpen() && focusedPane() === 1 && Boolean(secondarySessionId());
+  const draft = (targetIsSplit ? secondaryComposerDraft : primaryComposerDraft).capture();
+  const root = targetIsSplit ? (secondaryWorkspaceRoot() || activeWorkspaceRoot()) : activeWorkspaceRoot();
+  attachWorkspaceFileReference(
+    {
+      workspaceRoot: root,
+      idPrefix: targetIsSplit ? "sec-" : "",
+      onAddFile: item => attachFileToDraft(draft, item),
+    },
+    { path, name, isDirectory: directory },
+  );
   pushToast(tr("files.addedToChat", { name }), "success");
 }
 
@@ -728,12 +773,21 @@ function fileMenuItems(target: string | null = selectedPath()): DropdownMenuItem
   };
   const items: DropdownMenuItem[] = [];
   if (hasSelection && !directory) {
-    items.push({
-      id: "open",
-      label: tr("files.open"),
-      icon: "file-code",
-      onSelect: () => void openFileAt(selected),
-    });
+    items.push(
+      {
+        id: "open",
+        label: tr("files.open"),
+        icon: "file-code",
+        onSelect: () => void openFileAt(selected),
+      },
+      {
+        id: "open-external",
+        label: revealInExplorerDisabled() ? openExternalDisabledLabel() : tr("files.openInDefaultApp"),
+        icon: "external-link",
+        disabled: revealInExplorerDisabled(),
+        onSelect: () => void openInDefaultApp(selected),
+      },
+    );
   }
   items.push(
     {
@@ -751,12 +805,21 @@ function fileMenuItems(target: string | null = selectedPath()): DropdownMenuItem
       onSelect: () => createIn("directory"),
     },
     {
-      id: "paste",
-      label: tr("common.paste"),
-      icon: "copy",
-      accessibilityLabel: "Paste",
-      onSelect: () => void pasteFromClipboard(target),
+      id: "upload-files",
+      label: tr("files.uploadFiles"),
+      icon: "upload",
+      accessibilityLabel: "Upload files",
+      onSelect: () => void uploadFilesFromPicker(target),
     },
+    ...(canImportNativeFiles()
+      ? [{
+          id: "paste",
+          label: tr("common.paste"),
+          icon: "clipboard-paste" as IconName,
+          accessibilityLabel: "Paste",
+          onSelect: () => void pasteFromClipboard(target),
+        }]
+      : []),
     { id: "sep-1", label: "", separator: true },
   );
   if (hasSelection) {
@@ -1142,85 +1205,63 @@ function ChangedFileRow(props: { path: string }) {
   const relPath = computed(() => relativeDisplayPath(props.path, activeWorkspaceRoot()));
   const parentHint = computed(() => parentHintOf(props.path, activeWorkspaceRoot()));
   return (
-    <View
-      role="button"
-      tooltip={<TooltipBubble text={relPath()} />}
-      accessibilityLabel={`changed-${basename(props.path)}`}
-      accessibilityState={{ selected: openFile()?.path === props.path }}
-      onPress={() => void openDiffReview(props.path)}
-      style={{
-        minHeight: compactLayout() ? WORKBENCH_TOUCH_MIN : 28,
-        flexDirection: "row",
-        alignItems: "center",
-        gap: space.xs,
-        paddingHorizontal: space.sm,
-        paddingVertical: space.xs,
-        borderRadius: radii.xs,
-        borderCurve: "continuous",
-        backgroundColor: openFile()?.path === props.path ? palette().accentSoft : "transparent",
-        cursor: "pointer",
-        userSelect: "none",
-        ...paintTransition(MOTION_DURATION.fast),
-      }}
-      hoverStyle={{
-        backgroundColor:
-          openFile()?.path === props.path ? palette().accentSoft : palette().panelHover,
-      }}
-      activeStyle={{ opacity: 0.88 }}
-      focusVisibleStyle={focusRingStyle()}
-    >
-      <Icon
-        name={fileIconForPath(props.path, false, false)}
-        size={14}
-        color={fileIconColor(props.path, false, openFile()?.path === props.path)}
-      />
-      <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.xs }}>
-        <Text
+    <DesignSystemProvider appearance={componentWorkbenchAppearance()}>
+      <ActionItem layout="row" touch={compactLayout()} tooltip={<TooltipBubble text={relPath()} />}
+        label={`changed-${basename(props.path)}`} selected={openFile()?.path === props.path}
+        onPress={() => void openDiffReview(props.path)}>
+        <Icon
+          name={fileIconForPath(props.path, false, false)}
+          size={14}
+          color={fileIconColor(props.path, false, openFile()?.path === props.path)}
+        />
+        <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.xs }}>
+          <Text
+            style={{
+              ...textStyle("caption", { color: palette().text }),
+              fontWeight: openFile()?.path === props.path ? "600" : "500",
+              flexShrink: 1,
+              minWidth: 0,
+              numberOfLines: 1,
+              textOverflow: "ellipsis-middle",
+            }}
+          >
+            {basename(props.path)}
+          </Text>
+          <If when={parentHint()}>
+            {dir => (
+              <Text
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  ...textStyle("caption", { color: palette().textMuted }),
+                  numberOfLines: 1,
+                  textOverflow: "ellipsis-start",
+                }}
+              >
+                {dir()}
+              </Text>
+            )}
+          </If>
+        </View>
+        <View
           style={{
-            ...textStyle("caption", { color: palette().text }),
-            fontWeight: openFile()?.path === props.path ? "600" : "500",
-            flexShrink: 1,
-            minWidth: 0,
-            numberOfLines: 1,
-            textOverflow: "ellipsis-middle",
+            minWidth: space.lg,
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
           }}
         >
-          {basename(props.path)}
-        </Text>
-        <If when={parentHint()}>
-          {dir => (
-            <Text
-              style={{
-                flex: 1,
-                minWidth: 0,
-                ...textStyle("caption", { color: palette().textMuted }),
-                numberOfLines: 1,
-                textOverflow: "ellipsis-start",
-              }}
-            >
-              {dir()}
-            </Text>
-          )}
-        </If>
-      </View>
-      <View
-        style={{
-          minWidth: space.lg,
-          alignItems: "center",
-          justifyContent: "center",
-          flexShrink: 0,
-        }}
-      >
-        <Text
-          style={{
-            ...textStyle("mono", { color: decorationColor(decoration()?.letter) }),
-            fontWeight: "600",
-          }}
-        >
-          {decoration()?.letter ?? "M"}
-        </Text>
-      </View>
-    </View>
+          <Text
+            style={{
+              ...textStyle("mono", { color: decorationColor(decoration()?.letter) }),
+              fontWeight: "600",
+            }}
+          >
+            {decoration()?.letter ?? "M"}
+          </Text>
+        </View>
+      </ActionItem>
+    </DesignSystemProvider>
   );
 }
 
@@ -1246,50 +1287,35 @@ function SearchMatchRow(props: { hit: SearchHit; onOpen: () => void }) {
     ...textStyle("mono"),
   });
   return (
-    <View
-      role="button"
-      accessibilityLabel={`search-hit-${props.hit.name}:${props.hit.line ?? 0}`}
-      onPress={props.onOpen}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: space.sm,
-        minHeight: compactLayout() ? WORKBENCH_TOUCH_MIN : 24,
-        paddingLeft: space.xxl,
-        paddingRight: space.sm,
-        borderRadius: radii.xs,
-        cursor: "pointer",
-        userSelect: "none",
-        ...paintTransition(MOTION_DURATION.fast),
-      }}
-      hoverStyle={{ backgroundColor: palette().panelHover }}
-      focusVisibleStyle={focusRingStyle()}
-    >
-      <Text
-        style={{
-          minWidth: 28,
-          ...textStyle("mono", { color: palette().textMuted, tabular: true }),
-          textAlign: "right",
-          flexShrink: 0,
-        }}
-      >
-        {String(props.hit.line ?? "")}
-      </Text>
-      <Text style={{ flex: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis", ...style(), color: palette().textSecondary }}>
-        {props.hit.previewBefore ?? ""}
+    <DesignSystemProvider appearance={componentWorkbenchAppearance()}>
+      <ActionItem layout="indented-row" touch={compactLayout()}
+        label={`search-hit-${props.hit.name}:${props.hit.line ?? 0}`} onPress={props.onOpen}>
         <Text
           style={{
-            ...style(),
-            color: palette().text,
-            fontWeight: "600",
-            backgroundColor: palette().accentSoft,
+            minWidth: 28,
+            ...textStyle("mono", { color: palette().textMuted, tabular: true }),
+            textAlign: "right",
+            flexShrink: 0,
           }}
         >
-          {props.hit.preview ?? ""}
+          {String(props.hit.line ?? "")}
         </Text>
-        {props.hit.previewAfter ?? ""}
-      </Text>
-    </View>
+        <Text style={{ flex: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis", ...style(), color: palette().textSecondary }}>
+          {props.hit.previewBefore ?? ""}
+          <Text
+            style={{
+              ...style(),
+              color: palette().text,
+              fontWeight: "600",
+              backgroundColor: palette().accentSoft,
+            }}
+          >
+            {props.hit.preview ?? ""}
+          </Text>
+          {props.hit.previewAfter ?? ""}
+        </Text>
+      </ActionItem>
+    </DesignSystemProvider>
   );
 }
 
@@ -2059,16 +2085,7 @@ function FileTransfersStrip() {
                   </Text>
                 </View>
                 <If when={item().total > 0}>
-                  <View
-                    role="progressbar"
-                    accessibilityLabel={item().name}
-                    accessibilityValue={{ min: 0, max: 100, now: percent(), text: detail() }}
-                    style={{ height: 3, borderRadius: radii.pill, backgroundColor: palette().surfaceTertiary, overflow: "hidden" }}
-                  >
-                    <View style={{
-                      width: `${percent()}%`, height: "100%", borderRadius: radii.pill, backgroundColor: palette().accent,
-                    }} />
-                  </View>
+                  <ProgressBar size="sm" value={percent()} accessibilityLabel={item().name} accessibilityValueText={detail()} />
                 </If>
               </View>
               <If when={item().cancellable}>
@@ -2099,6 +2116,7 @@ function tabMenuItems(path: string): DropdownMenuItem[] {
     {
       id: "tab-close-others",
       label: tr("files.closeOtherTabs"),
+      icon: "copy-x",
       disabled: openFilePaths().length < 2,
       onSelect: () => closeOtherTabs(path),
     },
@@ -2181,9 +2199,7 @@ function OpenFileTabChip(props: {
       ref={el => chipRef.set(el)}
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
-      onMouseUp={event => {
-        if (event.button === "middle") requestCloseTab(props.path);
-      }}
+      onMouseUp={onMiddleClick(() => requestCloseTab(props.path))}
       onContextMenu={event => props.onContext(props.path, event.pagePosition)}
       style={{
         boxSizing: "border-box",
@@ -2192,17 +2208,17 @@ function OpenFileTabChip(props: {
         alignItems: "center",
         flexShrink: 0,
         gap: space.xs,
-        paddingLeft: space.md,
+        paddingLeft: space.sm + 2,
         paddingRight: space.xs,
-        height: compactLayout() ? WORKBENCH_TOUCH_MIN : 36,
-        borderRightWidth: 1,
-        borderColor: palette().borderSubtle,
-        backgroundColor: active() ? palette().canvas : "transparent",
+        height: compactLayout() ? WORKBENCH_TOUCH_MIN : 28,
+        borderRadius: radii.pill,
+        borderCurve: "continuous",
+        backgroundColor: active() ? palette().panelHover : "transparent",
         userSelect: "none",
-        ...paintTransition(MOTION_DURATION.fast),
+        ...pressTransition(MOTION_DURATION.fast),
       }}
       hoverStyle={{
-        backgroundColor: active() ? palette().canvas : palette().panelHover,
+        backgroundColor: active() ? palette().panelHover : palette().surfaceSubtle,
       }}
     >
       <View
@@ -2230,17 +2246,17 @@ function OpenFileTabChip(props: {
       >
         <Icon
           name={fileIconForPath(props.path, false, false)}
-          size={14}
+          size={13}
           color={fileIconColor(props.path, false, active())}
         />
         <Text
           style={{
             flexShrink: 1,
             minWidth: 0,
-            ...textStyle("label", {
+            ...textStyle("caption", {
               color: active() ? palette().text : palette().textSecondary,
             }),
-            fontWeight: active() ? "500" : "400",
+            fontWeight: active() ? "600" : "500",
             textDecorationLine: changedOnDisk()[props.path] === "deleted" ? "line-through" : "none",
             numberOfLines: 1,
             textOverflow: "ellipsis-middle",
@@ -2255,7 +2271,7 @@ function OpenFileTabChip(props: {
               width: 6,
               height: 6,
               borderRadius: radii.pill,
-              backgroundColor: palette().textSecondary,
+              backgroundColor: palette().accent,
               flexShrink: 0,
             }}
           />
@@ -2263,37 +2279,27 @@ function OpenFileTabChip(props: {
       </View>
       <View
         style={{
-          width: 24,
-          height: 24,
+          width: 20,
+          height: 20,
           alignItems: "center",
           justifyContent: "center",
           flexShrink: 0,
-          opacity: showClose() ? 1 : 0.45,
+          opacity: showClose() ? 1 : 0,
+          pointerEvents: showClose() ? "auto" : "none",
           ...paintTransition(MOTION_DURATION.fast),
         }}
       >
         <IconButton
           icon="close"
           size="xs"
-          iconSize={12}
+          boxSize={20}
+          iconSize={11}
+          shape="circle"
           tooltip={tr("files.closeTab")}
           accessibilityLabel={`close-file-tab-${basename(props.path)}`}
           onPress={() => requestCloseTab(props.path)}
         />
       </View>
-      <If when={active()}>
-        <View
-          style={{
-            position: "absolute",
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: 2,
-            backgroundColor: palette().accent,
-            pointerEvents: "none",
-          }}
-        />
-      </If>
     </View>
   );
 }
@@ -2328,7 +2334,7 @@ function OpenFileTabStrip(props: { compact?: boolean }) {
         style={{ flex: 1, minWidth: 0, alignSelf: "stretch", overflow: "hidden" }}
         scrollbar={false}
       >
-        <View style={{ flexDirection: "row", alignItems: "stretch", height: "100%" }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.xs, height: "100%" }}>
           <Each of={openFilePaths()} key={path => path}>
             {path => (
               <OpenFileTabChip
@@ -2817,7 +2823,7 @@ function EditorStatusBar(props: { compact?: boolean }) {
       </If>
       <View style={{ flex: 1 }} />
       <If when={hasCodeSelection()}>
-        <Button label={tr("files.addToChat")} variant="ghost" size="xs" leadingIcon="chat"
+        <Button label={tr("files.addToChat")} variant="ghost" size="xs" leadingIcon="message-circle"
           accessibilityLabel="file-add-selection-to-chat" onPress={addSelectedCodeToChat} />
       </If>
       <If when={editorRef()}><EditorLocationControl compact={props.compact} /></If>
@@ -3049,12 +3055,14 @@ function PreviewBody(props: { compact?: boolean }) {
     { id: "copy", label: tr("common.copy"), icon: "copy", disabled: !hasCodeSelection(),
       onSelect: () => editorRef()?.run("copy") },
     ...(editingContent() !== null ? [
-      { id: "cut", label: tr("files.cutSelection"), disabled: !hasCodeSelection(), onSelect: () => editorRef()?.run("cut") },
-      { id: "paste", label: tr("common.paste"), onSelect: () => editorRef()?.run("paste") },
+      { id: "cut", label: tr("files.cutSelection"), icon: "scissors" as const, disabled: !hasCodeSelection(),
+        onSelect: () => editorRef()?.run("cut") },
+      { id: "paste", label: tr("common.paste"), icon: "clipboard-paste" as const,
+        onSelect: () => editorRef()?.run("paste") },
     ] : []),
-    { id: "select-all", label: tr("files.selectAll"), accessibilityLabel: "file-editor-select-all",
+    { id: "select-all", label: tr("files.selectAll"), icon: "scan-text", accessibilityLabel: "file-editor-select-all",
       onSelect: () => editorRef()?.run("selectAll") },
-    ...(hasCodeSelection() ? [{ id: "add-to-chat", label: tr("files.addToChat"), icon: "chat" as const,
+    ...(hasCodeSelection() ? [{ id: "add-to-chat", label: tr("files.addToChat"), icon: "message-circle" as const,
       accessibilityLabel: "file-menu-add-selection-to-chat", onSelect: addSelectedCodeToChat }] : []),
   ];
   effect(() => {
@@ -3569,6 +3577,7 @@ function PreviewBody(props: { compact?: boolean }) {
                 padding: props.compact ? space.lg : space.xxl,
                 alignItems: "center",
                 justifyContent: "center",
+                gap: space.md,
               }}
             >
               <QuietEmptyPrompt
@@ -3576,6 +3585,16 @@ function PreviewBody(props: { compact?: boolean }) {
                 title={file().name}
                 subtitle={file().note ? localizeHostError(file().note!) : tr("files.binaryNoPreview")}
               />
+              <If when={!revealInExplorerDisabled()}>
+                <Button
+                  label={tr("files.openInDefaultApp")}
+                  accessibilityLabel="file-open-external"
+                  variant="ghost"
+                  size="sm"
+                  leadingIcon="external-link"
+                  onPress={() => void openInDefaultApp(file().path)}
+                />
+              </If>
             </View>
           </If>
         </View>
@@ -3613,11 +3632,13 @@ function SavedTablePreview(props: { file: OpenFile }) {
         <If when={result().columnCount > 0} else={
           <Text>{tr(result().truncated ? "files.tableRowTooLarge" : "files.documentPreviewEmpty")}</Text>
         }>
-          <DataTable accessibilityLabel="file-table-grid" style={{ flex: 1, minHeight: 0 }}
+          <DesignSystemProvider appearance={componentAppearance()}>
+          <DataGrid accessibilityLabel="file-table-grid" style={{ flex: 1, minHeight: 0 }}
             columns={Array.from({ length: result().columnCount }, (_, index) => ({
               key: String(index), title: formatCount(index + 1), resizable: true,
             }))}
             data={result().rows} cellSelectable cellRangeSelectable />
+          </DesignSystemProvider>
         </If>
       </>}
     </If>
@@ -3867,6 +3888,16 @@ function Preview(props: { compact?: boolean; stacked?: boolean; onBack?: () => v
                       onClose={() => docMenuOpen.set(false)}
                     />
                   </If>
+                </If>
+                <If when={file().kind === "document" && !revealInExplorerDisabled()}>
+                  <Button
+                    label={tr("files.openInDefaultApp")}
+                    accessibilityLabel="file-open-external-header"
+                    variant="ghost"
+                    size="xs"
+                    leadingIcon="external-link"
+                    onPress={() => void openInDefaultApp(file().path)}
+                  />
                 </If>
                 <If when={file().kind === "code" && isHtmlFile(file().path) && canOpenInSystemBrowser()}>
                   <Button

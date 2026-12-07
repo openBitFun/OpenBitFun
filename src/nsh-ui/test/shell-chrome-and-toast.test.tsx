@@ -1,8 +1,9 @@
 // Bottom-left Settings button toggle/borderless behavior and unified
 // bottom-left 10-second auto-dismissing ToastHost.
 import { expect, open, test } from "nsh/test";
-import { getAppearancePreset } from "../src/theme";
-import { createBackend, fleetDeviceRow, fleetObpHost, openSession } from "./support";
+import { dateKeyOf } from "../src/routinesStore";
+import { getAppearancePreset, layout, macWindowControlsInset, macWindowTitleBarHeight, space } from "../src/theme";
+import { createBackend, fleetDeviceRow, fleetObpHost, openSession, openToolScene } from "./support";
 
 const DESKTOP = { width: 1440, height: 900, platform: "macos" as const };
 const PHONE = { width: 375, height: 812, platform: "macos" as const };
@@ -29,6 +30,19 @@ test("a failed turn sends one system notification for both terminal events", asy
   expect(titles()).toEqual(["OpenBitFun task stopped", "OpenBitFun task stopped", "OpenBitFun task finished"]);
 });
 
+test("the docked sidebar shares its resize edge with the conversation", async () => {
+  const backend = createBackend();
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  const sidebar = "id:docked-sidebar";
+  const handle = "nav-split-handle";
+  await app.waitFor(handle);
+  expect(app.layout(sidebar)?.width).toBe(300 - layout.canvasInset);
+  expect(app.layout("id:shell-canvas")?.x).toBe(300);
+  await app.drag(handle, { x: 40, y: 0 });
+  expect(app.layout(sidebar)?.width).toBe(340 - layout.canvasInset);
+  expect(app.layout("id:shell-canvas")?.x).toBe(340);
+});
+
 for (const setting of [
   { page: "permissions", control: "permission-mode-control",
     notice: "Permission mode selector disabled in the composer.",
@@ -47,6 +61,7 @@ for (const setting of [
     const writes = backend.settingsWrites.length;
 
     // Leave before the toast expires, then reopen without making another edit.
+    await app.press("Settings");
     await openSession(app, "NSH skeleton");
     await app.waitFor("composer");
     await app.press("Settings");
@@ -279,82 +294,417 @@ test("bottom-left Settings button highlights without a border and toggles Settin
   expect(app.accessibility("Settings")?.selected).toBe(false);
 });
 
-test("Windows keeps a full-width title bar above the sidebar, split sessions and tools", async () => {
+test("Windows shares the caption row between navigation, the scene and the system controls", async () => {
   const backend = createBackend();
   const app = await open("./fixtures/windowsCaptionApp.tsx", {
     platform: "windows", width: 1440, height: 900, host: { handlers: backend.handlers },
   });
-  await app.waitFor("id:windows-title-bar");
-  const caption = app.layout("id:windows-title-bar")!;
-  expect(caption.x).toBe(0);
-  expect(caption.y).toBe(0);
-  expect(caption.width).toBe(1440);
-  expect(caption.height).toBeGreaterThan(0);
-  const belowCaption = caption.y + caption.height;
+  await app.waitFor("toggle-drawer");
   const canvas = app.layout("id:shell-canvas")!;
-  expect(canvas.y).toBe(belowCaption);
-  expect(canvas.height).toBe(900 - belowCaption);
-  expect(app.layout("toggle-drawer")!.y).toBeGreaterThanOrEqual(belowCaption);
+  expect(canvas.y).toBe(0);
+  expect(canvas.height).toBe(900);
+  expect(app.layout("toggle-drawer")!.y).toBeLessThan(44);
+  expect(app.shows("id:windows-title-bar")).toBe(false);
 
   await openSession(app, "NSH skeleton");
+  await app.waitFor("id:session-title");
+  expect(app.layout("id:session-title")!.width).toBeGreaterThan(0);
   await app.press("id:session-split-toggle");
   await app.waitFor("session-pane-close-1");
-  expect(app.layout("id:session-header")!.y).toBe(belowCaption);
-  expect(app.layout("id:secondary-session-header")!.y).toBe(belowCaption);
+  expect(app.layout("id:session-header")!.y).toBe(0);
+  expect(app.layout("id:secondary-session-header")!.y).toBe(0);
   const close = app.layout("session-pane-close-1")!;
-  expect(close.x).toBeGreaterThan(1440 - 160);
+  expect(close.x + close.width).toBeLessThanOrEqual(1440 - 160);
   await app.press("session-pane-close-1");
   await app.waitUntil(() => !app.shows("id:secondary-session-header"));
-  expect(app.shows("id:windows-title-bar")).toBe(true);
+  expect(app.shows("id:window-caption-divider")).toBe(true);
 
   await app.press("Settings");
   await app.waitFor("nav-settings-page-general");
-  expect(app.layout("settings-scope-list")!.y).toBe(belowCaption);
-  expect(app.shows("id:settings-caption-drag-strip")).toBe(false);
+  expect(app.layout("settings-scope-list")!.y).toBe(44);
+  expect(app.layout("settings-scope-list")!.x).toBe(0);
+  expect(app.layout("id:settings-caption-drag-strip")!.y).toBe(0);
   expect(app.shows("id:window-caption-divider")).toBe(false);
   await app.press("toggle-drawer");
   await app.waitFor("topbar-nav-back");
-  expect(app.layout("toggle-drawer")!.y).toBeLessThan(belowCaption);
-  expect(app.shows("id:scene-top-bar")).toBe(false);
-  expect(app.layout("settings-scope-list")!.y).toBe(belowCaption);
+  expect(app.layout("toggle-drawer")!.y).toBeLessThan(44);
+  expect(app.shows("id:scene-top-bar")).toBe(true);
+  const divider = app.layout("id:scene-top-bar >> id:collapsed-nav-divider")!;
+  const forward = app.layout("topbar-nav-forward")!;
+  expect(divider.x).toBeGreaterThan(forward.x + forward.width);
+  expect(divider.x + divider.width).toBeLessThan(app.layout("id:workbench-tabs")!.x);
+  expect(app.layout("settings-scope-list")!.y).toBe(44);
+  expect(app.viewStyle("settings-scope-list")?.backgroundColor ?? null).toBeNull();
   expect(app.layout("id:shell-canvas")!.x).toBe(0);
   await app.press("toggle-drawer");
-  await app.press("nav-library");
-  await app.waitFor("library-scope-chip");
+  await app.press("id:nav-settings-button");
+  await app.press("global-search-trigger");
+  await app.type("global-search-input", ">agents");
+  await app.press("id:global-search-item-command:agents");
+  await app.waitFor("id:library-caption-drag-strip");
   await app.setViewport(960, 800);
-  expect(app.layout("id:windows-title-bar")!.width).toBe(960);
-  expect(app.shows("id:library-caption-drag-strip")).toBe(false);
+  expect(app.shows("id:windows-title-bar")).toBe(false);
+  expect(app.layout("id:library-caption-drag-strip")!.y).toBe(0);
 });
 
-test("Windows title bar follows the sidebar palette when switching appearance presets", async () => {
+test("desktop workbench tabs keep their width and centered content as close buttons and dividers appear", async () => {
+  const backend = createBackend();
+  const app = await open("./fixtures/windowsCaptionApp.tsx", {
+    platform: "windows", width: 1440, height: 900, host: { handlers: backend.handlers },
+  });
+  const first = "id:workbench-session-/session-1";
+  const second = "id:workbench-session-/session-2";
+  const home = "id:workbench-scene-overview";
+  const board = "id:workbench-scene-task-board";
+  await openSession(app, "NSH skeleton");
+  await openSession(app, "Terminal migration");
+  await app.press("nav-overview");
+  await app.press("nav-task-board");
+  await app.waitFor(board);
+  await app.hover("nav-task-board");
+
+  const tabFrames = () => [first, second, home, board].map(tab => app.layout(tab));
+  const dividerOpacities = () => [second, home, board].map(tab => app.viewStyle(`${tab}-divider`)?.opacity);
+  const frames = tabFrames();
+  expect(frames.map(frame => frame?.width)).toEqual(Array(4).fill(frames[0]!.width));
+  expect(app.shows(`${first}-divider`)).toBe(false);
+  expect(dividerOpacities()).toEqual([1, 1, 0]);
+
+  const homeTab = app.layout(home)!;
+  const homeIcon = app.layout(`${home}-leading`)!;
+  const homeLabel = `${home} >> text:Home`;
+  const homeTitle = app.layout(homeLabel)!;
+  expect(Math.abs((homeIcon.x + homeTitle.x + homeTitle.width) / 2 - (homeTab.x + homeTab.width / 2)))
+    .toBeLessThanOrEqual(1);
+  await app.hover(home);
+  const close = app.layout(`${home}-close`)!;
+  expect(close.x).toBeGreaterThan(homeTitle.x + homeTitle.width);
+  expect(close.x + close.width).toBeLessThan(homeTab.x + homeTab.width);
+  expect(app.viewStyle(`${home}-close`)?.effectiveOpacity).toBe(1);
+  expect(app.layout(`${home}-leading`)).toEqual(homeIcon);
+  expect(app.layout(homeLabel)).toEqual(homeTitle);
+
+  await app.hover(second);
+  expect(dividerOpacities()).toEqual([0, 0, 0]);
+  expect(tabFrames()).toEqual(frames);
+  await app.hover(first);
+  expect(dividerOpacities()).toEqual([0, 1, 0]);
+  await app.hover("nav-task-board");
+  expect(dividerOpacities()).toEqual([1, 1, 0]);
+
+  await app.press(second);
+  await app.waitFor("Port the terminal.");
+  await app.hover("nav-task-board");
+  expect(dividerOpacities()).toEqual([0, 0, 1]);
+  expect(tabFrames().map(frame => frame?.width)).toEqual(frames.map(frame => frame?.width));
+});
+
+test("desktop workbench tabs show scroll buttons only in available directions while hovered", async () => {
+  const backend = createBackend();
+  const app = await open("./fixtures/windowsCaptionApp.tsx", {
+    platform: "windows", width: 1440, height: 900, reducedMotion: true, host: { handlers: backend.handlers },
+  });
+  const strip = "id:workbench-tab-scroll";
+  const left = "id:workbench-scroll-left";
+  const right = "id:workbench-scroll-right";
+  const second = "id:workbench-session-/session-2";
+  const board = "id:workbench-scene-task-board";
+  await openSession(app, "NSH skeleton");
+  await openSession(app, "Terminal migration");
+  await app.press("nav-overview");
+  await app.press("nav-task-board");
+  await app.waitFor(board);
+  await app.hover(second);
+  expect(app.shows(left)).toBe(false);
+  expect(app.shows(right)).toBe(false);
+
+  await app.hover("nav-task-board");
+  await app.setViewport(1000, 900);
+  expect(app.shows(right)).toBe(false);
+  await app.hover(second);
+  await app.waitFor(right);
+  expect(app.shows(left)).toBe(false);
+  const tabViewport = app.layout(strip)!;
+  const tab = app.layout(second)!;
+  const rightButton = app.layout(right)!;
+  expect(rightButton.y).toBe(tab.y);
+  expect(rightButton.height).toBe(tab.height);
+  expect(rightButton.width).toBe(tab.height);
+  expect(rightButton.height).toBeLessThan(tabViewport.height);
+  expect(rightButton.x + rightButton.width).toBe(tabViewport.x + tabViewport.width);
+
+  await app.scroll(strip, 60);
+  await app.waitFor(left);
+  expect(app.shows(right)).toBe(true);
+  const leftButton = app.layout(left)!;
+  expect(leftButton.x).toBe(tabViewport.x);
+  expect(leftButton.y).toBe(tab.y);
+  expect(leftButton.height).toBe(tab.height);
+  await app.hover("nav-task-board");
+  expect(app.shows(left)).toBe(false);
+  expect(app.shows(right)).toBe(false);
+
+  await app.hover(second);
+  await app.press(right);
+  await app.waitFor(right, { state: "gone" });
+  expect(app.shows(left)).toBe(true);
+  expect(app.layout(board)?.clipped).toBe(false);
+  await app.press(left);
+  await app.waitFor(left, { state: "gone" });
+  expect(app.shows(right)).toBe(true);
+  expect(app.shows("id:workbench-new-tab")).toBe(true);
+
+  await app.press(right);
+  await app.waitFor(left);
+  await app.setViewport(1440, 900);
+  await app.hover(second);
+  expect(app.shows(left)).toBe(false);
+  expect(app.shows(right)).toBe(false);
+
+  await app.setViewport(1000, 900);
+  await app.hover(second);
+  await app.waitFor(right);
+  expect(app.shows(left)).toBe(false);
+});
+
+test("desktop workbench tabs keep sessions, Home, and the task board reachable from the caption", async () => {
+  const backend = createBackend();
+  const app = await open("./fixtures/windowsCaptionApp.tsx", {
+    platform: "windows", width: 1440, height: 900, host: { handlers: backend.handlers },
+  });
+  const first = "id:workbench-session-/session-1";
+  const second = "id:workbench-session-/session-2";
+  await openSession(app, "NSH skeleton");
+  await app.waitFor(first);
+  await openSession(app, "Terminal migration");
+  await app.waitFor(second);
+  await app.press(first);
+  await app.waitFor("Port the session list.");
+  await app.rightClick(second);
+  await app.press("workbench-pin-tab");
+  expect(app.layout(second)!.x).toBeLessThan(app.layout(first)!.x);
+  await app.rightClick(second);
+  await app.waitFor("Unpin");
+  await app.press("workbench-pin-tab");
+
+  await app.press("nav-overview");
+  await app.waitFor("id:personal-overview");
+  await app.waitUntil(() => backend.calls.some(call => call.action === "get_personal_overview"));
+  expect(app.layout("id:workbench-scene-overview")!.y).toBeLessThan(44);
+  await app.press("id:overview-agents");
+  await app.waitFor("id:workbench-library-agents");
+  await app.waitFor("agents-toolbar");
+  await app.press("id:workbench-scene-overview");
+
+  await app.press("nav-task-board");
+  await app.waitFor("routines-new");
+  await app.waitUntil(() => backend.calls.some(call => call.action === "list_cron_jobs"));
+  await app.press("routines-cal-next");
+  await app.press("routines-cal-today");
+  const today = dateKeyOf(new Date());
+  await app.press(`label:routines-day-${today}`);
+  await app.waitFor("task-board-clear-day");
+  await app.press("task-board-clear-day");
+  await app.waitFor("task-board-clear-day", { state: "gone" });
+  await app.press("routines-new");
+  await app.waitFor("routine-name-input");
+  await app.press("routine-cancel");
+  const board = "id:workbench-scene-task-board";
+  await app.hover(board);
+  await app.press(`${board}-close`);
+  await app.press("id:workbench-scene-overview");
+  await app.waitFor("id:personal-overview");
+  await app.waitFor(board, { state: "gone" });
+  await app.press(second);
+  await app.waitFor("Port the terminal.");
+});
+
+test("Home resource buttons fill their tiles within the centered content column", async () => {
+  const backend = createBackend();
+  const app = await open("./fixtures/windowsCaptionApp.tsx", {
+    platform: "windows", width: 1440, height: 1300, host: { handlers: backend.handlers },
+  });
+  await app.press("nav-overview");
+  await app.waitFor("id:overview-agents");
+
+  const group = app.layout("id:overview-agent-resources")!;
+  const agents = app.layout("id:overview-agents")!;
+  const assistants = app.layout("id:overview-assistants")!;
+  expect(agents.x).toBe(group.x);
+  expect(assistants.x + assistants.width).toBe(group.x + group.width);
+  expect(assistants.x).toBe(agents.x + agents.width);
+  expect([agents.y, agents.height]).toEqual([group.y, group.height]);
+  expect([assistants.y, assistants.height]).toEqual([group.y, group.height]);
+  expect(Math.abs(agents.width - assistants.width)).toBeLessThanOrEqual(1);
+  const dividerId = "id:overview-assistants-divider";
+  const divider = app.layout(dividerId)!;
+  expect([divider.x, divider.width, divider.height]).toEqual([assistants.x, 1, space.x6l]);
+  expect(Math.abs((divider.y - assistants.y) * 2 + divider.height - assistants.height)).toBeLessThanOrEqual(1);
+  const dividerOpacity = () => app.viewStyle(dividerId)?.opacity;
+  expect(dividerOpacity()).toBe(1);
+  await app.hover("id:overview-agents");
+  expect(dividerOpacity()).toBe(0);
+  await app.hover("id:overview-assistants");
+  expect(dividerOpacity()).toBe(0);
+  await app.hover("id:overview-apps");
+  expect(dividerOpacity()).toBe(1);
+
+  await app.waitFor("id:overview-activity");
+  expect(app.viewStyle("id:overview-activity")?.backgroundColor ?? null).toBeNull();
+
+  const scene = app.layout("id:personal-overview")!;
+  const column = app.layout("id:overview-content")!;
+  expect(column.width).toBe((layout.conversationWidth + space.x3l * 2) * 3 / 4);
+  expect(Math.abs((column.x - scene.x) * 2 + column.width - scene.width)).toBeLessThanOrEqual(1);
+
+  for (const [resource, destination, edge] of [
+    ["agents", "id:workbench-library-agents", "end"],
+    ["assistants", "id:workbench-library-assistants", "start"],
+    ["apps", "id:workbench-library-spaces", "end"],
+    ["discover-skills", "label:skills-tab-marketplace", "start"],
+    ["installed-skills", "label:skills-tab-installed", "end"],
+  ]) {
+    const selector = `id:overview-${resource}`;
+    const tile = app.layout(selector)!;
+    await app.press(selector, { position: { x: edge === "start" ? 0.5 : tile.width - 1, y: tile.height / 2 } });
+    await app.waitFor(destination);
+    if (resource.endsWith("skills")) {
+      expect(app.accessibility(destination)?.selected).toBe(true);
+    }
+    await app.press("id:workbench-scene-overview");
+    await app.waitFor("id:overview-agents");
+  }
+
+  await app.setViewport(340, 1300);
+  const narrowScene = app.layout("id:personal-overview")!;
+  expect(app.layout("id:overview-content")?.width).toBe(narrowScene.width);
+  const stackedAgents = app.layout("id:overview-agents")!;
+  const stackedAssistants = app.layout("id:overview-assistants")!;
+  expect(stackedAgents.x).toBe(stackedAssistants.x);
+  expect(stackedAgents.width).toBe(stackedAssistants.width);
+  expect(stackedAssistants.y).toBe(stackedAgents.y + stackedAgents.height);
+  const stackedDivider = app.layout(dividerId)!;
+  expect([stackedDivider.y, stackedDivider.width, stackedDivider.height]).toEqual([stackedAssistants.y, space.x6l, 1]);
+  expect(Math.abs((stackedDivider.x - stackedAssistants.x) * 2 + stackedDivider.width - stackedAssistants.width)).toBeLessThanOrEqual(1);
+});
+
+test("Windows scene and sidebar follow the active appearance's surface colors", async () => {
   const backend = createBackend();
   const app = await open("./fixtures/windowsCaptionApp.tsx", {
     platform: "windows", width: 1440, height: 900, host: { handlers: backend.handlers },
   });
   await app.press("Settings");
   await app.press("nav-settings-page-appearance");
-  await app.press("appearance-follow-system");
+  await app.waitFor("id:appearance-builtin-theme-select");
   for (const id of ["openbitfun-dark", "openbitfun-light", "openbitfun-monochrome", "openbitfun-tokyo-night"] as const) {
-    await app.press(`appearance-swatch-${id}`);
+    await app.press("id:appearance-builtin-theme-select");
+    await app.press(`appearance-theme-${id}`);
     const palette = getAppearancePreset(id).palette;
-    await app.waitUntil(() => app.viewStyle("id:windows-title-bar")?.backgroundColor === palette.chromeBg + "ff");
-    expect(app.viewStyle("id:docked-sidebar")?.backgroundColor).toBe(app.viewStyle("id:windows-title-bar")?.backgroundColor);
-    expect(app.spanStyle("id:windows-title-bar >> text:OpenBitFun").color).toBe(palette.chromeTextMuted + "ff");
+    await app.waitUntil(() => app.viewStyle("id:docked-sidebar")?.backgroundColor === palette.chromeBg + "ff");
+    expect(app.viewStyle("id:shell-canvas")?.backgroundColor).toBe(palette.canvas + "ff");
   }
+  await app.press("id:appearance-builtin-theme-select");
+  await app.press("appearance-theme-system");
+  await app.waitUntil(() => backend.calls.some(call => call.action === "set_config" &&
+    (call.request as { path?: string; value?: string }).path === "appearance.selection" &&
+    (call.request as { value?: string }).value === "system"));
 });
 
-test("macOS preserves its floating inset canvas without Windows caption drag strips", async () => {
+test("macOS shares the window inset across the sidebar and canvas edges", async () => {
   const backend = createBackend();
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
   await app.waitFor("Settings");
+  const canvas = app.layout("id:shell-canvas")!;
+  const sidebar = app.layout("id:docked-sidebar")!;
+  const splitter = app.layout("nav-split-handle")!;
+  expect(sidebar.x).toBe(6);
+  expect(sidebar.y).toBe(canvas.y);
+  expect(app.layout("global-search-trigger")!.x).toBe(sidebar.x + space.sm);
+  expect(sidebar.x + sidebar.width).toBe(layout.navDefaultWidth);
+  expect(splitter.x + splitter.width / 2).toBe(sidebar.x + sidebar.width);
+  expect(canvas.x).toBe(sidebar.x + sidebar.width);
+  expect(canvas.y).toBe(6);
+  expect(canvas.x + canvas.width).toBe(DESKTOP.width - 6);
+  expect(canvas.y + canvas.height).toBe(DESKTOP.height - 6);
+  expect(app.shows("id:windows-title-bar")).toBe(false);
   await app.press("Settings");
   await app.waitFor("nav-settings-page-general");
-  const canvas = app.layout("id:shell-canvas")!;
-  expect(app.shows("id:windows-title-bar")).toBe(false);
-  expect(canvas.y).toBe(8);
-  expect(canvas.height).toBe(900 - 16);
   expect(app.shows("id:settings-caption-drag-strip")).toBe(false);
   expect(app.shows("id:window-caption-divider")).toBe(false);
+
+  await app.press("toggle-drawer");
+  await app.waitUntil(() => !app.shows("id:docked-sidebar"));
+  expect(app.shows("id:collapsed-nav-divider")).toBe(false);
+  const { x, y, width, height } = app.layout("id:shell-canvas")!;
+  expect([x, y, width, height]).toEqual([6, 6, DESKTOP.width - 12, DESKTOP.height - 12]);
+});
+
+test("macOS navigation matches the size and alignment of the caption actions", async () => {
+  const backend = createBackend();
+  backend.handlers["openbitfun.windowChrome"] = () => ({
+    ok: true,
+    value: { native: true, platform: "macos", overlayTrafficLights: true },
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  const centerY = (selector: string) => {
+    const { y, height } = app.layout(selector)!;
+    return y + height / 2;
+  };
+  const expectTitleBarCenter = (selector: string) => {
+    expect(Math.abs(centerY(selector) - macWindowTitleBarHeight / 2)).toBeLessThanOrEqual(0.5);
+  };
+  const buttonSize = (selector: string) => {
+    const { width, height } = app.layout(selector)!;
+    return [width, height];
+  };
+
+  await openSession(app, "NSH skeleton");
+  await app.waitFor("id:session-tools-toggle");
+  const workspaceRow = app.layout("id:sidebar-workspace-row-workspace-1")!;
+  const workspaceLabel = app.layout("id:sidebar-workspace-row-workspace-1 >> text:OpenBitFun")!;
+  expect(Math.abs(workspaceRow.x - macWindowControlsInset)).toBeLessThanOrEqual(0.5);
+  expect(app.layout("sidebar-device-tree >> text:Workspaces")!.x).toBe(workspaceRow.x);
+  for (const [selector, label] of [["global-search-trigger", "Search everything"], ["nav-overview", "Home"]]) {
+    expect(app.layout(selector)!.x).toBe(workspaceRow.x);
+    expect(app.layout(`${selector} >> text:${label}`)!.x).toBe(workspaceLabel.x);
+  }
+  expect(app.layout("id:sidebar-account-label")!.x).toBe(workspaceLabel.x);
+  expect(app.shows("id:collapsed-nav-divider")).toBe(false);
+  const toggleX = app.layout("toggle-drawer")!.x;
+  const actionSize = buttonSize("id:session-tools-toggle");
+  expectTitleBarCenter("id:session-tools-toggle");
+  for (const control of ["toggle-drawer", "nav-back", "nav-forward"]) {
+    expectTitleBarCenter(control);
+    expect(buttonSize(control)).toEqual(actionSize);
+  }
+
+  await app.press("toggle-drawer");
+  await app.waitFor("id:session-header >> topbar-nav-back");
+  expect(app.shows("id:scene-top-bar")).toBe(false);
+  expect(app.layout("toggle-drawer")!.x).toBe(toggleX);
+  const dividerId = "id:session-header >> id:collapsed-nav-divider";
+  const divider = app.layout(dividerId)!;
+  const forward = app.layout("topbar-nav-forward")!;
+  expect([divider.width, divider.height]).toEqual([1, space.lg]);
+  expect(divider.x).toBeGreaterThan(forward.x + forward.width);
+  expect(divider.x + divider.width).toBeLessThan(app.layout("id:workbench-tabs")!.x);
+  expectTitleBarCenter(dividerId);
+  for (const control of ["toggle-drawer", "topbar-nav-back", "topbar-nav-forward", "thread-actions-trigger", "id:session-split-toggle"]) {
+    expectTitleBarCenter(control);
+    expect(buttonSize(control)).toEqual(actionSize);
+  }
+
+  await app.press("toggle-drawer");
+  await openToolScene(app, "files");
+  await app.waitFor("id:tool-pane-header");
+  await app.press("toggle-drawer");
+  await app.waitFor("id:tool-pane-header >> topbar-nav-back");
+  expect(app.shows("id:scene-top-bar")).toBe(false);
+  expectTitleBarCenter("toggle-drawer");
+  expectTitleBarCenter("id:tool-pane-header >> id:collapsed-nav-divider");
+  await app.press("topbar-nav-back");
+  await app.waitFor("id:session-header >> topbar-nav-forward");
+  expectTitleBarCenter("id:session-tools-toggle");
 });
 
 test("Windows compact chat window hosts native caption controls in a dedicated chrome title bar", async () => {

@@ -1,5 +1,5 @@
 import { Animated, cleanup, computed, createAnimatedValue, effect, Scroll, signal, Text, untracked, View, windowSize, type AnimatedNode, type CompositeAnimation, type InputRef, type ScrollRef, type ViewRef, type ViewStyle } from "nsh";
-import { Dialog, Input } from "nsh/base";
+import { Dialog } from "nsh/base";
 import { formatPlural } from "../format";
 import { designTokens } from "../generated/designTokens";
 import {
@@ -9,8 +9,11 @@ import {
 } from "../globalSearchStore";
 import { localizeHostError, tr, type MessageKey } from "../i18n";
 import { activeWorkspaceId, deviceContext } from "../state";
-import { compactLayout, controlHeight, designControlColors, palette, radii, space, textSize, textStyle } from "../theme";
-import { Icon, type IconName } from "./icons";
+import { compactLayout, componentAppearance, controlHeight, designControlColors, palette, space, textStyle } from "../theme";
+import { UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearance";
+import { SearchResultRow } from "../../../../design-system/packages/nsh-ui/src/selection";
+import { cardFrameStyle } from "../../../../design-system/packages/nsh-ui/src/surfaces";
+import type { IconName } from "./icons";
 import {
   MOTION_DURATION,
   MOTION_EASE_DRAWER_BEZIER,
@@ -19,11 +22,10 @@ import {
   isHeadlessMotionSync,
   motionDuration,
   motionReduced,
-  pressTransition,
   Spinner,
 } from "./motion";
 import { FloatingNotice, registerEscapeDismiss, ToastHost } from "./overlays";
-import { Button, focusRingStyle, IconButton, KbdHint } from "./primitives";
+import { Button, IconButton, KbdHint, SearchField } from "./primitives";
 import { TabGroup } from "./TabGroup";
 import { bindPickerNavigation } from "./pickerNavigation";
 import { Toolbar } from "./Toolbar";
@@ -33,7 +35,7 @@ const groups = [
   { kind: "command", title: "search.commands", icon: "command" },
   { kind: "capability", title: "search.features", icon: "sparkles" },
   { kind: "setting", title: "search.settings", icon: "settings" },
-  { kind: "session", title: "search.sessions", icon: "chat" },
+  { kind: "session", title: "search.sessions", icon: "message-circle" },
   { kind: "message", title: "search.messages", icon: "message-circle" },
   { kind: "file", title: "search.files", icon: "file-text" },
   { kind: "workspace", title: "search.workspaces", icon: "folder" },
@@ -51,57 +53,6 @@ const PREVIEW_ROWS = 3;
 const ROW_PAD = space.md;
 
 const summary = (count: number) => formatPlural(count, "format.resultOne", "format.resultOther");
-
-/**
- * One result: a quiet icon, the label, and its detail on the same line (or
- * under it, for message excerpts). Selection and hover only tint the row.
- */
-function SearchRow(props: {
-  item: SearchItem;
-  icon: IconName;
-  selected: boolean;
-  stacked?: boolean;
-  hideDetail?: boolean;
-  testID: string;
-  onPress: () => void;
-  onHover: () => void;
-  viewRef: (node: ViewRef | null) => void;
-}) {
-  const selection = () => designControlColors()?.rowSelection ?? palette().panelHover;
-  const detail = () => (props.hideDetail ? "" : props.item.detail ?? "");
-  return (
-    <View ref={props.viewRef} role="option" testID={props.testID} accessibilityLabel={props.item.label}
-      accessibilityDescription={detail() || undefined} accessibilityState={{ selected: props.selected }}
-      onPress={props.onPress} onMouseEnter={props.onHover}
-      style={{
-        flexDirection: "row", alignItems: props.stacked && detail() ? "flex-start" : "center", gap: space.md,
-        minWidth: 0, minHeight: controlHeight.md, paddingHorizontal: ROW_PAD, paddingVertical: space.sm,
-        borderRadius: radii.md, borderCurve: "continuous",
-        backgroundColor: props.selected ? selection() : "transparent", cursor: "pointer", ...pressTransition(),
-      }}
-      hoverStyle={{ backgroundColor: selection() }} focusVisibleStyle={focusRingStyle()}>
-      <View style={{ width: 16, height: textSize(20), flexShrink: 0, alignItems: "center", justifyContent: "center" }}>
-        <Icon name={props.icon} size={15} color={props.selected ? palette().text : palette().textMuted} />
-      </View>
-      <If when={props.stacked && detail()} else={
-        <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "baseline", gap: space.sm }}>
-          <Text style={{ ...textStyle("body"), flexShrink: 0, maxWidth: detail() ? "62%" : "100%",
-            numberOfLines: 1, textOverflow: "ellipsis" }}>{props.item.label}</Text>
-          <If when={detail()}>
-            {text => <Text style={{ ...textStyle("caption", { color: palette().textMuted }), flex: 1, minWidth: 0,
-              numberOfLines: 1, textOverflow: "ellipsis" }}>{text()}</Text>}
-          </If>
-        </View>
-      }>
-        <View style={{ flex: 1, minWidth: 0, gap: space.hair }}>
-          <Text style={{ ...textStyle("body"), numberOfLines: 1, textOverflow: "ellipsis" }}>{props.item.label}</Text>
-          <Text style={{ ...textStyle("caption", { color: palette().textMuted }), numberOfLines: 2,
-            textOverflow: "ellipsis" }}>{detail()}</Text>
-        </View>
-      </If>
-    </View>
-  );
-}
 
 export function GlobalSearchPanel(props: {
   open?: () => boolean;
@@ -218,15 +169,17 @@ export function GlobalSearchPanel(props: {
 
   return (
     <If when={present()}>
-      <GlobalSearchDialogContent
-        {...props}
-        open={isOpen}
-        backdropOpacity={backdropOpacity}
-        panelOpacity={panelOpacity}
-        panelTransform={panelTransform}
-        bodyOpacity={bodyOpacity}
-        closeBtnTransform={closeBtnTransform}
-      />
+      <UiTheme.Provider value={componentAppearance()}>
+        <GlobalSearchDialogContent
+          {...props}
+          open={isOpen}
+          backdropOpacity={backdropOpacity}
+          panelOpacity={panelOpacity}
+          panelTransform={panelTransform}
+          bodyOpacity={bodyOpacity}
+          closeBtnTransform={closeBtnTransform}
+        />
+      </UiTheme.Provider>
     </If>
   );
 }
@@ -374,39 +327,33 @@ function GlobalSearchDialogContent(props: {
         style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, pointerEvents: props.open() ? "auto" : "none" }} />
       <View role="dialog" accessibilityLabel="global-search-dialog" accessibilityElementsHidden={!props.open()} style={{
         width: "100%", maxWidth: metrics.width, height: metrics.height, maxHeight: "100%",
-        minHeight: 0, flexShrink: 1, borderWidth: 1, borderColor: palette().borderSubtle,
-        borderRadius: metrics.radius, borderCurve: "continuous", overflow: "hidden",
+        ...cardFrameStyle({ radius: metrics.radius }), minHeight: 0, flexShrink: 1, overflow: "hidden",
         backgroundColor: palette().surfaceElevated, boxShadow: palette().shadowOverlay,
         opacity: props.panelOpacity(),
         transform: props.panelTransform(),
         pointerEvents: props.open() ? "auto" : "none",
       }}>
         <Toolbar size="md" style={{ paddingLeft: horizontalInset(), paddingRight: horizontalInset(), backgroundColor: "transparent" }}
-          leading={<>
-            <Icon name="search" size={16} color={palette().textMuted} />
-            <Input ref={node => { input = node; }} autoFocus value={searchQuery()} submitBehavior="submit"
-              role="combobox" accessibilityLabel="global-search-input"
-              accessibilityState={{ expanded: true }} accessibilityActiveDescendant={selectedNode()}
-              placeholder={tr("search.placeholder")} onChange={event => edit(event.value)} onSubmit={submit}
-              onFocus={() => inputFocused.set(true)}
-              onBlur={() => {
-                inputFocused.set(false);
-                composing.set(false);
-              }}
-              onCompositionChange={event => composing.set(event.composing)}
-              style={{ flex: 1, minWidth: 0, height: controlHeight.sm, backgroundColor: "transparent", borderWidth: 0,
-                color: palette().text, placeholderColor: designControlColors()?.fieldPlaceholder ?? palette().textMuted,
-                caretColor: palette().accent, fontSize: textSize(compactLayout() ? 16 : 14) }} />
-            <If when={searchBusy()}><Spinner size={13} color={palette().accent} /></If>
-            <If when={searchQuery().length > 0} else={!compactLayout() ? <KbdHint keys={props.shortcut} /> : undefined}>
-              <Button label={tr("common.clear")} variant="ghost" size="xs" accessibilityLabel="global-search-clear"
-                tooltip={tr("common.clearSearch")} onPress={() => { edit(""); input?.focus(); }} />
-            </If>
-          </>}
+          leading={<SearchField variant="embedded" autoFocus
+            inputRef={node => { input = node; }}
+            value={searchQuery()} placeholder={tr("search.placeholder")}
+            accessibilityLabel="global-search-input" accessibilityExpanded={true}
+            accessibilityActiveDescendant={selectedNode()}
+            onChange={edit} onSubmit={submit}
+            onFocus={() => inputFocused.set(true)}
+            onBlur={() => { inputFocused.set(false); composing.set(false); }}
+            onCompositionChange={composing.set}
+            onClear={() => { edit(""); input?.focus(); }} clearTestID="global-search-clear"
+            clearVariant="text" clearLabel={tr("common.clear")}
+            trailing={<If when={searchBusy()}><Spinner size={13} color={palette().accent} /></If>}
+            style={{ flex: 1, height: controlHeight.sm }} />}
           trailing={
-            <View style={{ transform: props.closeBtnTransform() }}>
-              <IconButton icon="close" size="sm" accessibilityLabel="global-search-close"
-                tooltip={tr("common.closeEsc")} onPress={closeGlobalSearch} />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+              <If when={!compactLayout() && searchQuery().length === 0}><KbdHint keys={props.shortcut} /></If>
+              <View style={{ transform: props.closeBtnTransform() }}>
+                <IconButton icon="close" size="sm" accessibilityLabel="global-search-close"
+                  tooltip={tr("common.closeEsc")} onPress={closeGlobalSearch} />
+              </View>
             </View>
           } />
         <Scroll smoothWheel horizontal scrollbar={false} style={{ flexShrink: 0, opacity: props.bodyOpacity() }} contentStyle={{
@@ -458,8 +405,9 @@ function GlobalSearchDialogContent(props: {
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: group().grid ? space.xs : 0 }}>
                     <Each of={group().rows} key={item => item.id}>
                       {item => <View style={{ width: itemWidth(), minWidth: 0 }}>
-                        <SearchRow item={item()} icon={props.icon(item(), group().icon)}
-                          hideDetail={group().grid}
+                        <SearchResultRow label={item().label} icon={props.icon(item(), group().icon)}
+                          description={group().grid ? undefined : item().detail}
+                          selectionColor={designControlColors()?.rowSelection ?? palette().panelHover}
                           stacked={group().kind === "message" || Boolean(item().controlDestination)}
                           selected={selected() === item().id}
                           testID={`global-search-item-${item().id}`} onHover={() => highlight(item())} onPress={() => props.activate(item())}

@@ -9,6 +9,7 @@
 import { openUrl, signal } from "nsh";
 import { invokeCommand } from "./bridge";
 import { errorMessageOf } from "./backendConnection";
+import { localizeHostError, tr } from "./i18n";
 
 export interface ObpPairedClient {
   id: string;
@@ -25,6 +26,8 @@ export interface ObpStatus {
   webUi: boolean;
   loopbackUrl: string | null;
   ownerUrl: string | null;
+  lanUrl?: string | null;
+  lanOwnerUrl?: string | null;
   pairedClients: ObpPairedClient[];
   ownerConnections: number;
   pairedConnections: number;
@@ -84,10 +87,44 @@ export function revokeObpClient(clientId: string): Promise<void> {
   });
 }
 
-export function openOwnerBrowser(): Promise<void> {
+export function obpErrorMessage(code: string): string {
+  if (code === "obp_update_host") return tr("devices.obp.updateHost");
+  if (code === "obp_owner_only") return tr("devices.obp.ownerOnly");
+  if (code === "obp_no_web_ui") return tr("devices.obp.noWebUi");
+  if (code === "obp_no_loopback") return tr("devices.obp.noLoopback");
+  if (code.startsWith("obp_unavailable")) return tr("devices.obp.unavailable");
+  return localizeHostError(code);
+}
+
+export function preferredWebUiUrl(status: ObpStatus | null): string | null {
+  if (!status) return null;
+  return status.lanOwnerUrl || status.ownerUrl || null;
+}
+
+export function openOwnerBrowser(explicitUrl?: string): Promise<boolean> {
+  let opened = false;
   return run(async () => {
-    const url = obpStatus()?.ownerUrl;
-    if (!url) throw new Error("obp_no_loopback");
-    await openUrl(url);
-  });
+    if (explicitUrl) {
+      await openUrl(explicitUrl);
+      opened = true;
+      return;
+    }
+    let status = obpStatus();
+    if (!status || !status.ownerUrl || !status.webUi) {
+      status = await invokeCommand<ObpStatus>("obp_get_status");
+      obpStatus.set(status);
+    }
+    if (!status.available) {
+      throw new Error(status.unavailableReason || "obp_unavailable");
+    }
+    if (!status.webUi) {
+      throw new Error("obp_no_web_ui");
+    }
+    const targetUrl = status.ownerUrl;
+    if (!targetUrl) {
+      throw new Error("obp_no_loopback");
+    }
+    await openUrl(targetUrl);
+    opened = true;
+  }).then(() => opened);
 }

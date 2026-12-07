@@ -840,21 +840,23 @@ impl ExecutionEngine {
         messages: &[Message],
         tools: Option<&[ToolDefinition]>,
     ) -> usize {
+        // Reasoned text is replayed verbatim on the wire, so every historical
+        // turn's reasoning_content is real input pressure. Counting only the
+        // live turn under-reported requests by the whole replayed reasoning
+        // history, which let sessions reach provider limits before any
+        // compression layer noticed.
         MessageHelper::estimate_request_tokens_with(
             messages,
             tools,
-            RequestReasoningTokenPolicy::LatestTurnOnly,
-            Message::estimate_non_image_tokens_with_reasoning,
+            RequestReasoningTokenPolicy::FullHistory,
+            Message::estimate_tokens_with_reasoning,
         )
     }
 
     /// Estimate request pressure for compression decisions.
     ///
-    /// Pixels can be resized or omitted on the outgoing request. Only text pressure
-    /// warrants compressing the durable conversation. The snapshot also
-    /// keeps the mutable conversation portion and fixed scaffold overhead
-    /// available for diagnostics, while the trigger decision reserves output and
-    /// safety budget from the full context window.
+    /// Count replayed text, reasoning and image dimensions before reserving room
+    /// for output. The transport can further reduce the outgoing byte payload.
     fn estimate_auto_compression_pressure(
         messages: &[Message],
         tools: Option<&[ToolDefinition]>,
@@ -879,7 +881,7 @@ impl ExecutionEngine {
         anchor: Option<&TokenAnchor>,
         prepended_reminder_tokens: usize,
     ) -> (TokenPressureSnapshot, Option<TokenAnchorPressureDetails>) {
-        let Some(anchor) = anchor else {
+        let Some(anchor) = anchor.filter(|anchor| anchor.prefix_is_text_only(messages)) else {
             let snapshot = Self::estimate_auto_compression_pressure(
                 messages,
                 tools,
@@ -999,7 +1001,7 @@ impl ExecutionEngine {
     fn estimate_tail_tokens(messages: &[Message]) -> usize {
         messages
             .iter()
-            .map(|message| message.estimate_non_image_tokens_with_reasoning(true))
+            .map(|message| message.estimate_tokens_with_reasoning(true))
             .sum()
     }
 
@@ -1072,6 +1074,8 @@ impl ExecutionEngine {
             context_window,
             |message| message.role == MessageRole::User,
             |message| message.role == MessageRole::Tool,
+            // This fallback removes entire rounds. Let the transport bound image bytes
+            // without losing the accompanying user instruction or tool result.
             |message| message.estimate_non_image_tokens_with_reasoning(true),
             || {
                 tools
@@ -1945,7 +1949,7 @@ impl ExecutionEngine {
             .direct_tools
             .iter()
             .chain(&visible.deferred_tools)
-            .any(|tool| tool.name() == "analyze_image");
+            .any(|tool| tool.name() == "view_image");
         Self::image_input_requirement(messages, current_turn_start, analysis_available)
     }
 
@@ -2118,19 +2122,14 @@ impl ExecutionEngine {
         current_turn_id: &str,
         attach_images: bool,
     ) -> openbitfun_core_types::UsageContextBreakdown {
-        let fresh =
-            Self::fresh_image_start(messages, Self::image_turn_start(messages, current_turn_id));
         let estimates = messages
             .iter()
-            .enumerate()
-            .filter(|(_, message)| {
+            .filter(|message| {
                 !Self::skip_message_for_model_send(message)
                     && !Self::is_stale_interrupted_continue(message, current_turn_id)
             })
-            .map(|(index, message)| {
-                // Use the same eligibility and image-retention policy as model sends;
-                // omitted pixels must not inflate the conversation slice.
-                let tokens = if attach_images && index >= fresh {
+            .map(|message| {
+                let tokens = if attach_images {
                     message.estimate_tokens_with_reasoning(true)
                 } else {
                     message.estimate_non_image_tokens_with_reasoning(true)
@@ -2143,16 +2142,6 @@ impl ExecutionEngine {
             tools,
             context_window,
         )
-    }
-
-    /// Provider usage for a prefix containing pixels cannot be split after the fact.
-    /// Earlier text-only anchors still calibrate the estimate of the remaining text.
-    fn text_only_anchor_prefix(messages: &[Message]) -> &[Message] {
-        let end = messages
-            .iter()
-            .position(Self::message_bears_images)
-            .unwrap_or(messages.len());
-        &messages[..end]
     }
 
     /// True if this message would contribute at least one image to the model (before pruning).
@@ -2231,7 +2220,7 @@ impl ExecutionEngine {
             input.context.workspace_services.clone(),
         );
         image_context.session_id = Some(input.context.session_id.clone());
-        let (mut final_ai_messages, image_turn_start) = Self::build_ai_message_prefix_for_send(
+        let mut final_ai_messages = Self::build_ai_message_prefix_for_send(
             input.messages,
             &input.ai_client.config.format,
             image_context,
@@ -2273,11 +2262,7 @@ impl ExecutionEngine {
             loaded_deferred_tool_specs: Vec::new(),
             model_config_id: input.primary_model_facts.model_id.clone(),
             effective_model_name: input.ai_client.config.model.clone(),
-            model_request_context: ModelRequestContext {
-                image_turn_start: Some(image_turn_start),
-                retain_latest_user_image: true,
-                ..input.model_request_context.clone()
-            },
+            model_request_context: input.model_request_context.clone(),
             account_client_source: input.account_client_source.clone(),
             channel_client_source: input.channel_client_source.clone(),
             prepared_model: None,
@@ -2316,7 +2301,7 @@ impl ExecutionEngine {
         current_turn_id: &str,
         attach_images: bool,
         prepended_reminders: &[&str],
-    ) -> OpenBitFunResult<(Vec<AIMessage>, usize)> {
+    ) -> OpenBitFunResult<Vec<AIMessage>> {
         Self::build_ai_message_prefix_for_send(
             messages,
             provider,
@@ -2338,10 +2323,10 @@ impl ExecutionEngine {
         current_turn_id: &str,
         current_turn_start: usize,
         attach_images: bool,
-        retain_latest_user_image: bool,
+        view_image_unavailable: bool,
         prepended_reminders: &[&str],
         mut current_turn_hint: Option<&str>,
-    ) -> OpenBitFunResult<(Vec<AIMessage>, usize)> {
+    ) -> OpenBitFunResult<Vec<AIMessage>> {
         let limits = ImageLimits::for_provider(provider);
 
         let trimmed_reminders = prepended_reminders
@@ -2350,7 +2335,6 @@ impl ExecutionEngine {
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>();
         let mut result = Vec::with_capacity(messages.len() + trimmed_reminders.len());
-        let mut image_turn_start = None;
         let mut attached_image_count = 0usize;
         let first_non_system_index = messages
             .iter()
@@ -2359,13 +2343,6 @@ impl ExecutionEngine {
         let mut prepended_reminders_injected = false;
 
         let fresh = Self::fresh_image_start(messages, current_turn_start);
-        let retained_user_image = retain_latest_user_image.then(|| {
-            messages.iter().rposition(|message| {
-                !Self::skip_message_for_model_send(message)
-                    && matches!(&message.content, MessageContent::Multimodal { images, .. } if !images.is_empty())
-            })
-        }).flatten();
-
         for (msg_idx, msg) in messages.iter().enumerate() {
             if !prepended_reminders_injected && msg_idx == first_non_system_index {
                 for reminder in &trimmed_reminders {
@@ -2378,9 +2355,6 @@ impl ExecutionEngine {
                 || Self::is_stale_interrupted_continue(msg, current_turn_id)
             {
                 continue;
-            }
-            if msg_idx == current_turn_start {
-                image_turn_start = Some(result.len());
             }
 
             // Keep host context next to the new human input even after a long tool history.
@@ -2395,31 +2369,69 @@ impl ExecutionEngine {
 
             match &msg.content {
                 MessageContent::Multimodal { text, images } => {
-                    if msg_idx < fresh && Some(msg_idx) != retained_user_image && !images.is_empty()
-                    {
-                        let paths: Vec<&str> = images
+                    if !attach_images {
+                        let content = if msg_idx < fresh && !images.is_empty() {
+                            let paths = images
+                                .iter()
+                                .filter_map(|image| image.image_path.as_deref())
+                                .collect::<Vec<_>>();
+                            let note = Self::historical_image_note(
+                                &paths,
+                                view_image_unavailable,
+                                &image_context,
+                            );
+                            format!("{text}\n\n{note}")
+                        } else {
+                            Self::render_multimodal_as_text(text, images)
+                        };
+                        result.push(AIMessage::user(content));
+                        continue;
+                    }
+                    // Old path-only records can name a mutable workspace file. Replay
+                    // intact siblings even when one attachment has only a reference.
+                    let replayable = |image: &ImageContextData| {
+                        msg_idx >= fresh
+                            || image.data_url.is_some()
+                            || image.image_path.as_deref().is_some_and(|path| {
+                                crate::agentic::image_analysis::attachments::is_saved_image(
+                                    path,
+                                    &image_context,
+                                )
+                            })
+                    };
+                    let filtered;
+                    let prompt_with_note;
+                    let (images, prompt) = if images.iter().all(replayable) {
+                        (
+                            images.as_slice(),
+                            if text.trim().is_empty() {
+                                "(image attached)"
+                            } else {
+                                text.as_str()
+                            },
+                        )
+                    } else {
+                        let paths = images
                             .iter()
+                            .filter(|image| !replayable(image))
                             .filter_map(|image| image.image_path.as_deref())
-                            .collect();
+                            .collect::<Vec<_>>();
                         let note = Self::historical_image_note(
                             &paths,
-                            attach_images,
-                            retain_latest_user_image,
+                            view_image_unavailable,
                             &image_context,
                         );
-                        result.push(AIMessage::user(format!("{text}\n\n{note}")));
-                        continue;
-                    }
-                    if !attach_images {
-                        result.push(AIMessage::user(Self::render_multimodal_as_text(
-                            text, images,
-                        )));
-                        continue;
-                    }
-                    let prompt = if text.trim().is_empty() {
-                        "(image attached)"
-                    } else {
-                        text
+                        prompt_with_note = format!("{text}\n\n{note}");
+                        filtered = images
+                            .iter()
+                            .filter(|image| replayable(image))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        if filtered.is_empty() {
+                            result.push(AIMessage::user(prompt_with_note));
+                            continue;
+                        }
+                        (filtered.as_slice(), prompt_with_note.as_str())
                     };
 
                     match process_image_contexts_in_workspace(images, provider, &image_context)
@@ -2476,7 +2488,11 @@ impl ExecutionEngine {
                     image_attachments,
                 } => {
                     let name = effective_tool_name.as_deref().unwrap_or(tool_name);
-                    let view_data = (name == "view_image" && !is_error).then_some(tool_data);
+                    let is_delegated_text_analysis =
+                        tool_data.get("analysis").and_then(|v| v.as_str()).is_some();
+                    let view_data =
+                        (name == "view_image" && !is_error && !is_delegated_text_analysis)
+                            .then_some(tool_data);
                     let view_source = view_data
                         .and_then(|data| data.get("source_image_reference"))
                         .and_then(|v| v.as_str());
@@ -2489,22 +2505,30 @@ impl ExecutionEngine {
                             || result_for_assistant
                                 .as_deref()
                                 .is_some_and(|s| s.starts_with("Image attached for model vision")));
-                    let pending = attach_images && msg_idx >= fresh;
                     let references = &msg.metadata.tool_image_references;
-                    let mut images = None;
-                    if pending {
-                        images = match image_attachments {
-                            Some(images) if !images.is_empty() => Some(images.clone()),
-                            _ if !references.is_empty() => Some(
-                                crate::agentic::image_analysis::attachments::restore_tool_images(
-                                    references,
-                                    &image_context,
-                                )
-                                .await?,
-                            ),
-                            _ => None,
-                        };
-                    }
+                    let images = if !attach_images {
+                        None
+                    } else if let Some(images) =
+                        image_attachments.as_ref().filter(|items| !items.is_empty())
+                    {
+                        Some(images.clone())
+                    } else if !references.is_empty() {
+                        match crate::agentic::image_analysis::attachments::restore_tool_images(
+                            references,
+                            &image_context,
+                        )
+                        .await
+                        {
+                            Ok(images) => Some(images),
+                            Err(error) if msg_idx < fresh => {
+                                warn!("Historical image snapshot unavailable: message_id={}, error={error}", msg.id);
+                                None
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    } else {
+                        None
+                    };
                     let mut assistant_text = result_for_assistant.clone();
                     let mcp_image_marker = name.starts_with("mcp__")
                         && assistant_text.as_deref().is_some_and(|text| {
@@ -2524,8 +2548,7 @@ impl ExecutionEngine {
                         };
                         let note = Self::historical_image_note(
                             &paths,
-                            attach_images,
-                            retain_latest_user_image,
+                            view_image_unavailable,
                             &image_context,
                         );
                         if view_image_reply {
@@ -2566,13 +2589,11 @@ impl ExecutionEngine {
             }
         }
 
-        let image_turn_start = image_turn_start.unwrap_or(result.len());
-        Ok((result, image_turn_start))
+        Ok(result)
     }
 
     fn historical_image_note(
         paths: &[&str],
-        native_vision: bool,
         view_image_unavailable: bool,
         context: &ToolUseContext,
     ) -> String {
@@ -2601,14 +2622,7 @@ impl ExecutionEngine {
                 " This record has no saved image path. Ask for the image again if needed.",
             );
         } else {
-            let tool = if native_vision {
-                "view_image"
-            } else {
-                "analyze_image"
-            };
-            note.push_str(&format!(
-                " To inspect again, call {tool} with the exact path:"
-            ));
+            note.push_str(" To inspect again, call view_image with the exact path:");
             for path in paths {
                 if crate::agentic::image_analysis::attachments::is_saved_image(path, context) {
                     note.push_str(&format!("\n{path}"));
@@ -2658,7 +2672,7 @@ impl ExecutionEngine {
         content.push_str("]\n");
 
         if images.iter().any(|image| image.image_path.is_some()) {
-            content.push_str("The primary model cannot inspect image pixels directly. Use analyze_image with the exact attached path and the user's question before answering about image content. The configured image understanding model reads the pixels; do not ask the user to describe an attached image instead.\n");
+            content.push_str("The primary model cannot inspect image pixels directly. Use view_image with the exact attached path and a prompt describing the user's question before answering about image content. The image understanding model reads the pixels; do not ask the user to describe an attached image instead.\n");
         } else {
             content.push_str("Image pixels from this older message are unavailable. If the task requires them, ask the user to attach the image again.\n");
         }
@@ -4325,7 +4339,7 @@ impl ExecutionEngine {
                     let image_requirement = Self::image_input_requirement(
                         &messages,
                         Self::image_turn_start(&messages, &context.dialog_turn_id),
-                        enable_tools && available_tools.iter().any(|name| name == "analyze_image"),
+                        enable_tools && available_tools.iter().any(|name| name == "view_image"),
                     );
                     let (attempt, _next_client) =
                         if let Some(prepared) = initial_pool_attempt.take() {
@@ -4457,7 +4471,7 @@ impl ExecutionEngine {
                     .session_manager
                     .select_latest_matching_token_anchor_for_model(
                         &context.session_id,
-                        Self::text_only_anchor_prefix(&messages),
+                        &messages,
                         &model_id,
                     )
                     .await;
@@ -4722,12 +4736,6 @@ impl ExecutionEngine {
                     Self::prepended_reminder_tokens_for_pressure(&send_prepended_reminders);
                 let same_pressure = send_pressure_reusable
                     && token_pressure.prepended_reminder_tokens == send_prepended_reminder_tokens;
-                let mut minimum_non_image_input_tokens =
-                    if same_pressure && anchor_details.is_some() {
-                        token_pressure.total_tokens
-                    } else {
-                        0
-                    };
                 let mut send_pressure = if same_pressure {
                     token_pressure
                 } else {
@@ -4744,16 +4752,12 @@ impl ExecutionEngine {
                     round_index, send_pressure.total_tokens, context_window
                 );
                     let before_truncate_tokens = send_pressure.total_tokens;
-                    let before_truncate_len = messages.len();
                     messages = Self::emergency_truncate_messages(
                         messages,
                         context_window,
                         tool_definitions.as_deref(),
                         send_prepended_reminder_tokens,
                     );
-                    if messages.len() != before_truncate_len {
-                        minimum_non_image_input_tokens = 0;
-                    }
                     self.session_manager
                         .prune_token_anchors_to_messages(&context.session_id, &messages)
                         .await;
@@ -4849,7 +4853,7 @@ impl ExecutionEngine {
                 );
 
                 let analysis_available =
-                    enable_tools && available_tools.iter().any(|name| name == "analyze_image");
+                    enable_tools && available_tools.iter().any(|name| name == "view_image");
                 let send_image_requirement =
                     if selected_pool.is_some() || !primary_supports_image_understanding {
                         Self::image_input_requirement(
@@ -4879,7 +4883,7 @@ impl ExecutionEngine {
                     &model_fingerprint,
                     selected_pool.is_some(),
                 );
-                let retain_latest_user_image = primary_supports_image_understanding
+                let view_image_unavailable = primary_supports_image_understanding
                     && (!enable_tools
                         || context
                             .runtime_tool_restrictions
@@ -4894,27 +4898,18 @@ impl ExecutionEngine {
                     context.workspace_services.clone(),
                 );
                 image_context.session_id = Some(context.session_id.clone());
-                let (ai_messages, image_turn_start) = Self::build_ai_message_prefix_for_send(
+                let ai_messages = Self::build_ai_message_prefix_for_send(
                     &request_messages,
                     &ai_client.config.format,
                     image_context,
                     &context.dialog_turn_id,
                     Self::image_turn_start(&request_messages, &context.dialog_turn_id),
                     primary_supports_image_understanding,
-                    retain_latest_user_image,
+                    view_image_unavailable,
                     &send_prepended_reminders,
                     turn_prompt_scaffold.current_turn_hint,
                 )
                 .await?;
-                model_request_context.retain_latest_user_image = retain_latest_user_image;
-                round_context.model_request_context.retain_latest_user_image =
-                    retain_latest_user_image;
-
-                round_context.model_request_context.image_turn_start = Some(image_turn_start);
-                round_context
-                    .model_request_context
-                    .minimum_non_image_input_tokens = minimum_non_image_input_tokens;
-
                 let round_lifecycle =
                     active_round_lifecycle.get_or_insert_with(ModelRoundLifecycle::new);
                 round_lifecycle.routing = routing_decision;
@@ -5548,26 +5543,6 @@ impl ExecutionEngine {
                     &model_fingerprint,
                     selected_pool.is_some(),
                 );
-                let anchor = self
-                    .session_manager
-                    .select_latest_matching_token_anchor_for_model(
-                        &context.session_id,
-                        Self::text_only_anchor_prefix(&finalize_messages),
-                        &model_id,
-                    )
-                    .await
-                    .selected;
-                let mut finalize_request_context = model_request_context.clone();
-                if let Some(anchor) = anchor {
-                    let (pressure, _) = Self::estimate_auto_compression_pressure_with_anchor(
-                        &finalize_messages,
-                        tool_definitions.as_deref(),
-                        compression_trigger_budget,
-                        Some(&anchor),
-                        Self::prepended_reminder_tokens_for_pressure(&finalize_prepended_reminders),
-                    );
-                    finalize_request_context.minimum_non_image_input_tokens = pressure.total_tokens;
-                }
                 let (reply, chosen_usage) =
                     openbitfun_agent_runtime::turn_execution::finalize_turn(|| async {
                         let result = self
@@ -5582,7 +5557,7 @@ impl ExecutionEngine {
                                 round_group_id: finalize_round_group_id.clone(),
                                 execution_context_vars: &execution_context_vars,
                                 primary_model_facts: &primary_model_facts,
-                                model_request_context: &finalize_request_context,
+                                model_request_context: &model_request_context,
                                 prepended_reminders: &finalize_prepended_reminders,
                                 messages: &finalize_messages,
                                 reminder_text: finalize_reminder,
@@ -5977,7 +5952,8 @@ mod tests {
         PrependedPromptReminders, PromptBuilderContext, ToolListingSections, UserContextPolicy,
     };
     use crate::agentic::core::{
-        InternalReminderKind, Message, MessageRole, MessageSemanticKind, ToolCall, ToolResult,
+        InternalReminderKind, Message, MessageHelper, MessageRole, MessageSemanticKind,
+        RequestReasoningTokenPolicy, ToolCall, ToolResult,
     };
     use crate::agentic::execution::context_budget::model_budget;
     use crate::agentic::persistence::PersistenceManager;
@@ -5995,7 +5971,6 @@ mod tests {
     use crate::service::config::types::AIModelConfig;
     use crate::service::remote_ssh::workspace_state::workspace_session_identity;
     use crate::util::types::ToolDefinition;
-    use openbitfun_core_types::ModelRequestContext;
     use openbitfun_runtime_ports::{
         PermissionMode, WorkspaceDirEntry, WorkspaceFileSystem, WorkspacePathKind,
     };
@@ -6140,7 +6115,7 @@ mod tests {
             }
         }
         for provider in ["openai", "responses", "anthropic", "gemini"] {
-            let (messages, _) = ExecutionEngine::build_ai_messages_for_send(
+            let messages = ExecutionEngine::build_ai_messages_for_send(
                 &[source.clone()],
                 provider,
                 None,
@@ -6179,7 +6154,7 @@ mod tests {
             assert_eq!((decoded.width(), decoded.height()), (6, 4));
             assert_eq!(find_geometry(&wire), Some(observation.clone()), "{provider}: screenshot ref and projection geometry must remain attached to these pixels");
         }
-        let (text_only, _) = ExecutionEngine::build_ai_messages_for_send(
+        let text_only = ExecutionEngine::build_ai_messages_for_send(
             &[source.clone()],
             "openai",
             None,
@@ -6202,8 +6177,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn configured_image_limit_applies_to_pending_tools_and_plain_continue_sends_only_references(
-    ) {
+    async fn configured_image_limit_applies_to_new_and_replayed_tool_images() {
         use crate::agentic::execution::round_executor::tests::{
             retry_test_success, RetryTestServer,
         };
@@ -6278,7 +6252,7 @@ mod tests {
             } else {
                 "inspect"
             };
-            let (messages, boundary) = ExecutionEngine::build_ai_messages_for_send(
+            let messages = ExecutionEngine::build_ai_messages_for_send(
                 &store.get_context_messages("image-limit"),
                 "openai",
                 None,
@@ -6296,15 +6270,7 @@ mod tests {
             };
             let result = tokio::time::timeout(
                 Duration::from_secs(5),
-                client.send_message_once_with_trace_and_request_context(
-                    messages,
-                    None,
-                    Some(openbitfun_core_types::ai::ModelRequestContext {
-                        image_turn_start: Some(boundary),
-                        ..Default::default()
-                    }),
-                    None,
-                ),
+                client.send_message_once_with_trace_and_request_context(messages, None, None, None),
             )
             .await
             .expect("image request must settle");
@@ -6321,7 +6287,7 @@ mod tests {
 
         let requests = server.requests.lock().unwrap();
         assert_eq!(requests.len(), 3);
-        for (request, expected) in requests.iter().zip([4, 3, 0]) {
+        for (request, expected) in requests.iter().zip([4, 3, 3]) {
             let images = request["messages"]
                 .as_array()
                 .unwrap()
@@ -6340,11 +6306,6 @@ mod tests {
             assert_eq!(tool_results.len(), 4);
             for (index, tool) in tool_results.iter().enumerate() {
                 assert_eq!(tool["tool_call_id"], format!("view-{index}"));
-                if expected == 0 {
-                    let text = tool["content"].as_str().unwrap();
-                    assert!(text.contains(&format!("image-{index}.png")));
-                    assert!(text.contains("view_image"));
-                }
             }
         }
         let preserved = store.get_context_messages("image-limit");
@@ -6433,7 +6394,7 @@ mod tests {
         context
             .runtime_tool_restrictions
             .denied_tool_names
-            .insert("analyze_image".into());
+            .insert("view_image".into());
         assert_eq!(
             ExecutionEngine::resolve_image_input_requirement(&messages, 0, true, &context).await,
             Requirement::Native
@@ -6454,7 +6415,7 @@ mod tests {
     #[tokio::test]
     async fn builtin_miniapp_image_input_keeps_the_normal_analysis_tool_path() {
         use crate::agentic::agents::{Agent, StandardHarness};
-        use crate::agentic::tools::{implementations::AnalyzeImageTool, Tool};
+        use crate::agentic::tools::{implementations::ViewImageTool, Tool};
 
         let messages = vec![Message::user_multimodal(
             "Compare these references".into(),
@@ -6463,7 +6424,7 @@ mod tests {
         let agent = StandardHarness::new();
         // Select the real image tool explicitly: the minimal runtime test
         // registry deliberately excludes optional product tool groups.
-        let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(AnalyzeImageTool::new())];
+        let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(ViewImageTool::new())];
         let mut context = crate::agentic::tools::ToolUseContext::for_tool_listing(None, None);
         context.agent_type = Some("Standard".into());
         let miniapp_restrictions = crate::agentic::tools::miniapp_agent_run_tool_restrictions(
@@ -6484,12 +6445,75 @@ mod tests {
                 .direct_tools
                 .iter()
                 .chain(&visible.deferred_tools)
-                .any(|tool| tool.name() == "analyze_image");
+                .any(|tool| tool.name() == "view_image");
             assert_eq!(
                 ExecutionEngine::image_input_requirement(&messages, 0, analysis_available),
                 super::ImageInputRequirement::NativeOrAnalysisTool,
             );
         }
+    }
+
+    #[tokio::test]
+    async fn delegated_view_image_text_analysis_is_preserved_across_later_turns() {
+        let messages = vec![
+            Message::user("Read screenshot.png".into()).with_turn_id("turn-1".into()),
+            Message::assistant_with_tools(
+                String::new(),
+                vec![ToolCall {
+                    tool_id: "view-1".into(),
+                    tool_name: "view_image".into(),
+                    arguments: json!({"path": "screenshot.png", "prompt": "Read memory usage"}),
+                    raw_arguments: None,
+                    is_error: false,
+                    parse_error: None,
+                    recovered_from_truncation: false,
+                    repair_kind: Default::default(),
+                }],
+            )
+            .with_turn_id("turn-1".into()),
+            Message::tool_result(ToolResult {
+                tool_id: "view-1".into(),
+                tool_name: "view_image".into(),
+                effective_tool_name: None,
+                result: json!({
+                    "path": "screenshot.png",
+                    "summary": "openbitfun-nsh uses 621 MB",
+                    "analysis": "openbitfun-nsh uses 621 MB of working set memory.",
+                }),
+                result_for_assistant: Some(
+                    "Image analysis for screenshot.png:\nopenbitfun-nsh uses 621 MB of working set memory."
+                        .into(),
+                ),
+                is_error: false,
+                duration_ms: None,
+                image_attachments: None,
+            })
+            .with_turn_id("turn-1".into()),
+            Message::assistant("It uses 621 MB.".into()).with_turn_id("turn-1".into()),
+            Message::user("Follow up".into()).with_turn_id("turn-2".into()),
+        ];
+
+        let outgoing = ExecutionEngine::build_ai_messages_for_send(
+            &messages,
+            "openai",
+            None,
+            None,
+            "turn-2",
+            false,
+            &[],
+        )
+        .await
+        .unwrap();
+        let tool_reply = outgoing
+            .iter()
+            .find(|msg| msg.role == "tool")
+            .expect("delegated view_image tool result");
+        let content = tool_reply.content.as_deref().unwrap_or_default();
+        assert!(
+            content.contains("621 MB"),
+            "delegated text analysis must not be overwritten with an omitted-pixels note: {content}"
+        );
+        assert!(!content.contains("Earlier image pixels omitted"));
     }
 
     #[tokio::test]
@@ -6515,7 +6539,7 @@ mod tests {
             .with_turn_id("turn".into()),
         ];
         for provider in ["openai", "anthropic", "responses", "gemini"] {
-            let (native, _) = ExecutionEngine::build_ai_messages_for_send(
+            let native = ExecutionEngine::build_ai_messages_for_send(
                 &messages,
                 provider,
                 None,
@@ -6545,7 +6569,7 @@ mod tests {
                 );
             }
         }
-        let (text_only, _) = ExecutionEngine::build_ai_messages_for_send(
+        let text_only = ExecutionEngine::build_ai_messages_for_send(
             &messages,
             "openai",
             None,
@@ -6562,7 +6586,7 @@ mod tests {
             .zip([images.as_slice(), &images[1..2]])
         {
             let text = message.content.unwrap();
-            assert!(text.contains("analyze_image"));
+            assert!(text.contains("view_image"));
             for image in expected_images {
                 assert!(text.contains(image.image_path.as_deref().unwrap()));
                 assert!(text.contains(&format!("image_id={}", image.id)));
@@ -6573,7 +6597,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn image_snapshot_restores_a_redacted_tool_result_as_a_reference_on_followup() {
+    async fn image_snapshot_replays_a_redacted_tool_result_on_followup() {
         use crate::agentic::image_analysis::attachments;
         let dir = tempfile::tempdir().unwrap();
         let manager = PersistenceManager::new(Arc::new(PathManager::with_user_root_for_tests(
@@ -6607,6 +6631,7 @@ mod tests {
         })
         .with_turn_id("inspection".into());
         message.metadata.tool_image_references = references.clone();
+        let live_tokens = message.estimate_tokens_with_reasoning(false);
         let session = uuid::Uuid::new_v4().to_string();
         manager
             .save_turn_context_snapshot(dir.path(), &session, 0, &[message])
@@ -6625,7 +6650,11 @@ mod tests {
             }
         ));
         assert_eq!(restored[0].metadata.tool_image_references, references);
-        let (pending, _) = ExecutionEngine::build_ai_message_prefix_for_send(
+        assert_eq!(
+            restored[0].estimate_tokens_with_reasoning(false),
+            live_tokens
+        );
+        let pending = ExecutionEngine::build_ai_message_prefix_for_send(
             &restored,
             "openai",
             context.clone(),
@@ -6642,7 +6671,7 @@ mod tests {
             pending[0].tool_image_attachments.as_ref().unwrap()[0].data_base64,
             frame.data_base64
         );
-        let (outgoing, _) = ExecutionEngine::build_ai_message_prefix_for_send(
+        let outgoing = ExecutionEngine::build_ai_message_prefix_for_send(
             &restored,
             "openai",
             context,
@@ -6655,11 +6684,13 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(outgoing[0].tool_image_attachments.is_none());
+        assert_eq!(
+            outgoing[0].tool_image_attachments.as_ref().unwrap()[0].data_base64,
+            frame.data_base64
+        );
         assert_eq!(outgoing[0].tool_call_id.as_deref(), Some("capture"));
         let text = outgoing[0].content.as_deref().unwrap();
         assert!(text.contains("Workspace screenshot"));
-        assert!(text.contains(&references[0]));
         assert!(!text.contains("may have changed"));
     }
 
@@ -6674,7 +6705,7 @@ mod tests {
         ];
         let hint = "The destination is this conversation's OpenBitFun whiteboard";
         for target in [None, Some(hint)] {
-            let (outgoing, boundary) = ExecutionEngine::build_ai_message_prefix_for_send(
+            let outgoing = ExecutionEngine::build_ai_message_prefix_for_send(
                 &history,
                 "openai",
                 ToolUseContext::for_tool_listing(None, None),
@@ -6687,20 +6718,20 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(boundary, 2);
+            let followup = 2;
             assert_eq!(
                 outgoing.len(),
                 history.len() + usize::from(target.is_some())
             );
             if target.is_some() {
-                assert!(outgoing[boundary]
+                assert!(outgoing[followup]
                     .content
                     .as_deref()
                     .unwrap()
                     .contains(hint));
             }
             assert_eq!(
-                outgoing[boundary + usize::from(target.is_some())]
+                outgoing[followup + usize::from(target.is_some())]
                     .content
                     .as_deref(),
                 Some("在白板把这张架构图上传上去")
@@ -6722,7 +6753,7 @@ mod tests {
             ];
         let client = server.client();
         for turn in ["initial", "followup"] {
-            let (messages, boundary) = ExecutionEngine::build_ai_message_prefix_for_send(
+            let messages = ExecutionEngine::build_ai_message_prefix_for_send(
                 &history,
                 "openai",
                 ToolUseContext::for_tool_listing(None, None),
@@ -6736,16 +6767,7 @@ mod tests {
             .await
             .unwrap();
             let response = client
-                .send_message_once_with_trace_and_request_context(
-                    messages,
-                    None,
-                    Some(ModelRequestContext {
-                        image_turn_start: Some(boundary),
-                        retain_latest_user_image: true,
-                        ..Default::default()
-                    }),
-                    None,
-                )
+                .send_message_once_with_trace_and_request_context(messages, None, None, None)
                 .await
                 .unwrap();
             if turn == "initial" {
@@ -6773,7 +6795,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn image_projection_reuses_the_reference_after_an_assistant_reads_the_image() {
+    async fn image_projection_replays_inline_siblings_of_legacy_path_only_uploads() {
+        let image = crate::agentic::image_analysis::attachments::test_image();
+        let mut legacy = image.clone();
+        legacy.data_url = None;
+        legacy.image_path = Some("old-workspace-file.png".into());
+        let history = [
+            Message::user_multimodal("compare".into(), vec![legacy, image])
+                .with_turn_id("old".into()),
+            Message::assistant("seen".into()).with_turn_id("old".into()),
+            Message::user("continue".into()).with_turn_id("new".into()),
+        ];
+        let outgoing = ExecutionEngine::build_ai_messages_for_send(
+            &history,
+            "openai",
+            None,
+            None,
+            "new",
+            true,
+            &[],
+        )
+        .await
+        .unwrap();
+        let parts: Vec<serde_json::Value> =
+            serde_json::from_str(outgoing[0].content.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            parts
+                .iter()
+                .filter(|part| part.get("image_url").is_some())
+                .count(),
+            1
+        );
+        assert!(parts
+            .iter()
+            .any(|part| part["text"].as_str().is_some_and(|text| text
+                .contains("old-workspace-file.png")
+                && text.contains("compare"))));
+    }
+
+    #[tokio::test]
+    async fn image_projection_replays_the_upload_after_an_assistant_reads_it() {
         let root = tempfile::tempdir().unwrap();
         let workspace =
             WorkspaceBinding::new(Some("image-reference-test".into()), root.path().into());
@@ -6789,7 +6850,6 @@ mod tests {
         )
         .await
         .unwrap();
-        let path = image.image_path.clone().unwrap();
         let mut messages =
             vec![
                 Message::user_multimodal("Inspect this screenshot".into(), vec![image])
@@ -6807,7 +6867,6 @@ mod tests {
             )
             .await
             .unwrap()
-            .0
         };
         let initial = send(messages.clone()).await;
         assert!(initial[0].content.as_deref().unwrap().contains("base64"));
@@ -6815,9 +6874,7 @@ mod tests {
             Message::assistant("I inspected the screenshot.".into()).with_turn_id("turn".into()),
         );
         let after_reply = send(messages.clone()).await;
-        let reference = after_reply[0].content.as_deref().unwrap();
-        assert!(reference.contains(path.as_str()));
-        assert!(!reference.contains("base64"));
+        assert_eq!(after_reply[0].content, initial[0].content);
         messages
             .push(Message::user("Summarize the observations.".into()).with_turn_id("turn".into()));
         let continued = send(messages).await;
@@ -7953,7 +8010,53 @@ mod tests {
     }
 
     #[test]
-    fn image_projection_reserves_text_using_a_clean_anchor_without_compressing_pixels() {
+    fn replayed_reasoning_text_from_earlier_turns_counts_as_input_pressure() {
+        let mut messages = vec![
+            Message::system("instructions".into()),
+            Message::user("earlier question".into()),
+        ];
+        messages.push(
+            Message::assistant_with_reasoning(Some("deliberation ".repeat(400)), "".into(), vec![])
+                .with_turn_id("old-turn".into()),
+        );
+        messages.push(Message::user("follow-up".into()).with_turn_id("new-turn".into()));
+        messages.push(
+            Message::assistant_with_reasoning(
+                Some("current deliberation".into()),
+                "".into(),
+                vec![],
+            )
+            .with_turn_id("new-turn".into()),
+        );
+
+        let expected = MessageHelper::estimate_request_tokens_with(
+            &messages,
+            None,
+            RequestReasoningTokenPolicy::FullHistory,
+            Message::estimate_tokens_with_reasoning,
+        );
+        let latest_turn_only = MessageHelper::estimate_request_tokens_with(
+            &messages,
+            None,
+            RequestReasoningTokenPolicy::LatestTurnOnly,
+            Message::estimate_tokens_with_reasoning,
+        );
+        let pressure = ExecutionEngine::estimate_auto_compression_pressure(
+            &messages,
+            None,
+            model_budget(10_000, None),
+            0,
+        );
+
+        // The provider receives replayed reasoning_content, so a request that
+        // still fits under the latest-turn-only view must already read as
+        // pressure here.
+        assert_eq!(pressure.total_tokens, expected);
+        assert!(pressure.total_tokens > latest_turn_only + 1_000);
+    }
+
+    #[test]
+    fn image_projection_counts_new_image_dimensions_after_a_text_anchor() {
         let image = crate::agentic::image_analysis::attachments::test_image();
         let prefix = vec![
             Message::system("instructions".into()),
@@ -7974,9 +8077,9 @@ mod tests {
         );
         let mut messages = prefix;
         messages.push(Message::user_multimodal("inspect".into(), vec![image; 30]));
-        let available = ExecutionEngine::text_only_anchor_prefix(&messages);
-        assert_eq!(available.len(), 2);
-        assert!(anchor.matches_prefix(available));
+        // Pixels added after the anchor was recorded stay out of its baseline:
+        // the provider count covered text only.
+        assert!(anchor.prefix_is_text_only(&messages));
         let (pressure, _) = ExecutionEngine::estimate_auto_compression_pressure_with_anchor(
             &messages,
             None,
@@ -7986,7 +8089,10 @@ mod tests {
         );
         assert_eq!(
             pressure.total_tokens,
-            900 + Message::user("inspect".into()).estimate_tokens_with_reasoning(false)
+            900 + messages
+                .last()
+                .unwrap()
+                .estimate_tokens_with_reasoning(false)
         );
         assert!(
             messages
@@ -7997,6 +8103,82 @@ mod tests {
         );
         let kept = ExecutionEngine::emergency_truncate_messages(messages.clone(), 2_000, None, 0);
         assert_eq!(kept.len(), messages.len());
+    }
+
+    #[test]
+    fn image_prefix_anchors_are_skipped_and_older_text_only_anchors_still_calibrate() {
+        let image = crate::agentic::image_analysis::attachments::test_image();
+        // A conversation whose first user message already carries an image keeps
+        // a provider count mixing text and pixels. Byte and count limits can
+        // change the image projection, so use the shorter image-free prefix.
+        let text_prefix = vec![
+            Message::system("instructions".into()),
+            Message::user("history".into()),
+        ];
+        let text_only_anchor = TokenAnchor::from_request_prefix(
+            TokenAnchorInput {
+                session_id: "s".into(),
+                turn_id: "t1".into(),
+                round_id: "r1".into(),
+                model_id: "m".into(),
+                input_tokens: 900,
+                system_tokens_at_anchor: ExecutionEngine::system_tokens_for_pressure(&text_prefix),
+                tool_tokens_at_anchor: 0,
+                prepended_reminder_tokens_at_anchor: 0,
+            },
+            &text_prefix,
+        );
+
+        let mut image_prefix = text_prefix.clone();
+        image_prefix.push(Message::user_multimodal("look at this".into(), vec![image]));
+        let image_anchor = TokenAnchor::from_request_prefix(
+            TokenAnchorInput {
+                session_id: "s".into(),
+                turn_id: "t2".into(),
+                round_id: "r2".into(),
+                model_id: "m".into(),
+                input_tokens: 2_400,
+                system_tokens_at_anchor: ExecutionEngine::system_tokens_for_pressure(&image_prefix),
+                tool_tokens_at_anchor: 0,
+                prepended_reminder_tokens_at_anchor: 0,
+            },
+            &image_prefix,
+        );
+        assert!(!image_anchor.prefix_is_text_only(&image_prefix));
+        assert!(text_only_anchor.prefix_is_text_only(&image_prefix));
+
+        let (uncalibrated, details) =
+            ExecutionEngine::estimate_auto_compression_pressure_with_anchor(
+                &image_prefix,
+                None,
+                model_budget(10_000, None),
+                Some(&image_anchor),
+                0,
+            );
+        assert!(details.is_none());
+        assert_eq!(
+            uncalibrated.total_tokens,
+            ExecutionEngine::estimate_auto_compression_pressure(
+                &image_prefix,
+                None,
+                model_budget(10_000, None),
+                0
+            )
+            .total_tokens
+        );
+
+        let mut messages = image_prefix;
+        messages.push(Message::assistant("done".into()));
+        let tail_tokens = ExecutionEngine::estimate_tail_tokens(&messages[text_prefix.len()..]);
+        let (pressure, details) = ExecutionEngine::estimate_auto_compression_pressure_with_anchor(
+            &messages,
+            None,
+            model_budget(10_000, None),
+            Some(&text_only_anchor),
+            0,
+        );
+        assert_eq!(pressure.total_tokens, 900 + tail_tokens);
+        assert!(details.is_some());
     }
 
     #[tokio::test]
@@ -8041,7 +8223,7 @@ mod tests {
             ExecutionEngine::image_input_requirement(&messages, start, true),
             ImageInputRequirement::Native
         );
-        let (outgoing, boundary) = ExecutionEngine::build_ai_messages_for_send(
+        let outgoing = ExecutionEngine::build_ai_messages_for_send(
             &messages,
             "openai",
             None,
@@ -8052,8 +8234,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(boundary, 1);
-        assert!(!outgoing[0]
+        assert!(outgoing[0]
             .content
             .as_deref()
             .unwrap()
@@ -8068,7 +8249,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn image_projection_turn_boundary_uses_emitted_messages_and_real_turn_identity() {
+    async fn image_projection_filters_stale_reminders_and_inserts_current_turn_reminders() {
         let messages = vec![
             Message::system("system".into()),
             Message::internal_reminder(InternalReminderKind::InterruptedContinue, "stale")
@@ -8081,7 +8262,7 @@ mod tests {
             Message::internal_reminder(InternalReminderKind::FinalizeCacheAnchor, "finish")
                 .with_turn_id("current".into()),
         ];
-        let (outgoing, boundary) = ExecutionEngine::build_ai_messages_for_send(
+        let outgoing = ExecutionEngine::build_ai_messages_for_send(
             &messages,
             "openai",
             None,
@@ -8092,9 +8273,8 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(boundary, 3);
-        assert_eq!(outgoing[boundary].content.as_deref(), Some("inspect"));
-        let (history, history_only) = ExecutionEngine::build_ai_messages_for_send(
+        assert_eq!(outgoing[3].content.as_deref(), Some("inspect"));
+        let history = ExecutionEngine::build_ai_messages_for_send(
             &messages[..3],
             "openai",
             None,
@@ -8105,7 +8285,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(history_only, history.len());
+        assert_eq!(history.len(), 3);
     }
 
     #[test]

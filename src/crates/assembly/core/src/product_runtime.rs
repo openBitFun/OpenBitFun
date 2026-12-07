@@ -343,6 +343,193 @@ pub fn core_permission_request_manager() -> Result<Arc<PermissionRequestManager>
         .ok_or_else(|| "Failed to initialize shared permission request manager".to_string())
 }
 
+/// Outcome of a permission prompt bridged from an external runtime (such as an
+/// external ACP client) into the unified `PermissionRequestManager`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalPermissionDecision {
+    Once,
+    Always,
+    Reject,
+    Cancelled,
+}
+
+/// Request metadata submitted by an external agent runtime to the unified
+/// permission manager so local, mobile, browser, and Fleet surfaces can answer
+/// it over `permission://event` and `respond_permission`.
+#[derive(Debug, Clone)]
+pub struct ExternalPermissionRequest {
+    pub request_id: String,
+    pub tool_call_id: Option<String>,
+    pub project_path: Option<String>,
+    pub project_id: String,
+    pub session_id: String,
+    pub dialog_turn_id: Option<String>,
+    pub agent_id: String,
+    pub action: String,
+    pub resources: Vec<String>,
+    pub display_metadata: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Live handle for an external permission prompt registered in the shared
+/// `PermissionRequestManager`.
+pub struct ExternalPermissionRegistration {
+    manager: Arc<PermissionRequestManager>,
+    request_id: String,
+    pending: Option<openbitfun_agent_runtime::permission::PendingPermissionReceiver>,
+}
+
+impl ExternalPermissionRegistration {
+    pub async fn wait(&mut self) -> ExternalPermissionDecision {
+        let Some(pending) = self.pending.take() else {
+            return ExternalPermissionDecision::Cancelled;
+        };
+        match pending.wait().await {
+            openbitfun_agent_runtime::permission::PermissionWaitOutcome::Replied(
+                openbitfun_runtime_ports::PermissionReply::Once
+                | openbitfun_runtime_ports::PermissionReply::OnceWithInput { .. },
+            ) => ExternalPermissionDecision::Once,
+            openbitfun_agent_runtime::permission::PermissionWaitOutcome::Replied(
+                openbitfun_runtime_ports::PermissionReply::Always,
+            ) => ExternalPermissionDecision::Always,
+            openbitfun_agent_runtime::permission::PermissionWaitOutcome::Replied(
+                openbitfun_runtime_ports::PermissionReply::Reject { .. },
+            ) => ExternalPermissionDecision::Reject,
+            openbitfun_agent_runtime::permission::PermissionWaitOutcome::Cancelled { .. } => {
+                ExternalPermissionDecision::Cancelled
+            }
+        }
+    }
+
+    pub async fn cancel(&self, reason: &str) {
+        let _ = self.manager.cancel_request(&self.request_id, reason).await;
+    }
+}
+
+/// Registers an external runtime permission prompt on the shared
+/// `PermissionRequestManager`.
+pub async fn register_external_permission_request(
+    request: ExternalPermissionRequest,
+) -> Result<ExternalPermissionRegistration, String> {
+    let manager = core_permission_request_manager()?;
+    let request_id = request.request_id.clone();
+    let dialog_turn_id = request.dialog_turn_id;
+    let port_request = openbitfun_runtime_ports::PermissionRequest {
+        request_id: request_id.clone(),
+        round_id: format!("ext-perm-{request_id}"),
+        order: 0,
+        tool_call_id: request.tool_call_id,
+        project_path: request.project_path,
+        project_id: request.project_id,
+        session_id: request.session_id,
+        agent_id: request.agent_id.clone(),
+        action: request.action,
+        resources: request.resources,
+        save_resources: Vec::new(),
+        source: openbitfun_runtime_ports::PermissionRequestSource {
+            kind: openbitfun_runtime_ports::PermissionRequestSourceKind::Extension,
+            identity: request.agent_id,
+        },
+        delegation: None,
+        display_metadata: request.display_metadata,
+    };
+    let mut pending_list = match dialog_turn_id {
+        Some(turn_id) => manager
+            .register_batch_for_turn(vec![port_request], turn_id)
+            .await
+            .map_err(|error| error.to_string())?,
+        None => manager
+            .register_batch(vec![port_request])
+            .await
+            .map_err(|error| error.to_string())?,
+    };
+    let pending = pending_list
+        .pop()
+        .ok_or_else(|| "Permission manager returned no receiver".to_string())?;
+    Ok(ExternalPermissionRegistration {
+        manager,
+        request_id,
+        pending: Some(pending),
+    })
+}
+
+type ExternalSessionExecutionProbe = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+static EXTERNAL_SESSION_EXECUTION_PROBE: std::sync::RwLock<Option<ExternalSessionExecutionProbe>> =
+    std::sync::RwLock::new(None);
+
+/// Registers an observational probe for external session runtimes (such as ACP)
+/// so session activity and fleet digests project live running turns instead of
+/// reporting them as idle.
+pub fn register_external_session_execution_probe(probe: ExternalSessionExecutionProbe) {
+    *EXTERNAL_SESSION_EXECUTION_PROBE
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(probe);
+}
+
+fn external_session_running_turn_id(session_id: &str) -> Option<String> {
+    let probe = EXTERNAL_SESSION_EXECUTION_PROBE
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()?;
+    probe(session_id)
+}
+
+/// Lists pending permission requests for `session_id` as `(request_id, agent_id, action, resources)`.
+pub fn list_pending_external_permissions(
+    session_id: &str,
+) -> Result<Vec<(String, String, String, Vec<String>)>, String> {
+    let manager = core_permission_request_manager()?;
+    Ok(manager
+        .pending_requests()
+        .into_iter()
+        .filter(|item| item.session_id == session_id)
+        .map(|item| (item.request_id, item.agent_id, item.action, item.resources))
+        .collect())
+}
+
+/// Answers a pending permission request on the shared manager (used by tests
+/// and external runtime bridges).
+pub async fn reply_external_permission_request(
+    request_id: &str,
+    decision: ExternalPermissionDecision,
+) -> Result<(), String> {
+    let manager = core_permission_request_manager()?;
+    match decision {
+        ExternalPermissionDecision::Once => manager
+            .reply(
+                request_id,
+                openbitfun_runtime_ports::PermissionReply::Once,
+                openbitfun_runtime_ports::PermissionReplySource::User,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        ExternalPermissionDecision::Always => manager
+            .reply(
+                request_id,
+                openbitfun_runtime_ports::PermissionReply::Always,
+                openbitfun_runtime_ports::PermissionReplySource::User,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        ExternalPermissionDecision::Reject => manager
+            .reply(
+                request_id,
+                openbitfun_runtime_ports::PermissionReply::Reject { feedback: None },
+                openbitfun_runtime_ports::PermissionReplySource::User,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        ExternalPermissionDecision::Cancelled => manager
+            .cancel_request(request_id, "Cancelled")
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+    }
+}
+
 /// Serializes one compatibility mutation with Core's session lifecycle.
 pub struct CoreSessionMutationPermit {
     _guard: KeyedAsyncLockGuard,
@@ -1937,6 +2124,7 @@ impl CoreAgentRuntimeCompatibility {
                     let live = matches!(manager.get_session_state(&metadata.session_id),
                         Some(SessionState::Processing { .. } | SessionState::Error { .. }))
                         || self.scheduler.is_session_busy_or_queued(&metadata.session_id)
+                        || external_session_running_turn_id(&metadata.session_id).is_some()
                         || approvals.contains_key(&metadata.session_id)
                         || questions.contains_key(&metadata.session_id);
                     if native && !live && metadata.needs_last_turn_backfill() {
@@ -1970,10 +2158,12 @@ impl CoreAgentRuntimeCompatibility {
                 .into_iter()
                 .map(|metadata| {
                     let state = manager.get_session_state(&metadata.session_id);
+                    let external_turn_id = external_session_running_turn_id(&metadata.session_id);
                     let (execution, active_turn_id) = match state {
                         Some(SessionState::Processing {
                             current_turn_id, ..
                         }) => ("running", Some(current_turn_id)),
+                        _ if external_turn_id.is_some() => ("running", external_turn_id),
                         _ if self.scheduler.queue_depth(&metadata.session_id) > 0 => {
                             ("queued", None)
                         }
@@ -2196,15 +2386,27 @@ impl CoreAgentRuntimeCompatibility {
     ) -> OpenBitFunResult<bool> {
         validate_persisted_session_id(session_id)?;
         let mut metadata_changed = false;
+        let mut seen_covers_latest = seen_through_ms.is_none();
         self.persistence
             .update_session_metadata(workspace_path, session_id, |current| {
                 metadata_changed = crate::agentic::session_policy::acknowledge_session_unread(
                     current,
                     seen_through_ms,
                 );
+                if let Some(seen) = seen_through_ms {
+                    let latest_ms = current
+                        .last_turn
+                        .as_ref()
+                        .and_then(|turn| turn.end_time)
+                        .or(current.last_finished_at)
+                        .unwrap_or(0);
+                    if seen >= latest_ms {
+                        seen_covers_latest = true;
+                    }
+                }
             })
             .await?;
-        let state_cleared = if metadata_changed || seen_through_ms.is_none() {
+        let state_cleared = if metadata_changed || seen_covers_latest {
             self.coordinator
                 .get_session_manager()
                 .clear_recoverable_error_state(session_id)

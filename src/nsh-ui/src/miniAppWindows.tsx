@@ -43,6 +43,7 @@ import { createNormalSessionChatHooks } from "./miniAppChatBridge";
 import { openLibrary } from "./state";
 import { spacesView } from "./miniAppMarketStore";
 import { Icon, type IconName } from "./ui/icons";
+import { CrewBoardShell } from "./ui/CrewBoardChrome";
 import { Spinner } from "./ui/motion";
 import { ModalDialog } from "./ui/overlays";
 import { Button, IconButton, TextField } from "./ui/primitives";
@@ -609,6 +610,7 @@ function MiniAppWindowView(props: {
       {/* Main body: WebView + optional collapsible Chat drawer */}
       <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
         <View style={{ flex: 1, minHeight: 0, position: "relative" }}>
+          <CrewBoardShell session={session}>
           <If when={session.bootstrap()}>
             {boot => (
               <WebView
@@ -634,6 +636,7 @@ function MiniAppWindowView(props: {
               />
             )}
           </If>
+          </CrewBoardShell>
 
           <If when={session.status() === "opening" || session.status() === "failed"}>
             <View
@@ -663,7 +666,7 @@ function MiniAppWindowView(props: {
                 <Button
                   label={tr("spaces.p4.tryAgain")}
                   variant="secondary"
-                  size="md"
+                  size="sm"
                   accessibilityLabel="miniapp-window-retry"
                   onPress={() => void session.open(resolvedScheme())}
                 />
@@ -830,7 +833,7 @@ function MiniAppWindowView(props: {
               <Button
                 label={tr("spaces.window.ok")}
                 variant="primary"
-                size="md"
+                size="sm"
                 accessibilityLabel="miniapp-window-message-ok"
                 onPress={() => {
                   const current = messageDialog();

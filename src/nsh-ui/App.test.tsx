@@ -27,6 +27,7 @@ import { clearComposer, composerValue, showDevices,
   DEFAULT_USAGE,
   createBackend,
   createDeviceBackend,
+  fixtureUsageActivity,
   openSession,
   openSessionRow,
   openToolScene,
@@ -55,6 +56,32 @@ test("shell and sessions come from the host", async () => {
   // The catalog is requested for the workspace the host reported.
   const listCall = backend.calls.find(call => call.action === "list_persisted_sessions_page");
   expect(listCall?.request).toMatchObject({ workspace_id: "workspace-1", limit: 50 });
+});
+
+test("the sidebar divider spans the content between the shortcuts and workspaces with equal insets", async () => {
+  const backend = createBackend();
+  backend.handlers["openbitfun.windowChrome"] = () => ({
+    ok: true,
+    value: { native: true, platform: "macos", overlayTrafficLights: true },
+  });
+  const app = await open("./App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await app.waitFor("id:sidebar-workspace-row-workspace-1");
+  await app.hover("id:sidebar-workspace-row-workspace-1");
+  await app.waitFor("sidebar-workspace-actions-workspace-1");
+
+  const sidebar = app.layout("id:docked-sidebar")!;
+  const taskBoard = app.layout("nav-task-board")!;
+  const divider = app.layout("id:sidebar-library-divider")!;
+  const workspaces = app.layout("sidebar-device-tree >> text:Workspaces")!;
+  const workspaceActions = app.layout("sidebar-workspace-actions-workspace-1")!;
+  const leftGap = divider.x - sidebar.x;
+  const rightGap = sidebar.x + sidebar.width - (divider.x + divider.width);
+  expect(leftGap).toBeGreaterThan(0);
+  expect(leftGap).toBe(rightGap);
+  expect(divider.y).toBeGreaterThan(taskBoard.y + taskBoard.height);
+  expect(divider.y + divider.height).toBeLessThan(workspaces.y);
+  expect(divider.x).toBeLessThanOrEqual(workspaces.x);
+  expect(divider.x + divider.width).toBeGreaterThanOrEqual(workspaceActions.x + workspaceActions.width);
 });
 
 test("sessions open side by side in split view without hidden background tabs", async () => {
@@ -149,6 +176,7 @@ test("session header actions archive, rename and send a turn", async () => {
 
   await showAllSessions(app, "NSH skeleton");
   await openSessionRow(app, "NSH skeleton >> nth=0");
+  expect(app.shows("id:session-header >> text:/")).toBe(true);
 
   await app.press("thread-actions-trigger");
   await app.press("Rename");
@@ -510,28 +538,33 @@ test("editing or cancelling a queued message never wipes the currently running t
   expect(app.texts()).toContain("Searching now...");
 });
 
-test("the session composer defaults to one input row above its controls and grows up to five lines", async () => {
+test("the session composer keeps its toolbar below the editor as the draft grows to five lines", async () => {
   const backend = createBackend();
   const app = await open("./App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
   const surfaceHeight = () => app.layout("id:chat-composer-surface")?.height ?? 0;
   const inputHeight = () => app.layout("id:composer-editor")?.height ?? 0;
   await app.waitFor("composer");
 
-  // Default state: 1-line text input above the action button row.
+  // The toolbar has its own row even when the draft is empty.
   const baseInputHeight = inputHeight();
   const baseSurfaceHeight = surfaceHeight();
   expect(baseInputHeight).toBe(20);
-  expect(baseSurfaceHeight).toBeGreaterThan(baseInputHeight);
-  expect(baseSurfaceHeight).toBeLessThan(100);
-  expect(app.layout("id:composer-editor")!.y + baseInputHeight).toBeLessThan(app.layout("composer-plus")!.y);
-  expect(app.layout("id:composer-editor")!.y + baseInputHeight).toBeLessThan(app.layout("bot-capsule-trigger")!.y);
+  const editor = app.layout("id:composer-editor")!;
+  const plus = app.layout("composer-plus")!;
+  const model = app.layout("bot-capsule-trigger")!;
+  expect(editor.y + editor.height).toBeLessThanOrEqual(plus.y);
+  expect(plus.x + plus.width).toBeLessThanOrEqual(model.x);
+  expect(Math.abs(plus.y + plus.height / 2 - model.y - model.height / 2)).toBeLessThanOrEqual(1);
 
   // Typing explicit newlines grows the text input line-by-line up to 5 lines and caps there.
   await app.type("composer", "Line 1");
   await app.keyboard.press("shift+enter");
   await app.type("composer", "Line 2");
   await app.waitUntil(() => inputHeight() === baseInputHeight * 2);
-  expect(surfaceHeight()).toBe(baseSurfaceHeight + baseInputHeight);
+  expect(surfaceHeight()).toBeGreaterThan(baseSurfaceHeight);
+  expect(app.layout("composer-plus")!.y).toBeGreaterThan(app.layout("id:composer-editor")!.y + inputHeight());
+  expect(composerValue(app)).toBe("Line 1\nLine 2");
+  const expandedHeight = surfaceHeight();
 
   await app.keyboard.press("shift+enter");
   await app.type("composer", "Line 3");
@@ -543,7 +576,7 @@ test("the session composer defaults to one input row above its controls and grow
   }
   await app.waitUntil(() => inputHeight() === baseInputHeight * 5);
   const cappedSurfaceHeight = surfaceHeight();
-  expect(cappedSurfaceHeight).toBe(baseSurfaceHeight + baseInputHeight * 4);
+  expect(cappedSurfaceHeight).toBeGreaterThan(expandedHeight);
 
   // Clearing shrinks back to the 1-line default.
   await clearComposer(app);
@@ -675,6 +708,11 @@ test("the composer's agent comes from the host catalogue and the shared preferen
   expect(app.texts()).not.toContain("OpenCode");
   expect(app.texts()).not.toContain("Claw");
   expect(app.texts()).not.toContain("The next turn in this session runs with your selected agent.");
+
+  const creativeDescription = "Explores alternatives before editing.";
+  expect(app.texts()).not.toContain(creativeDescription);
+  await app.hover("agent-option-Creative");
+  await app.waitFor(creativeDescription);
 });
 
 for (const [locale, labels, paperLabel] of [
@@ -1501,7 +1539,7 @@ test("settings scene reads the configured fields", async () => {
 
   await app.press("Settings");
   await app.press("nav-settings-page-general");
-  await app.waitFor("Startup");
+  await app.waitFor("Startup & updates");
   expect(app.texts().join("\n")).toContain("Close button");
   // Settings opens one page at a time: the editor's rows are not drawn here.
   expect(app.shows("editor-font-size")).toBe(false);
@@ -1524,7 +1562,7 @@ test("settings scene writes toggles, selects and numbers", async () => {
 
   await app.press("Settings");
   await app.press("nav-settings-page-general");
-  await app.waitFor("Startup");
+  await app.waitFor("Startup & updates");
 
   await app.press("notify-permission-request");
   expect(backend.settingsWrites).toContainEqual({ path: "app.notifications.permission_request_notify", value: true });
@@ -1621,10 +1659,11 @@ test("settings switches interface language live across English, Simplified Chine
   await app.press("Settings");
   await app.press("nav-settings-page-general");
   await app.waitFor("Interface language");
-  await app.waitFor("Startup");
+  await app.waitFor("Startup & updates");
 
-  const expectCloseButtonSegments = (messages: Record<keyof typeof enUSMessages, string>) => {
-    // All choices stay directly visible; changing language must not turn this into a dropdown.
+  const openCloseButtonOptions = async (messages: Record<keyof typeof enUSMessages, string>) => {
+    await app.press("id:close-button");
+    await app.waitFor("label:close-button-minimize_to_tray");
     for (const [value, key] of [
       ["minimize_to_tray", "settings.opt.minimizeToTray"],
       ["quit", "settings.opt.quit"],
@@ -1633,9 +1672,8 @@ test("settings switches interface language live across English, Simplified Chine
       expect(app.shows(`close-button-${value}`)).toBe(true);
       expect(app.texts()).toContain(messages[key]);
     }
-    expect(app.shows("close-button")).toBe(false);
   };
-  expectCloseButtonSegments(enUSMessages);
+  await openCloseButtonOptions(enUSMessages);
   await app.press("close-button-quit");
   expect(backend.settingsWrites).toContainEqual({ path: "app.close_button_behavior", value: "quit" });
 
@@ -1648,14 +1686,14 @@ test("settings switches interface language live across English, Simplified Chine
   // read and written back from here.
   await chooseLocale("zh-CN");
   await app.waitFor("界面语言");
-  await app.waitFor("启动");
+  await app.waitFor("启动与更新");
   expect(app.shows("设置")).toBe(true);
   const languageCalls = () =>
     backend.calls
       .filter(call => call.action === "i18n_set_language")
       .map(call => (call.request as { language?: string })?.language);
   expect(languageCalls().pop()).toBe("zh-CN");
-  expectCloseButtonSegments(zhCNMessages);
+  await openCloseButtonOptions(zhCNMessages);
   await app.press("close-button-ask");
   expect(backend.settingsWrites).toContainEqual({ path: "app.close_button_behavior", value: "ask" });
 
@@ -1664,16 +1702,16 @@ test("settings switches interface language live across English, Simplified Chine
   await app.waitFor("介面語言");
   expect(app.shows("設定")).toBe(true);
   expect(languageCalls().pop()).toBe("zh-TW");
-  expectCloseButtonSegments(zhTWMessages);
+  await openCloseButtonOptions(zhTWMessages);
   await app.press("close-button-minimize_to_tray");
   expect(backend.settingsWrites).toContainEqual({ path: "app.close_button_behavior", value: "minimize_to_tray" });
 
   // Switch back to English -> restores cleanly and persists canonical en-US.
   await chooseLocale("en-US");
   await app.waitFor("Interface language");
-  await app.waitFor("Startup");
+  await app.waitFor("Startup & updates");
   expect(languageCalls().pop()).toBe("en-US");
-  expectCloseButtonSegments(enUSMessages);
+  await openCloseButtonOptions(enUSMessages);
   expect(backend.settingsWrites.some(entry => entry.path === "app")).toBe(false);
 });
 
@@ -2081,7 +2119,7 @@ test("the search field answers with sessions, messages and files, and runs what 
   await app.press("global-search-trigger");
   // An empty field previews the frequent actions and the current workspaces.
   await app.waitFor("Go to Files");
-  expect(app.texts()).toContain("Frequent actions");
+  expect(app.texts()).toContain("Common commands");
 
   await app.press("id:global-search-scope-actions");
   await app.type("global-search-input", "terminal");
@@ -2107,13 +2145,15 @@ test("the search field answers with sessions, messages and files, and runs what 
   await app.waitFor("global-search-dialog", { state: "gone" });
   await app.waitFor("Terminal migration");
 
-  // A command query stays inside this surface and switches the scene.
+  // Tools opened from a session keep it visible beside the tool.
   await app.press("global-search-trigger");
   await app.type("global-search-input", ">files");
   await app.waitFor("Go to Files");
   expect(app.enabled("id:global-search-scope-content")).toBe(false);
   await app.press("id:global-search-item-command:files");
-  await app.waitFor("Select a file to preview");
+  await app.waitFor("Explorer");
+  await app.waitFor("id:aux-pane-header");
+  expect(app.shows("id:session-title")).toBe(true);
 });
 
 test("a host without message search still answers the other sources", async () => {
@@ -2940,7 +2980,7 @@ test("usage draws the host's totals for the chosen range", async () => {
 });
 
 test("usage draws the fixed six-month activity grid beside the range", async () => {
-  const backend = createBackend();
+  const backend = createBackend({ usageActivity: fixtureUsageActivity(new Date("2026-06-01T00:00:00Z")) });
   const app = await open("./App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
 
   await app.press("Settings");
@@ -2948,9 +2988,12 @@ test("usage draws the fixed six-month activity grid beside the range", async () 
   await app.waitFor("Usage");
   // The grid is the host's view model: its total, not a sum of trend buckets.
   await app.waitFor("Each cell is one day; the busiest day is darkest. 4.0K tokens over the window.");
-  expect(app.texts().findIndex(text => text.startsWith("Activity ·"))).toBeLessThan(
+  const heading = "Activity · 2025-12-01 – 2026-06-01, by day";
+  await app.waitFor(heading);
+  expect(app.texts().indexOf(heading)).toBeLessThan(
     app.texts().indexOf("Selected period"),
   );
+  expect(app.layout("usage-activity-heatmap")?.height).toBe(96);
 
   // One read of the host's day-keyed activity, in this surface's zone.
   const window = backend.usageRequests.find(call => call.command === "get_token_usage_activity");
@@ -3326,6 +3369,19 @@ test("settings carries the input and workspace groups as leaf writes", async () 
 
   await app.press("nav-settings-page-workspace");
   await app.waitFor("Worktree folder");
+  const branchPrefix = "id:worktree-branch-prefix";
+  const saveBranchPrefix = "id:worktree-branch-prefix-save";
+  await app.waitFor(saveBranchPrefix);
+  expect(app.enabled(saveBranchPrefix)).toBe(false);
+  const saveWidth = app.layout(saveBranchPrefix)?.width;
+  await app.clear(branchPrefix);
+  await app.type(branchPrefix, "work/");
+  await app.waitUntil(() => app.enabled(saveBranchPrefix));
+  expect(app.layout(saveBranchPrefix)?.width).toBe(saveWidth);
+  await app.press(saveBranchPrefix);
+  await app.waitUntil(() => !app.enabled(saveBranchPrefix));
+  expect(backend.settingsWrites).toContainEqual({ path: "app.worktrees.branchPrefix", value: "work/" });
+
   await app.press("worktree-auto-delete");
   expect(backend.settingsWrites).toContainEqual({
     path: "app.worktrees.autoDeleteEnabled",

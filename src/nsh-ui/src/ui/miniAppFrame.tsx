@@ -63,6 +63,7 @@ import {
 import { pinnedSpaceIds, setSpacePinned, spacePinsReady } from "../spaceNavigationStore";
 import { SPACE_FRAME_SHIM, type SpaceFrameSession } from "../spaceFrame";
 import { DeviceBadge, StateMark, deviceException } from "./fleet";
+import { CrewBoardShell } from "./CrewBoardChrome";
 import { Icon } from "./icons";
 import { pressTransition, Spinner, tactileActiveStyle } from "./motion";
 import { FloatingNotice, ModalDialog, pushToast, type DropdownMenuItem } from "./overlays";
@@ -216,6 +217,7 @@ export function MiniAppFrame(props: { session: SpaceFrameSession }) {
   return (
     <If when={props.session.bootstrap()}>
       {boot => (
+        <CrewBoardShell session={props.session}>
         <If
           when={host}
           else={
@@ -255,6 +257,7 @@ export function MiniAppFrame(props: { session: SpaceFrameSession }) {
             />
           )}
         </If>
+        </CrewBoardShell>
       )}
     </If>
   );
@@ -531,7 +534,7 @@ function CustomizeSheet() {
             <Button
               label={tr("spaces.p4.startDraft")}
               variant="primary"
-              size="md"
+              size="sm"
               pill={false}
               disabled={spaceSheetBusy()}
               accessibilityLabel="space-draft-start"
@@ -543,7 +546,7 @@ function CustomizeSheet() {
             <Button
               label={tr("spaces.p4.discard")}
               variant="ghost"
-              size="md"
+              size="sm"
               disabled={spaceSheetBusy()}
               accessibilityLabel="space-draft-discard"
               onPress={() => void discardSpaceDraft()}
@@ -554,7 +557,7 @@ function CustomizeSheet() {
                 <Button
                   label={tr("spaces.p4.review")}
                   variant="primary"
-                  size="md"
+                  size="sm"
                   pill={false}
                   disabled={spaceSheetBusy()}
                   accessibilityLabel="space-draft-review"
@@ -565,7 +568,7 @@ function CustomizeSheet() {
               <Button
                 label={tr("spaces.p4.apply")}
                 variant={diff()?.highRisk ? "danger" : "primary"}
-                size="md"
+                size="sm"
                 pill={false}
                 disabled={spaceSheetBusy()}
                 accessibilityLabel="space-draft-apply"

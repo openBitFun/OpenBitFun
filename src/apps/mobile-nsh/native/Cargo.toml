@@ -25,7 +25,7 @@ name = "openbitfun_mobile_native"
 path = "src/lib.rs"
 
 [dependencies]
-nsh-core = { version = "=0.8.0", default-features = false }
+nsh-core = { version = "=0.8.1", default-features = false }
 # OpenBitFun Link (the EasyTier fork), joined as a controller node.
 openbitfun-link = { path = "../../../crates/services/link" }
 # The OBP client (handshake, `hello`/`call`/`ack`, events), shared with the
@@ -53,12 +53,11 @@ log = "0.4"
 # platform log (the host owns the `log` facade).
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
-[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
-# The device key and account tokens live in the Keychain.
+[target.'cfg(target_os = "ios")'.dependencies]
+# On iOS devices the device key and account tokens live in the Keychain
+# (`AfterFirstUnlockThisDeviceOnly`); desktop dev hosts use an owner-only file.
 core-foundation = "0.10"
 security-framework = "3.7"
-
-[target.'cfg(target_os = "ios")'.dependencies]
 # libc 0.2.191 limits `RTAX_MAX` to macOS, which breaks `netdev` 0.31 (the
 # EasyTier fork's interface lister) on iOS. NSH resolves this crate in its own
 # generated workspace, so the pin lives here, not only in a lockfile; the

@@ -22,7 +22,6 @@ import {
   type ViewRef,
   untracked,
 } from "nsh";
-import { Dialog } from "nsh/base";
 import {
   backendConnection,
   bindWindowShell,
@@ -43,7 +42,6 @@ import {
   onMainWindowCloseRequest,
   openHostEventChannel,
   pageDrawsWindowControls,
-  pickLocalDirectory,
   quitApplication,
   settleFleetHandshake,
   shellMenuShortcutIds,
@@ -60,7 +58,14 @@ import {
 } from "./src/bridge";
 import { SessionWhiteboard } from "./src/ui/SessionWhiteboard";
 import { bindWhiteboardInspector } from "./src/sessionWhiteboard";
-import { CaptionActionStrip, SceneAtWindowTop, SceneCaptionInset, WindowsChromeTitleBar } from "./src/ui/titleBar";
+import { CaptionActionStrip, SceneAtWindowTop, SceneCaptionInset, SceneLeadingNavigation, SceneToolbarBottomPadding, SceneWorkbenchTabs, WindowsChromeTitleBar } from "./src/ui/titleBar";
+import { ToolbarSeparator } from "./src/ui/Toolbar";
+import { closeActiveWorkbenchTab, moveWorkbenchSelection, trackWorkbenchTabs, workbenchTabCount, WorkbenchTabs } from "./src/ui/workbenchTabs";
+import { UiTheme } from "../../design-system/packages/nsh-ui/src/appearance";
+import { WorkbenchCanvas } from "../../design-system/packages/nsh-ui/src/workbench";
+import { ScrollArea } from "../../design-system/packages/nsh-ui/src/content";
+import { SideDrawer } from "../../design-system/packages/nsh-ui/src/mobile";
+import { NavigationItem, NavigationLabel, NavigationPanel, PillTabs, SplitViewSurface, ToolbarGroup } from "../../design-system/packages/nsh-ui/src/navigation";
 import { installSystemBack } from "./src/navigationHistory";
 import { subscribeAgentEvents } from "./src/agentEvents";
 import { installBackendResync } from "./src/backendResync";
@@ -119,7 +124,6 @@ import {
   canGoBack,
   canGoForward,
   clearError,
-  closeSceneTab,
   collapsedWorkspaces,
   deleteSessionRow,
   deviceContext,
@@ -139,7 +143,6 @@ import {
   openInAuxPane,
   openPathWorkspace,
   openRecentWorkspace,
-  openSceneTabs,
   flushShellLayout,
   persistShellLayout,
   recentWorkspaces,
@@ -178,7 +181,10 @@ import {
   appearanceId,
   appearanceMode,
   concentricRadius,
+  componentAppearance,
+  componentChromeAppearance,
   controlHeight,
+  designControlColors,
   elevationShadow,
   fontMono,
   fontSans,
@@ -195,6 +201,8 @@ import {
   type AppearanceId,
   compactLayout,
   layout,
+  macToolbarBottomPadding,
+  macWindowControlsInset,
   space,
   textStyle,
   touchSlop,
@@ -224,7 +232,7 @@ import {
 } from "./src/shortcutsStore"; // wave22-p5
 import { closeSpacePage, installSpaceAgentSurface } from "./src/spaceViewStore"; // wave22-p4
 import { ensureQuickActions } from "./src/quickActionStore";
-import { statusOfSession } from "./src/sessionStatusStore";
+import { reconcileActiveSessionsOnFocus, statusOfSession } from "./src/sessionStatusStore";
 
 import { openFile, openFileAt, requestCloseTab } from "./src/fileStore";
 import { closeTerminalTab, terminalId } from "./src/terminalStore";
@@ -247,6 +255,7 @@ import {
   loadSavedConnections,
   newWorkspaceModalOpen,
   openNewWorkspaceModal,
+  pickDirectoryForDevice,
   portForwardModalOpen,
   quickConnectSavedConnection,
   remoteFileBrowserOpen,
@@ -263,6 +272,7 @@ import {
   createDirectionTracker,
   createSheetMotion,
   dockedPaneEnterMotion,
+  dockedPaneEnterSpec,
   paintTransition,
   pressTransition,
   tactileActiveStyle,
@@ -287,6 +297,7 @@ import {
   SplitHandle,
   StatusDot,
   TooltipBubble,
+  dismissAllTooltips,
   focusRingStyle,
   type ControlSurface,
 } from "./src/ui/primitives";
@@ -298,6 +309,7 @@ import {
 import { RemoteDisclaimerModal } from "./src/ui/RemoteDisclaimerModal";
 import { createLazyScene } from "./src/ui/lazyScene";
 import { AboutDialog, openAboutDialog } from "./src/ui/AboutDialog";
+import { LanWebUiDialog, openLanWebUiDialog } from "./src/ui/LanWebUiDialog";
 import {
   clearNotifications,
   markAllNotificationsRead,
@@ -337,18 +349,31 @@ import { PhoneEdgeBackGesture } from "./src/ui/phone/PhoneEdgeBackGesture";
 import { WhiteboardRenderer } from "./src/ui/WhiteboardRenderer";
 import { BrowserPageLayer, BrowserScene } from "./src/scenes/BrowserScene";
 import type { SettingsPageId } from "./src/settingsStore";
-import { ensureSettingsModule, openSettingsPage as openSettingsPageLazy, settingsModule } from "./src/settingsNav";
+import { ensureSettingsModule, openSettingsPage as openSettingsPageLazy, popSettingsCompactSubpage, settingsCompactSubpageTitle, settingsModule } from "./src/settingsNav";
 
-const LazyOpenBitFunScene = createLazyScene(() => import("./src/scenes/OpenBitFunScene").then(m => m.OpenBitFunScene)).Component;
+const { Component: LazyOpenBitFunScene, ready: openBitFunSceneReady } = createLazyScene(() =>
+  import("./src/scenes/OpenBitFunScene").then(m => m.OpenBitFunScene));
 const LazyLibraryScene = createLazyScene(() => import("./src/scenes/LibraryScene").then(m => m.LibraryScene)).Component;
-const LazyFilesScene = createLazyScene<{ compact?: boolean }>(() => import("./src/scenes/FilesScene").then(m => m.FilesScene)).Component;
-const LazyGitScene = createLazyScene<{ compact?: boolean }>(() => import("./src/scenes/GitScene").then(m => m.GitScene)).Component;
-const LazyTerminalScene = createLazyScene<{ compact?: boolean }>(() => import("./src/scenes/TerminalScene").then(m => m.TerminalScene)).Component;
-const LazySettingsScene = createLazyScene(() => ensureSettingsModule().then(m => {
+const LazyOverviewScene = createLazyScene(() => import("./src/scenes/OverviewScene").then(m => m.OverviewScene)).Component;
+const LazyRoutinesScene = createLazyScene<{ taskBoard?: boolean }>(() => import("./src/scenes/RoutinesScene").then(m => m.RoutinesScene)).Component;
+const { Component: LazyFilesScene, ready: filesSceneReady } = createLazyScene<{ compact?: boolean }>(() =>
+  import("./src/scenes/FilesScene").then(m => m.FilesScene));
+const { Component: LazyGitScene, ready: gitSceneReady } = createLazyScene<{ compact?: boolean }>(() =>
+  import("./src/scenes/GitScene").then(m => m.GitScene));
+const { Component: LazyTerminalScene, ready: terminalSceneReady } = createLazyScene<{ compact?: boolean }>(() =>
+  import("./src/scenes/TerminalScene").then(m => m.TerminalScene));
+const LazySettingsScene = createLazyScene<{ dockedNavigation?: boolean; shellBackButton?: boolean }>(() => ensureSettingsModule().then(m => {
   if (!m) throw new Error("SettingsScene chunk unavailable");
   return m.SettingsScene;
 })).Component;
-const LazySshWorkspaceModals = createLazyScene(() => import("./src/ui/SshWorkspaceModals").then(m => m.SshWorkspaceModals)).Component;
+const LazySettingsNavigation = createLazyScene(() => ensureSettingsModule().then(m => {
+  if (!m) throw new Error("SettingsScene chunk unavailable");
+  return m.SettingsDockedNavigation;
+})).Component;
+const LazySshWorkspaceModals = createLazyScene(
+  () => import("./src/ui/SshWorkspaceModals").then(m => m.SshWorkspaceModals),
+  { overlay: true },
+).Component;
 
 const sshModalsEverOpened = signal(false);
 const anySshModalOpen = computed(() =>
@@ -378,11 +403,13 @@ interface SceneMeta {
 
 const SCENE_META: Record<SceneId, SceneMeta> = {
   openbitfun: { labelKey: "nav.superAgent", icon: "sparkles" },
-  "all-sessions": { labelKey: "nav.sessions", icon: "layers" },
+  "all-sessions": { labelKey: "nav.sessions", icon: "message-circle" },
   device: { labelKey: "nav.sessions", icon: "laptop" },
   library: { labelKey: "nav.library", icon: "package" },
   home: { labelKey: "nav.superAgent", icon: "home" },
-  sessions: { labelKey: "nav.sessions", icon: "chat" },
+  overview: { labelKey: "nav.overview", icon: "home" },
+  "task-board": { labelKey: "nav.taskBoard", icon: "clock" },
+  sessions: { labelKey: "nav.sessions", icon: "message-circle" },
   assistants: { labelKey: "nav.assistants", icon: "bot" },
   agents: { labelKey: "nav.agents", icon: "cpu" },
   skills: { labelKey: "nav.skills", icon: "sparkles" },
@@ -413,13 +440,13 @@ const STUDIO_ONLY_SCENES: ReadonlyArray<SceneId> = ["agents", "skills", "routine
 const WORKBENCH_NAV_SCENES: ReadonlyArray<SceneId> = ["files", "git", "terminal", "browser"];
 
 /** The conversation inspector shares its tabs with the session toolbar. */
-const AUX_TABS: ReadonlyArray<{ id: AuxPaneTab; labelKey: MessageKey; scene?: SceneId }> = [
-  { id: "git", labelKey: "tools.changes", scene: "git" },
-  { id: "files", labelKey: "tools.files", scene: "files" },
-  { id: "terminal", labelKey: "tools.terminal", scene: "terminal" },
-  { id: "browser", labelKey: "tools.browser", scene: "browser" },
-  { id: "whiteboard", labelKey: "tools.whiteboard" },
-  { id: "space", labelKey: "nav.spaces", scene: "spaces" },
+const AUX_TABS: ReadonlyArray<{ id: AuxPaneTab; labelKey: MessageKey; icon: IconName; scene?: SceneId }> = [
+  { id: "git", labelKey: "tools.changes", icon: "git-branch", scene: "git" },
+  { id: "files", labelKey: "tools.files", icon: "folder", scene: "files" },
+  { id: "terminal", labelKey: "tools.terminal", icon: "terminal", scene: "terminal" },
+  { id: "browser", labelKey: "tools.browser", icon: "globe", scene: "browser" },
+  { id: "whiteboard", labelKey: "tools.whiteboard", icon: "shapes" },
+  { id: "space", labelKey: "nav.spaces", icon: "layout-grid", scene: "spaces" },
 ];
 
 interface SearchCommandDef {
@@ -722,6 +749,10 @@ function sceneGroupKey(): string {
       return "settings";
     case "browser":
       return "browser";
+    case "overview":
+      return "overview";
+    case "task-board":
+      return "task-board";
     default:
       return "sessions";
   }
@@ -735,6 +766,10 @@ function sceneElementForGroup(group: string) {
       return <SessionListScene />;
     case "library":
       return <LazyLibraryScene />;
+    case "overview":
+      return <LazyOverviewScene />;
+    case "task-board":
+      return <LazyRoutinesScene taskBoard />;
     case "files":
       return <LazyFilesScene />;
     case "git":
@@ -742,7 +777,7 @@ function sceneElementForGroup(group: string) {
     case "terminal":
       return <LazyTerminalScene />;
     case "settings":
-      return <LazySettingsScene />;
+      return <LazySettingsScene dockedNavigation={sidebarDocked()} shellBackButton={compactShell()} />;
     case "browser":
       return <BrowserScene />;
     default:
@@ -803,49 +838,54 @@ function auxElementForTab(tab: string) {
 // the conversation history (UI-B's `ConversationHistory`), then All sessions,
 // Library and the account row. Devices, versions and routes never appear here.
 
-/** The sidebar's 44 title row: the traffic lights' inset, sidebar toggle, back and forward. */
-function NavBar() {
+/** The sidebar's title row: the traffic lights' inset, sidebar toggle, back and forward. */
+function NavBar(props: { windowInset?: number } = {}) {
+  const topInset = () => sidebarTopBarInset() - (props.windowInset ?? 0);
   return (
     <View
       {...titlebarBarProps()}
       style={{
-        height: layout.topBarHeight,
+        height: layout.topBarHeight + topInset(),
         flexShrink: 0,
-        paddingLeft: trafficLightInsetPx() > 0 ? trafficLightInsetPx() : space.sm,
+        paddingLeft: Math.max(space.sm, trafficLightInsetPx() - (props.windowInset ?? 0)),
         paddingRight: space.sm,
+        paddingTop: topInset(),
+        paddingBottom: floatingCanvas() ? layout.chromeBorderWidth + windowToolbarBottomPadding() : 0,
         flexDirection: "row",
         alignItems: "center",
         gap: space.xs,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.hair, flexShrink: 0 }}>
-        <IconButton
-          icon="panel-left-close"
-          size="sm"
-          surface="chrome"
-          accessibilityLabel="toggle-drawer"
-          tooltip={<TooltipBubble text={tr("nav.toggleSidebar")} shortcut={shortcutLabelFor("panel.toggleLeft")} />}
-          onPress={toggleDrawer}
-        />
-        <IconButton
-          icon="arrow-left"
-          size="sm"
-          surface="chrome"
-          disabled={!canGoBack()}
-          accessibilityLabel="nav-back"
-          tooltip={tr("common.back")}
-          onPress={goBackScene}
-        />
-        <IconButton
-          icon="arrow-right"
-          size="sm"
-          surface="chrome"
-          disabled={!canGoForward()}
-          accessibilityLabel="nav-forward"
-          tooltip={tr("common.forward")}
-          onPress={goForwardScene}
-        />
-      </View>
+      <UiTheme.Provider value={componentChromeAppearance()}>
+        <ToolbarGroup style={{ gap: space.hair, flexShrink: 0 }}>
+          <IconButton
+            icon="panel-left-close"
+            size="xs"
+            surface="chrome"
+            accessibilityLabel="toggle-drawer"
+            tooltip={<TooltipBubble text={tr("nav.toggleSidebar")} shortcut={shortcutLabelFor("panel.toggleLeft")} />}
+            onPress={toggleDrawer}
+          />
+          <IconButton
+            icon="chevron-left"
+            size="xs"
+            surface="chrome"
+            disabled={!canGoBack()}
+            accessibilityLabel="nav-back"
+            tooltip={tr("common.back")}
+            onPress={goBackScene}
+          />
+          <IconButton
+            icon="chevron-right"
+            size="xs"
+            surface="chrome"
+            disabled={!canGoForward()}
+            accessibilityLabel="nav-forward"
+            tooltip={tr("common.forward")}
+            onPress={goForwardScene}
+          />
+        </ToolbarGroup>
+      </UiTheme.Provider>
       <View
         focusable={false}
         {...titlebarDragRegionProps()}
@@ -929,15 +969,16 @@ function accountMenuItems(): DropdownMenuItem[] {
       accessibilityLabel: "account-menu-compact-mode",
       onSelect: () => void openCompactChat("compact", { preferPrimaryAssistant: false }),
     },
-    {
-      id: "account-settings",
-      label: tr("nav.settings"),
-      icon: "settings",
-      shortcut: shortcutLabelFor("scene.openSettings"),
-      accessibilityLabel: "account-menu-settings",
-      onSelect: () => navigateScene("settings"),
-    },
   ];
+  if (windowShellId() === "nsh-desktop" && !controllerPort()) {
+    items.push({
+      id: "account-lan-webui",
+      label: tr("devices.obp.lanWebUi"),
+      icon: "globe",
+      accessibilityLabel: "account-menu-lan-webui",
+      onSelect: () => openLanWebUiDialog(),
+    });
+  }
   if (updatePhase() === "ready") {
     items.push({
       id: "account-restart-update",
@@ -990,57 +1031,22 @@ function accountMenuItems(): DropdownMenuItem[] {
 
 /** "(B) Bob ⚙": the account menu, and Settings one press away. */
 function AccountRow() {
-  // Align the 20 px avatar center with the 16 px sidebar icon slot above
-  // (8 + 8 + 16/2 = 24) and left-align the label with workspace/session titles
-  // (8 + 8 + 16 + 8 = 40): each side sheds half the 4 px width difference.
-  const avatarInset = space.sm - space.hair;
   return (
     <View
       ref={el => accountMenuAnchor.set(el)}
-      style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.sm, paddingBottom: space.sm }}
+      style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingLeft: navPanelLeftPadding(), paddingRight: space.sm, paddingBottom: space.sm }}
     >
-      <View
-        role="button"
-        accessibilityLabel="account-row"
-        accessibilityState={{ expanded: accountMenuOpen() }}
-        onPress={() => accountMenuOpen.update(open => !open)}
-        style={{
-          flex: 1,
-          minWidth: 0,
-          height: layout.navItemHeight,
-          paddingLeft: avatarInset,
-          paddingRight: space.sm,
-          borderRadius: radii.md,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: avatarInset,
-          cursor: "pointer",
-          userSelect: "none",
-          ...pressTransition(MOTION_DURATION.fast),
-        }}
-        hoverStyle={{ backgroundColor: palette().chromeHover }}
-        activeStyle={tactileActiveStyle(0.985, { backgroundColor: palette().chromeActive })}
-        focusVisibleStyle={{ ...focusRingStyle("chrome"), outlineOffset: -1 }}
-      >
-        <AccountAvatar size={space.xl} testID="sidebar-account-avatar" />
-        <Text
-          testID="sidebar-account-label"
-          style={{
-            ...textStyle("label", { color: palette().chromeText }),
-            flex: 1,
-            minWidth: 0,
-            numberOfLines: 1,
-            textOverflow: "ellipsis",
-          }}
-        >
-          {accountLabel()}
-        </Text>
-        <If when={isUpdateDownloading()}>
-          <AppUpdateProgress />
-        </If>
-      </View>
+      <UiTheme.Provider value={componentChromeAppearance()}>
+        <NavigationItem label="account-row" expanded={accountMenuOpen()} style={{ flex: 1 }}
+          onPress={() => accountMenuOpen.update(open => !open)}
+          leading={<AccountAvatar size={space.xl} testID="sidebar-account-avatar" />}
+          endContent={<If when={isUpdateDownloading()}><AppUpdateProgress /></If>}>
+          <NavigationLabel testID="sidebar-account-label">{accountLabel()}</NavigationLabel>
+        </NavigationItem>
+      </UiTheme.Provider>
       <IconButton
         icon="settings"
+        testID="nav-settings-button"
         size="sm"
         surface="chrome"
         active={activeScene() === "settings"}
@@ -1110,9 +1116,38 @@ function showCloudHistory(): boolean {
 
 function NavPanel(props: { onNavigate?: () => void }) {
   return (
-    <If when={superAgentUi()} else={<DeviceNavPanel onNavigate={props.onNavigate} />}>
-      <SuperAgentNavPanel onNavigate={props.onNavigate} />
+    <If when={sidebarDocked() && activeScene() === "settings"} else={
+      <If when={superAgentUi()} else={<DeviceNavPanel onNavigate={props.onNavigate} />}>
+        <SuperAgentNavPanel onNavigate={props.onNavigate} />
+      </If>
+    }>
+      <SidebarPanel label={tr("settings.navigation")} footer={<AccountRow />}>
+        <LazySettingsNavigation />
+      </SidebarPanel>
     </If>
+  );
+}
+
+function SidebarPanel(props: { label: string; children: JSX.Element; footer: JSX.Element }) {
+  return (
+    <UiTheme.Provider value={componentChromeAppearance()}>
+      <NavigationPanel label={props.label} scroll={false}
+        style={{ width: "100%", flex: 1, padding: 0, gap: 0, backgroundColor: "transparent" }}
+        bodyStyle={{ gap: 0 }}
+        footerStyle={{
+          flexDirection: "column",
+          alignItems: "stretch",
+          flexShrink: 0,
+          paddingHorizontal: 0,
+          paddingTop: space.sm,
+          borderTopWidth: layout.chromeBorderWidth,
+          borderColor: palette().chromeBorder,
+          gap: layout.navItemGap,
+        }}
+        footer={props.footer}>
+        {props.children}
+      </NavigationPanel>
+    </UiTheme.Provider>
   );
 }
 
@@ -1122,15 +1157,18 @@ function NavPanel(props: { onNavigate?: () => void }) {
  * account row with Settings anchored at the bottom.
  */
 function DeviceNavPanel(props: { onNavigate?: () => void }) {
+  // Fit the leading icons and the trailing workspace actions with the same inset on both sides.
+  const dividerInset = () => Math.min(navPanelLeftPadding() + space.sm, space.sm + space.xs);
   return (
-    <View style={{ flex: 1, minHeight: 0, flexDirection: "column" }}>
-      <View style={{ paddingHorizontal: space.sm, gap: layout.navItemGap, flexShrink: 0 }}>
+    <SidebarPanel label={tr("nav.sessions")} footer={<AccountRow />}>
+      <View style={{ paddingLeft: navPanelLeftPadding(), paddingRight: space.sm, gap: layout.navItemGap, flexShrink: 0 }}>
         {(() => {
           let searchRowRef: ViewRef | null = null;
           return (
             <View ref={el => { searchRowRef = el; }}>
               <SidebarRow
-                label={tr("nav.search")}
+                label={tr("search.trigger")}
+                variant="search"
                 icon="search"
                 active={false}
                 accessibilityLabel="global-search-trigger"
@@ -1143,6 +1181,63 @@ function DeviceNavPanel(props: { onNavigate?: () => void }) {
             </View>
           );
         })()}
+        <View style={{ marginTop: space.sm, gap: layout.navItemGap }}>
+          <SidebarRow
+            label={tr(desktopWorkbench() ? "nav.overview" : "nav.library")}
+            icon={desktopWorkbench() ? "home" : "package"}
+            active={activeScene() === (desktopWorkbench() ? "overview" : "library") && !spaceShortcutActive()}
+            accessibilityLabel={desktopWorkbench() ? "nav-overview" : "nav-library"}
+            onPress={() => {
+              if (spaceShortcutActive()) closeSpacePage();
+              navigateScene(desktopWorkbench() ? "overview" : "library");
+              props.onNavigate?.();
+            }}
+          />
+          <If when={desktopWorkbench()}>
+            <SidebarRow label={tr("nav.taskBoard")} icon="clock" active={activeScene() === "task-board"}
+              accessibilityLabel="nav-task-board" onPress={() => {
+                navigateScene("task-board");
+                props.onNavigate?.();
+              }} />
+          </If>
+        </View>
+      </View>
+      <View
+        style={{
+          height: space.lg,
+          flexShrink: 0,
+          paddingHorizontal: dividerInset(),
+          justifyContent: "center",
+          pointerEvents: "none",
+        }}
+      >
+        <View
+          testID="sidebar-library-divider"
+          style={{ height: layout.chromeBorderWidth, backgroundColor: palette().chromeBorder }}
+        />
+      </View>
+      <ScrollArea
+        smoothWheel
+        scrollbarVisibility="always"
+        label="sidebar-tree-scroll"
+        style={{ flex: 1, minHeight: 0 }}
+        contentStyle={{ paddingLeft: navPanelLeftPadding(), paddingRight: space.sm, paddingBottom: space.md }}
+      >
+        <SpaceShortcuts onNavigate={props.onNavigate} />
+        <DeviceSidebarTree onNavigate={props.onNavigate} />
+      </ScrollArea>
+    </SidebarPanel>
+  );
+}
+
+/**
+ * The Super Agent sidebar (shown only while that gate is on, `productGates.ts`):
+ * the cloud conversations, then the account's device tree.
+ */
+function SuperAgentNavPanel(props: { onNavigate?: () => void }) {
+  return (
+    <SidebarPanel label={tr("nav.superAgent")} footer={<>
+      <View style={{ paddingLeft: navPanelLeftPadding(), paddingRight: space.sm }}>
         <SidebarRow
           label={tr("nav.library")}
           icon="package"
@@ -1155,38 +1250,9 @@ function DeviceNavPanel(props: { onNavigate?: () => void }) {
           }}
         />
       </View>
-      <Scroll
-        smoothWheel
-        scrollbar={true}
-        accessibilityLabel="sidebar-tree-scroll"
-        style={{ flex: 1, minHeight: 0, marginTop: space.lg }}
-        contentStyle={{ paddingHorizontal: space.sm, paddingBottom: space.md }}
-      >
-        <SpaceShortcuts onNavigate={props.onNavigate} />
-        <DeviceSidebarTree onNavigate={props.onNavigate} />
-      </Scroll>
-      <View
-        style={{
-          flexShrink: 0,
-          borderTopWidth: 1,
-          borderColor: palette().chromeBorder,
-          paddingTop: space.sm,
-        }}
-      >
-        <AccountRow />
-      </View>
-    </View>
-  );
-}
-
-/**
- * The Super Agent sidebar (shown only while that gate is on, `productGates.ts`):
- * the cloud conversations, then the account's device tree.
- */
-function SuperAgentNavPanel(props: { onNavigate?: () => void }) {
-  return (
-    <View style={{ flex: 1, minHeight: 0, flexDirection: "column" }}>
-      <View style={{ paddingHorizontal: space.sm, gap: layout.navItemGap, flexShrink: 0 }}>
+      <AccountRow />
+    </>}>
+      <View style={{ paddingLeft: navPanelLeftPadding(), paddingRight: space.sm, gap: layout.navItemGap, flexShrink: 0 }}>
         <SidebarRow
           label={tr("nav.superAgent")}
           leading={<BitMatrixGlyph size={14} color={palette().chromeText} />}
@@ -1215,7 +1281,8 @@ function SuperAgentNavPanel(props: { onNavigate?: () => void }) {
           return (
             <View ref={el => { searchRowRef = el; }}>
               <SidebarRow
-                label={tr("nav.search")}
+                label={tr("search.trigger")}
+                variant="search"
                 icon="search"
                 active={false}
                 accessibilityLabel="global-search-trigger"
@@ -1229,12 +1296,12 @@ function SuperAgentNavPanel(props: { onNavigate?: () => void }) {
           );
         })()}
       </View>
-      <Scroll
+      <ScrollArea
         smoothWheel
-        scrollbar={true}
-        accessibilityLabel="sidebar-history"
+        scrollbarVisibility="always"
+        label="sidebar-history"
         style={{ flex: 1, minHeight: 0, marginTop: space.lg }}
-        contentStyle={{ paddingHorizontal: space.sm, paddingBottom: space.md }}
+        contentStyle={{ paddingLeft: navPanelLeftPadding(), paddingRight: space.sm, paddingBottom: space.md }}
       >
         <If when={showCloudHistory()}>
           <ConversationHistory onOpen={props.onNavigate} />
@@ -1244,32 +1311,8 @@ function SuperAgentNavPanel(props: { onNavigate?: () => void }) {
           <SpaceShortcuts onNavigate={props.onNavigate} />
           <DeviceSidebarTree onNavigate={props.onNavigate} />
         </View>
-      </Scroll>
-      <View
-        style={{
-          flexShrink: 0,
-          borderTopWidth: 1,
-          borderColor: palette().chromeBorder,
-          paddingTop: space.sm,
-          gap: layout.navItemGap,
-        }}
-      >
-        <View style={{ paddingHorizontal: space.sm, gap: layout.navItemGap }}>
-          <SidebarRow
-            label={tr("nav.library")}
-            icon="package"
-            active={activeScene() === "library" && !spaceShortcutActive()}
-            accessibilityLabel="nav-library"
-            onPress={() => {
-              if (spaceShortcutActive()) closeSpacePage();
-              navigateScene("library");
-              props.onNavigate?.();
-            }}
-          />
-        </View>
-        <AccountRow />
-      </View>
-    </View>
+      </ScrollArea>
+    </SidebarPanel>
   );
 }
 function errorText(error: unknown): string {
@@ -1610,18 +1653,21 @@ function WindowControls() {
 }
 
 /**
- * Opens a local folder as a workspace through the native picker, refused with
- * its own message where no native picker exists.
+ * Opens a folder on the active device as a workspace: uses the native OS picker
+ * on this desktop machine, and the in-app host directory browser on fleet peers,
+ * browsers, and phones.
  */
 async function pickAndOpenWorkspaceFolder(): Promise<void> {
-  let selected: string | null = null;
   try {
-    selected = await pickLocalDirectory({ title: tr("shell.pickFolderTitle") });
+    await pickDirectoryForDevice({
+      title: tr("shell.pickFolderTitle"),
+      onSelect: selected => {
+        void openPathWorkspace(selected);
+      },
+    });
   } catch (error) {
     pushToast(tr("shell.pickFolderUnavailable", { error: errorText(error) }), "warning");
-    return;
   }
-  if (selected) await openPathWorkspace(selected);
 }
 
 type CloseButtonBehavior = "minimize_to_tray" | "quit" | "ask";
@@ -1703,14 +1749,14 @@ function CloseAskDialog() {
           <Button
             label={tr("shell.closeDialog.minimizeToTray")}
             variant="secondary"
-            size="md"
+            size="sm"
             accessibilityLabel="close-ask-tray"
             onPress={() => choose(false)}
           />
           <Button
             label={tr("shell.closeDialog.quit")}
             variant="danger"
-            size="md"
+            size="sm"
             accessibilityLabel="close-ask-quit"
             onPress={() => choose(true)}
           />
@@ -1833,7 +1879,7 @@ function SceneErrorCard(props: { error: unknown; reset: () => void; area: "scene
           <Button
             label={tr("shell.error.retry")}
             variant="primary"
-            size="md"
+            size="sm"
             leadingIcon="refresh"
             accessibilityLabel={`${props.area}-error-retry`}
             onPress={props.reset}
@@ -1841,7 +1887,7 @@ function SceneErrorCard(props: { error: unknown; reset: () => void; area: "scene
           <Button
             label={tr("common.copy")}
             variant="secondary"
-            size="md"
+            size="sm"
             leadingIcon="copy"
             accessibilityLabel={`${props.area}-error-copy`}
             onPress={() => {
@@ -1855,7 +1901,7 @@ function SceneErrorCard(props: { error: unknown; reset: () => void; area: "scene
             <Button
               label={tr("shell.error.backToSessions")}
               variant="ghost"
-              size="md"
+              size="sm"
               onPress={() => {
                 navigateScene("sessions");
                 props.reset();
@@ -1917,10 +1963,11 @@ function resolveAuxDockTarget(dx: number, dy: number, pos: PanPoint | null): Aux
     return "bottom";
   }
   if (w > 0 && pos) {
-    const navOffset = sidebarDocked() ? dockedNavWidth() : 0;
+    const navOffset = sidebarDocked() ? navWidth() : 0;
     const canvasW = Math.max(1, w - navOffset);
     const relX = (pos.x - navOffset) / canvasW;
     if (current === "bottom" && dy < -60) {
+      if (dx <= -150 && relX < 0.62) return "left";
       return relX < 0.5 ? "left" : "right";
     }
     if (relX <= 0.3) return "left";
@@ -1939,9 +1986,14 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
   const scopeMenuOpen = signal(false);
   const scopeAnchor = signal<ViewRef | null>(null);
   const showScope = () => !compactShell() && auxShowScopeSwitcher();
-  // Only the labels grow with the font preference. Reserve space when the split scope chip is shown.
-  const useTabPicker = () =>
-    headerWidth() - (props.captionInset?.() ?? 0) - (showScope() ? 160 : 0) < 240 + 320 * uiFontScale();
+  // Adaptive 3-tier Antigravity pill tabs: full icon+label pills when >= 580 px,
+  // icon-only inactive pills + active label pill when narrow (260-579 px), and
+  // dropdown picker only when ultra-cramped (< 260 px).
+  const availHeaderWidth = () =>
+    headerWidth() - (props.captionInset?.() ?? 0) - (showScope() ? 160 : 0);
+  const useTabPicker = () => headerWidth() > 0 && availHeaderWidth() < Math.round(260 * uiFontScale());
+  const useCompactTabPills = () =>
+    !compactShell() && headerWidth() > 0 && availHeaderWidth() < Math.round(580 * uiFontScale());
   const draggingHeader = signal(false);
   let lastDragPos: PanPoint | null = null;
   cleanup(() => {
@@ -2119,98 +2171,49 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
       />
     </View>
   );
-  const auxTabFrames = signal<Record<string, CapsuleFrame>>({});
-  const auxTabMeasured = () => Boolean(auxTabFrames()[auxPaneTab()]);
   const auxTabDirection = createDirectionTracker(
     () => AUX_TABS.map(tab => tab.id),
     () => auxPaneTab(),
   );
+  const auxTabFrames = signal<Record<string, CapsuleFrame>>({});
+  const recordAuxTabFrame = (id: string, frame: CapsuleFrame) => {
+    const old = auxTabFrames()[id];
+    if (old && old.x === frame.x && old.y === frame.y && old.width === frame.width && old.height === frame.height) return;
+    auxTabFrames.update(current => ({ ...current, [id]: frame }));
+  };
   const auxTabItems = () => (
-    <View
-      style={{
-        position: "relative",
-        flexDirection: "row",
-        alignItems: "stretch",
-        gap: space.md,
-        height: "100%",
-        flexShrink: compactShell() ? 0 : 1,
-        minWidth: compactShell() ? undefined : 0,
-      }}
-    >
-      <SelectionCapsule
-        mode="underline"
-        value={() => auxPaneTab()}
-        frames={auxTabFrames}
-        style={() => ({
-          bottom: 0,
-          borderRadius: radii.pill,
-          backgroundColor: palette().accent,
-        })}
-      />
-      <Each of={AUX_TABS} key={tab => tab.id}>
-        {tab => {
-          const active = () => auxPaneTab() === tab().id;
-          const hovered = signal(false);
-          return (
-            <View
-              role="tab"
-              accessibilityLabel={`aux-tab-${tab().id}`}
-              accessibilityState={{ selected: active() }}
-              onMouseEnter={() => hovered.set(true)}
-              onMouseLeave={() => hovered.set(false)}
-              onPress={() => auxPaneTab.set(tab().id)}
-              onLayout={event => {
-                const x = event.bounds.origin.x;
-                const y = event.bounds.origin.y;
-                const width = event.bounds.size.width;
-                const height = event.bounds.size.height;
-                const held = auxTabFrames()[tab().id];
-                if (held && held.x === x && held.y === y && held.width === width && held.height === height) return;
-                auxTabFrames.update(all => ({ ...all, [tab().id]: { x, y, width, height } }));
-              }}
-              style={{
-                position: "relative",
-                flexShrink: compactShell() ? 0 : 1,
-                minWidth: compactShell() ? undefined : 0,
-                paddingHorizontal: space.xs,
-                justifyContent: "center",
-                cursor: "pointer",
-                userSelect: "none",
-                ...paintTransition(MOTION_DURATION.fast),
-              }}
-              focusVisibleStyle={{ outlineWidth: 2, outlineColor: palette().borderFocus, outlineOffset: -2 }}
-            >
-              <Text
-                style={{
-                  ...textStyle("label", {
-                    color: active() || hovered() ? palette().text : palette().textSecondary,
-                  }),
-                  fontWeight: active() ? "600" : "500",
-                  numberOfLines: 1,
-                  textOverflow: "ellipsis",
-                }}
-              >
-                {tr(tab().labelKey)}
-              </Text>
-              <If when={active() && !auxTabMeasured()}>
-                <View
-                  style={{
-                    position: "absolute",
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    height: 2,
-                    borderRadius: radii.pill,
-                    backgroundColor: palette().accent,
-                    pointerEvents: "none",
-                  }}
-                />
-              </If>
-            </View>
-          );
+    <UiTheme.Provider value={componentAppearance()}>
+      <PillTabs
+        role={compactShell() ? undefined : "tablist"}
+        size={compactShell() ? "md" : "sm"}
+        compactInactive={!compactShell() && useCompactTabPills()}
+        activeId={auxPaneTab()}
+        onSelect={id => auxPaneTab.set(id as AuxPaneTab)}
+        selectionIndicator={{
+          ready: () => Boolean(auxTabFrames()[auxPaneTab()]),
+          recordFrame: recordAuxTabFrame,
+          view: <SelectionCapsule value={() => auxPaneTab()} frames={auxTabFrames} style={() => ({
+            borderRadius: radii.pill,
+            borderCurve: "continuous",
+            backgroundColor: designControlColors()?.rowSelection ?? palette().chromeActive,
+          })} />,
         }}
-      </Each>
-    </View>
+        style={{ height: "100%" }}
+        items={AUX_TABS.map(tab => ({
+          id: tab.id,
+          label: tr(tab.labelKey),
+          accessibilityLabel: `aux-tab-${tab.id}`,
+          tooltip: <TooltipBubble text={tr(tab.labelKey)} />,
+          icon: (active, hovered) => (
+            <Icon
+              name={tab.icon}
+              size={compactShell() ? 14 : 12}
+              color={active ? palette().text : hovered ? palette().textSecondary : palette().textMuted}
+            />
+          ),
+        }))}
+      />
+    </UiTheme.Provider>
   );
   const headerDragResponder = PanResponder.create({
     onStartShouldSetPanResponder: () => false,
@@ -2260,6 +2263,9 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
           height: compactShell() ? layout.phoneTopBarHeight : layout.topBarHeight,
           paddingLeft: compactShell() ? space.md : space.sm,
           paddingRight: compactShell() ? space.xs : (props.captionInset?.() ?? 0) + space.md,
+          paddingBottom: !auxAsSheet() && (auxPaneSide() !== "bottom" || auxFillsScene())
+            ? sceneToolbarBottomPadding()
+            : 0,
           flexDirection: "row",
           alignItems: "stretch",
           gap: space.sm,
@@ -2275,18 +2281,14 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
           else={
             <If
               when={useTabPicker()}
-              else={
-                <CaptionActionStrip role="tablist" inset={props.captionInset?.() ?? 0} gap={space.md}>
-                  {auxTabItems()}
-                </CaptionActionStrip>
-              }
+              else={auxTabItems()}
             >
               <SelectDropdown
                 testID="aux-tab-picker"
                 variant="ghost"
                 size="sm"
                 style={{ alignSelf: "center" }}
-                options={AUX_TABS.map(tab => ({ value: tab.id, label: tr(tab.labelKey) }))}
+                options={AUX_TABS.map(tab => ({ value: tab.id, label: tr(tab.labelKey), icon: tab.icon }))}
                 value={auxPaneTab()}
                 onChange={tab => auxPaneTab.set(tab)}
               />
@@ -2299,13 +2301,13 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
             scrollbar={false}
             role="tablist"
             style={{ flex: 1, minWidth: 0 }}
-            contentStyle={{ flexDirection: "row", alignItems: "stretch", gap: space.md }}
+            contentStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs }}
           >
             {auxTabItems()}
           </Scroll>
         </If>
         {auxScopeChip()}
-        {/* Draggable header bar: pull downwards to dock at bottom, or left/right to move sides. */}
+        {/* Draggable header spacer: pull downwards to dock at bottom, or left/right to move sides. */}
         <If when={!compactShell()}>
           <View
             {...headerDragResponder.panHandlers}
@@ -2314,6 +2316,7 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
             style={{
               flex: 1,
               minWidth: 24,
+              alignSelf: "stretch",
               alignItems: "center",
               justifyContent: "center",
               cursor: draggingHeader() ? "grabbing" : "grab",
@@ -2325,8 +2328,8 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
                 width: 28,
                 height: 3,
                 borderRadius: radii.pill,
-                backgroundColor: draggingHeader() ? palette().accent : palette().borderSubtle,
-                opacity: draggingHeader() ? 1 : 0.7,
+                backgroundColor: palette().accent,
+                opacity: draggingHeader() ? 1 : 0,
                 ...paintTransition(MOTION_DURATION.fast),
               }}
             />
@@ -2494,6 +2497,13 @@ function runShellSearchItem(item: SearchItem): void {
     openSettingsPageLazy(item.target as SettingsPageId, item.settingsAnchor);
     return;
   }
+  if (item.kind === "command" && !compactShell() && activeScene() === "sessions" && activeSessionId()
+    && (!auxPaneOpen() || auxPaneTab() !== item.target)
+    && (item.target === "files" || item.target === "terminal")) {
+    closeGlobalSearch();
+    openInAuxPane(item.target);
+    return;
+  }
   void runSearchItem(item);
 }
 
@@ -2523,7 +2533,7 @@ function localizedCommandItems(rawNeedle: string): SearchItem[] {
 const COMMAND_ICONS: Readonly<Record<string, IconName>> = {
   "": "edit",
   openbitfun: "sparkles",
-  "all-sessions": "layers",
+  "all-sessions": SCENE_META["all-sessions"].icon,
   assistants: "bot",
   agents: "shapes",
   skills: "bolt",
@@ -2544,7 +2554,7 @@ function searchItemIcon(item: SearchItem, fallback: IconName): IconName {
   if (item.kind !== "command") return fallback;
   if (item.id === "command:open-project") return "folder";
   if (item.id === "command:new-project") return "plus";
-  if (item.id === "command:new-session") return "chat";
+  if (item.id === "command:new-session") return SCENE_META.sessions.icon;
   return COMMAND_ICONS[item.target] ?? fallback;
 }
 
@@ -2577,7 +2587,9 @@ function closeActiveTab(): void {
   }
   if (auxFiles && filePath) {
     requestCloseTab(filePath);
+    return;
   }
+  if (showWorkbenchTabStrip()) closeActiveWorkbenchTab();
 }
 
 /**
@@ -2587,19 +2599,22 @@ function closeActiveTab(): void {
  * here. OS-window fullscreen (F11, Control+Command+F) is a platform-reserved key
  * NSH does not let an app bind, so it is offered as a command instead.
  */
-const SHELL_SHORTCUTS: ReadonlyArray<{ id: string; keystroke: string; run: () => void }> = [
+const SHELL_SHORTCUTS: ReadonlyArray<{ id: string; keystroke: string; run: () => void; enabled?: () => boolean }> = [
   { id: "search.global", keystroke: "mod+k", run: () => openGlobalSearch("", { trigger: "keyboard" }) },
   { id: "panel.toggleLeft", keystroke: "mod+b", run: () => toggleDrawer() },
   { id: "panel.toggleRight", keystroke: "mod+j", run: () => toggleAuxPane() },
   { id: "panel.toggleTerminal", keystroke: "ctrl+`", run: () => toggleTerminalPanel() },
   { id: "tab.close", keystroke: "mod+w", run: () => closeActiveTab() },
+  { id: "tab.previous", keystroke: "mod+shift+[", enabled: () => showWorkbenchTabStrip(), run: () => moveWorkbenchSelection(-1) },
+  { id: "tab.next", keystroke: "mod+shift+]", enabled: () => showWorkbenchTabStrip(), run: () => moveWorkbenchSelection(1) },
   { id: "scene.openSettings", keystroke: "mod+,", run: () => navigateScene("settings") },
   // A new conversation with OpenBitFun; a direct session starts from All sessions (New session here).
   { id: "chat.newSession", keystroke: "mod+n", run: () => startNewConversation() },
 ];
 
 function runShellShortcut(id: string): void {
-  SHELL_SHORTCUTS.find(shortcut => shortcut.id === id)?.run();
+  const shortcut = SHELL_SHORTCUTS.find(item => item.id === id);
+  if (shortcut && shortcut.enabled?.() !== false) shortcut.run();
 }
 
 function bindShellShortcuts(): void {
@@ -2607,6 +2622,7 @@ function bindShellShortcuts(): void {
   // (PromptReferenceEditor, MarkdownDocumentEditor) can forward them on desktop and web.
   for (const shortcut of SHELL_SHORTCUTS) {
     cleanup(registerShortcutAction(shortcut.id, () => {
+      if (shortcut.enabled?.() === false) return false;
       shortcut.run();
       return true;
     }));
@@ -2620,7 +2636,7 @@ function bindShellShortcuts(): void {
   // keys that are already bound.
   for (const shortcut of SHELL_SHORTCUTS) {
     effect(() => {
-      if (shortcutRecording()) return;
+      if (shortcutRecording() || shortcut.enabled?.() === false) return;
       // Track overrides and focus context so `overFocused` adapts cleanly for Terminal & Markdown.
       keybindingOverrides();
       terminalFocused();
@@ -2650,22 +2666,41 @@ const shellWidth = signal(0);
 const shellHeight = signal(0);
 /** Phone-sized layouts: the sidebar becomes an overlay drawer and side panes fill the scene. */
 const compactShell = computed(() => shellWidth() > 0 && shellWidth() <= layout.phoneMaxWidth);
+const desktopWorkbench = computed(() => nativeWindow() && shellWidth() > layout.phoneMaxWidth);
+/** Track workbench tabs on all desktop/tablet widths; show on native desktop or in WebUI once 2+ tabs exist. */
+const trackableWorkbench = computed(() => shellWidth() > layout.phoneMaxWidth);
+const showWorkbenchTabStrip = computed(() =>
+  desktopWorkbench() || (!compactShell() && activeScene() !== "settings" && workbenchTabCount() >= 2),
+);
 /** 720–959: the sidebar is an overlay drawer instead of docking. */
 const overlayNav = computed(() => !compactShell() && shellWidth() > 0 && shellWidth() < layout.mediumDockMinWidth);
-/** The sidebar's docked width: 264 on wide windows, 240 on medium ones. */
-const dockedNavWidth = computed(() =>
-  shellWidth() > 0 && shellWidth() < layout.wideMinWidth ? Math.min(navWidth(), layout.navMediumWidth) : navWidth(),
-);
 const sidebarDocked = computed(() => drawerOpen() && !compactShell() && !overlayNav());
 
 const nativeWindowsCanvas = computed(() => nativeWindow() && windowPlatform() === "windows");
-// NSH overlays the Windows caption buttons on the client area. The title row
-// owns that inset across the full window, including beside an inspector sheet.
-const hasWindowsTitleBar = computed(() => nativeWindowsCanvas() && windowControlsRightInsetPx() > 0);
-const workspaceCaptionInset = computed(() => nativeWindowsCanvas() ? 0 : windowControlsRightInsetPx());
+const nativeMacCanvas = computed(() => nativeWindow() && windowPlatform() === "macos" && !compactShell());
+const windowToolbarBottomPadding = computed(() => nativeMacCanvas() ? macToolbarBottomPadding : 0);
+// The desktop scene and sidebar share the caption row. A compact window cannot
+// reserve the system buttons' width in its touch-sized scene headers.
+const hasWindowsTitleBar = computed(() => nativeWindowsCanvas() && compactShell() && windowControlsRightInsetPx() > 0);
+const workspaceCaptionInset = computed(() => hasWindowsTitleBar() ? 0 : windowControlsRightInsetPx());
+const joinedWindowsCanvas = computed(() => nativeWindowsCanvas() && sidebarDocked());
 const floatingCanvas = computed(() => !compactShell() && !nativeWindowsCanvas());
 const canvasEdgeInset = computed(() => floatingCanvas() ? layout.canvasInset : 0);
+const canvasTopInset = computed(() => workspaceCaptionInset() > 0 ? 0 : canvasEdgeInset());
+const navPanelLeftPadding = computed(() => {
+  const windowInset = sidebarDocked() ? canvasTopInset() : 0;
+  // The sidebar rows already inset their leading icon or text by space.sm.
+  if (nativeMacCanvas()) return Math.max(0, macWindowControlsInset - windowInset - space.sm);
+  return windowInset > 0 ? 0 : space.sm;
+});
 const canvasLeftInset = computed(() => !floatingCanvas() || sidebarDocked() ? 0 : layout.canvasInset);
+const canvasFrameWidth = computed(() => floatingCanvas() ? layout.chromeBorderWidth : 0);
+const sidebarTopBarInset = computed(() => canvasTopInset() + canvasFrameWidth());
+const collapsedNavInset = computed(() =>
+  trafficLightInsetPx() > 0
+    ? Math.max(space.sm, trafficLightInsetPx() - canvasLeftInset() - canvasFrameWidth())
+    : space.sm,
+);
 // Keep the floating canvas's existing docking threshold. On Windows the canvas meets the frame on every edge.
 const canvasWidthAllowance = computed(() => floatingCanvas() ? 2 * layout.canvasInset : 0);
 
@@ -2674,10 +2709,17 @@ function auxFillsScene(): boolean {
 }
 
 const auxCanvasWidth = computed(() => {
-  const navAllowance = sidebarDocked() ? dockedNavWidth() + AUX_RESIZE_HANDLE_WIDTH : 0;
+  const navAllowance = sidebarDocked() ? navWidth() : 0;
   return Math.max(0, shellWidth() - navAllowance - canvasWidthAllowance());
 });
 const twoSessionPanes = computed(() => splitPaneOpen() || sideQuestionOpen());
+const dockedConversationInspector = computed(() =>
+  nativeWindow() && activeScene() === "sessions" && !twoSessionPanes()
+  && (auxPaneTab() === "files" || auxPaneTab() === "terminal"),
+);
+const dockedCanvasMinWidth = computed(() =>
+  dockedConversationInspector() ? layout.inspectorMinWidth : layout.canvasMinWidth,
+);
 const auxMinimumOverlayCanvas = computed(() =>
   twoSessionPanes() ? SESSION_PANE_MIN_WIDTH * 2 + AUX_RESIZE_HANDLE_WIDTH
     : Math.min(layout.canvasMinWidth, Math.floor(auxCanvasWidth() / 2)),
@@ -2699,10 +2741,9 @@ const sessionPanelOverlayInset = computed(() =>
 );
 
 /**
- * When docking the aux inspector at its minimum width beside the canvas would
- * push the primary canvas below `layout.canvasMinWidth` (560 px, typical on
- * 960–1133 px medium windows with a docked sidebar), present the inspector as
- * a resizable overlay sheet instead. Never depends on the user's live
+ * Use a resizable sheet if the minimum inspector and the canvas no longer fit.
+ * A single desktop conversation can use a narrower canvas beside its tools.
+ * This never depends on the user's live
  * `auxPaneWidth()` so dragging the split handle wider or narrower never flips
  * between docked and sheet modes mid-drag.
  */
@@ -2710,18 +2751,40 @@ const auxAsSheet = computed(() => {
   if (auxFillsScene() || auxPaneSide() === "bottom" || auxAsOverlay()) return false;
   const width = shellWidth();
   if (width <= 0) return false;
-  const minCanvas = twoSessionPanes() ? layout.splitCanvasMinWidth : layout.canvasMinWidth;
   const canvasAllowance = auxCanvasWidth() - AUX_MIN_WIDTH - AUX_RESIZE_HANDLE_WIDTH;
-  return canvasAllowance < minCanvas;
+  return canvasAllowance < (twoSessionPanes() ? layout.splitCanvasMinWidth : dockedCanvasMinWidth());
 });
 
 const auxAtCanvasRight = computed(() =>
   auxPaneOpen() && (auxFillsScene() || (auxPaneSide() === "right" && !auxAsSheet())),
 );
 
+const sceneCanHostNavigation = computed(() => {
+  if (auxPaneOpen() && (auxFillsScene() || (auxPaneSide() === "left" && !auxAsSheet()))) return false;
+  switch (sceneGroupKey()) {
+    case "sessions": return !compactChatOpen();
+    case "openbitfun": return openBitFunSceneReady() && Boolean(activeConversationId());
+    case "files": return filesSceneReady();
+    case "git": return gitSceneReady();
+    case "terminal": return terminalSceneReady();
+    case "browser": return true;
+    default: return false;
+  }
+});
+const inlineSceneNavigation = computed(() =>
+  !compactShell() && !sidebarDocked() && !pageDrawsWindowControls() && sceneCanHostNavigation(),
+);
+const collapsedSceneNavigation = {
+  inset: collapsedNavInset,
+  actions: () => <CollapsedNavActions />,
+};
+const sceneLeadingNavigation = () => inlineSceneNavigation() && !drawerOpen() ? collapsedSceneNavigation : null;
+
 function showSceneTopBar(): boolean {
-  return !hasWindowsTitleBar() && (!sidebarDocked() || pageDrawsWindowControls());
+  return !hasWindowsTitleBar() && ((!sidebarDocked() && !inlineSceneNavigation()) || pageDrawsWindowControls());
 }
+
+const sceneToolbarBottomPadding = computed(() => showSceneTopBar() ? 0 : windowToolbarBottomPadding());
 
 function sceneAtWindowTop(): boolean {
   return !hasWindowsTitleBar() && usesNativeDragRegions() && !compactShell() && !showSceneTopBar();
@@ -2741,7 +2804,7 @@ function showCaptionDivider(): boolean {
 
 function canvasCaptionInset(): number {
   if (compactShell() || showSceneTopBar()) return 0;
-  const rightFrame = floatingCanvas() ? canvasEdgeInset() + 1 : 0;
+  const rightFrame = canvasEdgeInset() + canvasFrameWidth();
   return Math.max(0, workspaceCaptionInset() - rightFrame);
 }
 
@@ -2773,7 +2836,10 @@ const dockedAuxMaxWidth = computed(() => {
   const maxBySplit = twoSessionPanes()
     ? sceneRowWidth - minDualSessions - AUX_RESIZE_HANDLE_WIDTH
     : AUX_MAX_WIDTH;
-  return Math.max(AUX_MIN_WIDTH, Math.min(AUX_MAX_WIDTH, maxByRow, maxBySplit));
+  const maxByConversation = dockedConversationInspector()
+    ? sceneRowWidth - dockedCanvasMinWidth() - AUX_RESIZE_HANDLE_WIDTH
+    : AUX_MAX_WIDTH;
+  return Math.max(AUX_MIN_WIDTH, Math.min(AUX_MAX_WIDTH, maxByRow, maxBySplit, maxByConversation));
 });
 
 /** Effective docked aux pane width clamped to the current window so reversing drag has no dead zone. */
@@ -2789,20 +2855,20 @@ const sheetAuxMaxWidth = computed(() => {
 /** Effective overlay sheet width backed by `auxPaneWidth()` and clamped to the viewport. */
 const sheetAuxWidth = computed(() => Math.max(AUX_MIN_WIDTH, Math.min(sheetAuxMaxWidth(), auxPaneWidth())));
 
-function CollapsedNavActions(props: { surface?: ControlSurface }) {
+function CollapsedNavActions(props: { surface?: ControlSurface; showDivider?: boolean }) {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.hair, flexShrink: 0 }}>
       <IconButton
         icon="panel-left"
-        size="sm"
+        size="xs"
         surface={props.surface}
         accessibilityLabel="toggle-drawer"
         tooltip={<TooltipBubble text={tr("nav.toggleSidebar")} shortcut={shortcutLabelFor("panel.toggleLeft")} />}
         onPress={toggleDrawer}
       />
       <IconButton
-        icon="arrow-left"
-        size="sm"
+        icon="chevron-left"
+        size="xs"
         surface={props.surface}
         disabled={!canGoBack()}
         accessibilityLabel="topbar-nav-back"
@@ -2810,14 +2876,17 @@ function CollapsedNavActions(props: { surface?: ControlSurface }) {
         onPress={goBackScene}
       />
       <IconButton
-        icon="arrow-right"
-        size="sm"
+        icon="chevron-right"
+        size="xs"
         surface={props.surface}
         disabled={!canGoForward()}
         accessibilityLabel="topbar-nav-forward"
         tooltip={tr("common.forward")}
         onPress={goForwardScene}
       />
+      <If when={props.showDivider ?? true}>
+        <ToolbarSeparator testID="collapsed-nav-divider" />
+      </If>
     </View>
   );
 }
@@ -2837,11 +2906,8 @@ function WindowsTitleBar() {
 }
 
 /**
- * The canvas's 44 top bar on desktop: the sidebar toggle and back/forward when
- * the sidebar is hidden (76 kept for the traffic lights), a drag region, and
- * the window controls the frameless window needs. Scenes draw their own
- * headers under it; it carries nothing scene-specific except the workspace
- * tools while a session is open.
+ * The window chrome for scenes without inline navigation and hosts that need
+ * the app to draw window controls.
  */
 function SceneTopBar() {
   return (
@@ -2853,24 +2919,27 @@ function SceneTopBar() {
         flexShrink: 0,
         minWidth: 0,
         overflow: "hidden",
-        paddingLeft: !drawerOpen() && trafficLightInsetPx() > 0 ? layout.trafficLightInset : space.sm,
+        paddingLeft: !drawerOpen() ? collapsedNavInset() : space.sm,
         paddingRight: workspaceCaptionInset() > 0 ? workspaceCaptionInset() : space.sm,
+        paddingBottom: windowToolbarBottomPadding(),
         flexDirection: "row",
         alignItems: "center",
         gap: space.sm,
         backgroundColor: palette().canvas,
-        borderBottomWidth: 1,
+        borderBottomWidth: layout.chromeBorderWidth,
         borderColor: palette().borderSubtle,
       }}
     >
       <If when={!drawerOpen()}>
-        <CollapsedNavActions />
+        <CollapsedNavActions showDivider={showWorkbenchTabStrip()} />
       </If>
-      <View
+      <If when={showWorkbenchTabStrip()} else={<View
         focusable={false}
         {...titlebarDragRegionProps()}
         style={{ flex: 1, minWidth: 0, height: "100%", cursor: "default" }}
-      />
+      />}>
+        <WorkbenchTabs onNewSession={() => void startNewSession()} />
+      </If>
       <WindowControls />
     </View>
   );
@@ -2900,7 +2969,7 @@ function phoneTitle(scene: SceneId): string {
     case "library":
       return tr("nav.library");
     case "settings":
-      return tr("nav.settings");
+      return settingsCompactSubpageTitle() || tr("nav.settings");
     case "files":
       return tr("nav.files");
     case "git":
@@ -2925,6 +2994,11 @@ function PhoneTopBar() {
   const isHome = () => activeScene() === phoneHomeScene();
   const isLibrary = () => activeScene() === "library";
   const isLarge = () => isTab() && isHome();
+  const handleBack = () => {
+    if (activeScene() === "settings" && popSettingsCompactSubpage()) return;
+    if (canGoBack()) goBackScene();
+    else navigateScene(phoneHomeScene());
+  };
   return (
     <PhoneNavigationBar
       accessibilityLabel="phone-top-bar"
@@ -2937,9 +3011,10 @@ function PhoneTopBar() {
             <IconButton
               icon="chevron-left"
               size="md"
+              variant="quiet"
               accessibilityLabel="phone-back"
-              onPress={() => (canGoBack() ? goBackScene() : navigateScene(phoneHomeScene()))}
-              style={{ width: layout.touchTarget, height: layout.touchTarget }}
+              onPress={handleBack}
+              style={{ width: layout.touchTarget, height: layout.touchTarget, borderRadius: radii.pill }}
             />
           }
         >
@@ -2947,10 +3022,11 @@ function PhoneTopBar() {
             <IconButton
               icon="menu"
               size="md"
+              variant="quiet"
               accessibilityLabel="phone-history"
               tooltip={tr("nav.openHistory")}
               onPress={() => drawerOpen.set(true)}
-              style={{ width: layout.touchTarget, height: layout.touchTarget }}
+              style={{ width: layout.touchTarget, height: layout.touchTarget, borderRadius: radii.pill }}
             />
           </If>
         </If>
@@ -2960,17 +3036,18 @@ function PhoneTopBar() {
           <If when={isLibrary()}>
             <LibraryScopeChip />
           </If>
-          <If when={!isLibrary() && activeScene() !== "all-sessions"}>
+          <If when={!isLibrary() && activeScene() !== "all-sessions" && activeScene() !== "settings"}>
             <IconButton
               icon="search"
               size="md"
+              variant="quiet"
               accessibilityLabel="phone-search"
               tooltip={tr("nav.search")}
               onPress={() => openGlobalSearch()}
-              style={{ width: layout.touchTarget, height: layout.touchTarget }}
+              style={{ width: layout.touchTarget, height: layout.touchTarget, borderRadius: radii.pill }}
             />
           </If>
-          <If when={isHome()}>
+          <If when={isTab()}>
             <View
               role="button"
               accessibilityLabel="phone-account"
@@ -2982,7 +3059,7 @@ function PhoneTopBar() {
                 height: layout.touchTarget,
                 alignItems: "center",
                 justifyContent: "center",
-                borderRadius: radii.md,
+                borderRadius: radii.pill,
                 cursor: "pointer",
                 userSelect: "none",
                 ...pressTransition(MOTION_DURATION.fast),
@@ -3008,7 +3085,7 @@ function PhoneTabs() {
     {
       id: "all-sessions",
       label: tr("nav.sessions"),
-      icon: "layers",
+      icon: SCENE_META["all-sessions"].icon,
       active: activeScene() === "all-sessions",
       onPress: () => openTab("all-sessions"),
     },
@@ -3031,7 +3108,7 @@ function PhoneTabs() {
     {
       id: "all-sessions",
       label: tr("nav.sessions"),
-      icon: "layers",
+      icon: SCENE_META["all-sessions"].icon,
       active: activeScene() === "all-sessions",
       onPress: () => openTab("all-sessions"),
     },
@@ -3046,177 +3123,97 @@ function PhoneTabs() {
   return <PhoneTabBar tabs={tabs()} bottomInset={safeArea().bottom} />;
 }
 
-/** The phone's conversation history opens in a left drawer with full-width slide, swipe-to-dismiss, and Escape dismiss. */
+function NavigationDrawer(props: {
+  open: () => boolean;
+  width: () => number;
+  label: string;
+  panelLabel: string;
+  dismissLabel: string;
+  children: JSX.Element;
+}) {
+  const close = () => drawerOpen.set(false);
+  const sheet = createSheetMotion({ open: props.open, edge: () => "left", extent: props.width, onDismiss: close });
+  effect(() => (props.open() ? registerEscapeDismiss(close) : undefined));
+  return <If when={sheet.present()}>
+    <SurfaceContext.Provider value="chrome">
+      <UiTheme.Provider value={componentChromeAppearance()}>
+        <SideDrawer label={props.label} panelLabel={props.panelLabel} dismissLabel={props.dismissLabel}
+          width={props.width()} safeTop={safeArea().top} safeBottom={safeArea().bottom}
+          interactive={props.open()} onClose={close} panHandlers={sheet.panHandlers}
+          dialogAnimation="none"
+          backdropStyle={{ opacity: sheet.backdropOpacity }}
+          style={{ opacity: sheet.surfaceOpacity(), transform: sheet.surfaceTransform() }}
+          overlay={<ToastHost inOverlay />}>
+          {props.children}
+        </SideDrawer>
+      </UiTheme.Provider>
+    </SurfaceContext.Provider>
+  </If>;
+}
+
+/** The phone history drawer slides in from the left and supports swipe and Escape dismissal. */
 function CompactDrawer(props: { open: () => boolean }) {
-  const drawerWidth = () =>
-    Math.min(
-      layout.navDrawerWidth + layout.phoneGutter * 3,
-      Math.max(layout.navMediumWidth, shellWidth() * 0.86),
-    );
-  const sheet = createSheetMotion({
-    open: props.open,
-    edge: () => "left",
-    extent: drawerWidth,
-    onDismiss: () => drawerOpen.set(false),
-  });
-  effect(() => (props.open() ? registerEscapeDismiss(() => drawerOpen.set(false)) : undefined));
-  return (
-    <If when={sheet.present()}>
-      <Dialog
-        open={sheet.present()}
-        animation="fade"
-        accessibilityLabel={tr("nav.history")}
-        onCancel={() => drawerOpen.set(false)}
+  const width = () => Math.min(
+    layout.navDrawerWidth + layout.phoneGutter * 3,
+    Math.max(layout.navMediumWidth, shellWidth() * 0.86),
+  );
+  return <NavigationDrawer open={props.open} width={width} label={tr("nav.history")}
+    panelLabel="phone-history-drawer" dismissLabel="compact-drawer-scrim">
+      <View
         style={{
-          position: "absolute",
-          left: 0,
-          top: 0,
-          right: 0,
-          bottom: 0,
+          height: layout.phoneTopBarHeight,
+          flexShrink: 0,
+          paddingHorizontal: space.lg,
           flexDirection: "row",
-          pointerEvents: props.open() ? "box-none" : "none",
+          alignItems: "center",
+          gap: space.xs,
         }}
       >
-        <SurfaceContext.Provider value="chrome">
-          <View
-            {...sheet.panHandlers}
-            role="dialog"
-            accessibilityLabel="phone-history-drawer"
-            accessibilityElementsHidden={!props.open()}
-            style={{
-              width: drawerWidth(),
-              height: "100%",
-              minHeight: 0,
-              flexDirection: "column",
-              paddingTop: safeArea().top,
-              paddingBottom: safeArea().bottom,
-              backgroundColor: palette().chromeBg,
-              boxShadow: elevationShadow(3),
-              opacity: sheet.surfaceOpacity(),
-              transform: sheet.surfaceTransform(),
-              pointerEvents: props.open() ? "auto" : "none",
-            }}
-          >
-            <View
-              style={{
-                height: layout.phoneTopBarHeight,
-                flexShrink: 0,
-                paddingHorizontal: space.lg,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: space.xs,
-              }}
-            >
-              <Text style={{ ...textStyle("prose", { color: palette().chromeText }), fontWeight: "600", flex: 1 }}>
-                {tr("nav.history")}
-              </Text>
-              <IconButton
-                icon="search"
-                size="md"
-                surface="chrome"
-                accessibilityLabel="phone-drawer-search"
-                tooltip={tr("nav.search")}
-                onPress={() => {
-                  drawerOpen.set(false);
-                  openGlobalSearch();
-                }}
-                style={{ width: layout.touchTarget, height: layout.touchTarget }}
-              />
-              <IconButton
-                icon="plus"
-                size="md"
-                surface="chrome"
-                accessibilityLabel="phone-new-conversation"
-                tooltip={tr("sa.newConversation")}
-                onPress={() => {
-                  drawerOpen.set(false);
-                  startNewConversation();
-                }}
-                style={{ width: layout.touchTarget, height: layout.touchTarget }}
-              />
-            </View>
-            <Scroll smoothWheel style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingHorizontal: space.sm, paddingBottom: space.lg }}>
-              <If when={showCloudHistory()}>
-                <ConversationHistory onOpen={() => drawerOpen.set(false)} />
-              </If>
-            </Scroll>
-          </View>
-        </SurfaceContext.Provider>
-        <View
-          role="button"
-          accessibilityLabel="compact-drawer-scrim"
-          onPress={props.open() ? () => drawerOpen.set(false) : undefined}
-          style={{ flex: 1, height: "100%", pointerEvents: props.open() ? "auto" : "none" }}
+        <Text style={{ ...textStyle("prose", { color: palette().chromeText }), fontWeight: "600", flex: 1 }}>
+          {tr("nav.history")}
+        </Text>
+        <IconButton
+          icon="search"
+          size="md"
+          surface="chrome"
+          accessibilityLabel="phone-drawer-search"
+          tooltip={tr("nav.search")}
+          onPress={() => {
+            drawerOpen.set(false);
+            openGlobalSearch();
+          }}
+          style={{ width: layout.touchTarget, height: layout.touchTarget }}
         />
-        <ToastHost inOverlay />
-      </Dialog>
-    </If>
-  );
+        <IconButton
+          icon="plus"
+          size="md"
+          surface="chrome"
+          accessibilityLabel="phone-new-conversation"
+          tooltip={tr("sa.newConversation")}
+          onPress={() => {
+            drawerOpen.set(false);
+            startNewConversation();
+          }}
+          style={{ width: layout.touchTarget, height: layout.touchTarget }}
+        />
+      </View>
+      <Scroll smoothWheel style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingHorizontal: space.sm, paddingBottom: space.lg }}>
+        <If when={showCloudHistory()}>
+          <ConversationHistory onOpen={() => drawerOpen.set(false)} />
+        </If>
+      </Scroll>
+  </NavigationDrawer>;
 }
 
-/** 720–959 overlay navigation drawer with full-width slide, swipe-to-dismiss, Escape dismiss, and safeArea insets. */
 function OverlaySidebarDrawer(props: { open: () => boolean }) {
-  const sheet = createSheetMotion({
-    open: props.open,
-    edge: () => "left",
-    extent: () => layout.navDrawerWidth,
-    onDismiss: () => drawerOpen.set(false),
-  });
-  effect(() => (props.open() ? registerEscapeDismiss(() => drawerOpen.set(false)) : undefined));
-  return (
-    <If when={sheet.present()}>
-      <Dialog
-        open={sheet.present()}
-        animation="fade"
-        accessibilityLabel={tr("tree.workspaces")}
-        onCancel={() => drawerOpen.set(false)}
-        style={{
-          position: "absolute",
-          left: 0,
-          top: 0,
-          right: 0,
-          bottom: 0,
-          flexDirection: "row",
-          pointerEvents: props.open() ? "box-none" : "none",
-        }}
-      >
-        <SurfaceContext.Provider value="chrome">
-          <View
-            {...sheet.panHandlers}
-            role="dialog"
-            accessibilityLabel="overlay-sidebar"
-            accessibilityElementsHidden={!props.open()}
-            style={{
-              width: layout.navDrawerWidth,
-              height: "100%",
-              minHeight: 0,
-              flexDirection: "column",
-              paddingTop: safeArea().top,
-              paddingBottom: safeArea().bottom,
-              backgroundColor: palette().chromeBg,
-              boxShadow: elevationShadow(3),
-              opacity: sheet.surfaceOpacity(),
-              transform: sheet.surfaceTransform(),
-              pointerEvents: props.open() ? "auto" : "none",
-            }}
-          >
-            <NavBar />
-            <NavPanel onNavigate={() => drawerOpen.set(false)} />
-          </View>
-        </SurfaceContext.Provider>
-        <View
-          role="button"
-          accessibilityLabel="overlay-sidebar-scrim"
-          onPress={props.open() ? () => drawerOpen.set(false) : undefined}
-          style={{ flex: 1, height: "100%", pointerEvents: props.open() ? "auto" : "none" }}
-        />
-        <ToastHost inOverlay />
-      </Dialog>
-    </If>
-  );
+  return <NavigationDrawer open={props.open} width={() => layout.navDrawerWidth} label={tr("tree.workspaces")}
+    panelLabel="overlay-sidebar" dismissLabel="overlay-sidebar-scrim">
+    <NavBar />
+    <NavPanel onNavigate={() => drawerOpen.set(false)} />
+  </NavigationDrawer>;
 }
 
-/** Medium-width resizable inspector sheet (keeps the primary canvas >= 560 px wide). */
+/** The resizable inspector used when the main canvas would be too narrow beside it. */
 function AuxPaneSheet() {
   const onLeft = () => auxPaneSide() === "left";
   const sheet = createSheetMotion({
@@ -3252,7 +3249,7 @@ function AuxPaneSheet() {
           opacity: sheet.backdropOpacity,
           pointerEvents: auxPaneOpen() ? "box-none" : "none",
           position: "absolute",
-          left: !onLeft() && sidebarDocked() ? dockedNavWidth() : 0,
+          left: !onLeft() && sidebarDocked() ? navWidth() : 0,
           top: 0,
           right: 0,
           bottom: 0,
@@ -3307,7 +3304,15 @@ function AuxPaneSheet() {
 /** The same side panel stays mounted when the workspace changes its presentation. */
 function SideAuxPane() {
   const left = () => auxPaneSide() === "left";
-  const enter = dockedPaneEnterMotion(left() ? "left" : "right");
+  const enter = dockedPaneEnterMotion(untracked(left) ? "left" : "right");
+  let lastSide = untracked(auxPaneSide);
+  effect(() => {
+    const side = auxPaneSide();
+    if (side !== lastSide && side !== "bottom") {
+      lastSide = side;
+      void enter.play(dockedPaneEnterSpec(side));
+    }
+  });
   const width = () => auxAsOverlay() ? overlayAuxWidth() : dockedAuxWidth();
   const limit = () => auxAsOverlay() ? overlayAuxMaxWidth() : dockedAuxMaxWidth();
   const resize = (next: number) => {
@@ -3330,14 +3335,23 @@ function SideAuxPane() {
         boxShadow: auxAsOverlay() ? elevationShadow(3) : undefined,
         flexDirection: left() ? "row-reverse" : "row",
         minHeight: 0,
-        width: width() + AUX_RESIZE_HANDLE_WIDTH,
+        width: auxAsOverlay() ? width() + AUX_RESIZE_HANDLE_WIDTH : width(),
         flexShrink: 0,
-        overflow: "hidden",
+        overflow: auxAsOverlay() ? "hidden" : "visible",
       }}
     >
       <SplitHandle
         surface="canvas"
-        seam={!auxAsOverlay()}
+        seam={false}
+        style={auxAsOverlay() ? undefined : {
+          position: "absolute",
+          top: 0,
+          bottom: 0,
+          left: left() ? undefined : -4,
+          right: left() ? -4 : undefined,
+          width: AUX_RESIZE_HANDLE_WIDTH,
+          zIndex: 5,
+        }}
         accessibilityLabel={auxAsOverlay()
           ? left() ? "aux-overlay-split-handle-left" : "aux-overlay-split-handle-right"
           : left() ? "aux-split-handle-left" : "aux-split-handle-right"}
@@ -3347,7 +3361,12 @@ function SideAuxPane() {
         }}
         onReset={() => resize(AUX_DEFAULT_WIDTH)}
       />
-      <View style={[{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }, enter.style]}>
+      <View style={[{
+        flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", overflow: "hidden",
+        borderLeftWidth: !auxAsOverlay() && !left() ? layout.chromeBorderWidth : 0,
+        borderRightWidth: !auxAsOverlay() && left() ? layout.chromeBorderWidth : 0,
+        borderColor: palette().borderSubtle,
+      }, enter.style]}>
         <AuxPane captionInset={() => left() ? 0 : canvasCaptionInset()} />
       </View>
     </View>
@@ -3388,7 +3407,7 @@ function WhiteboardLayer() {
     if (!slot || !layer) return;
     // A sidebar drag or window resize can move the slot without changing its local bounds.
     sidebarDocked();
-    dockedNavWidth();
+    navWidth();
     shellWidth();
     shellHeight();
     auxPaneSide();
@@ -3466,6 +3485,7 @@ function WebUiUpdateNotice() {
 }
 function StudioApp() {
   bindWhiteboardInspector();
+  trackWorkbenchTabs(trackableWorkbench, { includeSettings: desktopWorkbench });
   effect(() => {
     const family = fontSans();
     untracked(() => syncGlobalNativeTheme(family));
@@ -3548,6 +3568,13 @@ function StudioApp() {
   effect(() => persistShellLayout());
   effect(() => {
     if (lifecycle() !== "active") untracked(() => void flushShellLayout());
+  });
+  effect(() => {
+    const active = lifecycle() === "active";
+    const inSessions = activeScene() === "sessions" && !auxPaneMaximized();
+    if (active && inSessions) {
+      untracked(() => reconcileActiveSessionsOnFocus());
+    }
   });
   cleanup(() => void flushShellLayout());
 
@@ -3639,10 +3666,48 @@ function StudioApp() {
     wasOverlay = overlay;
   });
   let lastScene = activeScene();
+  let lastGroup = sceneGroupKey();
+  let swapDir: -1 | 0 | 1 = 0;
+  const resolveSceneSwapDirection = (): -1 | 0 | 1 => {
+    const current = sceneGroupKey();
+    if (current === lastGroup) return swapDir;
+    const prev = lastGroup;
+    lastGroup = current;
+    if (!untracked(compactShell)) {
+      swapDir = 0;
+      return 0;
+    }
+    if (prev === "all-sessions" && current === "sessions") {
+      swapDir = 1;
+      return 1;
+    }
+    if (prev === "sessions" && current === "all-sessions") {
+      swapDir = -1;
+      return -1;
+    }
+    if (current === "settings" && prev !== "settings") {
+      swapDir = 1;
+      return 1;
+    }
+    if (prev === "settings" && current !== "settings") {
+      swapDir = -1;
+      return -1;
+    }
+    const tabs = untracked(phoneTabScenes);
+    const prevIdx = tabs.indexOf(prev as SceneId);
+    const nextIdx = tabs.indexOf(current as SceneId);
+    if (prevIdx >= 0 && nextIdx >= 0 && prevIdx !== nextIdx) {
+      swapDir = nextIdx > prevIdx ? 1 : -1;
+      return swapDir;
+    }
+    swapDir = 0;
+    return 0;
+  };
   effect(() => {
     const scene = activeScene();
     activeSessionId();
     activeConversationId();
+    if (scene !== lastScene) untracked(() => dismissAllTooltips());
     if (untracked(() => compactShell() || overlayNav())) untracked(() => drawerOpen.set(false));
     if (scene !== lastScene && scene !== "sessions" && untracked(() => compactShell() && auxPaneOpen())) {
       untracked(() => auxPaneOpen.set(false));
@@ -3680,6 +3745,8 @@ function StudioApp() {
         <SurfaceContext.Provider value="chrome">
           <View
             style={{
+              position: "relative",
+              zIndex: 2,
               flexDirection: "row",
               height: "100%",
               minHeight: 0,
@@ -3690,22 +3757,28 @@ function StudioApp() {
             <View
               testID="docked-sidebar"
               style={{
-                width: dockedNavWidth(),
+                // The saved sidebar width includes the window gutter so moving the
+                // sidebar inward keeps the divider and the canvas in place.
+                width: navWidth() - canvasTopInset(),
+                marginLeft: canvasTopInset(),
+                marginTop: canvasTopInset(),
                 flexShrink: 1,
-                minWidth: layout.navMinWidth,
-                maxWidth: layout.navMaxWidth,
+                minWidth: layout.navMinWidth - canvasTopInset(),
+                maxWidth: layout.navMaxWidth - canvasTopInset(),
                 minHeight: 0,
                 flexDirection: "column",
                 backgroundColor: palette().chromeBg,
               }}
             >
-              <NavBar />
+              <NavBar windowInset={canvasTopInset()} />
               <NavPanel />
             </View>
             <SplitHandle
               surface="chrome"
               seam={false}
               accessibilityLabel="nav-split-handle"
+              style={{ position: "absolute", top: 0, bottom: 0, right: -6, width: 12 }}
+              keyboardResize={{ value: navWidth(), min: layout.navMinWidth, max: layout.navMaxWidth, setValue: setNavWidth }}
               onDragStateChange={dragging => {
                 navDragWidth = dragging ? navWidth() : null;
               }}
@@ -3725,33 +3798,13 @@ function StudioApp() {
         </SurfaceContext.Provider>
       </If>
 
-      {/* The Windows canvas meets the native frame; the other desktop shells use a floating canvas. */}
-      <View
+      <WorkbenchCanvas
         testID="shell-canvas"
-        style={{
-          flex: 1,
-          minWidth: 0,
-          minHeight: 0,
-          marginTop: workspaceCaptionInset() > 0 ? 0 : canvasEdgeInset(),
-          marginRight: canvasEdgeInset(),
-          marginBottom: canvasEdgeInset(),
-          marginLeft: canvasLeftInset(),
-          paddingLeft: compactShell() ? safeArea().left : 0,
-          paddingRight: compactShell() ? safeArea().right : 0,
-          // Reserve room for the entire composer, including its toolbar.
-          paddingBottom: platform.os === "ios" && compactShell() && activeScene() === "sessions"
-            ? keyboardFrame().height
-            : 0,
-          borderRadius: floatingCanvas() ? layout.canvasRadius : 0,
-          borderCurve: "continuous",
-          borderWidth: floatingCanvas() ? 1 : 0,
-          borderLeftWidth: floatingCanvas() ? 1 : sidebarDocked() ? 1 : 0,
-          borderColor: palette().borderSubtle,
-          backgroundColor: palette().canvas,
-          boxShadow: floatingCanvas() ? palette().shadowSceneEdge : undefined,
-          overflow: "hidden",
-          flexDirection: "column",
-        }}
+        floating={floatingCanvas()} joinsSidebar={joinedWindowsCanvas()}
+        insetTop={canvasTopInset()} insetOutside={canvasEdgeInset()} insetLeading={canvasLeftInset()}
+        paddingLeft={compactShell() ? safeArea().left : 0} paddingRight={compactShell() ? safeArea().right : 0}
+        paddingBottom={platform.os === "ios" && compactShell() && activeScene() === "sessions" ? keyboardFrame().height : 0}
+        radius={layout.canvasRadius} fill={palette().canvas} border={palette().borderSubtle} shadow={palette().shadowSceneEdge}
       >
         <If
           when={!compactShell()}
@@ -3776,23 +3829,35 @@ function StudioApp() {
             flexDirection: auxPaneSide() === "left" ? "row-reverse" : "row",
           }}>
             <If when={!(auxPaneOpen() && auxFillsScene())}>
-              <View
+              <SplitViewSurface
                 onFileDrop={event => void handleSceneFileDrop(event.uris)}
-                style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}
+                style={{ flexDirection: "column", overflow: "visible" }}
               >
                 <ErrorBoundary
-                  fallback={(error, reset) => <SceneErrorCard error={error} reset={reset} area="scene" />}
+                  fallback={(error, reset) => (
+                    <>
+                      <If when={inlineSceneNavigation()}><SceneTopBar /></If>
+                      <SceneErrorCard error={error} reset={reset} area="scene" />
+                    </>
+                  )}
                 >
                   {/* Keyed by canonical scene group so switching primary routes gets a crisp 110ms GPU settle without remounting Library sub-tabs. */}
                   <SceneCaptionInset.Provider value={sceneCaptionInset}>
                     <SceneAtWindowTop.Provider value={sceneAtWindowTop}>
-                      <SmoothSwap swapKey={sceneGroupKey} skipInitial>
-                        {group => sceneElementForGroup(group)}
-                      </SmoothSwap>
+                      <SceneToolbarBottomPadding.Provider value={sceneToolbarBottomPadding}>
+                        <SceneLeadingNavigation.Provider value={sceneLeadingNavigation}>
+                          <SceneWorkbenchTabs.Provider value={{ visible: () => showWorkbenchTabStrip() && !showSceneTopBar(),
+                            render: () => <WorkbenchTabs onNewSession={() => void startNewSession()} /> }}>
+                            <SmoothSwap swapKey={sceneGroupKey} direction={resolveSceneSwapDirection} skipInitial>
+                              {group => sceneElementForGroup(group)}
+                            </SmoothSwap>
+                          </SceneWorkbenchTabs.Provider>
+                        </SceneLeadingNavigation.Provider>
+                      </SceneToolbarBottomPadding.Provider>
                     </SceneAtWindowTop.Provider>
                   </SceneCaptionInset.Provider>
                 </ErrorBoundary>
-              </View>
+              </SplitViewSurface>
             </If>
 
             <If when={auxPaneOpen() && auxPaneSide() !== "bottom" && !auxFillsScene() && !auxAsSheet()}>
@@ -3863,7 +3928,7 @@ function StudioApp() {
         <If when={compactShell() && phoneTabScenes().includes(activeScene())}>
           <PhoneTabs />
         </If>
-      </View>
+      </WorkbenchCanvas>
 
       <If when={auxAsSheet()}>
         <AuxPaneSheet />
@@ -3896,16 +3961,17 @@ function StudioApp() {
       </If>
       <GlobalSearchPanel open={searchOpen} commands={localizedCommandItems} settings={settingsSearchItems} capabilities={searchCapabilities}
         activate={runShellSearchItem} icon={searchItemIcon} shortcut={shortcutLabelFor("search.global")} />
-      <If when={sshModalsEverOpened()}>
-        <LazySshWorkspaceModals />
-      </If>
       <AccountAuthModal />
       <RemoteDisclaimerModal />
       <SessionActionDialogs />
       <SideQuestionCloseDialog />
       <DeviceActionDialogs />
       <WorkspaceActionDialogs />
+      <If when={sshModalsEverOpened()}>
+        <LazySshWorkspaceModals />
+      </If>
       <AboutDialog updateAction={inAppUpdatesAvailable() ? updateMenuItem() : undefined} />
+      <LanWebUiDialog />
       <CloseAskDialog />
       <ImageLightboxHost />
       <CompactChatWebOverlay />

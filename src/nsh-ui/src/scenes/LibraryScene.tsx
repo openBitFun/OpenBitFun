@@ -6,7 +6,8 @@
 // `libraryTab` in `state.ts`, so the older scene ids open the right tab.
 
 import { FloatingNotice } from "../ui/overlays";
-import { Scroll, Text, View } from "nsh";
+import { Text, View } from "nsh";
+import { ScrollArea } from "../../../../design-system/packages/nsh-ui/src/content";
 import { fleetActive } from "../bridge";
 import { fleetDeviceById } from "../fleetStore";
 import { formatRelativeTime } from "../format";
@@ -85,16 +86,13 @@ function LibraryHeader() {
           when={studioCompact()}
           else={<LibraryTabs />}
         >
-          <Scroll
-            smoothWheel
-            horizontal
-            scrollbar={false}
-            accessibilityLabel="library-tabs-scroll"
+          <ScrollArea
+            smoothWheel orientation="horizontal" scrollbarVisibility="hidden" label="library-tabs-scroll"
             style={{ width: "100%", minWidth: 0, flexShrink: 0 }}
             contentStyle={{ flexDirection: "row" }}
           >
             <LibraryTabs scrollable />
-          </Scroll>
+          </ScrollArea>
         </If>
         <If when={scopeOfflineNotice()}>
           {notice => (

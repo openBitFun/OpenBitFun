@@ -232,19 +232,18 @@ test("shared conversation geometry preserves the application's existing dimensio
   assert.equal(tokens['control.flowChat.userMessageRadius'], `calc(${tokens['control.flowChat.cardRadius']} + 2px)`);
   assert.equal(tokens['control.flowChat.userMessagePaddingBlock'], '0.46rem');
   assert.equal(tokens['control.flowChat.userMessageMarginBlockStart'], '0.06rem');
-  assert.equal(tokens['control.flowChat.modelNameMaxWidth'], '160px');
+  assert.equal(tokens['control.flowChat.modelNameMaxWidth'], '100px');
   assert.equal(tokens['control.flowChat.modelIdleOpacity'], 0.72);
 });
 
-test("split-view content panels preserve the elevated shell curvature contract", async () => {
+test("split-view content panels use the standard large radius", async () => {
   const systemDocument = await readSource("system.tokens.json");
 
   assert.equal(
     systemDocument.layout.splitView.contentPanelRadius.$value,
-    "{radius.3xl}",
+    "{radius.lg}",
   );
-  assert.equal(tokens["radius.3xl"], "24px");
-  assert.equal(tokens["layout.splitView.contentPanelRadius"], "24px");
+  assert.equal(tokens["layout.splitView.contentPanelRadius"], "12px");
 });
 
 test("shared scrollbar geometry preserves the compact native scrollbar contract", async () => {

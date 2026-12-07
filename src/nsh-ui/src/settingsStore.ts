@@ -28,7 +28,7 @@ import { errorText, invokeSettingsMutation } from "./settingsMutations";
 import { setPromptSuggestionsEnabled } from "./promptSuggestionStore";
 import { TASK_MODEL_ROWS } from "./taskModelStore";
 import { currentDeviceScopeKey, isDeviceOnThisMachine } from "./shared/deviceScope";
-import { runStep } from "./state";
+import { deviceContext, runStep } from "./state";
 import { superAgentUi } from "./productGates"; // wave23-E
 
 export type FieldKind = "boolean" | "select" | "number" | "text" | "model" | "model-target";
@@ -196,8 +196,36 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   ...(superAgentUi() ? SUPER_AGENT_DEVICE_SECTIONS : []),
   {
     id: "general",
-    title: "Startup",
+    title: "Startup & updates",
     titleKey: "settings.section.startup",
+    page: "general",
+    fields: [
+      {
+        id: "prevent-sleep",
+        label: "Keep the computer awake",
+        labelKey: "settings.field.preventSleep",
+        descriptionKey: "settings.field.preventSleepDesc",
+        path: "app.prevent_sleep",
+        kind: "boolean",
+        optional: true,
+        keywords: ["sleep", "awake"],
+      },
+      {
+        id: "auto-update",
+        label: "Check for updates automatically",
+        labelKey: "settings.field.autoUpdate",
+        descriptionKey: "settings.field.autoUpdateDesc",
+        path: "app.auto_update",
+        kind: "boolean",
+        optional: true,
+        keywords: ["update", "upgrade"],
+      },
+    ],
+  },
+  {
+    id: "general-window",
+    title: "Window & notifications",
+    titleKey: "settings.section.windowNotifications",
     page: "general",
     fields: [
       {
@@ -207,7 +235,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
         descriptionKey: "settings.field.closeButtonDesc",
         path: "app.close_button_behavior",
         kind: "select",
-        selectPresentation: "segmented",
+        selectPresentation: "dropdown",
         options: [
           { value: "minimize_to_tray", label: "Minimize to tray", labelKey: "settings.opt.minimizeToTray" },
           { value: "quit", label: "Quit", labelKey: "settings.opt.quit" },
@@ -238,26 +266,6 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
       },
       // `telemetry`, `confirm_on_exit` and `restore_windows` are stored on the
       // host but nothing reads them, so they are not drawn.
-      {
-        id: "auto-update",
-        label: "Check for updates automatically",
-        labelKey: "settings.field.autoUpdate",
-        descriptionKey: "settings.field.autoUpdateDesc",
-        path: "app.auto_update",
-        kind: "boolean",
-        optional: true,
-        keywords: ["update", "upgrade"],
-      },
-      {
-        id: "prevent-sleep",
-        label: "Keep the computer awake",
-        labelKey: "settings.field.preventSleep",
-        descriptionKey: "settings.field.preventSleepDesc",
-        path: "app.prevent_sleep",
-        kind: "boolean",
-        optional: true,
-        keywords: ["sleep", "awake"],
-      },
     ],
   },
   {
@@ -275,6 +283,23 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
         kind: "boolean",
         optional: true,
         keywords: ["selection", "excerpt", "toolbar"],
+      },
+      {
+        id: "file-link-open-behavior",
+        label: "Session file links",
+        labelKey: "settings.field.fileLinkOpenBehavior",
+        descriptionKey: "settings.field.fileLinkOpenBehaviorDesc",
+        path: "app.flow_chat.file_link_open_behavior",
+        kind: "select",
+        selectPresentation: "dropdown",
+        defaultValue: "auto",
+        options: [
+          { value: "auto", label: "Auto (preview small files, open large or Office externally)", labelKey: "settings.opt.fileLinkAuto" },
+          { value: "inline_preview", label: "Prefer inline preview (with safety size limits)", labelKey: "settings.opt.fileLinkInline" },
+          { value: "external_app", label: "Always open in default app", labelKey: "settings.opt.fileLinkExternal" },
+        ],
+        optional: true,
+        keywords: ["file", "link", "preview", "external", "office", "pdf"],
       },
     ],
   },
@@ -1755,9 +1780,8 @@ export async function setMemoryEnabled(value: boolean): Promise<void> {
   }
 }
 
-/** Shows the memory folder in the host's file manager (`get_memory_paths`). */
+/** Shows the memory folder in the host's file manager locally, or in-app on peers/web/phone (`get_memory_paths`). */
 export async function openMemoryFolder(): Promise<void> {
-  if (!isDeviceOnThisMachine()) return;
   const op = memoryOperation("open");
   if (!op) return;
   try {
@@ -1765,10 +1789,21 @@ export async function openMemoryFolder(): Promise<void> {
       "get_memory_paths",
       {}, op.route,
     );
-    if (!op.current() || !isDeviceOnThisMachine()) return;
+    if (!op.current()) return;
     const folder = paths?.memoriesRootDir ?? paths?.memories_root_dir ?? "";
     if (!folder) throw new Error(tr("settings.memory.noFolder"));
-    await invokeCommand("reveal_in_explorer", { path: folder }, op.route);
+    if (isDeviceOnThisMachine()) {
+      await invokeCommand("reveal_in_explorer", { path: folder }, op.route);
+    } else {
+      const { openHostFileBrowser } = await import("./sshRemoteStore");
+      await openHostFileBrowser({
+        deviceId: deviceContext() || undefined,
+        title: tr("settings.memory.openFolder"),
+        initialPath: folder,
+        selectDirectoriesOnly: false,
+        readOnly: true,
+      });
+    }
   } catch (error) {
     op.fail(error);
   } finally {

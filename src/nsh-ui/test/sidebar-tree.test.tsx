@@ -7,6 +7,7 @@
 // retired: what they offered lives here.
 
 import { expect, open, test } from "nsh/test";
+import { designTokens } from "../src/generated/designTokens";
 import { layout, space } from "../src/theme";
 import { createBackend, fleetDeviceRow, fleetObpHost, fleetSessionRow, showDevices } from "./support";
 
@@ -515,8 +516,7 @@ test("sidebar account avatar centers on the workspace icon slot and username lef
   expect(avatar).not.toBeNull();
   expect(accountLabel).not.toBeNull();
 
-  // Workspace row starts with its 16 px leading icon slot (`space.lg`).
-  const workspaceIconCenterX = workspaceRow!.x + space.lg / 2;
+  const workspaceIconCenterX = workspaceRow!.x + designTokens.metrics.navigationPanel.iconSize / 2;
   const avatarCenterX = avatar!.x + avatar!.width / 2;
   expect(avatarCenterX).toBe(workspaceIconCenterX);
   expect(accountLabel!.x).toBe(workspaceLabel!.x);
@@ -640,7 +640,8 @@ test("desktop sidebar buttons use compact nav item height with a 1px gap between
   const s5 = app.layout("id:sidebar-session-s-5");
   const account = app.layout("label:account-row");
 
-  const all = [search, library, deviceRow, ws1, s1, s2, s3, showMore, wsEmpty, ws2, s5, account];
+  expect(search?.height).toBe(layout.navItemHeight + space.xs);
+  const all = [library, deviceRow, ws1, s1, s2, s3, showMore, wsEmpty, ws2, s5, account];
   for (const box of all) {
     expect(box).not.toBeNull();
     expect(box!.height).toBe(layout.navItemHeight);
@@ -649,7 +650,7 @@ test("desktop sidebar buttons use compact nav item height with a 1px gap between
   const gapBetween = (upper: NonNullable<typeof search>, lower: NonNullable<typeof search>) =>
     lower.y - (upper.y + upper.height);
 
-  expect(gapBetween(search!, library!)).toBe(layout.navItemGap);
+  expect(gapBetween(search!, library!)).toBe(layout.navItemGap + space.sm);
   expect(gapBetween(deviceRow!, ws1!)).toBe(layout.navItemGap);
   expect(gapBetween(ws1!, s1!)).toBe(layout.navItemGap);
   expect(gapBetween(s1!, s2!)).toBe(layout.navItemGap);
@@ -660,112 +661,62 @@ test("desktop sidebar buttons use compact nav item height with a 1px gap between
   expect(gapBetween(ws2!, s5!)).toBe(layout.navItemGap);
 });
 
-test("assistant workspaces support changing icons and render the chosen glyph in the sidebar", async () => {
-  let glyph: string | undefined;
-  let revision = 0;
-  const nav = {
-    revision: 10,
-    full: true,
-    removedDeviceIds: [],
-    totals: { running: 0, waiting: 0, unread: 0 },
-    devices: [
-      fleetDeviceRow(
-        "dev-a",
-        "MacBook",
-        [
-          {
-            workspaceId: "ws-asst",
-            name: "哥伦比亚",
-            rootPath: "/Users/me/.openbitfun/assistants/columbia",
-            kind: "assistant",
-            isHostCurrent: true,
-            sessions: [fleetSessionRow("dev-a", "ws-asst", "s-asst-1", "Hello")],
-          },
-        ],
-        { isClientDevice: true },
-      ),
-    ],
-  };
-  const backend = createBackend();
-  const baseInvoke = backend.handlers["openbitfun.invoke"]!;
-  backend.handlers["openbitfun.invoke"] = (data: unknown) => {
-    const req = (data ?? {}) as { action?: string; request?: Record<string, unknown> };
-    if (req.action === "get_workspace_icon") {
-      return {
-        ok: true,
-        value: {
-          workspaceId: req.request?.workspaceId,
-          icon: {
-            version: 1,
-            revision,
-            mode: "default",
-            color: "default",
-            ...(glyph ? { glyph } : {}),
-          },
-          imageUnavailable: false,
-          supportedGlyphs: ["default", "pets", "code"],
-        },
-        transport: "dev",
-      };
-    }
-    if (req.action === "set_workspace_icon") {
-      const input = (req.request?.icon ?? {}) as { glyph?: string };
-      glyph = input.glyph && input.glyph !== "default" ? input.glyph : undefined;
-      revision += 1;
-      nav.revision += 1;
-      const ws = (nav.devices[0] as { workspaces: Array<Record<string, unknown>> }).workspaces[0]!;
-      if (glyph) ws.iconGlyph = glyph;
-      else delete ws.iconGlyph;
-      return {
-        ok: true,
-        value: {
-          workspaceId: req.request?.workspaceId,
-          icon: {
-            version: 1,
-            revision,
-            mode: "default",
-            color: "default",
-            ...(glyph ? { glyph } : {}),
-          },
-          imageUnavailable: false,
-          supportedGlyphs: ["default", "pets", "code"],
-        },
-        transport: "dev",
-      };
-    }
-    return baseInvoke(data);
-  };
-  const host = fleetObpHost(backend, { fleet: ENTRY, navigator: nav });
-  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
-  await showDevices(app);
-  await app.waitFor("id:sidebar-workspace-icon-ws-asst-bot");
+for (const legacy of [false, true]) {
+  test(`assistant workspaces show and change their IP avatar over ${legacy ? "a legacy" : "the current"} fleet digest`, async () => {
+    let avatar = legacy ? "robot-02" : "";
+    const workspace = {
+      workspaceId: "ws-asst",
+      name: "哥伦比亚",
+      rootPath: "/home/me/.openbitfun/assistants/columbia",
+      kind: "assistant",
+      iconGlyph: "pets",
+      ...(legacy ? {} : { assistantAvatar: avatar }),
+      sessions: [fleetSessionRow("dev-peer", "ws-asst", "s-asst-1", "Hello")],
+    };
+    const peer = fleetDeviceRow("dev-peer", "Peer", [workspace], { hostKind: "cli" });
+    const nav = {
+      revision: 10,
+      full: true,
+      removedDeviceIds: [],
+      totals: { running: 0, waiting: 0, unread: 0 },
+      devices: [fleetDeviceRow("dev-a", "MacBook", [], { isClientDevice: true }), peer],
+    };
+    const backend = createBackend();
+    const baseInvoke = backend.handlers["openbitfun.invoke"]!;
+    backend.handlers["openbitfun.invoke"] = (data: unknown) => {
+      const req = (data ?? {}) as { action?: string; request?: Record<string, unknown> };
+      const identityRecord = () => ({ id: workspace.workspaceId, identity: { avatar, emoji: "🧭" } });
+      if (req.action === "get_assistant_workspaces") return { ok: true, value: [identityRecord()] };
+      if (req.action === "set_assistant_identity") {
+        avatar = String(req.request?.avatar ?? "");
+        if (!legacy) {
+          const [row] = peer.workspaces as [Record<string, unknown>];
+          row.assistantAvatar = avatar;
+        }
+        nav.revision += 1;
+        return { ok: true, value: { workspace: identityRecord() } };
+      }
+      return baseInvoke(data);
+    };
+    const host = fleetObpHost(backend, { fleet: ENTRY, navigator: nav });
+    const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+    await showDevices(app);
+    await app.waitFor(`id:sidebar-workspace-avatar-ws-asst-${avatar || "joystick-ink-mint"}`);
+    const catalogReads = host.fleetCalls.filter(call => call.command === "get_assistant_workspaces");
+    expect(catalogReads.map(call => call.target)).toEqual(legacy ? ["dev-peer"] : []);
 
-  await app.hover("id:sidebar-workspace-row-ws-asst");
-  await app.press("sidebar-workspace-actions-ws-asst");
-  await app.press("text:Change icon…");
-  await app.waitFor("id:workspace-icon-glyph-icon-default-bot");
-  await app.press("workspace-icon-glyph-pets");
-  await app.press("workspace-icon-save");
+    await app.hover("id:sidebar-workspace-row-ws-asst");
+    await app.press("sidebar-workspace-actions-ws-asst");
+    await app.press("text:Change icon…");
+    await app.waitFor("workspace-icon-avatar-robot-03");
+    expect(app.shows("workspace-icon-glyph-pets")).toBe(false);
+    await app.press("workspace-icon-avatar-robot-03");
+    await app.press("workspace-icon-save");
+    await app.waitFor("id:sidebar-workspace-avatar-ws-asst-robot-03");
 
-  await app.waitUntil(() => host.fleetCalls.some(call => call.command === "set_workspace_icon"));
-  const setCall = host.fleetCalls.find(call => call.command === "set_workspace_icon");
-  expect(setCall?.target).toBe("dev-a");
-  expect(setCall?.args.request).toMatchObject({
-    workspaceId: "ws-asst",
-    expectedRevision: 0,
-    icon: { kind: "default", color: "default", glyph: "pets" },
+    const setCall = host.fleetCalls.find(call => call.command === "set_assistant_identity");
+    expect(setCall?.target).toBe("dev-peer");
+    expect(setCall?.args.request).toEqual({ workspaceId: "ws-asst", avatar: "robot-03" });
+    expect(host.fleetCalls.some(call => ["get_workspace_icon", "set_workspace_icon"].includes(call.command))).toBe(false);
   });
-
-  await app.hover("label:nav-library");
-  await app.waitFor("id:sidebar-workspace-icon-ws-asst-sparkles");
-
-  // Switching back to the default tile restores the assistant's default bot icon.
-  await app.hover("id:sidebar-workspace-row-ws-asst");
-  await app.press("sidebar-workspace-actions-ws-asst");
-  await app.press("text:Change icon…");
-  await app.waitFor("id:workspace-icon-glyph-icon-default-bot");
-  await app.press("workspace-icon-glyph-default");
-  await app.press("workspace-icon-save");
-  await app.hover("label:nav-library");
-  await app.waitFor("id:sidebar-workspace-icon-ws-asst-bot");
-});
+}

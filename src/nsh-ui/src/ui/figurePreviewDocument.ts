@@ -1,11 +1,12 @@
 import { Buffer } from "buffer";
 import { host, platform } from "nsh";
 import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
-import type { WidgetMessages } from "../../assets/figure-renderer/widgetI18n";
+import { browserCalendarStyles } from "../../../../design-system/packages/nsh-ui/src/calendarWebStyles";
 import { rendererAssets } from "../documentRenderers";
 import { readFigureReaderState } from "../figureReaderStore";
 import { currentLocale, tr } from "../i18n";
-import { palette, radii, resolvedScheme, space, textSize, textStyle } from "../theme";
+import { componentAppearance, palette, radii, resolvedScheme, space, textSize } from "../theme";
+import type { Widget, WidgetOf } from "../visualize/figureSchema";
 import { readEchartsScript, readRendererAsset, resolveBrowserAsset } from "./documentRendererAssets";
 import { materializeFigureAtlas } from "./figureAtlas";
 import { buildFigureBindingGuest, figureBindingRelay, type FigureSourceRow } from "./figureBindingGuest";
@@ -13,6 +14,14 @@ import { buildFigureBindingGuest, figureBindingRelay, type FigureSourceRow } fro
 const SHELL_POLICY = "default-src 'none'; frame-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'";
 const FRAME_POLICY = "default-src 'none'; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'";
 const DATA_ROOT = "openbitfun-figure-data";
+
+export type NativeFigureKind = Widget["kind"];
+export interface FigureWidget<K extends NativeFigureKind = NativeFigureKind> {
+  title: string;
+  readerKey: string;
+  data: WidgetOf<K>;
+  initial: Record<string, string>;
+}
 
 export type FigurePreviewDocument = (
   | { html: string; inject?: string; src?: never; reader?: { key: string; nonce: string } }
@@ -25,21 +34,36 @@ export type FigurePreviewDocument = (
   bindingNonce?: string;
 };
 
-/** HTML snapshots with a direct JSON declaration use the built-in renderer. */
-export function hasFigureDeclaration(source: string): boolean {
-  if (!/data-openbitfun-visualize/i.test(source)) return false;
+type FigureDeclaration = { script?: DefaultTreeAdapterTypes.Element; caption?: DefaultTreeAdapterTypes.Element };
+
+function figureDeclarations(source: string): FigureDeclaration[] {
+  if (!/data-openbitfun-visualize/i.test(source)) return [];
   type Parent = DefaultTreeAdapterTypes.ParentNode;
+  const declarations: FigureDeclaration[] = [];
   const pending: Parent[] = [parseFragment(source)];
   while (pending.length > 0) {
     for (const child of pending.pop()!.childNodes) {
       if (!("tagName" in child)) continue;
-      if (child.tagName === "figure" && child.attrs.some(attr => attr.name === "data-openbitfun-visualize") &&
-          child.childNodes.some(node => "tagName" in node && node.tagName === "script" &&
-            node.attrs.some(attr => attr.name === "type" && attr.value === "application/json"))) return true;
+      if (child.tagName === "figure" && child.attrs.some(attr => attr.name === "data-openbitfun-visualize")) {
+        const declaration: FigureDeclaration = {};
+        for (const node of child.childNodes) {
+          if (!("tagName" in node)) continue;
+          if (node.tagName === "figcaption") declaration.caption ??= node;
+          if (node.tagName === "script" && node.attrs.some(attr => attr.name === "type" && attr.value === "application/json")) {
+            declaration.script ??= node;
+          }
+        }
+        declarations.push(declaration);
+      }
       pending.push(child);
     }
   }
-  return false;
+  return declarations;
+}
+
+/** HTML snapshots with a direct JSON declaration use a built-in renderer. */
+export function hasFigureDeclaration(source: string): boolean {
+  return figureDeclarations(source).some(declaration => declaration.script);
 }
 
 function figureThemeCss(): string {
@@ -77,31 +101,6 @@ function encode(source: string): string {
 
 function escapeAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
-}
-
-/** The main widget styles consume the same visual roles as the NSH chat surface. */
-function widgetThemeCss(): string {
-  const roles = {
-    "body-md": "body", "body-sm": "smallBody", "label-md": "label", "label-selected": "sectionTitle",
-    "heading-dialog": "modalTitle", "heading-panel": "sectionTitle", "heading-section": "sectionTitle",
-    "flow-body": "prose", "flow-code": "mono",
-  } as const;
-  const typography = Object.entries(roles).map(([alias, role]) => {
-    const style = textStyle(role);
-    const family = (style.fontFamily ?? "system-ui, sans-serif").replace(/[<>{};]/g, "");
-    const key = `--openbitfun-type-${alias}`;
-    return `${key}-font-family:${family};${key}-font-size:${style.fontSize}px;` +
-      `${key}-font-weight:${style.fontWeight};${key}-line-height:${style.lineHeight}px;` +
-      `${key}-letter-spacing:${style.letterSpacing ?? 0}px;`;
-  }).join("");
-  return `.figure-widget{
-    ${typography}
-    --openbitfun-color-surface-canvas:var(--background);--openbitfun-color-content-primary:var(--foreground);
-    --openbitfun-color-content-secondary:var(--muted-foreground);--openbitfun-color-border-default:var(--border);
-    --openbitfun-color-accent-default:var(--primary);--openbitfun-color-action-neutral-surface-hover:var(--surface-raised);
-    --openbitfun-color-status-info-content:var(--viz-info);--openbitfun-color-status-success-content:var(--viz-success);
-    --openbitfun-color-status-warning-content:var(--viz-warning);--openbitfun-color-status-danger-content:var(--viz-danger);
-  }.figure-widget>.visual-answer{margin:0}`;
 }
 
 function documentHead(scriptPolicy: string, style: string, localBindings = false): string {
@@ -146,31 +145,13 @@ async function declarationPreview(source: string, key: string, followUp: boolean
   const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
   const reader = { key, nonce };
   const state = await readFigureReaderState(key);
-  const widget: WidgetMessages = {
-    "shared:tools.search": tr("common.search"),
-    "visualize.asyncBoundary": tr("chat.figures.widget.asyncBoundary"),
-    "visualize.critical": tr("chat.figures.widget.critical"),
+  const widget = {
     "visualize.day": tr("chat.figures.widget.day"),
-    "visualize.direct": tr("chat.figures.widget.direct"),
-    "visualize.draftUnavailable": tr("chat.figures.draftUnavailable"),
-    "visualize.end": tr("chat.figures.end"),
-    "visualize.estimatedPath": tr("chat.figures.widget.estimatedPath"),
-    "visualize.followUp": tr("chat.figures.followUp"),
-    "visualize.functions": tr("chat.figures.widget.functions"),
     "visualize.month": tr("chat.figures.widget.month"),
     "visualize.next": tr("chat.figures.widget.next"),
-    "visualize.now": tr("chat.figures.widget.now"),
     "visualize.previous": tr("chat.figures.widget.previous"),
-    "visualize.range": tr("chat.figures.widget.range"),
-    "visualize.runtimeFrames": tr("chat.figures.widget.runtimeFrames"),
-    "visualize.saveFailed": tr("chat.figures.saveFailed"),
-    "visualize.sort": tr("chat.figures.widget.sort"),
-    "visualize.start": tr("chat.figures.start"),
-    "visualize.total": tr("chat.figures.widget.total"),
     "visualize.view": tr("chat.figures.widget.view"),
     "visualize.week": tr("chat.figures.widget.week"),
-    "visualize.zoomIn": tr("chat.figures.widget.zoomIn"),
-    "visualize.zoomOut": tr("chat.figures.widget.zoomOut"),
   };
   const labels = {
     widget,
@@ -182,7 +163,11 @@ async function declarationPreview(source: string, key: string, followUp: boolean
     draftUnavailable: tr("chat.figures.draftUnavailable"),
     saveFailed: tr("chat.figures.saveFailed"),
   };
-  const style = `${widgetThemeCss()}
+  const style = `${browserCalendarStyles(componentAppearance())}
+    .figure-widget{
+      --openbitfun-color-surface-canvas:var(--background);--openbitfun-color-content-primary:var(--foreground);
+      --openbitfun-color-border-default:var(--border);--openbitfun-color-accent-default:var(--primary)
+    }.figure-widget>.visual-answer{margin:0}
     main,.viz-content,.viz-content>section{display:flex;flex-direction:column;gap:${space.sm}px;min-width:0}
     main{padding:${space.sm}px;overflow-wrap:anywhere}
     .viz-content>section+section{padding-top:${space.md}px;border-top:1px solid var(--border)}
@@ -217,25 +202,35 @@ async function declarationPreview(source: string, key: string, followUp: boolean
   return { html: `${html}<script>${inline}</script></body></html>`, reader };
 }
 
-export async function createFigurePreviewDocument(
-  source: string, readerKey: string, followUp: boolean, title: string,
-  options: { bindings?: unknown; signal?: AbortSignal; online?: AbortSignal } = {},
+async function createHtmlFigure(
+  source: string, readerKey: string, resolvedBindings: unknown,
+  atlas: Awaited<ReturnType<typeof materializeFigureAtlas>>,
 ): Promise<FigurePreviewDocument> {
-  const atlas = await materializeFigureAtlas(source, { readerKey, online: options.online });
-  if (!atlas && hasFigureDeclaration(source)) return declarationPreview(source, readerKey, followUp, title);
   const fragment = atlas?.html ?? source;
   const nonce = source.startsWith("<!-- vis-bindings\n") ? Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex") : undefined;
-  const bindings = buildFigureBindingGuest(source, options.bindings, Buffer.byteLength(fragment, "utf8"), nonce);
+  const bindings = buildFigureBindingGuest(source, resolvedBindings, Buffer.byteLength(fragment, "utf8"), nonce);
   const canUpdate = bindings.sources.some(row => row.declaration.type === "tool" || row.declaration.type === "library");
   const preview = await htmlPreview(bindings.prefix + fragment, !!bindings.prefix, canUpdate ? nonce : undefined);
   return {
     ...preview,
     streetMap: atlas?.streetPending ? {
       failed: atlas.streetFailed,
-      load: signal => createFigurePreviewDocument(source, readerKey, followUp, title, { ...options, online: signal }),
+      load: async online => {
+        const upgraded = await materializeFigureAtlas(source, { readerKey, online });
+        return createHtmlFigure(source, readerKey, resolvedBindings, upgraded);
+      },
     } : undefined,
     saveStreet: atlas?.saveStreet,
     sources: bindings.sources,
     invalidBindings: bindings.invalid,
   };
+}
+
+export async function createFigurePreviewDocument(
+  source: string, readerKey: string, followUp: boolean, title: string,
+  options: { bindings?: unknown; online?: AbortSignal } = {},
+): Promise<FigurePreviewDocument> {
+  const atlas = await materializeFigureAtlas(source, { readerKey, online: options.online });
+  if (!atlas && hasFigureDeclaration(source)) return declarationPreview(source, readerKey, followUp, title);
+  return createHtmlFigure(source, readerKey, options.bindings, atlas);
 }

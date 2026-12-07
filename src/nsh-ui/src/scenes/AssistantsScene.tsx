@@ -1,11 +1,9 @@
 import { cleanup, computed, effect, openUrl, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
-import { Input } from "nsh/base";
 import { revealPath } from "../fileStore";
 import { bindShortcutById } from "../shortcutsStore";
 import { isRemoteWorkspace, resolveWorkspaceMarkdownLink } from "../shared/workspaceUtils";
 import { activeWorkspace, navigateScene } from "../state";
 import {
-  ASSISTANT_AVATAR_PRESETS,
   ASSISTANT_EMOJI_PRESETS,
   PERSONA_FILES,
   activePersonaFile,
@@ -99,7 +97,9 @@ import {
 import { stateColor } from "../ui/fleet";
 import { Icon } from "../ui/icons";
 import {
+  ASSISTANT_AVATAR_PRESETS,
   AssistantAvatar,
+  assistantAvatarPreset,
   InsetGroup,
   InsetRow,
   STUDIO_CONTENT_MAX,
@@ -140,13 +140,14 @@ import {
 import { PopupPresence, PopupOverlay } from "../ui/popupPresence";
 import { FloatingNotice, DropdownMenu, ModalDialog, listRowHoverBg, menuSurfaceStyle, type DropdownMenuItem } from "../ui/overlays";
 import {
+  FieldInput,
   Badge,
   resolveTooltip,
   Button,
   IconButton,
   InlineConfirmBar,
   InputBox,
-  SearchInput,
+  SearchField,
   SegmentedTabs,
   SkeletonBlock,
   UnderlineTabs,
@@ -405,7 +406,7 @@ function CompanionGalleryRow(props: { item: AssistantWorkspaceView; first: boole
       <If when={assistantsEmbedded()}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexShrink: 0 }}>
           <IconButton
-            icon="chat"
+            icon="message-circle"
             size="xs"
             tooltip={tr("assistants.chat")}
             accessibilityLabel={`assistant-row-chat-${props.item.id}`}
@@ -664,7 +665,7 @@ function AssistantLibraryList() {
       />
       <If when={showSearch()}>
         <LibraryFilterBar>
-          <SearchInput
+          <SearchField
             size="sm"
             pill={false}
             value={assistantSearch()}
@@ -798,6 +799,9 @@ function AvatarPickerLabel(props: { label: string }) {
  * IDENTITY.md at once (`chooseAvatarPreset` / `chooseAvatarEmoji`).
  */
 function AvatarPicker(props: { assistant: AssistantWorkspaceView; size: number }) {
+  const selectedPreset = () => props.assistant.identity.avatar || !props.assistant.identity.emoji
+    ? assistantAvatarPreset(props.assistant.identity.avatar)
+    : null;
   return (
     <View style={{ flexShrink: 0 }}>
       <View
@@ -877,15 +881,15 @@ function AvatarPicker(props: { assistant: AssistantWorkspaceView; size: number }
             <View style={{ gap: space.xs }}>
               <AvatarPickerLabel label={tr("assistants.avatar.official")} />
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.hair }}>
-                <Each of={[...ASSISTANT_AVATAR_PRESETS]} key={item => item}>
+                <Each of={ASSISTANT_AVATAR_PRESETS} key={item => item}>
                   {preset => (
                     <View
                       role="button"
                       accessibilityLabel={`assistant-avatar-preset-${preset()}`}
-                      accessibilityState={{ selected: props.assistant.identity.avatar === preset() }}
+                      accessibilityState={{ selected: selectedPreset() === preset() }}
                       hitSlop={touchSlop(34)}
                       onPress={() => void chooseAvatarPreset(preset())}
-                      style={avatarOptionStyle(props.assistant.identity.avatar === preset())}
+                      style={avatarOptionStyle(selectedPreset() === preset())}
                       hoverStyle={compactLayout() ? undefined : { backgroundColor: listRowHoverBg() }}
                       activeStyle={tactileActiveStyle(0.95)}
                       focusVisibleStyle={focusRingStyle()}
@@ -1020,7 +1024,7 @@ function AssistantNameEditor(props: { assistant: AssistantWorkspaceView }) {
         </View>
       }
     >
-      <Input
+      <FieldInput
         value={assistantNameDraft()}
         autoFocus={true}
         accessibilityLabel="assistant-name-input"
@@ -1236,7 +1240,7 @@ function PersonaStudioPane() {
                   <LibraryActionButton
                     label={tr("assistants.chat")}
                     variant="secondary"
-                    leadingIcon="chat"
+                    leadingIcon="message-circle"
                     accessibilityLabel={`assistant-chat-${assistant().id}`}
                     onPress={() => chatWithAssistant(assistant())}
                   />
@@ -1471,7 +1475,7 @@ function PersonaStudioPane() {
                                     <If when={personaVisualBlock()}>
                                       {block => <VisualEditNotice block={block()} inset={0} />}
                                     </If>
-                                    <Input
+                                    <FieldInput
                                       value={personaDraft()}
                                       placeholder={tr("assistants.editorPlaceholder", {
                                         file: activePersonaFile(),
@@ -1615,7 +1619,7 @@ function PersonaStudioPane() {
                 }}
                 focusWithinStyle={{ borderColor: palette().fieldFocusBorder }}
               >
-                <Input
+                <FieldInput
                   value={assistantQuickPrompt()}
                   placeholder={tr("assistants.messagePlaceholder", { name: assistant().name })}
                   accessibilityLabel="assistant-quick-prompt"
@@ -1668,14 +1672,14 @@ function NewAssistantModal() {
           <Button
             label={tr("common.cancel")}
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={assistantsBusy()}
             onPress={closeNewAssistantModal}
           />
           <Button
             label={assistantsBusy() ? tr("assistants.creating") : tr("assistants.createAssistant")}
             variant="primary"
-            size="md"
+            size="sm"
             pill={false}
             loading={assistantsBusy()}
             disabled={assistantsBusy()}

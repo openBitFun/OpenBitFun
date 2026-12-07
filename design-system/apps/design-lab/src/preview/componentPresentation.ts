@@ -1,4 +1,4 @@
-import type { ComponentMeta } from "@openbitfun/ui/registry";
+import type { ComponentMeta } from "@openbitfun/nsh-ui/catalog";
 
 export type ComponentPresentation =
   | "matrix" | "compact" | "fields" | "cards" | "stack" | "icons"
@@ -60,10 +60,6 @@ export function hasComponentOverview(presentation: ComponentPresentation) {
 export function getInitialPreviewState(component: ComponentMeta) {
   const preferred = initialStates[component.name];
   return preferred && component.states.includes(preferred) ? preferred : component.states[0] ?? "default";
-}
-
-export function hasAuthoredPresentation(component: ComponentMeta) {
-  return component.category === "flow-chat" || component.category === "brand" || component.name in presentations;
 }
 
 export function getOverviewStates(component: ComponentMeta) {

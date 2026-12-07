@@ -11,11 +11,15 @@
 // which rows are folded and how many sessions a workspace shows. On a phone the
 // same tree is the session list scene, with touch-sized rows.
 
-import { cleanup, effect, platform, signal, Text, untracked, View, type JSX, type Point, type ViewRef } from "nsh";
-import { backendConnection, fleetActive } from "../bridge";
-import type { SessionPage } from "../api";
+import { cleanup, computed, effect, platform, signal, Text, untracked, View, type JSX, type Point, type ViewRef } from "nsh";
+import { UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearance";
+import { NavigationHeading, NavigationItem, NavigationLabel } from "../../../../design-system/packages/nsh-ui/src/navigation";
+import { backendConnection, fleetActive, invokeRawCommand, listenEvent } from "../bridge";
+import { assistantAvatarWritten } from "../assistantStore";
+import { agentLabel, isAcpAgentType } from "../agentModeStore";
+import type { SessionPage, WorkspaceRecord } from "../api";
 import { EXTERNAL_SESSION_NAMES, externalSessionPreferencesChanged } from "../externalSessionHistory";
-import { isRemoteWorkspace } from "../shared/workspaceUtils";
+import { isAssistantWorkspace, isRemoteWorkspace } from "../shared/workspaceUtils";
 import { tr } from "../i18n";
 import {
   activeSessionDevice,
@@ -49,15 +53,16 @@ import {
   type DeviceTreeNode,
 } from "../deviceTree";
 import { deviceCanCreateWorkspace, deviceMenuItems, newWorkspaceOn } from "../deviceActions";
-import { compactLayout, layout, palette, radii, space, textStyle } from "../theme";
+import { compactLayout, componentChromeAppearance, layout, palette, radii, space, textStyle } from "../theme";
 import { formatRelativeTime } from "../format";
 import { StateMark, deviceException, deviceGlyphIcon, stateColor, type MarkState } from "./fleet";
 import { Icon, type IconName } from "./icons";
 import { MOTION_DURATION, SmoothDisclosure, animateLayout, paintTransition, rotatingChevronStyle } from "./motion";
 import { ContextMenuOverlay, DropdownMenu, pushToast, type DropdownMenuItem } from "./overlays";
-import { Badge, Button, IconButton, TooltipBubble, focusRingStyle } from "./primitives";
+import { Badge, Button, IconButton, TooltipBubble } from "./primitives";
 import { externalSessionSourceLabel } from "../externalSession";
 import { sessionMenuItems } from "./sessionActions";
+import { AssistantAvatar, assistantAvatarPreset } from "./studio";
 import { defaultWorkspaceIcon, workspaceGlyphIcon, workspaceMenuItems } from "./workspaceActions";
 
 type TreeWorkspace = DeviceTreeNode["workspaces"][number];
@@ -135,7 +140,6 @@ function workspaceIcon(workspace: TreeWorkspace, open: boolean): IconName {
 // The folder is the 16 px reference. Give narrow or open glyphs more room
 // and the full, square server less, inside the same centered TreeRow slot.
 const workspaceGlyphSizes: Partial<Record<IconName, number>> = {
-  bot: 18,
   code: 18,
   bulb: 18,
   search: 18,
@@ -151,20 +155,24 @@ const workspaceGlyphSizes: Partial<Record<IconName, number>> = {
   server: 15,
 };
 
-function WorkspaceRowIcon(props: { name: IconName; workspaceId: string }) {
+function WorkspaceRowIcon(props: { name: IconName; workspaceId: string; assistant?: boolean; avatar?: string | null }) {
+  const preset = () => assistantAvatarPreset(props.avatar);
   return (
-    <Icon
-      testID={`sidebar-workspace-icon-${props.workspaceId}-${props.name}`}
-      name={props.name}
-      size={workspaceGlyphSizes[props.name] ?? space.lg}
-      color={palette().chromeTextMuted}
-    />
+    <If when={props.assistant} else={
+      <Icon
+        testID={`sidebar-workspace-icon-${props.workspaceId}-${props.name}`}
+        name={props.name}
+        size={workspaceGlyphSizes[props.name] ?? space.lg}
+        color={palette().chromeTextMuted}
+      />
+    }>
+      <AssistantAvatar avatar={preset()} size={space.lg} testID={`sidebar-workspace-avatar-${props.workspaceId}-${preset()}`} />
+    </If>
   );
 }
 
 // ── Building blocks ──────────────────────────────────────────────────────────
 
-/** A chrome row: 30 high (a touch target on a phone), radius 8, hover and selection tints, keyboard focus ring. */
 function TreeRow(props: {
   indent: number;
   active?: boolean;
@@ -189,61 +197,31 @@ function TreeRow(props: {
     props.onContextMenuOpenChange?.(point !== null);
   };
   return (
-    <View
-      onMouseEnter={() => props.onHover?.(true)}
-      onMouseLeave={() => props.onHover?.(false)}
-      onContextMenu={props.contextMenuItems ? event => setContextAt(event.pagePosition) : undefined}
-      style={{
-        height: compactLayout() ? layout.touchTarget : layout.navItemHeight,
-        paddingLeft: space.sm + props.indent,
-        paddingRight: space.xs,
-        borderRadius: radii.md,
-        borderCurve: "continuous",
-        backgroundColor: props.active ? palette().chromeActive : "transparent",
-        flexDirection: "row",
-        alignItems: "center",
-        gap: space.sm,
-        ...paintTransition(MOTION_DURATION.fast),
-      }}
-      hoverStyle={props.disabledReason ? undefined : { backgroundColor: props.active ? palette().chromeActive : palette().chromeHover }}
-    >
-      <View
-        role="button"
-        disabled={Boolean(props.disabledReason)}
+    <>
+      <NavigationItem
+        label={props.accessibilityLabel}
         testID={props.testID}
-        accessibilityLabel={props.accessibilityLabel}
-        accessibilityHint={props.disabledReason}
-        accessibilityState={props.disabledReason ? { disabled: true } : props.expanded === undefined ? { selected: Boolean(props.active) } : { expanded: props.expanded }}
+        height={compactLayout() ? layout.touchTarget : undefined}
+        indent={props.indent}
+        selected={props.active}
+        expanded={props.expanded}
+        disabledReason={props.disabledReason}
         tooltip={props.disabledReason && !compactLayout() ? <TooltipBubble text={props.disabledReason} /> : undefined}
-        onPress={props.disabledReason ? undefined : props.onPress}
-        focusVisibleStyle={{ ...focusRingStyle("chrome"), outlineOffset: -1 }}
-        style={{
-          flex: 1,
-          minWidth: 0,
-          height: "100%",
-          flexDirection: "row",
-          alignItems: "center",
-          gap: space.sm,
-          borderRadius: radii.sm,
-          cursor: props.disabledReason ? "default" : "pointer",
-          userSelect: "none",
-        }}
+        onPress={props.onPress}
+        onHover={props.onHover}
+        onContextMenu={props.contextMenuItems ? event => setContextAt(event.pagePosition) : undefined}
+        leading={props.leading}
+        actions={props.trailing}
       >
-        <If when={props.leading !== undefined}>
-          <View style={{ width: space.lg, height: space.lg, alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-            {props.leading}
-          </View>
-        </If>
         {props.children}
-      </View>
-      {props.trailing}
+      </NavigationItem>
       <ContextMenuOverlay
         open={Boolean(props.contextMenuItems && contextAt())}
         position={contextAt()}
         items={props.contextMenuItems?.() ?? []}
         onClose={() => setContextAt(null)}
       />
-    </View>
+    </>
   );
 }
 
@@ -276,7 +254,7 @@ function RowMenuButton(props: {
   return (
     <View ref={el => anchor.set(el)} style={{ flexShrink: 0 }}>
       <If when={props.label} else={
-        <IconButton icon="more" size="xs" surface="chrome" active={open()}
+        <IconButton icon="more" size={compactLayout() ? "sm" : "xs"} surface="chrome" active={open()}
           tooltip={props.tooltip} accessibilityLabel={props.accessibilityLabel} onPress={() => setOpen(!open())} />
       }>
         {label => <Button label={label()} size="xs" variant="ghost" surface="chrome" trailingIcon="chevron-down"
@@ -295,20 +273,7 @@ function RowMenuButton(props: {
 }
 
 function RowLabel(props: { text: string; weight?: "400" | "500" | "600"; muted?: boolean }) {
-  return (
-    <Text
-      style={{
-        ...textStyle("label", { color: props.muted ? palette().chromeTextMuted : palette().chromeText }),
-        fontWeight: props.weight ?? "500",
-        flex: 1,
-        minWidth: 0,
-        numberOfLines: 1,
-        textOverflow: "ellipsis",
-      }}
-    >
-      {props.text}
-    </Text>
-  );
+  return <NavigationLabel weight={props.weight ?? "500"} muted={props.muted}>{props.text}</NavigationLabel>;
 }
 
 /** A quiet row under a workspace ("Show more", "{n} more", "New session"). */
@@ -357,18 +322,38 @@ function SessionRow(props: { node: DeviceTreeNode; workspaceId: string; row: Tre
       contextMenuItems={() => sessionMenuItems(sessionTarget(props.row, props.node.deviceId, props.workspaceId))}
       onContextMenuOpenChange={open => menuOpen.set(open)}
       trailing={
-        <HoverActions visible={hovered() || menuOpen() || alwaysShowRowActions()}>
-          <RowMenuButton
-            items={() => sessionMenuItems(sessionTarget(props.row, props.node.deviceId, props.workspaceId))}
-            accessibilityLabel={`sidebar-session-actions-${props.row.sessionId}`}
-            tooltip={tr("session.actions")}
-            onOpenChange={open => menuOpen.set(open)}
-          />
-        </HoverActions>
+        <If
+          when={hovered() || menuOpen() || alwaysShowRowActions()}
+          else={
+            <If when={props.row.ageMs ? formatRelativeTime(props.row.ageMs) : ""}>
+              {age => (
+                <Text
+                  style={{
+                    ...textStyle("micro", { color: palette().chromeTextMuted, tabular: true }),
+                    flexShrink: 0,
+                    opacity: 0.72,
+                    paddingLeft: space.xs,
+                  }}
+                >
+                  {age()}
+                </Text>
+              )}
+            </If>
+          }
+        >
+          <HoverActions visible={true}>
+            <RowMenuButton
+              items={() => sessionMenuItems(sessionTarget(props.row, props.node.deviceId, props.workspaceId))}
+              accessibilityLabel={`sidebar-session-actions-${props.row.sessionId}`}
+              tooltip={tr("session.actions")}
+              onOpenChange={open => menuOpen.set(open)}
+            />
+          </HoverActions>
+        </If>
       }
     >
       <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.xs }}>
-        <RowLabel text={props.row.title} weight={props.row.mark === "done" ? "600" : "400"} />
+        <NavigationLabel selected={active() || props.row.mark === "done"}>{props.row.title}</NavigationLabel>
         <If when={Boolean(props.row.importedSource || props.row.source)}>
           <Badge
             label={externalSessionSourceLabel(props.row.importedSource || props.row.source || "")}
@@ -377,14 +362,24 @@ function SessionRow(props: { node: DeviceTreeNode; workspaceId: string; row: Tre
             accessibilityLabel={tr("session.importedSource", { source: externalSessionSourceLabel(props.row.importedSource || props.row.source || "") })}
           />
         </If>
+        <If when={!props.row.importedSource && !props.row.source && isAcpAgentType(props.row.agentType)}>
+          <Badge
+            label={agentLabel(props.row.agentType!)}
+            size="xs"
+            surface="chrome"
+            accessibilityLabel={`acp-session-badge-${props.row.sessionId}`}
+          />
+        </If>
       </View>
     </TreeRow>
   );
 }
 
-function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace; indent: number; onNavigate?: () => void }) {
+function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace; avatar?: string; indent: number; onNavigate?: () => void }) {
   const hovered = signal(false);
   const menuOpen = signal(false);
+  const assistant = () => isAssistantWorkspace({ workspaceKind: props.workspace.kind });
+  const target = () => ({ ...workspaceTarget(props.node, props.workspace), assistantAvatar: props.avatar });
   const key = () => workspaceKey(props.node.deviceId, props.workspace.workspaceId);
   const unavailable = () => props.workspace.directoryUnavailable === true;
   const open = () => !unavailable() && workspaceExpanded(props.node.deviceId, props.workspace.workspaceId);
@@ -398,6 +393,7 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
     id: props.workspace.workspaceId, name: props.workspace.name, rootPath: props.workspace.rootPath,
     workspaceKind: props.workspace.kind, sshHost: props.workspace.sshHost, connectionId: props.workspace.connectionId,
   });
+  const externalHistorySupported = () => !remote() && props.workspace.kind !== "assistant";
   const selectedSource = () => filtered()?.source;
   const catalogRows = () => {
     const page = filtered()?.page;
@@ -413,7 +409,7 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
     count = Math.max(SESSION_PAGE, visibleLimit()),
     revealing = false,
   ): Promise<boolean> {
-    if (remote()) return false;
+    if (!externalHistorySupported()) return false;
     const ticket = ++request;
     const connection = backendConnection();
     const deviceId = props.node.deviceId;
@@ -505,7 +501,7 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
       observedConnection = connection;
       observed = false;
     }
-    if (!open() || remote() || !workspacesLoaded()) return;
+    if (!open() || !externalHistorySupported() || !workspacesLoaded()) return;
     const change = externalSessionPreferencesChanged();
     const changed = change && change.revision !== observedRevision && (!fleetActive() || change.deviceId === props.node.deviceId);
     if (changed) observedRevision = change.revision;
@@ -517,8 +513,7 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
   const childIndent = () => props.indent;
   const host = () => remoteWorkspaceHost(props.workspace);
   const hasBranchBody = () =>
-    (!remote() && Boolean(sources()?.length || selectedSource())) ||
-    (!remote() && discovery() !== "idle") ||
+    (externalHistorySupported() && discovery() !== "idle") ||
     (Boolean(selectedSource()) && !rows().length && discovery() === "idle") ||
     rows().length > 0 ||
     hasMore() ||
@@ -530,28 +525,7 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
         contentGap={layout.navItemGap}
         content={() => (
           <View style={{ gap: layout.navItemGap }}>
-            <If when={!remote() && Boolean(sources()?.length || selectedSource())}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs,
-                paddingLeft: childIndent() + space.xl, paddingRight: space.sm }}>
-                <RowMenuButton
-                  label={selectedSource() === "openbitfun" ? "OpenBitFun" :
-                    EXTERNAL_SESSION_NAMES[selectedSource() ?? ""] ?? tr("sessions.externalSourceAll")}
-                  accessibilityLabel={`sidebar-source-filter-${props.workspace.workspaceId}`}
-                  tooltip={tr("sessions.externalSourceFilter")}
-                  items={() => ["", "openbitfun", ...(sources() ?? [])].map(id => ({
-                    id: id || "all",
-                    accessibilityLabel: ["sidebar-source-option", props.workspace.workspaceId, id || "all"].join("-"),
-                    label: !id ? tr("sessions.externalSourceAll") : (EXTERNAL_SESSION_NAMES[id] ?? (id === "openbitfun" ? "OpenBitFun" : id)),
-                    active: (selectedSource() ?? "") === id,
-                    onSelect: () => {
-                      resetWorkspaceVisibleCount(key());
-                      void readCatalog(false, id, SESSION_PAGE);
-                    },
-                  }))}
-                />
-              </View>
-            </If>
-            <If when={!remote() && discovery() !== "idle"}>
+            <If when={externalHistorySupported() && discovery() !== "idle"}>
               <QuietRow indent={childIndent()} accessibilityLabel={`sidebar-source-refresh-${props.workspace.workspaceId}`}
                 label={tr(discovery() === "failed" ? "sessions.externalDiscoveryRetry" :
                   discovery() === "unsupported" ? "sessions.externalHistoryUpdateHost" :
@@ -616,12 +590,12 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
         disabledReason={unavailable() ? tr("workspace.directoryUnavailable") : undefined}
         expanded={open()}
         onHover={value => hovered.set(value)}
-        contextMenuItems={() => workspaceMenuItems(workspaceTarget(props.node, props.workspace))}
+        contextMenuItems={() => workspaceMenuItems(target())}
         onContextMenuOpenChange={value => menuOpen.set(value)}
         onPress={() => {
           const unfolding = !open();
           toggleWorkspace(props.node.deviceId, props.workspace.workspaceId);
-          if (unfolding && !remote()) {
+          if (unfolding && externalHistorySupported()) {
             observed = true;
             void readCatalog(Boolean(sources()?.length), selectedSource(), SESSION_PAGE, true);
           }
@@ -638,11 +612,13 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
         }}
         leading={
           <If
-            when={!unavailable() && hovered()}
+            when={!assistant() && !unavailable() && hovered()}
             else={
               <WorkspaceRowIcon
                 workspaceId={props.workspace.workspaceId}
                 name={workspaceIcon(props.workspace, open())}
+                assistant={assistant()}
+                avatar={props.avatar}
               />
             }
           >
@@ -652,24 +628,44 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
           </If>
         }
         trailing={
-          <HoverActions visible={unavailable() || hovered() || menuOpen() || alwaysShowRowActions()}>
-            <If when={!unavailable()}>
-              <IconButton
-                icon="plus"
-                size="xs"
-                surface="chrome"
-                tooltip={tr("workspace.newSession")}
-                accessibilityLabel={`sidebar-new-session-${props.workspace.workspaceId}`}
-                onPress={newSession}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.hair, flexShrink: 0 }}>
+            <If when={open() && externalHistorySupported() && Boolean(sources()?.length || selectedSource())}>
+              <RowMenuButton
+                label={selectedSource() === "openbitfun" ? "OpenBitFun" :
+                  EXTERNAL_SESSION_NAMES[selectedSource() ?? ""] ?? tr("sessions.externalSourceAll")}
+                accessibilityLabel={`sidebar-source-filter-${props.workspace.workspaceId}`}
+                tooltip={tr("sessions.externalSourceFilter")}
+                items={() => ["", "openbitfun", ...(sources() ?? [])].map(id => ({
+                  id: id || "all",
+                  accessibilityLabel: ["sidebar-source-option", props.workspace.workspaceId, id || "all"].join("-"),
+                  label: !id ? tr("sessions.externalSourceAll") : (EXTERNAL_SESSION_NAMES[id] ?? (id === "openbitfun" ? "OpenBitFun" : id)),
+                  active: (selectedSource() ?? "") === id,
+                  onSelect: () => {
+                    resetWorkspaceVisibleCount(key());
+                    void readCatalog(false, id, SESSION_PAGE);
+                  },
+                }))}
               />
             </If>
-            <RowMenuButton
-              items={() => workspaceMenuItems(workspaceTarget(props.node, props.workspace))}
-              accessibilityLabel={`sidebar-workspace-actions-${props.workspace.workspaceId}`}
-              tooltip={tr("workspace.actions")}
-              onOpenChange={value => menuOpen.set(value)}
-            />
-          </HoverActions>
+            <HoverActions visible={unavailable() || hovered() || menuOpen() || alwaysShowRowActions()}>
+              <If when={!unavailable()}>
+                <IconButton
+                  icon="plus"
+                  size={compactLayout() ? "sm" : "xs"}
+                  surface="chrome"
+                  tooltip={tr("workspace.newSession")}
+                  accessibilityLabel={`sidebar-new-session-${props.workspace.workspaceId}`}
+                  onPress={newSession}
+                />
+              </If>
+              <RowMenuButton
+                items={() => workspaceMenuItems(target())}
+                accessibilityLabel={`sidebar-workspace-actions-${props.workspace.workspaceId}`}
+                tooltip={tr("workspace.actions")}
+                onOpenChange={value => menuOpen.set(value)}
+              />
+            </HoverActions>
+          </View>
         }
       >
         <If
@@ -909,17 +905,64 @@ function DeviceSection(props: { node: DeviceTreeNode; onNavigate?: () => void })
 }
 
 function WorkspaceList(props: { node: DeviceTreeNode; indent: number; single: boolean; onNavigate?: () => void }) {
+  // An older fleet digest omits assistantAvatar. Read those identities in one
+  // catalog call per owner, including when an older entry forwards a peer.
+  const device = computed(() => props.node.deviceId);
+  const missingAvatars = computed(() => fleetActive() && props.node.workspaces
+    .filter(workspace => workspace.kind === "assistant" && workspace.assistantAvatar == null)
+    .map(workspace => workspace.workspaceId).join("\n"));
+  const legacyCatalog = signal<{
+    connection: ReturnType<typeof backendConnection>;
+    deviceId: string;
+    avatars: ReadonlyMap<string, string>;
+  } | null>(null);
+  const legacyRevision = signal(0);
+  const localWrite = computed(() => assistantAvatarWritten()?.deviceId === device() ? assistantAvatarWritten() : null);
+  let readTicket = 0;
+  cleanup(() => { readTicket += 1; });
+  cleanup(listenEvent("workspace-identity-changed", (_payload, meta) => {
+    if (missingAvatars() && meta.origin === device()) legacyRevision.update(revision => revision + 1);
+  }));
+  effect(() => {
+    const connection = backendConnection();
+    const target = device();
+    const ticket = ++readTicket;
+    if (!target || !missingAvatars()) return;
+    void localWrite();
+    void legacyRevision();
+    untracked(() => {
+      void invokeRawCommand<WorkspaceRecord[]>("get_assistant_workspaces", {}, { target }).then(records => {
+        if (ticket !== readTicket || connection !== backendConnection()) return;
+        legacyCatalog.set({
+          connection,
+          deviceId: target,
+          avatars: new Map(records.map(record => [record.id, record.identity?.avatar ?? ""])),
+        });
+      }).catch(() => undefined);
+    });
+  });
+  const legacyAvatar = (workspaceId: string) => {
+    const catalog = legacyCatalog();
+    return catalog?.deviceId === device() && catalog.connection === backendConnection()
+      ? catalog.avatars.get(workspaceId)
+      : undefined;
+  };
   return (
     <View style={{ gap: layout.navItemGap }}>
       <Each of={props.node.workspaces} key={workspace => workspace.workspaceId}>
         {workspace => (
-          <WorkspaceBranch node={props.node} workspace={workspace()} indent={props.indent} onNavigate={props.onNavigate} />
+          <WorkspaceBranch
+            node={props.node}
+            workspace={workspace()}
+            avatar={workspace().assistantAvatar ?? legacyAvatar(workspace().workspaceId)}
+            indent={props.indent}
+            onNavigate={props.onNavigate}
+          />
         )}
       </Each>
       <RecentlyClosed node={props.node} indent={props.indent} />
-      {/* An empty device offers its New workspace row when it is the only one or this device;
-          other devices keep the action on their header, so a long device list stays calm. */}
-      <If when={props.node.workspaces.length === 0 && (props.single || props.node.isClient)}>
+      {/* An expanded empty device that can create workspaces offers a direct New workspace row. */}
+      <If when={props.node.workspaces.length === 0 && (props.single || props.node.isClient || deviceCanCreateWorkspace(props.node).allowed)}>
         <QuietRow
           indent={props.indent}
           icon="folder-plus"
@@ -976,6 +1019,8 @@ function RecentlyClosed(props: { node: DeviceTreeNode; indent: number }) {
                         <WorkspaceRowIcon
                           workspaceId={record().id}
                           name={workspaceGlyphIcon(record().iconGlyph, defaultWorkspaceIcon(record(), false))}
+                          assistant={isAssistantWorkspace(record())}
+                          avatar={record().identity?.avatar}
                         />
                       }
                       trailing={
@@ -1050,37 +1095,16 @@ function SectionHeader(props: {
 }) {
   const contextAt = signal<Point | null>(null);
   return (
-    <View
-      onContextMenu={props.contextMenuItems ? event => contextAt.set(event.pagePosition) : undefined}
-      style={{
-        height: layout.navItemHeight,
-        paddingLeft: space.sm,
-        paddingRight: space.xs,
-        flexDirection: "row",
-        alignItems: "center",
-        gap: space.sm,
-      }}
-    >
-      <Text
-        role="header"
-        style={{
-          ...textStyle("caption", { color: palette().chromeTextMuted }),
-          fontWeight: "500",
-          flex: 1,
-          minWidth: 0,
-          numberOfLines: 1,
-        }}
-      >
-        {props.label}
-      </Text>
-      {props.action}
+    <>
+      <NavigationHeading label={props.label} actions={props.action}
+        onContextMenu={props.contextMenuItems ? event => contextAt.set(event.pagePosition) : undefined} />
       <ContextMenuOverlay
         open={Boolean(props.contextMenuItems && contextAt())}
         position={contextAt()}
         items={props.contextMenuItems?.() ?? []}
         onClose={() => contextAt.set(null)}
       />
-    </View>
+    </>
   );
 }
 
@@ -1091,6 +1115,12 @@ function SectionHeader(props: {
  * the same indent, folds them, and carries its own new-workspace action and ⋯.
  */
 export function DeviceSidebarTree(props: { onNavigate?: () => void }): JSX.Element {
+  return <UiTheme.Provider value={componentChromeAppearance()}>
+    <SidebarTree onNavigate={props.onNavigate} />
+  </UiTheme.Provider>;
+}
+
+function SidebarTree(props: { onNavigate?: () => void }): JSX.Element {
   const nodes = deviceTree;
   const single = () => nodes().length <= 1;
   return (

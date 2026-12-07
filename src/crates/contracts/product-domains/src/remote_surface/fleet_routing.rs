@@ -179,6 +179,8 @@ const fn local(id: &'static str) -> FleetRouting {
 const OPENS_ON_CHOSEN_DEVICE: &str = "opens or reopens a workspace on the chosen device; workspace ids are per device (the same root on two devices shares one), so the id cannot pick the device";
 const LIVE_VIEW_ON_PAGE_DEVICE: &str =
     "a live view reads the page on the device whose window holds it; the conversationId only picks among that device's pages";
+const SNAPSHOT_STORAGE_ON_CHOSEN_DEVICE: &str =
+    "snapshot cleanup targets the chosen device's snapshot store, which may include closed or removed workspaces absent from the active fleet index";
 
 use FleetEntity::{Session, Terminal, Workspace};
 
@@ -261,7 +263,7 @@ const FLEET_ROUTES: &[FleetRouting] = &[
     owner("check_path_exists",                                         Workspace, "request.workspaceId"),
     owner("choose_external_mcp_conflict_command",                      Workspace, "request.workspaceId"),
     owner("choose_external_subagent_conflict_command",                 Workspace, "request.workspaceId"),
-    local("clean_snapshot_storage"),
+    target_because("clean_snapshot_storage",                                   SNAPSHOT_STORAGE_ON_CHOSEN_DEVICE),
     target("cleanup_invalid_workspaces"),
     target("clear_decision_model_credential"),
     target("clear_mcp_remote_auth"),
@@ -528,7 +530,7 @@ const FLEET_ROUTES: &[FleetRouting] = &[
     target("initialize_mcp_servers_non_destructive"),
     local("initialize_tray_after_startup"),
     target("initialize_workspace_startup_state"),
-    local("inspect_snapshot_storage"),
+    target("inspect_snapshot_storage"),
     target("install_acp_client_cli"),
     local("install_pending_update"),
     owner("interrupt_dialog_turn",                                     Session,   "request.sessionId"),
@@ -628,6 +630,7 @@ const FLEET_ROUTES: &[FleetRouting] = &[
     local("obp_create_pairing"),
     local("obp_get_status"),
     local("obp_revoke_paired_client"),
+    owner("open_file_in_external_app",                                 Workspace, "request.workspaceId"),
     target("open_html_file_in_browser"),
     target("open_remote_workspace"),
     target_because("open_workspace",                                            OPENS_ON_CHOSEN_DEVICE),
@@ -705,6 +708,7 @@ const FLEET_ROUTES: &[FleetRouting] = &[
     owner("reset_workspace_persona_files",                             Workspace, "request.workspaceId"),
     local("resize_agent_companion_desktop_pet"),
     local("resolve_ai_model_request_url"),
+    owner("resolve_file_open_action",                                  Workspace, "request.workspaceId"),
     target("respond_permission"),
     target("respond_permission_batch"),
     local("restart_app"),
@@ -825,6 +829,7 @@ const FLEET_ROUTES: &[FleetRouting] = &[
     target("ssh_start_port_forward"),
     target("ssh_stop_port_forward"),
     target("ssh_test_connection"),
+    local("stage_controller_attachments"),
     owner("start_acp_dialog_turn",                                     Session,   "request.sessionId"),
     owner("start_dialog_turn",                                         Session,   "request.sessionId"),
     owner("start_file_watch",                                          Workspace, "request.workspaceId"),

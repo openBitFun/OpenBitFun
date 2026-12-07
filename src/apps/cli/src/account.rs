@@ -14,12 +14,15 @@
 //! remote control is on, and released on sign-out, account change, daemon
 //! hand-off or when remote control is turned off.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
-use openbitfun_product_domains::account::{AccountDevice, AccountInfo, AccountSnapshotProjection};
+use openbitfun_product_domains::account::{
+    validate_github_authorization_url, AccountDevice, AccountInfo, AccountSnapshotProjection,
+};
 
 use openbitfun_core::service::remote_connect::account_runtime::{
     AccountRoutingStartRequest, AccountRuntime, AccountRuntimeHost,
@@ -46,10 +49,25 @@ pub(crate) fn build_management_account_runtime() -> Arc<AccountRuntime> {
     build_account_runtime().runtime
 }
 
+pub(crate) fn apply_live_device_presence(
+    projection: &mut AccountSnapshotProjection,
+    online_ids: &HashSet<String>,
+) {
+    let local_device_id = projection.info.as_ref().map(|info| info.device_id.as_str());
+    for device in &mut projection.devices {
+        if device.online
+            || online_ids.contains(&device.device_id)
+            || local_device_id == Some(device.device_id.as_str())
+        {
+            device.online = true;
+        }
+    }
+}
+
 pub(crate) fn account_snapshot_projection(
     snapshot: openbitfun_core::service::remote_connect::account_runtime::AccountSnapshot,
 ) -> AccountSnapshotProjection {
-    AccountSnapshotProjection {
+    let mut projection = AccountSnapshotProjection {
         logged_in: snapshot.logged_in,
         info: snapshot.info.map(|info| AccountInfo {
             user_id: info.user_id,
@@ -75,7 +93,9 @@ pub(crate) fn account_snapshot_projection(
             })
             .collect(),
         identity: snapshot.identity,
-    }
+    };
+    apply_live_device_presence(&mut projection, &crate::obp_host::live_online_device_ids());
+    projection
 }
 
 pub(crate) fn account_login_status_message(
@@ -140,6 +160,37 @@ pub(crate) fn redact_login_error(error: anyhow::Error, secrets: [&str; 3]) -> an
         }
     }
     anyhow!(bounded_account_error(&message))
+}
+
+pub(crate) fn browser_open_command(os: &str, url: &str) -> (&'static str, Vec<String>) {
+    match os {
+        "macos" => ("open", vec![url.to_string()]),
+        // `rundll32 url.dll,FileProtocolHandler` hands the URL directly to
+        // ShellExecute without passing through `cmd.exe`, so `&` in OAuth query
+        // strings never splits or truncates `redirect_uri`.
+        "windows" => (
+            "rundll32",
+            vec!["url.dll,FileProtocolHandler".to_string(), url.to_string()],
+        ),
+        _ => ("xdg-open", vec![url.to_string()]),
+    }
+}
+
+/// Launches a validated GitHub OAuth authorization URL in the local OS browser
+/// without flashing a console window or inheriting terminal stdio.
+pub(crate) fn open_github_url_in_browser(url: &str) -> Result<(), String> {
+    if !validate_github_authorization_url(url) {
+        return Err("Refusing to open an invalid GitHub authorization URL.".to_string());
+    }
+    let (program, args) = browser_open_command(std::env::consts::OS, url);
+    openbitfun_services_core::process_manager::create_command(program)
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not launch '{program}': {error}"))
 }
 
 /// Redacted/bounded transport detail for logs only; never rendered in the UI.
@@ -512,5 +563,67 @@ mod tests {
         // A daemon hand-off: the chat releases, the daemon serves.
         first.stop_routing();
         assert_eq!(eventually_serving(&second), DeviceServingState::Serving);
+    }
+
+    #[test]
+    fn apply_live_device_presence_marks_local_and_link_peers_online() {
+        let mut projection = AccountSnapshotProjection {
+            logged_in: true,
+            info: Some(AccountInfo {
+                user_id: "u1".into(),
+                relay_url: "https://super.openbitfun.com/directory".into(),
+                device_id: "9f74df2ce20b317f891651fdf1a94c55".into(),
+                device_name: "MacBookPro".into(),
+            }),
+            devices: vec![
+                AccountDevice {
+                    device_id: "9f74df2ce20b317f891651fdf1a94c55".into(),
+                    device_name: "MacBookPro".into(),
+                    device_kind: None,
+                    device_alias: None,
+                    device_model: None,
+                    device_os: None,
+                    device_os_version: None,
+                    device_client_version: None,
+                    device_client_protocol: None,
+                    compatible: Some(true),
+                    online: false,
+                },
+                AccountDevice {
+                    device_id: "6321d793000000000000000000000001".into(),
+                    device_name: "Win".into(),
+                    device_kind: None,
+                    device_alias: None,
+                    device_model: None,
+                    device_os: None,
+                    device_os_version: None,
+                    device_client_version: None,
+                    device_client_protocol: None,
+                    compatible: Some(true),
+                    online: false,
+                },
+                AccountDevice {
+                    device_id: "2f51b7db000000000000000000000002".into(),
+                    device_name: "Ubuntu".into(),
+                    device_kind: None,
+                    device_alias: None,
+                    device_model: None,
+                    device_os: None,
+                    device_os_version: None,
+                    device_client_version: None,
+                    device_client_protocol: None,
+                    compatible: Some(true),
+                    online: false,
+                },
+            ],
+            identity: None,
+        };
+        let online_ids: HashSet<String> = ["6321d793000000000000000000000001".to_string()]
+            .into_iter()
+            .collect();
+        apply_live_device_presence(&mut projection, &online_ids);
+        assert!(projection.devices[0].online, "local device must be online");
+        assert!(projection.devices[1].online, "Link peer must be online");
+        assert!(!projection.devices[2].online, "absent peer stays offline");
     }
 }

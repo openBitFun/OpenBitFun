@@ -22,7 +22,7 @@ import type { WorkspaceRecord } from "../api";
 import { formatBytes, formatPlural } from "../format";
 // wave24-replica: account SSH profiles that still need a secret here.
 import { loadAccountRecords, sshSecretNote } from "../accountRecordsStore";
-import { fleetActive, windowShellId } from "../bridge";
+import { fleetActive } from "../bridge";
 import { fleetDeviceById } from "../fleetStore";
 import { localizeHostError, tr } from "../i18n";
 import {
@@ -41,6 +41,7 @@ import {
   beginNewSshConnection,
   browserBusy,
   browserConfirmDeleteEntry,
+  browserConfirmLabel,
   browserConnectionId,
   browserConnectionName,
   browserCurrentPath,
@@ -54,10 +55,12 @@ import {
   browserPathInput,
   browserPendingRebind,
   browserPickerMode,
+  browserReadOnly,
   browserRenamingEntry,
   browserRenameValue,
   browserSelectDirectoriesOnly,
   browserSelectedPath,
+  browserTitle,
   browseFolderForNewWorkspace,
   cancelRemoteWorkspaceRebind,
   checkHasStoredPassword,
@@ -88,7 +91,7 @@ import {
   formatSavedConnectionSubtitle,
   forwardDetectedPort,
   forwardedRemotePortSet,
-  getRemoteParentPath,
+  getBrowserParentPath,
   listeningPorts,
   loadNewWorkspaceEnvironmentContainers,
   loadRemoteDirectory,
@@ -238,7 +241,7 @@ import {
   InlineConfirmBar,
   InlineDeleteConfirm,
   InputBox,
-  SearchInput,
+  SearchField,
   SegmentedTabs,
   ToggleSwitch,
   TooltipBubble,
@@ -588,12 +591,6 @@ function NewWorkspaceModal() {
     return hasFolderTarget() ? tr("common.open") : tr("ssh.createWorkspace");
   };
 
-  const canPickLocalDir = () => {
-    const shell = windowShellId();
-    if (!shell || shell === "browser") return false;
-    return !fleetActive() || Boolean(fleetDeviceById(deviceContext())?.isClientDevice);
-  };
-
   const selectEnvironmentMode = (env: WorkspaceEnvironment) => {
     newWorkspaceError.set("");
     newWorkspaceFolders.set([]);
@@ -617,7 +614,7 @@ function NewWorkspaceModal() {
               <Button
                 label={tr("ssh.personalAssistant")}
                 variant="ghost"
-                size="md"
+                size="sm"
                 leadingIcon="sparkles"
                 disabled={newWorkspaceBusy()}
                 tooltip={tr("ssh.personalAssistantDesc")}
@@ -631,7 +628,7 @@ function NewWorkspaceModal() {
           <Button
             label={primaryLabel()}
             variant="primary"
-            size="md"
+            size="sm"
             loading={newWorkspaceBusy()}
             disabled={!canConfirm()}
             accessibilityLabel="new-workspace-confirm"
@@ -787,16 +784,14 @@ function NewWorkspaceModal() {
               placeholder={tr("ssh.pathPlaceholder")}
               accessibilityLabel="new-workspace-local-path"
               trailing={
-                canPickLocalDir() ? (
-                  <Button
-                    label={tr("common.browse")}
-                    variant="secondary"
-                    size="xs"
-                    disabled={newWorkspaceBusy()}
-                    accessibilityLabel="new-workspace-browse-local"
-                    onPress={() => void pickLocalFolderForNewWorkspace(tr("ssh.localFolderPath"))}
-                  />
-                ) : undefined
+                <Button
+                  label={tr("common.browse")}
+                  variant="secondary"
+                  size="xs"
+                  disabled={newWorkspaceBusy()}
+                  accessibilityLabel="new-workspace-browse-local"
+                  onPress={() => void pickLocalFolderForNewWorkspace(tr("ssh.localFolderPath"))}
+                />
               }
               onChange={v => {
                 newWorkspaceLocalPathInput.set(v);
@@ -1107,7 +1102,7 @@ function SshConnectionModal() {
               <Button
                 label={sshTesting() ? tr("common.testing") : tr("ssh.testConnection")}
                 variant="ghost"
-                size="md"
+                size="sm"
                 leadingIcon="activity"
                 loading={sshTesting()}
                 disabled={sshConnecting() || wslUnsupportedOnHost()}
@@ -1120,7 +1115,7 @@ function SshConnectionModal() {
             <Button
               label={tr("common.save")}
               variant={sshEditOnly() ? "primary" : "ghost"}
-              size="md"
+              size="sm"
               disabled={!canConnect()}
               accessibilityLabel="ssh-save-btn"
               style={compactLayout() ? { minHeight: layout.touchTarget } : undefined}
@@ -1133,7 +1128,7 @@ function SshConnectionModal() {
                   (sshConnecting() ? tr("ssh.connectingEllipsis") : tr("common.connect"))
                 }
                 variant="primary"
-                size="md"
+                size="sm"
                 loading={sshConnecting()}
                 disabled={sshTesting() || wslUnsupportedOnHost()}
                 accessibilityLabel="ssh-connect-btn"
@@ -1179,7 +1174,7 @@ function SshConnectionModal() {
       <If when={!showNewForm()}>
         <View style={{ gap: space.md }}>
           <If when={savedConnectionsForTarget().length >= 6 || sshSavedSearch().trim() !== ""}>
-            <SearchInput
+            <SearchField
               size="md"
               value={sshSavedSearch()}
               placeholder={tr("ssh.searchConnections")}
@@ -2190,7 +2185,7 @@ function SshAuthPromptModal() {
           <Button
             label={tr("common.cancel")}
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={sshConnecting()}
             accessibilityLabel="ssh-auth-cancel"
             style={compactLayout() ? { minHeight: layout.touchTarget } : undefined}
@@ -2199,7 +2194,7 @@ function SshAuthPromptModal() {
           <Button
             label={sshConnecting() ? tr("ssh.connectingEllipsis") : tr("common.connect")}
             variant="primary"
-            size="md"
+            size="sm"
             loading={sshConnecting()}
             accessibilityLabel="ssh-auth-submit"
             style={[
@@ -2463,28 +2458,43 @@ function RemoteFileBrowserModal() {
         },
       },
       {
-        id: "rename",
-        label: tr("common.rename"),
-        icon: "edit",
+        id: "copy-path",
+        label: tr("files.copyPath"),
+        icon: "copy",
         onSelect: () => {
-          browserRenamingEntry.set(entry);
-          browserRenameValue.set(entry.name);
-        },
-      },
-      {
-        id: "delete",
-        label: tr("common.delete"),
-        icon: "trash",
-        danger: true,
-        separator: true,
-        confirmDelete: true,
-        confirmAccessibilityLabel: `remote-delete-confirm-${entry.name}`,
-        onSelect: () => {
-          browserConfirmDeleteEntry.set(entry);
-          void confirmRemoteDelete();
+          void Clipboard.writeText(entry.path).then(
+            () => pushToast(tr("shell.ws.pathCopied"), "success"),
+            () => pushToast(tr("error.unsupported"), "error"),
+          );
         },
       },
     ];
+    if (!browserReadOnly()) {
+      items.push(
+        {
+          id: "rename",
+          label: tr("common.rename"),
+          icon: "edit",
+          onSelect: () => {
+            browserRenamingEntry.set(entry);
+            browserRenameValue.set(entry.name);
+          },
+        },
+        {
+          id: "delete",
+          label: tr("common.delete"),
+          icon: "trash",
+          danger: true,
+          separator: true,
+          confirmDelete: true,
+          confirmAccessibilityLabel: `remote-delete-confirm-${entry.name}`,
+          onSelect: () => {
+            browserConfirmDeleteEntry.set(entry);
+            void confirmRemoteDelete();
+          },
+        },
+      );
+    }
     return items;
   };
 
@@ -2503,12 +2513,27 @@ function RemoteFileBrowserModal() {
       ? tr("ssh.selectedPath", { path: browserSelectedPath()! })
       : browserCurrentPath();
 
-  const breadcrumbs = () => parsePosixBreadcrumbs(browserCurrentPath());
+  const copyCurrentPath = () => {
+    const target = !browserSelectDirectoriesOnly() && browserSelectedPath()
+      ? browserSelectedPath()!
+      : browserCurrentPath();
+    if (!target) return;
+    void Clipboard.writeText(target).then(
+      () => pushToast(tr("shell.ws.pathCopied"), "success"),
+      () => pushToast(tr("error.unsupported"), "error"),
+    );
+  };
 
   return (
     <ModalDialog
       open={remoteFileBrowserOpen()}
-      title={browserPickerMode() ? tr("ssh.chooseFolderTitle") : tr("ssh.selectRemoteWorkspace")}
+      title={
+        browserTitle()
+          ? browserTitle()
+          : browserPickerMode()
+            ? tr("ssh.chooseFolderTitle")
+            : tr("ssh.selectRemoteWorkspace")
+      }
       subtitle={browserConnectionName()}
       size="lg"
       height={600}
@@ -2521,7 +2546,7 @@ function RemoteFileBrowserModal() {
         <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm }}>
           <View
             tooltip={compactLayout() ? undefined : <TooltipBubble text={footerPathLabel()} />}
-            style={{ flex: 1, minWidth: 140, opacity: browserSelectDirectoriesOnly() ? 0 : 1 }}
+            style={{ flex: 1, minWidth: 140, opacity: browserSelectDirectoriesOnly() && !browserReadOnly() ? 0 : 1 }}
           >
             <Text
               style={{
@@ -2536,18 +2561,34 @@ function RemoteFileBrowserModal() {
             </Text>
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexShrink: 0 }}>
+            <If when={browserReadOnly()}>
+              <Button
+                label={tr("files.copyPath")}
+                variant="secondary"
+                size="sm"
+                leadingIcon="copy"
+                disabled={!browserCurrentPath()}
+                accessibilityLabel="remote-browser-copy-path"
+                style={compactLayout() ? { minHeight: layout.touchTarget } : undefined}
+                onPress={copyCurrentPath}
+              />
+            </If>
             <Button
               label={
                 browserBusy()
                   ? tr("ssh.openingEllipsis")
-                  : browserPickerMode()
-                    ? tr("ssh.selectThisFolder")
-                    : tr("ssh.openWorkspace")
+                  : browserReadOnly()
+                    ? tr("common.close")
+                    : browserConfirmLabel()
+                      ? browserConfirmLabel()
+                      : browserPickerMode()
+                        ? tr("ssh.selectThisFolder")
+                        : tr("ssh.openWorkspace")
               }
-              variant="primary"
-              size="md"
+              variant={browserReadOnly() ? "secondary" : "primary"}
+              size="sm"
               loading={browserBusy()}
-              disabled={browserLoading()}
+              disabled={!browserReadOnly() && (browserLoading() || !browserCurrentPath())}
               accessibilityLabel="remote-browser-open"
               style={compactLayout() ? { minHeight: layout.touchTarget } : undefined}
               onPress={() => void confirmBrowserSelection()}
@@ -2582,9 +2623,9 @@ function RemoteFileBrowserModal() {
             size={compactLayout() ? "md" : "sm"}
             tooltip={tr("ssh.parentDirectory")}
             accessibilityLabel="remote-browser-up"
-            disabled={browserLoading() || getRemoteParentPath(browserCurrentPath()) === null}
+            disabled={browserLoading() || getBrowserParentPath(browserCurrentPath()) === null}
             onPress={() => {
-              const parent = getRemoteParentPath(browserCurrentPath());
+              const parent = getBrowserParentPath(browserCurrentPath());
               if (parent !== null) void loadRemoteDirectory(parent);
             }}
           />
@@ -2599,26 +2640,28 @@ function RemoteFileBrowserModal() {
               onSubmit={() => void loadRemoteDirectory(browserPathInput())}
             />
           </View>
-          <IconButton
-            icon="folder-plus"
-            size={compactLayout() ? "md" : "sm"}
-            active={browserNewDirOpen()}
-            tooltip={tr("ssh.newRemoteFolder")}
-            accessibilityLabel="remote-browser-new-folder-toggle"
-            onPress={() => browserNewDirOpen.update(v => !v)}
-          />
+          <If when={!browserReadOnly()}>
+            <IconButton
+              icon="folder-plus"
+              size={compactLayout() ? "md" : "sm"}
+              active={browserNewDirOpen()}
+              tooltip={tr("ssh.newRemoteFolder")}
+              accessibilityLabel="remote-browser-new-folder-toggle"
+              onPress={() => browserNewDirOpen.update(v => !v)}
+            />
+          </If>
           <IconButton
             icon="refresh"
             size={compactLayout() ? "md" : "sm"}
             tooltip={tr("ssh.refreshDirectory")}
             accessibilityLabel="remote-browser-refresh"
-            disabled={browserLoading()}
+            disabled={browserLoading() || !browserCurrentPath()}
             onPress={() => void loadRemoteDirectory(browserCurrentPath())}
           />
         </View>
 
         <If when={browserEntries().length > 12 || browserFilter().trim() !== ""}>
-          <SearchInput
+          <SearchField
             size={compactLayout() ? "lg" : "sm"}
             value={browserFilter()}
             placeholder={tr("ssh.filterDirectory")}
@@ -2945,7 +2988,7 @@ function PortForwardModal() {
         <Button
           label={tr("common.close")}
           variant="ghost"
-          size="md"
+          size="sm"
           accessibilityLabel="pf-close"
           style={compactLayout() ? { minHeight: layout.touchTarget } : undefined}
           onPress={closePortForwardModal}
@@ -3272,7 +3315,7 @@ function PortForwardModal() {
                   : tr("ssh.forwardPort")
               }
               variant="primary"
-              size="md"
+              size="sm"
               loading={portForwardSubmitting()}
               disabled={!portForwardRemotePort().trim() || portForwardSubmitting()}
               accessibilityLabel="pf-submit"

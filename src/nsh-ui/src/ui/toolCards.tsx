@@ -12,7 +12,7 @@
  */
 
 import { McpAppLauncher } from "./sessionExtras"; // wave22-p5
-import { cleanup, Clipboard, computed, effect, Image, openUrl, Scroll, signal, Text, untracked, View } from "nsh";
+import { batch, cleanup, Clipboard, computed, effect, Image, openUrl, Scroll, signal, Text, untracked, View } from "nsh";
 import type { JSX, Signal, ViewRef, ViewStyle } from "nsh";
 import { DiffView } from "nsh/base";
 import { codeReviewReport } from "../codeReviewReport";
@@ -35,7 +35,9 @@ import {
 } from "../format";
 import { tr, type MessageKey } from "../i18n";
 import { addReviewNote, editingReviewNote, removeReviewNote, reviewNotesFor, updateReviewNote, type ReviewNote } from "../reviewStore";
-import { activeSessionId, activeSessionKey, activeWorkspace, openInAuxPane, selectSession } from "../state";
+import { openSessionFileLink } from "../fileOpenAction";
+import { activeSessionId, activeSessionKey, activeWorkspace, deviceContext, selectSession } from "../state";
+import { FlowDisclosureRow, FlowRowIconSlot, flowTranscriptRowStyle } from "../../../../design-system/packages/nsh-ui/src/conversation";
 import { compactLayout, controlHeight, designControlColors, fontMono, layout, palette, radii, space, textLineHeight, textSize } from "../theme";
 import { normalizeToolName, toolAwaitsApproval, toolInputRecord } from "../toolPresentation";
 import { ToolCardFrame, toolCardHeaderHeight, toolCardMetrics } from "./ToolCardFrame";
@@ -298,12 +300,12 @@ export function visualizationFiguresOf(call: ToolCallView): Array<{ path: string
   return figures;
 }
 
-function execCommandOf(call: ToolCallView): string {
+function execCommandOf(call: ToolCallView, preview = false): string {
   const input = inputRecord(call);
   const cmd = firstStringOf(input, ["cmd", "command", "script", "shell"]);
   if (cmd) return cmd;
   const code = firstStringOf(input, ["code"]);
-  if (code) return code.split("\n")[0] ?? code;
+  if (code) return preview ? code.split("\n")[0] ?? code : code;
   return firstStringOf(input, ["description", "chars"]);
 }
 
@@ -399,7 +401,7 @@ export function toolTargetOf(call: ToolCallView, kind: ToolKind = toolKindOf(cal
   const input = inputRecord(call);
   switch (kind) {
     case "exec":
-      return execCommandOf(call) || (call.input === undefined ? call.detail : "");
+      return execCommandOf(call, true) || (call.input === undefined ? call.detail : "");
     case "read":
     case "write":
     case "edit":
@@ -483,6 +485,12 @@ function statusTone(state: ToolRunState): "accent" | "success" | "warning" | "mu
  * long transcript, and a closed card never lays out its body.
  */
 const expandedCardSignals = new Map<string, Signal<boolean>>();
+/**
+ * Bumped on `resetExpandedCards()` so reactive readers (e.g. virtualized transcript
+ * block projections evaluated before a deferred session-switch fade completes) re-run
+ * and subscribe to the freshly created per-card signals rather than orphaned ones.
+ */
+const expandedCardsEpoch = signal(0);
 
 function expandedSignal(cardId: string): Signal<boolean> {
   let entry = expandedCardSignals.get(cardId);
@@ -495,15 +503,19 @@ function expandedSignal(cardId: string): Signal<boolean> {
 
 /** Whether a card is open (reactive for that card only). */
 export function isCardExpanded(cardId: string): boolean {
+  expandedCardsEpoch();
   return expandedSignal(cardId)();
 }
 
 /** Forgets every card's open state; called when the transcript is disposed. */
 export function resetExpandedCards(): void {
-  for (const entry of expandedCardSignals.values()) {
-    if (entry()) entry.set(false);
-  }
-  expandedCardSignals.clear();
+  batch(() => {
+    for (const entry of expandedCardSignals.values()) {
+      if (entry()) entry.set(false);
+    }
+    expandedCardSignals.clear();
+    expandedCardsEpoch.update(epoch => epoch + 1);
+  });
 }
 
 function toggleCard(cardId: string): void {
@@ -1298,6 +1310,7 @@ function ToolImagePreview(props: { src: string }) {
 
 function ToolBody(props: { call: ToolCallView; cardId: string; kind: ToolKind; reviewTarget?: ReviewTarget | null; openFile: OpenToolFile }) {
   const kind = () => props.kind;
+  const isRunCode = () => normalizeToolName(props.call.name) === "runcode";
   const fetchedPage = computed(() => {
     if (kind() !== "webfetch") return null;
     const url = firstStringOf(inputRecord(props.call), ["url"]);
@@ -1319,7 +1332,12 @@ function ToolBody(props: { call: ToolCallView; cardId: string; kind: ToolKind; r
       </If>
       <If when={kind() === "exec" ? execCommandOf(props.call) : ""}>
         {command => (
-          <MonoBlock copyKey={`${props.cardId}-command`} label={tr("chat.tool.command")} text={`$ ${command()}`} maxHeight={140} />
+          <MonoBlock
+            copyKey={`${props.cardId}-command`}
+            label={tr(isRunCode() ? "chat.tool.code" : "chat.tool.command")}
+            text={isRunCode() ? command() : `$ ${command()}`}
+            maxHeight={140}
+          />
         )}
       </If>
       <If when={kind() === "grep" || kind() === "glob" || kind() === "ls"}>
@@ -1449,7 +1467,7 @@ function ToolBody(props: { call: ToolCallView; cardId: string; kind: ToolKind; r
         <ResultSection
           call={props.call}
           cardId={props.cardId}
-          label={kind() === "exec" ? tr("chat.tool.output") : undefined}
+          label={kind() === "exec" && !isRunCode() ? tr("chat.tool.output") : undefined}
         />
       </If>
       <If when={(kind() === "grep" || kind() === "glob" || kind() === "ls") && Boolean(props.call.error)}>
@@ -1537,38 +1555,12 @@ export function transcriptRowMinHeight(): number {
 }
 
 export function transcriptRowStyle(interactive: boolean): ViewStyle {
-  return {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.sm,
-    minHeight: transcriptRowMinHeight(),
-    paddingHorizontal: space.chip,
-    paddingVertical: 0,
-    marginLeft: -space.chip,
-    borderRadius: radii.md,
-    borderCurve: "continuous",
-    cursor: interactive ? "pointer" : "default",
-    userSelect: interactive ? "none" : undefined,
-    ...pressTransition(MOTION_DURATION.fast),
-  };
+  return { ...flowTranscriptRowStyle(transcriptRowMinHeight(), interactive), ...pressTransition(MOTION_DURATION.fast) };
 }
 
 /** Fixed 16×16 centered leading icon/spinner slot so SVGs and matrix spinners never drift. */
 export function TranscriptRowIconSlot(props: { children?: JSX.Element; style?: ViewStyle }) {
-  return (
-    <View
-      style={{
-        width: TRANSCRIPT_ROW_ICON_SLOT,
-        height: TRANSCRIPT_ROW_ICON_SLOT,
-        alignItems: "center",
-        justifyContent: "center",
-        flexShrink: 0,
-        ...props.style,
-      }}
-    >
-      {props.children}
-    </View>
-  );
+  return <FlowRowIconSlot size={TRANSCRIPT_ROW_ICON_SLOT} style={props.style}>{props.children}</FlowRowIconSlot>;
 }
 
 /** Fixed 14×14 centered rotating chevron shared by every collapsible transcript row. */
@@ -1662,12 +1654,22 @@ export function ToolCard(props: {
         sessionId: props.sessionId ?? activeSessionId(),
       });
       if (!resolvedUri) return;
-      openInAuxPane("files", resolvedUri.path);
+      void openSessionFileLink({
+        path: resolvedUri.path,
+        workspaceId: props.workspaceId ?? workspace.id,
+        deviceId: deviceContext(),
+        isRemoteWorkspace: isRemoteWorkspace(workspace),
+      });
       return;
     }
     const remote = isRemoteWorkspace(workspace);
     const root = base ? resolveWorkspaceFilePath(base, workspace.rootPath, remote) : workspace.rootPath;
-    openInAuxPane("files", resolveWorkspaceFilePath(path, root, remote));
+    void openSessionFileLink({
+      path: resolveWorkspaceFilePath(path, root, remote),
+      workspaceId: props.workspaceId ?? workspace.id,
+      deviceId: deviceContext(),
+      isRemoteWorkspace: remote,
+    });
   };
   let disposed = false;
   cleanup(() => { disposed = true; });
@@ -1809,7 +1811,7 @@ export function ToolCard(props: {
           <Text style={{ ...textStyle(), flexShrink: 1, color: statusColor() }}>{label()}</Text>
         </View>}
       </If>
-      <If when={Boolean(props.live) && activelyRunning()}>
+      <If when={Boolean(props.live) && activelyRunning() && props.call.startedAt !== undefined}>
         <ElapsedDurationText
           startedAt={() => props.call.startedAt}
           active={() => Boolean(props.live) && activelyRunning()}
@@ -1887,12 +1889,11 @@ export function ExploreGroupCard(props: {
   calls?: ToolCallView[];
   cardId: string;
   stateOf: (call: ToolCallView) => ToolRunState;
-  renderThinking?: (item: Extract<FoldedProcessItem, { kind: "thinking" }>) => JSX.Element;
+  renderThinking?: (item: () => Extract<FoldedProcessItem, { kind: "thinking" }>) => JSX.Element;
   renderTool?: (item: () => Extract<FoldedProcessItem, { kind: "tool" }>, cardId: () => string) => JSX.Element;
   live?: boolean;
   /** True on a live turn's trailing group while waiting for the next LLM round so it stays one calm row. */
   awaitingNext?: boolean;
-  startedAt?: () => number | undefined;
   /**
    * Draw the open group's steps inside this card (default). A virtualized
    * transcript passes `false` and lays each step out as a row of its own
@@ -1910,6 +1911,10 @@ export function ExploreGroupCard(props: {
     }));
   });
   const expanded = computed(() => isCardExpanded(props.cardId));
+  const groupStartedAt = computed(() => {
+    const first = resolvedItems()[0];
+    return first?.kind === "tool" ? first.call.startedAt : first?.startedAt;
+  });
   const hasRunningTool = computed(() =>
     resolvedItems().some(item => item.kind === "tool" && props.stateOf(item.call) === "running"),
   );
@@ -1999,9 +2004,8 @@ export function ExploreGroupCard(props: {
     <If
       when={useRichInteractiveRow()}
       else={
-        <View
-          role="button"
-          accessibilityLabel={`explore-group-${props.cardId}`}
+        <FlowDisclosureRow
+          label={`explore-group-${props.cardId}`} expanded={expanded()}
           onPress={() => toggleCard(props.cardId)}
           style={transcriptRowStyle(true)}
           hoverStyle={{ backgroundColor: palette().surfaceSubtle }}
@@ -2050,7 +2054,7 @@ export function ExploreGroupCard(props: {
             )}
           </If>
           <TranscriptRowChevron expanded={expanded} />
-        </View>
+        </FlowDisclosureRow>
       }
     >
       <SmoothDisclosure
@@ -2089,16 +2093,15 @@ export function ExploreGroupCard(props: {
                     )
                   }
                 >
-                  {props.renderThinking?.(entry() as Extract<FoldedProcessItem, { kind: "thinking" }>)}
+                  {props.renderThinking?.(() => entry() as Extract<FoldedProcessItem, { kind: "thinking" }>)}
                 </If>
               )}
             </Each>
           </View>
         )}
       >
-        <View
-          role="button"
-          accessibilityLabel={`explore-group-${props.cardId}`}
+        <FlowDisclosureRow
+          label={`explore-group-${props.cardId}`} expanded={expanded()}
           onPress={() => toggleCard(props.cardId)}
           style={transcriptRowStyle(true)}
           hoverStyle={{ backgroundColor: palette().surfaceSubtle }}
@@ -2185,9 +2188,9 @@ export function ExploreGroupCard(props: {
               </View>
             )}
           </If>
-          <If when={Boolean(props.live) && running() && Boolean(props.startedAt)}>
+          <If when={Boolean(props.live) && running() && groupStartedAt() !== undefined}>
             <ElapsedDurationText
-              startedAt={props.startedAt}
+              startedAt={groupStartedAt}
               active={running}
               minSeconds={2}
               style={{
@@ -2201,7 +2204,7 @@ export function ExploreGroupCard(props: {
             />
           </If>
           <TranscriptRowChevron expanded={expanded} />
-        </View>
+        </FlowDisclosureRow>
       </SmoothDisclosure>
     </If>
   );
@@ -2224,7 +2227,7 @@ export function FoldedGroupStep(props: {
   index: number;
   first: boolean;
   stateOf: (call: ToolCallView) => ToolRunState;
-  renderThinking?: (item: Extract<FoldedProcessItem, { kind: "thinking" }>) => JSX.Element;
+  renderThinking?: (item: () => Extract<FoldedProcessItem, { kind: "thinking" }>) => JSX.Element;
   renderTool?: (item: () => Extract<FoldedProcessItem, { kind: "tool" }>, cardId: () => string) => JSX.Element;
 }) {
   const thinkingEntry = () => (props.entry.kind === "thinking" ? props.entry : null);
@@ -2240,7 +2243,7 @@ export function FoldedGroupStep(props: {
       }}
     >
       <If when={thinkingEntry()}>
-        {item => props.renderThinking?.(item())}
+        {item => props.renderThinking?.(item)}
       </If>
       <If when={toolEntry()}>
         {item =>

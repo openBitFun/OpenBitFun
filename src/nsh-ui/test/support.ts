@@ -32,7 +32,7 @@ export interface BackendOptions {
     workspaceId?: string;
     customMetadata?: Record<string, unknown>;
   }>;
-  files?: Array<{ name: string; path: string; isDirectory: boolean; children?: unknown[] }>;
+  files?: Array<{ name: string; path: string; isDirectory: boolean; size?: number; children?: unknown[] }>;
   fileContent?: Record<string, string>;
   configs?: Record<string, unknown>;
   /** One job the controller's index already knows about. */
@@ -859,6 +859,7 @@ const DEFAULT_CONFIGS: Record<string, unknown> = {
   "app.flow_chat.show_permission_mode_control": true,
   "app.flow_chat.auto_show_selection_toolbar": true,
   "app.flow_chat.send_during_turn": "queue",
+  "app.flow_chat.file_link_open_behavior": "auto",
   "app.ai_experience.voice_input.enabled": true,
   "app.ai_experience.voice_input.default_language": "auto",
   "app.ai_experience.voice_input.max_recording_seconds": 60,
@@ -1193,6 +1194,7 @@ const SETTINGS_DESCRIPTOR: Record<string, Record<string, unknown>> = {
   "app.auto_update": {"constrained": true, "default": true, "type": "boolean"},
   "app.close_button_behavior": {"constrained": true, "default": "minimize_to_tray", "enum": ["ask", "minimize_to_tray", "quit"], "type": "string"},
   "app.flow_chat.auto_show_selection_toolbar": {"constrained": true, "default": true, "type": "boolean"},
+  "app.flow_chat.file_link_open_behavior": {"constrained": true, "default": "auto", "enum": ["auto", "inline_preview", "external_app"], "type": "string"},
   "app.hooks.enabled": {"constrained": false, "default": true},
   "app.hooks.project_hooks_enabled": {"constrained": false, "default": false},
   "app.logging.include_sensitive_diagnostics": {"constrained": true, "default": false, "type": "boolean"},
@@ -1663,7 +1665,15 @@ export function createBackend(options: BackendOptions = {}): Backend {
 
   /** The fixture host's mode catalog: assistant workspaces offer only Claw; project workspaces exclude Claw. */
   function answerModeCatalog(payload: Record<string, unknown>): unknown {
-    const rows = (options.agentModes ?? DEFAULT_AGENT_MODES) as Array<{ id: string; name?: string; description?: string }>;
+    const rows = (options.agentModes ?? DEFAULT_AGENT_MODES) as Array<{
+      id: string;
+      name?: string;
+      description?: string;
+      runtimeKind?: string;
+      clientId?: string;
+      availability?: string;
+      statusHint?: string;
+    }>;
     const sessionId = String(payload.sessionId ?? "");
     const row = sessions.find(item => item.sessionId === sessionId);
     const started = Boolean(row) && Number(row?.messageCount ?? 1) > 0;
@@ -1691,7 +1701,17 @@ export function createBackend(options: BackendOptions = {}): Backend {
     const profileOf = (id: string) =>
       profiles.find(name => name.toLowerCase() === (aliases[id.toLowerCase()] ?? id).toLowerCase()) ?? null;
     const seen = new Set<string>();
-    const entries: Array<{ id: string; label: string; description: string; profile: boolean; switchable: boolean }> = [];
+    const entries: Array<{
+      id: string;
+      label: string;
+      description: string;
+      profile: boolean;
+      switchable: boolean;
+      runtimeKind?: string;
+      clientId?: string;
+      availability?: string;
+      statusHint?: string;
+    }> = [];
     for (const row of rows) {
       const raw = String(row.id ?? "").trim();
       if (!raw || ["claw", "multitask", "plan"].includes(raw.toLowerCase())) continue;
@@ -1699,7 +1719,19 @@ export function createBackend(options: BackendOptions = {}): Backend {
       const id = profile ?? raw;
       if (seen.has(id.toLowerCase())) continue;
       seen.add(id.toLowerCase());
-      entries.push({ id, label: String(row.name ?? "").trim() || id, description: String(row.description ?? ""), profile: profile !== null, switchable: true });
+      const isAcp = row.runtimeKind === "acp" || id.toLowerCase().startsWith("acp:");
+      const availability = row.availability;
+      const readyToBind = availability !== "needs_setup" && availability !== "unavailable";
+      entries.push({
+        id,
+        label: String(row.name ?? "").trim() || id,
+        description: String(row.description ?? ""),
+        profile: profile !== null,
+        switchable: readyToBind,
+        ...(isAcp ? { runtimeKind: "acp", clientId: row.clientId ?? id.slice(4) } : {}),
+        ...(availability ? { availability } : {}),
+        ...(row.statusHint ? { statusHint: row.statusHint } : {}),
+      });
     }
     const ordered = [
       ...profiles.flatMap(name => entries.filter(entry => entry.profile && entry.id === name)),
@@ -4194,8 +4226,9 @@ const TREE = "label:sidebar-device-tree";
 async function openSessionTree(app: ShellNavigator): Promise<void> {
   if (app.shows("phone-tab-all-sessions")) {
     await app.press("phone-tab-all-sessions");
-  } else if (!app.shows(TREE) && app.shows("toggle-drawer")) {
-    await app.press("toggle-drawer");
+  } else {
+    if (app.shows("settings-scope-list")) await app.press("id:nav-settings-button");
+    if (!app.shows(TREE) && app.shows("toggle-drawer")) await app.press("toggle-drawer");
   }
   await app.waitFor(TREE);
 }
@@ -4296,8 +4329,11 @@ export async function openToolScene(
   app: ShellNavigator & { type(target: string, text: string): Promise<unknown> },
   tool: "files" | "git" | "terminal" | "browser",
 ): Promise<void> {
+  if (app.shows("settings-scope-list")) await app.press("id:nav-settings-button");
+  await app.waitFor("global-search-trigger");
   await app.press("global-search-trigger");
   await app.type("global-search-input", `>${tool}`);
   await app.press(`id:global-search-item-command:${tool}`);
+  if (app.shows("aux-expand") && !app.shows(`workbench-switch-${tool}`)) await app.press("aux-expand");
 }
 // end shell navigation (wave 15 UI-A)

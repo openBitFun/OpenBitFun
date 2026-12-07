@@ -1,13 +1,18 @@
 // Native NSH renderer for all declarative visualize figures, aligned 1:1 in
 // visual design and interaction with the pre-PR-#4066 `figure-renderer` suite
-// (`LayerDiagram`, `IllustratedPanel`, `VisualCalendar`, `WidgetView` specialist
+// (`LayerDiagram`, `IllustratedPanel`, calendar and `WidgetView` specialist
 // widgets, and crisp Canvas charts).
 
-import { Canvas, computed, Path2D, Scroll, signal, Text, View } from "nsh";
+import { Canvas, cleanup, computed, Path2D, Scroll, signal, Text, View } from "nsh";
 import type { Signal } from "nsh";
+import { readFigureReaderState } from "../figureReaderStore";
+import { FigureWidgetView } from "../ui/FigureWidgetView";
+import { widgetSchema, type Widget } from "./figureSchema";
 import { DatePicker } from "nsh/base";
 import type { DatePickerValue } from "nsh/base";
-import { compactLayout, fontMono, palette, radii, space, textLineHeight, textSize, typeScale } from "../theme";
+import { compactLayout, componentWorkbenchAppearance, fontMono, palette, radii, space, textLineHeight, textSize, typeScale } from "../theme";
+import { DesignSystemProvider } from "../../../../design-system/packages/nsh-ui/src/appearance";
+import { CalendarCell, CalendarGrid } from "../../../../design-system/packages/nsh-ui/src/calendar";
 import { Button, SegmentedTabs } from "../ui/primitives";
 import { formatAxisTick, niceAxisScale } from "./chartScale";
 import type { FigureSpec } from "./figureSpec";
@@ -1080,12 +1085,11 @@ function NativeTabs(props: { stateKey: string; spec: Record<string, unknown>; ca
 
 // --- Calendar (`kind: "calendar"`) --------------------------------------------
 
-function toneBorderColor(tone: string): string {
-  const p = palette();
-  if (tone === "green" || tone === "success") return p.success;
-  if (tone === "red" || tone === "danger") return p.danger;
-  if (tone === "orange" || tone === "yellow" || tone === "warning") return p.warning;
-  return p.accent;
+function calendarEventTone(tone: string) {
+  if (tone === "green" || tone === "success") return "success";
+  if (tone === "red" || tone === "danger") return "danger";
+  if (tone === "orange" || tone === "yellow" || tone === "warning") return "warning";
+  return "accent";
 }
 
 function shiftCalendarDate(iso: string, view: string, step: number): string {
@@ -1125,28 +1129,14 @@ function NativeCalendar(props: { stateKey: string; spec: Record<string, unknown>
           variant="ghost"
           onPress={() => value.set(shiftCalendarDate(text(value()) || initialDate || "2026-01-01", viewMode(), -1))}
         />
-        <DatePicker
-          value={value()}
-          onChange={({ value: next }) => value.set(next)}
-          cleanable
-          trigger={
-            <View
-              style={{
-                alignSelf: "flex-start",
-                minHeight: 28,
-                paddingHorizontal: space.md,
-                borderWidth: 1,
-                borderColor: palette().border,
-                borderRadius: radii.sm,
-                justifyContent: "center",
-              }}
-            >
-              <Text style={{ color: value() ? palette().text : palette().textMuted, fontSize: textSize(12), fontVariant: ["tabular-nums"] }}>
-                {text(value()) || "Choose a date"}
-              </Text>
-            </View>
-          }
-        />
+        <DesignSystemProvider appearance={componentWorkbenchAppearance()}>
+          <DatePicker
+            value={value()}
+            onChange={({ value: next }) => value.set(next)}
+            cleanable
+            trigger={<CalendarCell date={{ value: text(value()), placeholder: "Choose a date" }} />}
+          />
+        </DesignSystemProvider>
         <Button
           label="›"
           size="xs"
@@ -1173,51 +1163,21 @@ function NativeCalendar(props: { stateKey: string; spec: Record<string, unknown>
         </View>
       ) : null}
       {events.length ? (
-        <View style={{ width: "100%", minWidth: 0, gap: space.xs }}>
-          {events.map(event => {
-            const start = text(event.start).replace("T", " ");
-            const end = text(event.end).replace("T", " ");
-            const timeLabel = end ? `${start} – ${end.split(" ").pop()}` : start;
-            const isPast = Boolean(nowClock && end && end <= nowClock);
-            return (
-              <View
-                style={{
-                  flexDirection: "row",
-                  gap: space.md,
-                  paddingHorizontal: space.md,
-                  paddingVertical: space.sm,
-                  borderRadius: radii.sm,
-                  borderLeftWidth: 3,
-                  borderLeftColor: toneBorderColor(text(event.tone)),
-                  backgroundColor: palette().surfaceSubtle,
-                  opacity: isPast ? 0.65 : 1,
-                }}
-              >
-                <Text
-                  style={{
-                    minWidth: 96,
-                    color: palette().textMuted,
-                    fontSize: textSize(12),
-                    lineHeight: textLineHeight(12, 1.4),
-                    fontVariant: ["tabular-nums"],
-                  }}
-                >
-                  {timeLabel}
-                </Text>
-                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <Text style={{ color: palette().text, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.4), fontWeight: "600" }}>
-                    {`${text(event.title)}${event.video ? " ▷" : ""}`}
-                  </Text>
-                  {text(event.detail) ? (
-                    <Text style={{ color: palette().textSecondary, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4) }}>
-                      {text(event.detail)}
-                    </Text>
-                  ) : null}
-                </View>
-              </View>
-            );
-          })}
-        </View>
+        <DesignSystemProvider appearance={componentWorkbenchAppearance()}>
+          <CalendarGrid columns={1} style={{ width: "100%", gap: space.xs }}>
+            {events.map(event => {
+              const start = text(event.start).replace("T", " ");
+              const end = text(event.end).replace("T", " ");
+              return <CalendarCell agenda={{
+                time: end ? `${start} – ${end.split(" ").pop()}` : start,
+                title: `${text(event.title)}${event.video ? " ▷" : ""}`,
+                description: text(event.detail),
+                tone: calendarEventTone(text(event.tone)),
+                past: Boolean(nowClock && end && end <= nowClock),
+              }} />;
+            })}
+          </CalendarGrid>
+        </DesignSystemProvider>
       ) : (
         <Text style={{ color: palette().textMuted, fontSize: textSize(12) }}>
           {text(props.spec.emptyLabel) || "No observations"}
@@ -1305,7 +1265,19 @@ function isEditorialKind(figure: FigureSpec): boolean {
   return kind === "layers" || kind === "tabs";
 }
 
-export function NativeFigure(props: { figureKey: string; figures: FigureSpec[]; onFollowUp: FollowUp; testID?: string }) {
+function NativeLibraryWidget(props: { data: Widget; title: string; readerKey: string; onFollowUp: FollowUp }) {
+  const initial = signal<Record<string, string> | null>(null);
+  let mounted = true;
+  cleanup(() => { mounted = false; });
+  void readFigureReaderState(props.readerKey).then(state => {
+    if (mounted) initial.set(state?.widget ?? {});
+  });
+  return <If when={initial()}>{snapshot => <FigureWidgetView showCaption onFollowUp={props.onFollowUp}
+    figure={{ data: props.data, title: props.title, readerKey: props.readerKey, initial: snapshot() }} />}</If>;
+}
+
+export function NativeFigure(props: { figureKey: string; figures: FigureSpec[]; onFollowUp: FollowUp;
+  readerKey?: string; title?: string; testID?: string }) {
   const editorial = () => props.figures.length === 1 && isEditorialKind(props.figures[0]);
   return (
     <View
@@ -1324,6 +1296,13 @@ export function NativeFigure(props: { figureKey: string; figures: FigureSpec[]; 
       }}
     >
       {props.figures.map((figure, index) => {
+        const widget = widgetSchema.safeParse(figure.spec);
+        if (widget.success) {
+          const base = props.readerKey ?? `openbitfun.nsh.figure-reader.v1:${props.figureKey}`;
+          const readerKey = props.figures.length === 1 ? base : `${base}:${index}`;
+          return <NativeLibraryWidget data={widget.data} readerKey={readerKey}
+            title={figure.caption || props.title || ""} onFollowUp={props.onFollowUp} />;
+        }
         const kind = text(figure.spec.kind);
         const ownsCaption =
           kind === "layers" ||

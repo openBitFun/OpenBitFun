@@ -1,12 +1,25 @@
-import { context, Scroll, Text, View, type JSX, type ViewStyle } from "nsh";
-import { TitleBar } from "nsh/base";
-import { layout, palette, space, textStyle } from "../theme";
+import { context, Scroll, View, type JSX, type ViewStyle } from "nsh";
+import { UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearance";
+import { WorkbenchTitleBar } from "../../../../design-system/packages/nsh-ui/src/workbench";
+import { componentChromeAppearance, layout, palette, space, textStyle } from "../theme";
 
 /** Width of this scene header occupied by the host's caption buttons, in layout points. */
 export const SceneCaptionInset = context<() => number>(() => 0);
 
 /** True when this scene sits at the top edge of a native window whose title bar uses native drag regions. */
 export const SceneAtWindowTop = context<() => boolean>(() => false);
+
+/** The desktop tab row can share a scene's existing caption without another header. */
+export const SceneWorkbenchTabs = context<{ visible: () => boolean; render: () => JSX.Element } | null>(null);
+
+/** Bottom padding that aligns a topmost scene toolbar with the native window controls. */
+export const SceneToolbarBottomPadding = context<() => number>(() => 0);
+
+/** The collapsed sidebar's actions for a scene that owns the top toolbar. */
+export const SceneLeadingNavigation = context<() => {
+  inset: () => number;
+  actions: () => JSX.Element;
+} | null>(() => null);
 
 /**
  * Full-width Windows title bar sharing the navigation sidebar chrome palette
@@ -17,43 +30,11 @@ export function WindowsChromeTitleBar(props: {
   title: () => string;
   leading?: JSX.Element;
 }) {
-  return (
-    <TitleBar
-      testID={props.testID ?? "windows-title-bar"}
-      style={{
-        height: layout.topBarHeight,
-        flexShrink: 0,
-        backgroundColor: palette().chromeBg,
-        borderBottomWidth: 1,
-        borderColor: palette().chromeBorder,
-      }}
-    >
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          paddingLeft: space.md,
-          paddingRight: space.sm,
-          gap: space.sm,
-          minWidth: 0,
-          flexShrink: 1,
-        }}
-      >
-        {props.leading}
-        <Text
-          style={{
-            ...textStyle("label", { color: palette().chromeTextMuted }),
-            flexShrink: 1,
-            minWidth: 0,
-            numberOfLines: 1,
-            textOverflow: "ellipsis",
-          }}
-        >
-          {props.title()}
-        </Text>
-      </View>
-    </TitleBar>
-  );
+  return <UiTheme.Provider value={componentChromeAppearance()}>
+    <WorkbenchTitleBar testID={props.testID ?? "windows-title-bar"} title={props.title()} leading={props.leading}
+      fill={palette().chromeBg} border={palette().chromeBorder}
+      titleStyle={textStyle("label", { color: palette().chromeTextMuted })} />
+  </UiTheme.Provider>;
 }
 
 /**
@@ -65,8 +46,9 @@ export function WindowsChromeTitleBar(props: {
 export function CaptionDragStrip(props: { testID?: string; backgroundColor?: string } = {}) {
   const captionInset = SceneCaptionInset();
   const atWindowTop = SceneAtWindowTop();
+  const tabs = SceneWorkbenchTabs();
   return (
-    <If when={captionInset() > 0}>
+    <If when={captionInset() > 0 || tabs?.visible()}>
       <View
         testID={props.testID}
         focusable={false}
@@ -74,9 +56,16 @@ export function CaptionDragStrip(props: { testID?: string; backgroundColor?: str
         style={{
           height: layout.topBarHeight,
           flexShrink: 0,
+          flexDirection: "row",
+          paddingLeft: tabs?.visible() ? space.xs : undefined,
+          paddingRight: tabs?.visible() ? captionInset() : undefined,
           backgroundColor: props.backgroundColor ?? palette().canvas,
+          borderBottomWidth: tabs?.visible() ? 1 : undefined,
+          borderColor: palette().borderSubtle,
         }}
-      />
+      >
+        <If when={tabs?.visible()}>{tabs?.render()}</If>
+      </View>
     </If>
   );
 }
@@ -102,7 +91,7 @@ export function CaptionActionStrip(props: {
         </View>
       }
     >
-      <Scroll horizontal role={props.role} style={{ minWidth: 0, flexShrink: 1 }} contentStyle={row()}>
+      <Scroll horizontal role={props.role} style={{ minWidth: 0, maxWidth: "60%", flexShrink: 1 }} contentStyle={row()}>
         {props.children}
       </Scroll>
     </If>

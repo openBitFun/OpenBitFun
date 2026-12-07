@@ -144,8 +144,8 @@ and the install-and-launch test, download the `openbitfun-<tag>-windows-x64-inst
 artifact and attach its `.exe` and `.sig` to that release. The installer recovery
 artifact contains only those two files.
 
-After recovery, dispatch the same workflow with `target_platform=all`, the
-original tag/channel, `upload_to_release=true`, and `artifact_run_ids` containing
+To finalize a complete release after recovery, dispatch the same workflow with
+`target_platform=all`, the original tag/channel, `upload_to_release=true`, and `artifact_run_ids` containing
 the original and recovery run IDs separated by commas. This skips all builders
 and runs the normal full release publisher. It requires exactly one artifact
 for each of the five Desktop platforms, both Linux CLI/Relay architectures, and

@@ -24,7 +24,7 @@ import {
   type Signal,
 } from "nsh";
 import { admitRuntimeEvent } from "./runtimeEventReplay";
-import { applyToolEvent, type LiveRoundMeta, type LiveToolItem } from "./liveToolEvents";
+import { applyToolEvent, replayStepStartTime, type StepStartTime, type LiveRoundMeta, type LiveToolItem } from "./liveToolEvents";
 export { liveToolToCallView, type LiveToolItem } from "./liveToolEvents";
 import {
   ANSWER_PACER_PROFILE,
@@ -58,13 +58,19 @@ import {
   queueForSession,
 } from "./queueStore";
 import type { SessionReferenceDraft } from "./sessionReferences";
-import { markSessionFailed, markSessionSeen } from "./sessionStatusStore";
+import {
+  clearSessionFailed,
+  forgetSessionStatus,
+  markSessionFailed,
+  markSessionSeenIfViewing,
+} from "./sessionStatusStore";
 import { clearPermissionsForSession } from "./permissionStore";
 import { clearPromptSuggestion, setPromptSuggestion } from "./promptSuggestionStore";
 import { clearQuestionsForSession, dropQuestionByToolId } from "./userQuestionStore";
 import {
   activeSessionDevice,
   activeSessionId,
+  activeSessionKey,
   activeWorkspaceId,
   bindPendingTurnId,
   clearPendingTurn,
@@ -75,6 +81,7 @@ import {
   onRunningTurnSnapshot,
   onSecondaryRunningTurnSnapshot,
   onSecondarySessionSwitch,
+  onSecondaryStreamCleared,
   onSessionSwitch,
   onSplitPaneTransfer,
   onSplitPaneTransferSettled,
@@ -87,6 +94,7 @@ import {
   runningTurns,
   secondarySessionDevice,
   secondarySessionId,
+  secondarySessionKey,
   secondaryWorkspaceId,
   sessionKey,
   sessionTurns,
@@ -97,19 +105,9 @@ import {
   type PendingTurnState,
 } from "./state";
 
-export interface LiveModelRound {
-  roundId: string;
-  roundIndex: number;
-  attemptId?: string;
-  effectiveModelName?: string;
-  thinking: string;
-  reasoningKind?: "reasoning" | "summary";
-  thinkingEnded?: boolean;
+export interface LiveModelRound extends LiveRoundMeta {
   text: string;
-  tools: LiveToolItem[];
-  reviewTools?: ReadonlyMap<string, ToolCallView>;
-  completed: boolean;
-  durationMs?: number;
+  thinking: string;
 }
 
 export interface LiveSteeredMessage {
@@ -687,6 +685,7 @@ function makeLiveRound(meta: LiveRoundMeta, entry: RoundStreamEntry): LiveModelR
   if (meta.attemptId !== undefined) round.attemptId = meta.attemptId;
   if (meta.effectiveModelName !== undefined) round.effectiveModelName = meta.effectiveModelName;
   if (meta.reasoningKind !== undefined) round.reasoningKind = meta.reasoningKind;
+  if (meta.thinkingStartedAt !== undefined) round.thinkingStartedAt = meta.thinkingStartedAt;
   if (meta.thinkingEnded !== undefined) round.thinkingEnded = meta.thinkingEnded;
   if (meta.durationMs !== undefined) round.durationMs = meta.durationMs;
 
@@ -716,6 +715,7 @@ function extractRoundMeta(round: LiveModelRound): LiveRoundMeta {
     ...(round.attemptId !== undefined ? { attemptId: round.attemptId } : {}),
     ...(round.effectiveModelName !== undefined ? { effectiveModelName: round.effectiveModelName } : {}),
     ...(round.reasoningKind !== undefined ? { reasoningKind: round.reasoningKind } : {}),
+    thinkingStartedAt: round.thinkingStartedAt,
     ...(round.thinkingEnded !== undefined ? { thinkingEnded: round.thinkingEnded } : {}),
     tools: round.tools,
     reviewTools: round.reviewTools,
@@ -993,13 +993,27 @@ export function resetParkedTurns(): void {
   parkedTurns.clear();
 }
 
-export function resetLiveTurn(): void {
+export function resetLiveTurn(sessionKeyToClear?: string): void {
   batch(() => {
     clearSlotStreams(primarySlot);
     primarySlot.liveTurn.set(null);
   });
-  supersededAttempts.clear();
-  settlingTurns.clear();
+  if (sessionKeyToClear) {
+    settlingTurns.delete(sessionKeyToClear);
+  } else {
+    supersededAttempts.clear();
+    settlingTurns.clear();
+  }
+}
+
+export function resetSecondaryLiveTurn(sessionKeyToClear?: string): void {
+  batch(() => {
+    clearSlotStreams(secondarySlot);
+    secondarySlot.liveTurn.set(null);
+  });
+  if (sessionKeyToClear) {
+    settlingTurns.delete(sessionKeyToClear);
+  }
 }
 
 function parkedTurnFor(sessionId: string, turnId: string | null): ParkedTurn {
@@ -1224,13 +1238,20 @@ function parkEvent(
     case "chunk": {
       const chunkPayload = payload as TextChunkPayload;
       const chunk = chunkPayload.text ?? chunkPayload.delta ?? chunkPayload.content ?? chunkPayload.chunk ?? "";
-      if (!chunk) return;
+      if (!chunk) {
+        if (chunkPayload.contentType === "thinking" && chunkPayload.isThinkingEnd === true) {
+          const round = turn.rounds.find(item => item.meta.roundId === roundId);
+          if (round) round.meta = { ...round.meta, thinkingEnded: true };
+        }
+        return;
+      }
       const round = parkedRoundFor(turn, roundId, { attemptId: attemptOf(chunkPayload) });
       if (chunkPayload.contentType === "thinking") {
         round.thinking = appendBoundedParked(round.thinking, chunk);
-        if (chunkPayload.reasoningKind || chunkPayload.isThinkingEnd === true) {
+        if (round.meta.thinkingStartedAt === undefined || chunkPayload.reasoningKind || chunkPayload.isThinkingEnd === true) {
           round.meta = {
             ...round.meta,
+            ...(round.meta.thinkingStartedAt === undefined ? { thinkingStartedAt: Date.now() } : {}),
             ...(chunkPayload.reasoningKind ? { reasoningKind: chunkPayload.reasoningKind } : {}),
             ...(chunkPayload.isThinkingEnd === true ? { thinkingEnded: true } : {}),
           };
@@ -1269,7 +1290,7 @@ function parkEvent(
       if (!round) return;
       round.text = "";
       round.thinking = "";
-      round.meta = { ...round.meta, tools: [], reviewTools: undefined, attemptId: undefined };
+      round.meta = { ...round.meta, tools: [], reviewTools: undefined, attemptId: undefined, thinkingStartedAt: undefined, thinkingEnded: undefined };
       return;
     }
     case "tool": {
@@ -1429,7 +1450,7 @@ async function settleSlotCompletedTurn(
   });
 
   if (!slot.stillViewing(sessionId, origin) || loaded === null || !settled) return;
-  markSessionSeen(sessionId, Date.now(), origin, slot.getWorkspaceId() ?? undefined);
+  markSessionSeenIfViewing(sessionId, undefined, origin, slot.getWorkspaceId() ?? undefined);
   void refreshSessionsSilently();
 }
 
@@ -1445,11 +1466,17 @@ function settleSlotFromView(slot: LivePaneSlot, sessionId: string): void {
   batch(() => {
     clearReviewQueue(key, live.turnId ?? undefined);
     if (slot.pane === 0 && runningTurnId() === live.turnId) runningTurnId.set(null);
+    runningTurns.update(current => {
+      if (current[key] !== live.turnId) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
     clearSlotStreams(slot);
     slot.liveTurn.set(null);
     slot.clearPendingTurn(sessionId, key, live.turnId ?? undefined);
   });
-  markSessionSeen(sessionId, Date.now(), device, slot.getWorkspaceId() ?? undefined);
+  markSessionSeenIfViewing(sessionId, undefined, device, slot.getWorkspaceId() ?? undefined);
 }
 
 export function settleLiveTurnFromView(sessionId: string): void {
@@ -1466,7 +1493,7 @@ type AgentEventHandler = (payload: never) => void;
 const agentEventHandlers = new Map<string, AgentEventHandler>();
 const replayFloors = new Map<string, { streamId: string; cursor: number }>();
 const followedTurns = new Set<string>();
-let replayingSnapshot = false;
+let snapshotStepStart: StepStartTime | undefined;
 
 function admitLiveEvent(event: string, payload: unknown): unknown {
   const session = payload && typeof payload === "object" ? sessionOf(payload as { sessionId?: string }) : "";
@@ -1523,7 +1550,9 @@ function hydrateSlotSnapshot(
 
   const previousOrigin = eventOrigin;
   eventOrigin = device;
-  replayingSnapshot = true;
+  snapshotStepStart = replayStepStartTime(
+    live?.sessionId === sessionId && (live.deviceId ?? "") === device && live.turnId === turnId ? live.rounds : [],
+  );
   try {
     batch(() => {
       clearSlotStreams(slot);
@@ -1535,7 +1564,12 @@ function hydrateSlotSnapshot(
       const handler = agentEventHandlers.get(event.eventName);
       if (handler) (handler as (payload: unknown) => void)(event.payload);
     }
-    // Guarantee userText survives even if snapshot omitted DialogTurnStarted.
+    // Guarantee running turn identity and userText survive even if snapshot omitted DialogTurnStarted.
+    const hydratedKey = keyOf(sessionId, device);
+    if (runningTurns()[hydratedKey] !== turnId) {
+      runningTurns.update(current => ({ ...current, [hydratedKey]: turnId }));
+    }
+    slot.setRunningTurnId?.(turnId);
     const hydrated = slot.liveTurn();
     if (hydrated && !hydrated.userText && preservedUserText) {
       batch(() => {
@@ -1545,7 +1579,7 @@ function hydrateSlotSnapshot(
     }
     flushSlotStreams(slot);
   } finally {
-    replayingSnapshot = false;
+    snapshotStepStart = undefined;
     eventOrigin = previousOrigin;
   }
   setReplayFloor(keyOf(sessionId, device), { streamId: snapshot.streamId, cursor: snapshot.cursor });
@@ -1610,6 +1644,7 @@ function applyTextChunkToSlot(slot: LivePaneSlot, sessionId: string, payload: Te
     (Boolean(turnId) && current.turnId !== turnId) ||
     !existingRound ||
     (Boolean(attemptId) && existingRound.attemptId !== attemptId) ||
+    (isThinking && existingRound.thinkingStartedAt === undefined) ||
     (isThinking && Boolean(payload.reasoningKind) && existingRound.reasoningKind !== payload.reasoningKind) ||
     (isThinking && payload.isThinkingEnd === true && !existingRound.thinkingEnded);
 
@@ -1623,6 +1658,9 @@ function applyTextChunkToSlot(slot: LivePaneSlot, sessionId: string, payload: Te
         meta => ({
           ...meta,
           ...(attemptId ? { attemptId } : {}),
+          ...(isThinking && meta.thinkingStartedAt === undefined
+            ? { thinkingStartedAt: (snapshotStepStart ?? Date.now)(roundId, attemptId) ?? null }
+            : {}),
           ...(isThinking && payload.reasoningKind ? { reasoningKind: payload.reasoningKind } : {}),
           ...(isThinking && payload.isThinkingEnd === true ? { thinkingEnded: true } : {}),
         }),
@@ -1746,6 +1784,7 @@ function applyAttemptSupersededToSlot(slot: LivePaneSlot, payload: ModelRoundEve
       tools: [],
       reviewTools: undefined,
       attemptId: undefined,
+      thinkingStartedAt: undefined,
       thinkingEnded: undefined,
     }));
     slot.liveTurn.set(updated);
@@ -1784,7 +1823,7 @@ function applyToolEventToSlot(slot: LivePaneSlot, sessionId: string, payload: To
       base,
       roundId,
       meta => {
-        const nextMeta = applyToolEvent(meta, rawTool, stream.text.target.length);
+        const nextMeta = applyToolEvent(meta, rawTool, stream.text.target.length, snapshotStepStart);
         setChannelTailOffset(stream.text, maxToolTextOffset(nextMeta.tools));
         return nextMeta;
       },
@@ -1866,7 +1905,11 @@ export function subscribeAgentEvents(): void {
   subscribed = true;
 
   onStreamCleared(() => {
-    resetLiveTurn();
+    resetLiveTurn(activeSessionKey() ?? undefined);
+  });
+
+  onSecondaryStreamCleared(() => {
+    resetSecondaryLiveTurn(secondarySessionKey() ?? undefined);
   });
 
   onSessionSwitch((phase, sessionId, key) => {
@@ -2019,7 +2062,7 @@ export function subscribeAgentEvents(): void {
       if (hadQueued) void loadQueueForSession(queueSession, true);
     }
 
-    if (running && !replayingSnapshot) {
+    if (running && !snapshotStepStart) {
       if (followedTurns.size >= 256) {
         const oldest = followedTurns.values().next().value;
         if (oldest !== undefined) followedTurns.delete(oldest);
@@ -2031,6 +2074,7 @@ export function subscribeAgentEvents(): void {
     if (sessionId) {
       turnStarts.set(key, Date.now());
       clearReviewQueue(key);
+      clearSessionFailed(sessionId, eventOrigin);
       runningTurns.update(current => {
         const next = { ...current };
         if (running) next[key] = running;
@@ -2079,7 +2123,7 @@ export function subscribeAgentEvents(): void {
     const rawSession = sessionOf(payload);
     const sessionId = rawSession || activeSessionId() || "";
     const eventTurnId = turnOf(payload);
-    const drainQueue = kind !== "interrupted";
+    const drainQueue = true;
 
     if (rawSession && eventTurnId) {
       recordPlanBuildTurn(
@@ -2098,6 +2142,7 @@ export function subscribeAgentEvents(): void {
     if (sessionId) {
       clearQuestionsForSession(sessionId, eventOrigin);
       clearPermissionsForSession(sessionId, eventOrigin);
+      if (kind === "completed") clearSessionFailed(sessionId, eventOrigin);
     }
 
     const slot = rawSession ? slotForSession(rawSession) : primarySlot;
@@ -2122,11 +2167,9 @@ export function subscribeAgentEvents(): void {
 
     batch(() => {
       slot.setRunningTurnId?.(null);
-      if (kind === "completed") {
-        const currentLive = slot.liveTurn();
-        if (currentLive && (!effectiveTurnId || !currentLive.turnId || currentLive.turnId === effectiveTurnId)) {
-          slot.liveTurn.set({ ...currentLive, settling: true });
-        }
+      const currentLive = slot.liveTurn();
+      if (currentLive && (!effectiveTurnId || !currentLive.turnId || currentLive.turnId === effectiveTurnId)) {
+        slot.liveTurn.set({ ...currentLive, settling: true });
       }
       if (typeof message === "string" && message.trim()) {
         slot.setTurnError(message.trim());
@@ -2183,7 +2226,7 @@ export function subscribeAgentEvents(): void {
       } else if (!slot.getRunningTurnId(key)) {
         void slot.loadTurns(sessionId, { silent: true }).then(loaded => {
           if (loaded !== null && settledTurnId && slot.stillViewing(sessionId, origin)) {
-            markSessionSeen(sessionId, Date.now(), origin, slot.getWorkspaceId() ?? undefined);
+            markSessionSeenIfViewing(sessionId, undefined, origin, slot.getWorkspaceId() ?? undefined);
           }
         });
       }
@@ -2261,6 +2304,13 @@ export function subscribeAgentEvents(): void {
     settlingTurns.delete(key);
     replayFloors.delete(key);
     turnStarts.delete(sessionKey(sessionId, eventOrigin));
+    runningTurns.update(current => {
+      if (!(key in current)) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+    forgetSessionStatus(sessionId, eventOrigin);
     clearPromptSuggestion(sessionId, eventOrigin);
     forgetComposerDraft(sessionKey(sessionId, eventOrigin));
     forgetQueueForSession(sessionId);
