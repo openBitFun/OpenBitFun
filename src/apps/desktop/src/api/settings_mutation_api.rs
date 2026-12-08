@@ -14,11 +14,11 @@ use openbitfun_core::service::config::settings_mutations::{
     PermissionRuleUpsertRequest, SetDefaultModelsRequest, SuperagentSettingsRequest,
     WebSearchProviderRequest, SUPERAGENT_PATH,
 };
+use openbitfun_core::service::config::types::MediaConfig;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 const MODELS_PATH: &str = "ai.models";
-const MEDIA_PATH: &str = "media";
 const TASK_MODELS_PATH: &str = "ai.task_models";
 const PERMISSIONS_PATH: &str = "tool_permissions";
 const WEB_SEARCH_PATH: &str = "ai.web_search";
@@ -28,18 +28,12 @@ fn mint_model_id() -> String {
     format!("model_{}", &id[..12])
 }
 
-/// The model names this device's image services generate with.
-///
-/// The models view names a model that `ai.models` and `media.image_services`
-/// both configure, so a model configured for image generation does not read as
-/// a chat model that happens to share its name.
-async fn image_service_model_names(state: &AppState) -> Vec<String> {
-    let media = state
+async fn media_config(state: &AppState) -> Result<MediaConfig, String> {
+    state
         .config_service
-        .get_config::<Value>(Some(MEDIA_PATH))
+        .get_config(Some("media"))
         .await
-        .unwrap_or(Value::Null);
-    model_providers::image_service_model_names(&media)
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,12 +56,8 @@ pub async fn get_ai_model_settings(
         .get_config::<Value>(Some(MODELS_PATH))
         .await
         .map_err(|e| e.to_string())?;
-    let mut view = model_providers::settings_view(&models)?;
-    let image_service_models = image_service_model_names(&state).await;
-    let conflicts =
-        model_providers::mark_image_service_models(&mut view["models"], &image_service_models);
-    view["imageServiceConflicts"] = json!(conflicts);
-    Ok(view)
+    let media = media_config(&state).await?;
+    model_providers::settings_view(&models, &media)
 }
 
 // @backend-command
@@ -84,12 +74,8 @@ pub async fn update_ai_model_provider(
     })
     .await?;
     let (ids, clamped_ids) = written.unwrap_or_default();
-    let mut view = model_providers::saved_view(&models, ids, clamped_ids)?;
-    let image_service_models = image_service_model_names(&state).await;
-    let conflicts =
-        model_providers::mark_image_service_models(&mut view["models"], &image_service_models);
-    view["imageServiceConflicts"] = json!(conflicts);
-    Ok(view)
+    let media = media_config(&state).await?;
+    model_providers::saved_view(&models, &media, ids, clamped_ids)
 }
 
 /// Creates or edits models. The host mints ids, normalizes the request
@@ -110,12 +96,8 @@ pub async fn ai_model_upsert(
     })
     .await?;
     let (ids, clamped_ids) = written.unwrap_or_default();
-    let mut view = model_providers::saved_view(&models, ids, clamped_ids)?;
-    let image_service_models = image_service_model_names(&state).await;
-    let conflicts =
-        model_providers::mark_image_service_models(&mut view["models"], &image_service_models);
-    view["imageServiceConflicts"] = json!(conflicts);
-    Ok(view)
+    let media = media_config(&state).await?;
+    model_providers::saved_view(&models, &media, ids, clamped_ids)
 }
 
 #[derive(Debug, Deserialize)]
@@ -141,7 +123,8 @@ pub async fn ai_model_delete(
         .model_api_settings("ai.default_models")
         .await
         .unwrap_or(Value::Null);
-    let mut view = model_providers::settings_view(&models)?;
+    let media = media_config(&state).await?;
+    let mut view = model_providers::settings_view(&models, &media)?;
     view["defaultModels"] = default_models;
     Ok(view)
 }

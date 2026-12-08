@@ -74,12 +74,8 @@ fn capability_name(capability: &ModelCapability) -> Option<String> {
 
 /// This device's configured chat models as its digest publishes them:
 /// enabled text models only, never another device's relay entries, the
-/// primary model marked. A model name a media image service generates with
-/// belongs to that service, so it is not a chat model here either.
-pub fn catalog_of(
-    ai: &crate::service::config::types::AIConfig,
-    image_service_models: &[String],
-) -> Vec<FleetModel> {
+/// primary model marked. The effective config supplies model availability.
+pub fn catalog_of(ai: &crate::service::config::types::AIConfig) -> Vec<FleetModel> {
     let primary = ai.resolve_model_selection("primary");
     // Labelled over every configured model, in order, as the device's own
     // model list labels them, so a model reads the same in both.
@@ -102,9 +98,6 @@ pub fn catalog_of(
         .filter(|(model, _)| {
             model.enabled
                 && model.supports_text_generation()
-                && !image_service_models
-                    .iter()
-                    .any(|used| used == &model.model_name)
                 && parse_model_ref(&model.id) == FleetModelRef::Local(model.id.trim())
         })
         .map(|(model, label)| {
@@ -152,17 +145,8 @@ pub async fn local_catalog() -> Vec<FleetModel> {
             return Vec::new();
         }
     };
-    let image_service_models = service
-        .get_config::<Value>(Some("media"))
-        .await
-        .map(|media| {
-            crate::service::config::settings_mutations::model_providers::image_service_model_names(
-                &media,
-            )
-        })
-        .unwrap_or_default();
     match service.get_effective_ai_config().await {
-        Ok(ai) => catalog_of(&ai, &image_service_models),
+        Ok(ai) => catalog_of(&ai),
         Err(error) => {
             log::warn!("Fleet model catalog empty: the AI config is unreadable: {error}");
             Vec::new()
