@@ -333,6 +333,10 @@ export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShe
     async isFocused() {
       return mainWindow()?.state()?.focused ?? true;
     },
+    updateForeground() {
+      const state = mainWindow()?.state();
+      return Boolean(state?.focused && state.visible && !state.minimized);
+    },
     async pickDirectory(options) {
       if (!deps.pickDirectory) throw new Error("unsupported_in_native_host: pickDirectory");
       return deps.pickDirectory(options);

@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "generatedFrom": "src/shared/interactive-capabilities/catalog.json",
   "catalogDigest": "d80601a6faf98eacd1a5136ab0ec4d12829845ad4d90e72f61a75f4740c33af6",
-  "commandCount": 735,
+  "commandCount": 736,
   "coverage": {
-    "commandCount": 735,
-    "documentedCommandCount": 643,
+    "commandCount": 736,
+    "documentedCommandCount": 644,
     "implementationCommandCount": 92,
     "implementationDigest": "01413742f82c54132f20a91ebe5eb96b61d9a9030503b10944e83361b42f2c67"
   },
@@ -386,6 +386,22 @@
       "rustPath": "api::settings_mutation_api::ai_model_upsert",
       "sourceFile": "src/apps/desktop/src/api/settings_mutation_api.rs",
       "signature": "fn ai_model_upsert( app: HostHandle, request: AiModelUpsertCommandRequest, ) -> Result<Value, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
+      "id": "app_update_reminder",
+      "moduleId": "update",
+      "capabilityId": "setting.application.general",
+      "capabilityIds": [
+        "setting.application.general"
+      ],
+      "documentedItemIds": [
+        "setting.application.general:manual-update"
+      ],
+      "visibility": "documented",
+      "rustPath": "backend_protocol::native_commands::app_update_reminder",
+      "sourceFile": "src/apps/desktop/src/backend_protocol/native_commands/update.rs",
+      "signature": "fn app_update_reminder( host: &Arc<NativeHost>, args: Value, ) -> DispatchFuture<'_>",
       "remoteWorkspacePolicy": "WorkspaceAgnostic"
     },
     {

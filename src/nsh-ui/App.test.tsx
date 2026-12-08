@@ -4400,6 +4400,7 @@ test("About comes from the native menu and shows this window's build", async () 
 test("the account menu checks for updates, offers the download and then the restart", async () => {
   const backend = createBackend();
   const native = nativeWindowHandlers(backend, "macos");
+  let downloads = 0;
   const handlers = {
     ...native.handlers,
     "openbitfun.invoke": (data: unknown) => {
@@ -4411,7 +4412,10 @@ test("the account menu checks for updates, offers the download and then the rest
         };
       }
       if (args.action === "get_pending_update") return { ok: true, value: null };
-      if (args.action === "download_update") return { ok: true, value: { version: "1.5.0" } };
+      if (args.action === "download_update") {
+        downloads++;
+        return { ok: true, value: { version: "1.5.0" } };
+      }
       return backend.handlers["openbitfun.invoke"](data);
     },
   };
@@ -4421,6 +4425,7 @@ test("the account menu checks for updates, offers the download and then the rest
   await app.press("label:account-row");
   await app.press("Check for updates");
   await app.waitFor("Update 1.5.0 available");
+  expect(downloads).toBe(0);
   // The bottom-left toast overlaps the account entry until it is dismissed.
   await app.press("label:Update 1.5.0 available >> id:toast-dismiss");
   await app.waitFor("label:Update 1.5.0 available", { state: "gone" });
@@ -4435,7 +4440,92 @@ test("the account menu checks for updates, offers the download and then the rest
   await app.waitFor("Restart to update");
 });
 
-test("an automatic update shows download progress and offers restart without a second download", async () => {
+test("an automatic update notifies the user without downloading until asked", async () => {
+  const backend = createBackend();
+  const native = nativeWindowHandlers(backend, "windows");
+  const actions: string[] = [];
+  let available: { version: string } | null = null;
+  const app = await open("./App.tsx", {
+    ...DESKTOP,
+    host: { handlers: {
+      ...native.handlers,
+      "openbitfun.invoke": (data: unknown) => {
+        const { action } = (data ?? {}) as { action: string };
+        actions.push(action);
+        if (action === "get_pending_update") return { ok: true, value: { available, pending: null, download: null } };
+        if (action === "download_update") return { ok: true, value: available };
+        return backend.handlers["openbitfun.invoke"](data);
+      },
+    } },
+  });
+  await app.waitUntil(() => actions.includes("get_pending_update"));
+  available = { version: "2.0.1" };
+  await app.host.send("openbitfun.event", { event: "update://available", payload: available });
+  await app.waitFor("Update 2.0.1 available");
+  await app.waitFor("label:account-update-available");
+  expect(actions.includes("check_for_updates")).toBe(false);
+  expect(actions.includes("download_update")).toBe(false);
+  await app.press("label:Update 2.0.1 available >> id:toast-dismiss");
+  await app.press("label:account-row");
+  await app.press("Download update 2.0.1");
+  await app.waitFor("Update 2.0.1 is ready to install");
+  expect(actions.filter(action => action === "download_update")).toHaveLength(1);
+});
+
+test("desktop update reminders can be postponed or skipped, and installation needs confirmation", async () => {
+  const backend = createBackend();
+  const native = nativeWindowHandlers(backend, "windows");
+  let version = "2.0.3";
+  let reminderAt: number | null = 0;
+  let pending = false;
+  const requests: unknown[] = [];
+  let installed = "";
+  const app = await open("./App.tsx", {
+    ...DESKTOP,
+    host: { handlers: {
+      ...native.handlers,
+      "openbitfun.invoke": (data: unknown) => {
+        const { action, request } = (data ?? {}) as { action?: string; request?: { stage?: string; version?: string; action?: string } };
+        if (action === "get_pending_update") return { ok: true, value: {
+          download: null, available: { version }, reminderAt, pending: pending ? { version } : null,
+        } };
+        if (action === "app_update_reminder") {
+          requests.push(request);
+          reminderAt = request?.action === "later" ? Date.now() + 86_400_000 : null;
+          return { ok: true, value: null };
+        }
+        if (action === "install_pending_update") {
+          installed = request?.version ?? "";
+          return { ok: true, value: null };
+        }
+        return backend.handlers["openbitfun.invoke"](data);
+      },
+    } },
+  });
+  const publish = () => app.host.send("openbitfun.event", { event: "update://state", payload: null });
+  await app.waitFor("label:app-update-remind-later");
+  await app.press("label:app-update-remind-later");
+  await app.waitFor("label:app-update-available-notice", { state: "gone" });
+  expect(requests).toContainEqual({ stage: "available", version, action: "later" });
+
+  version = "2.0.4";
+  reminderAt = 0;
+  await publish();
+  await app.waitFor("label:app-update-skip-version");
+  await app.press("label:app-update-skip-version");
+  await app.waitFor("label:app-update-available-notice", { state: "gone" });
+  expect(requests).toContainEqual({ stage: "available", version, action: "skip" });
+
+  pending = true;
+  reminderAt = 0;
+  await publish();
+  await app.waitFor("label:app-update-confirm-install");
+  expect(installed).toBe("");
+  await app.press("label:app-update-confirm-install");
+  await app.waitUntil(() => installed === version);
+});
+
+test("progress sent by an older backend offers restart without a second download", async () => {
   const backend = createBackend();
   const native = nativeWindowHandlers(backend, "windows");
   let version: string | null = null;

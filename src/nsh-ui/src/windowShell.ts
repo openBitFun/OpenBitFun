@@ -94,6 +94,7 @@ export interface WindowShell {
   close(): void;
   toggleFullscreen(): Promise<void>;
   isFocused(): Promise<boolean>;
+  updateForeground?(): boolean;
   /** The local folder picker; rejects where none exists, resolves `null` on cancel. */
   pickDirectory(options: { title: string; defaultPath?: string }): Promise<string | null>;
   /** Native OS file open/save dialog returning local filesystem path(s), or `null` on cancel. */

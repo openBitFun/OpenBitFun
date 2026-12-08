@@ -1100,6 +1100,7 @@ backend_commands![
     backend_protocol::native_commands::download_update,
     api::update_api::cancel_app_update_download,
     backend_protocol::native_commands::get_pending_update,
+    backend_protocol::native_commands::app_update_reminder,
     backend_protocol::native_commands::install_pending_update,
     backend_protocol::native_commands::open_html_file_in_browser,
     backend_protocol::native_commands::restart_app,

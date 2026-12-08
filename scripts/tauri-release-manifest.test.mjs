@@ -153,12 +153,17 @@ test('Stable rejects Windows and Linux updater keys and a diverging bridge', (t)
   assert.notEqual(verify(release.out).status, 0);
 });
 
-test('requested Windows and Linux native keys use the signed portable downloads', (t) => {
+test('Windows setup and portable installs receive separate signed payloads', (t) => {
   const version = '2.0.0';
   const release = nativeRelease(t, version);
   assert.equal(collect(release, version).status, 0);
   const portable = ['windows-x86_64', 'linux-x86_64', 'linux-aarch64'];
   const keys = [...NATIVE_UPDATER_PLATFORMS.split(','), ...portable.map(platform => `${platform}-nsh`)].join(',');
+  const setupName = `OpenBitFun-nsh_${version}_x64-windows-installer.exe`;
+  const setup = path.join(release.assets, 'windows-x64', setupName);
+  const options = ['--required-platforms', keys];
+  assert.match(generate(release, version, options).stderr, /Missing signed Windows setup executable/);
+  writeSigned(setup, 'setup exe');
   const generated = generate(release, version, ['--required-platforms', keys]);
   assert.equal(generated.status, 0, generated.stderr);
   const manifest = JSON.parse(fs.readFileSync(release.out, 'utf8'));
@@ -168,11 +173,17 @@ test('requested Windows and Linux native keys use the signed portable downloads'
     assert.equal(update.signature, `signature of ${path.basename(update.url)}`);
     assert.equal(manifest.platforms[platform], undefined);
   }
+  assert.deepEqual(manifest.platforms['windows-x86_64-nsh'].setup, {
+    url: `https://github.com/GCWing/OpenBitFun/releases/download/v${version}/${setupName}`,
+    signature: `signature of ${setupName}`,
+  });
   const verified = run('scripts/verify-tauri-latest-json.mjs', [
     '--manifest', release.out, '--version', version, '--required-platforms', keys,
     '--forbidden-platform-prefixes', '',
   ]);
   assert.equal(verified.status, 0, verified.stderr);
+  fs.unlinkSync(`${setup}.sig`);
+  assert.match(generate(release, version, options).stderr, /Missing signed Windows setup pair/);
 });
 
 test('native updater collection rejects archives either updater would refuse', (t) => {

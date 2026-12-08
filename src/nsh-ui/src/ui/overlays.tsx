@@ -1,5 +1,5 @@
 // Workspace labels, theme selection and native shell adapters for shared overlays.
-import { Clipboard, effect, signal, type Point, type ViewStyle } from "nsh";
+import { Clipboard, cleanup, effect, signal, untracked, type Point, type ViewStyle } from "nsh";
 import { UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import {
   DropdownMenu as SharedDropdownMenu, ListRowContent as SharedListRowContent, popoverWidth as sharedPopoverWidth,
@@ -54,7 +54,10 @@ export function ListRowContent(props: ListRowContentProps) {
 export type ModalHeaderProps = Omit<SharedModalHeaderProps, "compact" | "closeHitSlop">;
 export type ModalBodyProps = Omit<SharedModalBodyProps, "compact" | "scrollbarLabel">;
 export type ModalFooterProps = Omit<SharedModalFooterProps, "compact">;
-export type ModalDialogProps = Omit<SharedModalDialogProps, "compact" | "closeHitSlop" | "instantMotion" | "labels" | "notificationOptions">;
+export type ModalDialogProps = Omit<SharedModalDialogProps, "compact" | "closeHitSlop" | "instantMotion" | "labels" | "notificationOptions"> & {
+  /** A modal already gated on this signal must not register itself there. */
+  trackModalPresence?: boolean;
+};
 
 export function ModalHeader(props: ModalHeaderProps) {
   return <UiTheme.Provider value={componentAppearance()}>
@@ -74,7 +77,18 @@ export function ModalFooter(props: ModalFooterProps) {
   </UiTheme.Provider>;
 }
 
+const openDialogs = signal(0);
+
+export function hasOpenModal(): boolean {
+  return openDialogs() > 0;
+}
+
 export function ModalDialog(props: ModalDialogProps) {
+  effect(() => {
+    if (props.trackModalPresence === false || !props.open) return;
+    untracked(() => openDialogs.update(current => current + 1));
+    cleanup(() => untracked(() => openDialogs.update(current => current - 1)));
+  });
   return <UiTheme.Provider value={componentAppearance()}>
     <SharedModalDialog {...props} compact={compactLayout()} instantMotion={isHeadlessMotionSync()}
       closeHitSlop={touchSlop(controlHeight.sm)}

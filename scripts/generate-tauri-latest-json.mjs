@@ -8,6 +8,7 @@
 //                                   installed Tauri build updates through
 //   Windows/Linux native entries are emitted when requested with
 //   --required-platforms and point to the signed portable archives.
+//   A Windows native entry also carries `setup` for Inno Setup installations.
 //   manual_installers["darwin-<arch>"]    the DMG
 //   manual_installers["windows-x86_64"]   the native Windows zip
 //   manual_installers["linux-<arch>"]     the native Linux tarball
@@ -82,12 +83,20 @@ const manifest = {
 // and Linux native packages. Declaring them lets the website and the mirror
 // offer them instead of deriving filenames themselves.
 const manualInstallers = {};
+const windowsSetups = {};
 if (installerAssetsDir) {
   if (!existsSync(installerAssetsDir)) {
     fail(`Installer assets directory does not exist: ${installerAssetsDir}`);
   }
   for (const file of walkFiles(installerAssetsDir)) {
     const asset = classifyDesktopReleaseAsset(file);
+    if (asset.kind === 'windows-setup' && asset.version === version && requiredPlatforms.includes(`${asset.platform}-nsh`)) {
+      if (windowsSetups[asset.platform]) fail(`Duplicate ${asset.platform} setup executable: ${file}`);
+      const signaturePath = `${file}.sig`;
+      if (!existsSync(signaturePath)) fail(`Missing signed Windows setup pair: ${file} and ${signaturePath}`);
+      windowsSetups[asset.platform] = { url: releaseUrl(basename(file)), signature: readFileSync(signaturePath, 'utf8').trim() };
+      continue;
+    }
     if (asset.kind !== 'manual' || asset.version !== version) {
       continue;
     }
@@ -115,6 +124,11 @@ if (missingManual.length > 0) {
 const missingPlatforms = requiredPlatforms.filter((platform) => !platforms[platform]);
 if (missingPlatforms.length > 0) {
   fail(`Missing required updater platforms: ${missingPlatforms.join(', ')}`);
+}
+for (const platform of requiredPlatforms.filter((key) => /^windows-.*-nsh$/.test(key))) {
+  const setup = windowsSetups[platform.slice(0, -4)];
+  if (!setup) fail(`Missing signed Windows setup executable for ${platform}`);
+  platforms[platform].setup = setup;
 }
 manifest.platforms = Object.fromEntries(Object.entries(platforms).sort(([a], [b]) => a.localeCompare(b)));
 

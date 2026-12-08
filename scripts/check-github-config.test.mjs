@@ -2312,13 +2312,13 @@ if (process.env.READBACK_CASE === 'transport' && count === 1) process.exit(22);
 const output = process.argv[process.argv.indexOf('-o') + 1];
 const content = process.env.READBACK_CASE === 'malformed' && count === 1
   ? 'not json'
-  : JSON.stringify({ version: process.env.READBACK_CASE === 'stale' || count === 1 ? '0.2.19-beta.1' : '1.0.0-beta.1' });
+  : JSON.stringify({ version: '1.0.0-beta.1', signature: process.env.READBACK_CASE === 'stale' || count === 1 ? 'old' : 'new' });
 fs.writeFileSync(output, content);
 `, { mode: 0o755 });
   for (const scenario of ['converges', 'transport', 'malformed', 'stale']) {
     const cwd = path.join(root, scenario);
     mkdirSync(cwd);
-    writeFileSync(path.join(cwd, 'latest.published.json'), '{"version":"1.0.0-beta.1"}');
+    writeFileSync(path.join(cwd, 'latest.published.json'), '{"version":"1.0.0-beta.1","signature":"new"}');
     const result = spawnSync('bash', ['-c', step.run], {
       cwd,
       env: {

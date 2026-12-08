@@ -78,9 +78,9 @@ default product only.
   (`com.openbitfun.desktop`), same data directories, same minisign key. Release
   collection rejects an archive without that link or the native UI bundle.
 - 2.0 Beta adds `windows-x86_64-nsh`, `linux-x86_64-nsh` and
-  `linux-aarch64-nsh` with the matching signed portable package. The native
-  keys prevent a legacy desktop from treating a portable bundle as its own
-  installer. Other release lines omit the Windows and Linux updater keys.
+  `linux-aarch64-nsh` with the matching signed portable package. The Windows
+  entry also includes a signed `setup` executable for installations managed by
+  Inno Setup. Other release lines omit the Windows and Linux updater keys.
 - `manual_installers` lists the DMGs, the Windows zip and both Linux tarballs;
   the mirror and the website `downloads.json` offer them. Each `downloads.json`
   entry also carries `fileName`, `format` (`dmg`, `zip`, `tar.gz`, ...) and `kind`:
@@ -272,15 +272,20 @@ and advances `channel-v2-beta/latest-v1.json` after verification. Official
 builds fall back to `https://openbitfun.com/release/v2/beta/latest-v1.json`.
 The mutable channel tag defaults to the repository's default branch. The
 versioned tag on the prerelease branch supplies all build inputs.
-The first version is installed manually. Windows and Linux users extract the
-full portable bundle into a user-writable application directory. On Linux the
-installation's parent filesystem also needs atomic directory exchange.
-The updater stages the signed bundle and replaces the installation directory.
+The first version is installed manually. Windows installations created with the
+signed setup executable upgrade through Inno Setup. Portable Windows and Linux
+users extract the full bundle into a user-writable application directory. On
+Linux the installation's parent filesystem needs atomic directory exchange.
+The portable updater stages the signed bundle and replaces the installation directory.
 Keep sessions, workspaces and personal files outside the application directory.
 
-When automatic updates are enabled, the desktop backend checks and stages
-updates in the background. The local UI prompts to restart once an update is
-verified. Before the first public beta, exercise a signed test upgrade on
+With automatic checks enabled, the foreground app reuses a successful check
+from the previous two hours on startup and otherwise checks every six hours.
+The first failed check retries after 30 minutes. Repeated failures wait six
+hours. A version reminder offers an explicit download, a 24-hour deferral, or
+skipping that version. The backend downloads only on request, and the UI asks
+for confirmation after the package is verified. Before the first public beta,
+exercise a signed test upgrade on
 macOS arm64/x64, Windows x64 and Linux arm64/x64 using a test feed and isolated
 profiles. Also check rollback or refusal on a damaged package or unwritable
 installation, and confirm that the GitHub Latest and 1.x Beta checks return 1.x.

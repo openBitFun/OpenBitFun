@@ -50,6 +50,7 @@ import {
   toggleWindowFullscreen,
   toggleWindowMaximize,
   trafficLightInsetPx,
+  updateWindowForeground,
   usesNativeDragRegions,
   windowControlsRightInsetPx,
   windowMaximized,
@@ -280,6 +281,7 @@ import {
 } from "./src/ui/motion";
 import {
   FloatingNotice,
+  hasOpenModal,
   ContextMenuOverlay,
   DropdownMenu,
   SelectDropdown,
@@ -308,7 +310,7 @@ import {
 } from "./src/ui/AccountAuthModal";
 import { RemoteDisclaimerModal } from "./src/ui/RemoteDisclaimerModal";
 import { createLazyScene } from "./src/ui/lazyScene";
-import { AboutDialog, openAboutDialog } from "./src/ui/AboutDialog";
+import { AboutDialog, aboutOpen, openAboutDialog } from "./src/ui/AboutDialog";
 import { LanWebUiDialog, openLanWebUiDialog } from "./src/ui/LanWebUiDialog";
 import {
   clearNotifications,
@@ -938,10 +940,9 @@ function AccountAvatar(props: { size: number; testID?: string }) {
           {accountDisplay().identity?.initial ?? ""}
         </Text>
       </If>
-      {/* An update that is ready: a 6 px accent dot on the avatar, no banner. */}
-      <If when={updatePhase() === "ready"}>
+      <If when={updatePhase() === "available" || updatePhase() === "ready"}>
         <View
-          accessibilityLabel="account-update-ready"
+          accessibilityLabel={updatePhase() === "ready" ? "account-update-ready" : "account-update-available"}
           style={{
             position: "absolute",
             right: -space.hair,
@@ -985,7 +986,8 @@ function accountMenuItems(): DropdownMenuItem[] {
       label: tr("shell.restartToUpdate"),
       icon: "refresh",
       accessibilityLabel: "footer-update-install",
-      onSelect: () => void installAppUpdate(),
+      disabled: updateRebootRequired(),
+      onSelect: () => requestAppUpdateInstall(),
     });
   } else if (inAppUpdatesAvailable()) {
     items.push({ ...updateMenuItem() });
@@ -1324,11 +1326,20 @@ function errorText(error: unknown): string {
 
 type UpdatePhase = "idle" | "checking" | "available" | "downloading" | "verifying" | "ready" | "installing";
 type UpdateDownload = { version: string; phase: "downloading" | "verifying"; fraction: number | null };
-type PendingAppUpdate = { version?: string; installError?: string };
-type AppUpdateStatus = { download: UpdateDownload | null; pending: PendingAppUpdate | null };
+type PendingAppUpdate = { version?: string; installError?: string; rebootRequired?: boolean };
+type AppUpdateStatus = {
+  download: UpdateDownload | null;
+  pending: PendingAppUpdate | null;
+  available?: { version: string } | null;
+  reminderAt?: number | null;
+};
 const updatePhase = signal<UpdatePhase>("idle");
 const updateVersion = signal<string>("");
 const updateFraction = signal<number | null>(null);
+const updateReminderAt = signal<number | null | undefined>(undefined);
+const updateReminderDue = signal(false);
+const updateNoticeRequested = signal(false);
+const updateRebootRequired = signal(false);
 let updateRevision = 0;
 
 function isUpdateDownloading(): boolean {
@@ -1380,11 +1391,23 @@ function showReadyUpdate(pending: PendingAppUpdate | null, notify: boolean): voi
   const changed = pending.version !== updateVersion() || updatePhase() !== "ready";
   updateVersion.set(pending.version);
   updatePhase.set("ready");
-  if (pending.installError) {
+  updateRebootRequired.set(pending.rebootRequired === true);
+  if (pending.rebootRequired) {
+    if (changed) pushToast(tr("shell.updates.rebootRequired"), "info");
+  } else if (pending.installError) {
     pushToast(tr("shell.updates.failed", { error: errorText(pending.installError) }), "error");
   } else if (notify && changed) {
     pushToast(tr("shell.updates.readyVersion", { version: pending.version }), "info");
   }
+}
+
+function showAvailableUpdate(version: string, notify: boolean): void {
+  const phase = updatePhase();
+  if (!version || (phase !== "idle" && phase !== "available")) return;
+  const changed = phase !== "available" || version !== updateVersion();
+  updateVersion.set(version);
+  updatePhase.set("available");
+  if (notify && changed) pushToast(tr("shell.updates.available", { version }), "info");
 }
 
 async function readPendingUpdate(notify = false): Promise<void> {
@@ -1396,9 +1419,16 @@ async function readPendingUpdate(notify = false): Promise<void> {
     });
     if (revision !== updateRevision) return;
     if (status && "download" in status) {
+      const hasReminder = "reminderAt" in status;
+      if (hasReminder) updateReminderAt.set(status.reminderAt ?? null);
       if (status.download) applyUpdateDownload(status.download);
-      else if (status.pending) showReadyUpdate(status.pending, notify);
+      else if (status.pending) showReadyUpdate(status.pending, notify && !hasReminder);
+      else if (status.available) showAvailableUpdate(status.available.version, notify && !hasReminder);
       else if (isUpdateDownloading()) updatePhase.set("available");
+      else if (hasReminder && (updatePhase() === "available" || updatePhase() === "ready")) {
+        updateNoticeRequested.set(false);
+        updatePhase.set("idle");
+      }
     } else {
       showReadyUpdate(status, notify);
     }
@@ -1428,7 +1458,8 @@ async function checkForAppUpdates(): Promise<void> {
       } else {
         updateVersion.set(result.latestVersion);
         updatePhase.set("available");
-        pushToast(tr("shell.updates.available", { version: result.latestVersion }), "info");
+        if (updateReminderAt() !== undefined) updateNoticeRequested.set(true);
+        else pushToast(tr("shell.updates.available", { version: result.latestVersion }), "info");
       }
     } else {
       updatePhase.set(previous === "ready" ? "ready" : "idle");
@@ -1445,6 +1476,7 @@ async function downloadAppUpdate(): Promise<void> {
   const expected = updateVersion();
   if (!expected || updatePhase() !== "available") return;
   updateRevision++;
+  updateNoticeRequested.set(false);
   updateFraction.set(null);
   updatePhase.set("downloading");
   try {
@@ -1452,7 +1484,8 @@ async function downloadAppUpdate(): Promise<void> {
       expectedVersion: expected,
     });
     if (isUpdateDownloading() && updateVersion() !== expected && updateVersion() !== pending?.version) return;
-    showReadyUpdate(pending?.version ? pending : { version: expected }, true);
+    showReadyUpdate(pending?.version ? pending : { version: expected }, updateReminderAt() === undefined);
+    if (updateReminderAt() !== undefined) void readPendingUpdate();
   } catch (error) {
     showUpdateDownloadFailure(expected, error);
   }
@@ -1467,8 +1500,10 @@ function showUpdateDownloadFailure(version: string, error: unknown): void {
 
 async function installAppUpdate(): Promise<void> {
   const version = updateVersion();
-  if (!version || updatePhase() !== "ready") return;
+  if (!version || updatePhase() !== "ready" || updateRebootRequired()) return;
   updateRevision++;
+  updateNoticeRequested.set(false);
+  if (updateReminderAt() !== undefined) updateReminderAt.set(null);
   updatePhase.set("installing");
   try {
     await invokeCommand<unknown>("install_pending_update", { version });
@@ -1478,8 +1513,30 @@ async function installAppUpdate(): Promise<void> {
   }
 }
 
+function requestAppUpdateInstall(): void {
+  if (updateRebootRequired()) return;
+  if (updateReminderAt() === undefined) void installAppUpdate();
+  else {
+    aboutOpen.set(false);
+    updateNoticeRequested.set(true);
+  }
+}
+
+async function dismissAppUpdateReminder(action: "later" | "skip"): Promise<void> {
+  const stage = updatePhase();
+  if (stage !== "available" && stage !== "ready") return;
+  updateNoticeRequested.set(false);
+  updateReminderAt.set(null);
+  try {
+    await invokeCommand("app_update_reminder", { stage, version: updateVersion(), action });
+  } catch (error) {
+    pushToast(tr("shell.updates.failed", { error: errorText(error) }), "error");
+  } finally {
+    void readPendingUpdate();
+  }
+}
+
 function updateMenuItem(): DropdownMenuItem {
-  // A native NSH window does not run Tauri's updater; the menu says so instead of failing.
   if (!inAppUpdatesAvailable()) {
     return {
       id: "footer-updates",
@@ -1506,10 +1563,11 @@ function updateMenuItem(): DropdownMenuItem {
     case "ready":
       return {
         id: "footer-updates",
-        label: tr("shell.updates.install", { version: updateVersion() }),
+        label: updateRebootRequired() ? tr("shell.updates.rebootRequired") : tr("shell.updates.install", { version: updateVersion() }),
         icon: "refresh",
         accessibilityLabel: "footer-update-install",
-        onSelect: () => void installAppUpdate(),
+        disabled: updateRebootRequired(),
+        onSelect: requestAppUpdateInstall,
       };
     case "installing":
       return { id: "footer-updates", label: tr("shell.updates.installing"), icon: "refresh", disabled: true };
@@ -3461,6 +3519,44 @@ function AppUpdateProgressNotice() {
   );
 }
 
+function automaticUpdateForeground(): boolean {
+  return (updateWindowForeground() ?? true) && lifecycle() === "active";
+}
+
+function AppUpdateReminder() {
+  const visible = () => automaticUpdateForeground() && (updateReminderDue() || updateNoticeRequested());
+  const available = () => visible() && updatePhase() === "available" && (updateNoticeRequested() || !hasOpenModal());
+  const ready = () => visible() && updatePhase() === "ready" && !updateRebootRequired() && !hasOpenModal();
+  return (
+    <>
+      <If when={available()}>
+        <FloatingNotice persistent icon="download"
+          message={tr("shell.updates.available", { version: updateVersion() })}
+          accessibilityLabel="app-update-available-notice"
+          dismissLabel={tr("shell.updates.later")} onDismiss={() => void dismissAppUpdateReminder("later")}
+          action={<View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
+            <Button label={tr("shell.updates.skipVersion")} variant="ghost" size="xs"
+              accessibilityLabel="app-update-skip-version" onPress={() => void dismissAppUpdateReminder("skip")} />
+            <Button label={tr("shell.updates.later")} variant="secondary" size="xs"
+              accessibilityLabel="app-update-remind-later" onPress={() => void dismissAppUpdateReminder("later")} />
+            <Button label={tr("shell.updates.download", { version: updateVersion() })} variant="primary" size="xs"
+              accessibilityLabel="app-update-download" onPress={() => void downloadAppUpdate()} />
+          </View>}
+        />
+      </If>
+      <ModalDialog open={ready()} title={tr("shell.updates.readyVersion", { version: updateVersion() })}
+        size="sm" trackModalPresence={false} accessibilityLabel="app-update-install-prompt" onClose={() => void dismissAppUpdateReminder("later")}
+        footer={<View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
+          <Button label={tr("shell.updates.later")} variant="secondary" size="sm"
+            accessibilityLabel="app-update-install-later" onPress={() => void dismissAppUpdateReminder("later")} />
+          <Button label={tr("shell.restartToUpdate")} variant="primary" size="sm"
+            accessibilityLabel="app-update-confirm-install" onPress={() => void installAppUpdate()} />
+        </View>}
+      />
+    </>
+  );
+}
+
 /** The connected device or fleet now ships a newer web UI bundle; reload on the user's cue. */
 function WebUiUpdateNotice() {
   const label = () => {
@@ -3492,6 +3588,46 @@ function StudioApp() {
   });
   // Fast local-only reads first (zero network RTT): theme, font, content width, layout, window chrome.
   bindWindowShell(() => { void initWindowChrome(); });
+  const network = globalThis as {
+    navigator?: { onLine?: boolean };
+    addEventListener?: (type: string, listener: () => void) => void;
+    removeEventListener?: (type: string, listener: () => void) => void;
+  };
+  const updaterOnline = signal(network.navigator?.onLine !== false);
+  if (network.addEventListener && network.removeEventListener) {
+    const onNetworkChange = () => updaterOnline.set(network.navigator?.onLine !== false);
+    network.addEventListener("online", onNetworkChange);
+    network.addEventListener("offline", onNetworkChange);
+    cleanup(() => {
+      network.removeEventListener?.("online", onNetworkChange);
+      network.removeEventListener?.("offline", onNetworkChange);
+    });
+  }
+  let reportedForeground: boolean | undefined;
+  effect(() => {
+    if (updateWindowForeground() === undefined) return;
+    const foreground = automaticUpdateForeground() && updaterOnline();
+    if (foreground === reportedForeground) return;
+    reportedForeground = foreground;
+    untracked(() => {
+      void invokeCommand("host_shell_attach", { updateForeground: foreground }).catch(error => {
+        console.warn("Failed to report the updater window state", error);
+      });
+    });
+  });
+  effect(() => {
+    const at = updateReminderAt();
+    if (!automaticUpdateForeground() || at == null) {
+      updateReminderDue.set(false);
+      return;
+    }
+    const timeLeft = at - Date.now();
+    updateReminderDue.set(timeLeft <= 0);
+    if (timeLeft > 0) {
+      const timer = setTimeout(() => updateReminderDue.set(true), timeLeft);
+      cleanup(() => clearTimeout(timer));
+    }
+  });
   effect(() => {
     if (!inAppUpdatesAvailable()) return;
     const localUpdateEvent = (origin: string) => !origin || origin === entryDeviceId();
@@ -3504,10 +3640,16 @@ function StudioApp() {
     cleanup(listenEvent("openbitfun-update-ready", (_, meta) => {
       if (localUpdateEvent(meta.origin)) void readPendingUpdate(true);
     }));
-    cleanup(listenEvent("backend://events-dropped", (_, meta) => {
+    cleanup(listenEvent("update://available", (_, meta) => {
+      if (localUpdateEvent(meta.origin)) void readPendingUpdate(true);
+    }));
+    cleanup(listenEvent("update://state", (_, meta) => {
       if (localUpdateEvent(meta.origin)) void readPendingUpdate();
     }));
-    untracked(() => { void readPendingUpdate(); });
+    cleanup(listenEvent("backend://events-dropped", (_, meta) => {
+      if (localUpdateEvent(meta.origin)) void readPendingUpdate(true);
+    }));
+    untracked(() => { void readPendingUpdate(true); });
   });
   const localAppearanceReady = loadAppearance();
   void loadLocalFontPreference();
@@ -3978,6 +4120,7 @@ function StudioApp() {
       <BackendConnectionBanner />
       <FleetUpdateNotice />
       <AppUpdateProgressNotice />
+      <AppUpdateReminder />
       <WebUiUpdateNotice />
       <ErrorBanner />
     </View>

@@ -713,6 +713,10 @@ for p, info in data.get('platforms', {}).items():
     url = info['url']
     fname = url.split('/')[-1]
     print(f'{url}\t{fname}')
+    setup_url = info.get('setup', {}).get('url')
+    if setup_url:
+        setup_filename = setup_url.rsplit('/', 1)[-1]
+        print(f'{setup_url}\t{setup_filename}')
 ") || {
     log "ERROR: Failed to extract asset list from latest-v1.json"
     exit 1
@@ -753,6 +757,8 @@ base = '${OPENBITFUN_BASE_URL}/' + version
 for p, info in data.get('platforms', {}).items():
     fname = info['url'].split('/')[-1]
     info['url'] = base + '/' + fname
+    if info.get('setup'):
+        info['setup']['url'] = base + '/' + info['setup']['url'].rsplit('/', 1)[-1]
 for p, info in data.get('manual_installers', {}).items():
     for key in ('url', 'signature_url'):
         if info.get(key):

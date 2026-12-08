@@ -153,6 +153,7 @@ pub(super) const OPERATIONS: &[OperationDefinition] = &[
     op("add_skill",                                                  Unaudited,   Proxied,          HANDLED),
     op("ai_model_delete",                                            Agnostic,    Proxied,          HANDLED),
     op("ai_model_upsert",                                            Agnostic,    Proxied,          HANDLED),
+    op("app_update_reminder",                                       Agnostic,    ControllerLocal,  REFUSED),
     op("append_flow_chat_diagnostics",                               LocalOnly,   ControllerLocal,  REFUSED),
     op("apply_external_hook_import_command",                         Unsupported, Proxied,          HANDLED),
     op("apply_external_mcp_import_command",                          Unsupported, Proxied,          HANDLED),

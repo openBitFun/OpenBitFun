@@ -1676,6 +1676,7 @@
         "command:download_update",
         "command:cancel_app_update_download",
         "command:get_pending_update",
+        "command:app_update_reminder",
         "command:install_pending_update",
         "command:get_app_version"
       ]

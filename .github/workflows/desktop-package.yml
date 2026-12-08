@@ -1200,10 +1200,21 @@ jobs:
           cmp release-upload-assets/linux-binaries.json legacy-linux-binaries.json
 
       - name: Verify published updater manifest
+        shell: bash
         run: |
-          curl -fsSL --retry 5 --retry-delay 3 \
-            "https://github.com/${{ github.repository }}/releases/download/${{ needs.prepare.outputs.release_tag }}/latest-v1.json" \
-            -o latest.published.json
+          set -euo pipefail
+          for ((attempt = 1; ; attempt++)); do
+            if curl -fsSL --max-time 30 \
+              "https://github.com/${{ github.repository }}/releases/download/${{ needs.prepare.outputs.release_tag }}/latest-v1.json" \
+              -o latest.published.json && cmp -s release-updater-assets/latest-v1.json latest.published.json; then
+              break
+            fi
+            if [[ "$attempt" -ge 60 ]]; then
+              echo 'Published updater manifest did not converge to the staged manifest.' >&2
+              exit 1
+            fi
+            sleep 5
+          done
           node scripts/verify-tauri-latest-json.mjs \
             --manifest latest.published.json \
             --version "${{ needs.prepare.outputs.version }}" \
@@ -1326,8 +1337,7 @@ jobs:
             if curl -fsSL --max-time 30 \
               "https://github.com/${GITHUB_REPOSITORY}/releases/download/${BETA_TAG}/latest-v1.json" \
               -o "${BETA_TAG}.published.json" && \
-              jq -e --arg version "${CANDIDATE_VERSION}" \
-                '.version == $version' "${BETA_TAG}.published.json" >/dev/null; then
+              cmp -s beta-channel/latest-v1.json "${BETA_TAG}.published.json"; then
               echo "Beta channel manifest verified: ${CANDIDATE_VERSION}"
               exit 0
             fi

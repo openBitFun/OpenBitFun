@@ -681,6 +681,11 @@ export function isWindowFocused(): Promise<boolean> {
   return shell.isFocused();
 }
 
+/** Reactive foreground fact supplied by the native window, when available. */
+export function updateWindowForeground(): boolean | undefined {
+  return shell.updateForeground?.();
+}
+
 /**
  * Opens the native folder picker on this machine. Resolves the chosen path, or
  * `null` when the user cancelled. Rejects when no native picker exists (fixtures,
