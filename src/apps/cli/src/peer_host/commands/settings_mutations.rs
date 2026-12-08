@@ -37,6 +37,21 @@ fn mint_model_id() -> String {
     format!("model_{}", &id[..12])
 }
 
+/// The model names this device's image services generate with.
+///
+/// Mirrors the desktop command: the models view names a model that `ai.models`
+/// and `media.image_services` both configure.
+async fn image_service_model_names() -> Vec<String> {
+    let media = match openbitfun_core::service::config::get_global_config_service().await {
+        Ok(config) => config
+            .get_config::<Value>(Some("media"))
+            .await
+            .unwrap_or(Value::Null),
+        Err(_) => Value::Null,
+    };
+    model_providers::image_service_model_names(&media)
+}
+
 pub(crate) async fn get_ai_model_settings() -> Result<Value, String> {
     let models = openbitfun_core::service::config::get_global_config_service()
         .await
@@ -44,7 +59,12 @@ pub(crate) async fn get_ai_model_settings() -> Result<Value, String> {
         .get_config::<Value>(Some("ai.models"))
         .await
         .map_err(|e| e.to_string())?;
-    model_providers::settings_view(&models)
+    let mut view = model_providers::settings_view(&models)?;
+    let image_service_models = image_service_model_names().await;
+    let conflicts =
+        model_providers::mark_image_service_models(&mut view["models"], &image_service_models);
+    view["imageServiceConflicts"] = json!(conflicts);
+    Ok(view)
 }
 
 pub(crate) async fn update_ai_model_provider(args: &Value) -> Result<Value, String> {
@@ -57,7 +77,12 @@ pub(crate) async fn update_ai_model_provider(args: &Value) -> Result<Value, Stri
     })
     .await?;
     let (ids, clamped_ids) = written.unwrap_or_default();
-    model_providers::saved_view(&models, ids, clamped_ids)
+    let mut view = model_providers::saved_view(&models, ids, clamped_ids)?;
+    let image_service_models = image_service_model_names().await;
+    let conflicts =
+        model_providers::mark_image_service_models(&mut view["models"], &image_service_models);
+    view["imageServiceConflicts"] = json!(conflicts);
+    Ok(view)
 }
 
 pub(crate) async fn ai_model_upsert(args: &Value) -> Result<Value, String> {
@@ -75,7 +100,12 @@ pub(crate) async fn ai_model_upsert(args: &Value) -> Result<Value, String> {
     })
     .await?;
     let (ids, clamped_ids) = written.unwrap_or_default();
-    model_providers::saved_view(&models, ids, clamped_ids)
+    let mut view = model_providers::saved_view(&models, ids, clamped_ids)?;
+    let image_service_models = image_service_model_names().await;
+    let conflicts =
+        model_providers::mark_image_service_models(&mut view["models"], &image_service_models);
+    view["imageServiceConflicts"] = json!(conflicts);
+    Ok(view)
 }
 
 pub(crate) async fn ai_model_delete(args: &Value) -> Result<Value, String> {

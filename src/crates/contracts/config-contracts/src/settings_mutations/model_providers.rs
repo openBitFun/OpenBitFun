@@ -143,6 +143,81 @@ pub fn saved_view(
     Ok(view)
 }
 
+/// Why a stored model cannot run a session: a media image service generates
+/// with the same model name, so the entry configures an image model.
+pub const IMAGE_SERVICE_MODEL_REASON: &str =
+    "This model is configured as an image service and cannot run a session";
+
+/// The model names the stored `media` config generates images with.
+///
+/// Read through the typed config so the rule lives in
+/// [`MediaConfig::image_service_model_names`]; a `media` section this build
+/// cannot read names nothing.
+pub fn image_service_model_names(media: &Value) -> Vec<String> {
+    serde_json::from_value::<crate::types::MediaConfig>(media.clone())
+        .map(|config| config.image_service_model_names())
+        .unwrap_or_default()
+}
+
+/// The stored `ai.models` model names an image service also generates with.
+///
+/// `media.image_services` and `ai.models` are separate namespaces, so one model
+/// name in both is two configurations of one model.
+pub fn image_service_conflicts(models: &Value, image_service_models: &[String]) -> Vec<String> {
+    if image_service_models.is_empty() {
+        return Vec::new();
+    }
+    let entries = models.as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut conflicts: Vec<String> = Vec::new();
+    for entry in entries {
+        let name = entry
+            .get("model_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        if name.is_empty() || !image_service_models.iter().any(|used| used == name) {
+            continue;
+        }
+        if !conflicts.iter().any(|known| known == name) {
+            conflicts.push(name.to_owned());
+        }
+    }
+    conflicts
+}
+
+/// Marks the stored models an image service also generates with as unavailable,
+/// so no picker and no default-model slot offers one as a session's model.
+///
+/// The stored entry itself is untouched: the configuration stays readable, and
+/// disabling the service makes the model available again. Returns the names it
+/// marked, in stored order.
+pub fn mark_image_service_models(
+    models: &mut Value,
+    image_service_models: &[String],
+) -> Vec<String> {
+    let Some(entries) = models.as_array_mut() else {
+        return Vec::new();
+    };
+    let mut marked: Vec<String> = Vec::new();
+    for entry in entries.iter_mut() {
+        let name = entry
+            .get("model_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if name.is_empty() || !image_service_models.iter().any(|used| used == &name) {
+            continue;
+        }
+        entry["enabled"] = json!(false);
+        entry["unavailableReason"] = json!(IMAGE_SERVICE_MODEL_REASON);
+        if !marked.contains(&name) {
+            marked.push(name);
+        }
+    }
+    marked
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderPatch {
@@ -555,5 +630,70 @@ mod tests {
         );
         assert_eq!(current[0]["auth"]["type"], "subscription");
         assert!(error.contains("unsupported authentication method"));
+    }
+
+    #[test]
+    fn image_service_names_come_from_enabled_media_services_only() {
+        let media = json!({"image_services": [
+            {"id":"one","model_name":"gemini-nano-banana-2.1","enabled":true},
+            {"id":"two","model_name":"  ","enabled":true},
+            {"id":"three","model_name":"gpt-image-1","enabled":false},
+            {"id":"four","model_name":"seedream-4","enabled":true}
+        ]});
+        assert_eq!(
+            image_service_model_names(&media),
+            vec![
+                "gemini-nano-banana-2.1".to_string(),
+                "seedream-4".to_string()
+            ]
+        );
+        assert!(image_service_model_names(&Value::Null).is_empty());
+        assert!(image_service_model_names(&json!({"image_services": null})).is_empty());
+    }
+
+    #[test]
+    fn a_model_name_both_namespaces_configure_is_reported_once() {
+        let models = json!([
+            {"id":"m-a","model_name":"gemini-nano-banana-2.1"},
+            {"id":"m-b","model_name":"gemini-nano-banana-2.1"},
+            {"id":"m-c","model_name":"gpt-5"},
+            {"id":"m-d","model_name":"seedream-4"}
+        ]);
+        let services = image_service_model_names(&json!({"image_services": [
+            {"id":"one","model_name":"gemini-nano-banana-2.1","enabled":true}
+        ]}));
+        assert_eq!(
+            image_service_conflicts(&models, &services),
+            vec!["gemini-nano-banana-2.1".to_string()]
+        );
+        // No image service configured: nothing to report, however many models exist.
+        assert!(image_service_conflicts(&models, &[]).is_empty());
+        assert!(image_service_conflicts(&json!({"not":"a list"}), &services).is_empty());
+    }
+
+    #[test]
+    fn a_model_an_image_service_generates_with_is_not_offered_as_a_session_model() {
+        let mut models = json!([
+            {"id":"m-a","model_name":"gemini-nano-banana-2.1","enabled":true,"name":"Gemini"},
+            {"id":"m-b","model_name":"gpt-5","enabled":true,"name":"GPT"}
+        ]);
+        let services = vec!["gemini-nano-banana-2.1".to_string()];
+        assert_eq!(
+            mark_image_service_models(&mut models, &services),
+            vec!["gemini-nano-banana-2.1".to_string()]
+        );
+        assert_eq!(models[0]["enabled"], json!(false));
+        assert_eq!(
+            models[0]["unavailableReason"],
+            json!(IMAGE_SERVICE_MODEL_REASON)
+        );
+        // Everything the entry configured stays readable, and another model is untouched.
+        assert_eq!(models[0]["name"], json!("Gemini"));
+        assert_eq!(models[1]["enabled"], json!(true));
+        assert!(models[1].get("unavailableReason").is_none());
+        // Nothing configured, nothing marked.
+        let mut untouched = json!([{"id":"m-b","model_name":"gpt-5","enabled":true}]);
+        assert!(mark_image_service_models(&mut untouched, &[]).is_empty());
+        assert_eq!(untouched[0]["enabled"], json!(true));
     }
 }

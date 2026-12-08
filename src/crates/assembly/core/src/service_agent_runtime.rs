@@ -2691,6 +2691,11 @@ impl CoreServiceAgentRuntime {
                 &effective_ai,
             );
         let ai_config: AIConfig = global_config.ai;
+        // A name a media image service generates with belongs to that service: the
+        // entry of the same name configures an image model, so no session may run
+        // on it. The stored configuration is untouched; disabling the service
+        // gives the model back.
+        let image_service_models = global_config.media.image_service_model_names();
         let defaults = ai_config.api_default_models();
         let models_dev = load_models_dev_reasoning_catalog().await;
         let models_dev_reasoning_catalog =
@@ -2705,22 +2710,28 @@ impl CoreServiceAgentRuntime {
                 .into_iter()
                 .filter(|model| !model.uses_retired_subscription()),
         )
-        .map(|model| async move {
-            let reasoning = project_model_reasoning_catalog(&model, reasoning_catalog, proxy).await;
-            RemoteModelFacts {
-                id: model.id,
-                name: model.name,
-                provider: model.provider,
-                base_url: model.base_url,
-                model_name: model.model_name,
-                context_window: model.context_window,
-                enabled: model.enabled,
-                capabilities: model
-                    .capabilities
-                    .into_iter()
-                    .map(remote_model_capability_fact)
-                    .collect(),
-                reasoning: Some(reasoning),
+        .map(|model| {
+            let image_service_model = image_service_models
+                .iter()
+                .any(|used| used == &model.model_name);
+            async move {
+                let reasoning =
+                    project_model_reasoning_catalog(&model, reasoning_catalog, proxy).await;
+                RemoteModelFacts {
+                    id: model.id,
+                    name: model.name,
+                    provider: model.provider,
+                    base_url: model.base_url,
+                    model_name: model.model_name,
+                    context_window: model.context_window,
+                    enabled: model.enabled && !image_service_model,
+                    capabilities: model
+                        .capabilities
+                        .into_iter()
+                        .map(remote_model_capability_fact)
+                        .collect(),
+                    reasoning: Some(reasoning),
+                }
             }
         })
         .buffered(8)

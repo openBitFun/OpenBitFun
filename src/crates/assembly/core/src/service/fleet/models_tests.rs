@@ -65,7 +65,7 @@ fn a_device_publishes_its_enabled_chat_models_without_relay_entries_or_secrets()
         configured("m-fast", "", "anthropic", vec![ModelCapability::TextChat]),
     ];
     ai.default_models.primary = Some("m-fast".into());
-    let catalog = catalog_of(&ai);
+    let catalog = catalog_of(&ai, &[]);
     let ids: Vec<&str> = catalog.iter().map(|m| m.model_id.as_str()).collect();
     assert_eq!(ids, ["m-chat", "m-fast"]);
     assert_eq!(
@@ -88,6 +88,37 @@ fn a_device_publishes_its_enabled_chat_models_without_relay_entries_or_secrets()
     );
     let wire = serde_json::to_string(&catalog).unwrap();
     assert!(!wire.contains("fixture-secret") && !wire.contains("example.invalid"));
+}
+
+#[test]
+fn a_model_an_image_service_generates_with_is_not_published_as_a_chat_model() {
+    let mut ai = ConfigAIConfig::default();
+    ai.models = vec![
+        AIModelConfig {
+            model_name: "gemini-nano-banana-2.1".into(),
+            ..configured(
+                "m-image",
+                "Gemini",
+                "gemini",
+                vec![ModelCapability::TextChat],
+            )
+        },
+        AIModelConfig {
+            model_name: "gpt-5".into(),
+            ..configured("m-chat", "GPT", "openai", vec![ModelCapability::TextChat])
+        },
+    ];
+    // The image service owns the name, so the entry of that name configures an
+    // image model and no session can run on it.
+    let catalog = catalog_of(&ai, &["gemini-nano-banana-2.1".to_string()]);
+    let ids: Vec<&str> = catalog
+        .iter()
+        .map(|model| model.model_id.as_str())
+        .collect();
+    assert_eq!(ids, ["m-chat"]);
+    // Without the service the same configuration publishes both.
+    let published = catalog_of(&ai, &[]);
+    assert_eq!(published.len(), 2);
 }
 
 fn choice(device: &str, model: &str, this: bool) -> FleetModelChoice {
@@ -167,7 +198,7 @@ fn catalog_of_publishes_image_understanding_for_multimodal_category_models() {
     multimodal.category = crate::service::config::types::ModelCategory::Multimodal;
     ai.models = vec![multimodal];
 
-    let catalog = catalog_of(&ai);
+    let catalog = catalog_of(&ai, &[]);
     assert_eq!(catalog.len(), 1);
     assert!(
         catalog[0]
@@ -519,7 +550,7 @@ fn two_models_that_read_the_same_are_numbered_in_the_published_catalog() {
         },
         twin("c"),
     ];
-    let catalog = catalog_of(&ai);
+    let catalog = catalog_of(&ai, &[]);
     let shown: Vec<(&str, &str)> = catalog
         .iter()
         .map(|m| (m.label.as_str(), m.detail.as_str()))

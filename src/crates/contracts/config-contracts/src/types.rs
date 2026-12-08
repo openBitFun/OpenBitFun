@@ -1220,6 +1220,20 @@ impl ImageServiceConfig {
 }
 
 impl MediaConfig {
+    /// The model names its enabled image services generate with.
+    ///
+    /// These names belong to the media namespace: an `ai.models` entry that
+    /// reuses one configures an image model, not a session model.
+    pub fn image_service_model_names(&self) -> Vec<String> {
+        self.image_services
+            .iter()
+            .filter(|service| service.enabled)
+            .map(|service| service.model_name.trim())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub fn into_api_settings(mut self) -> Self {
         if self.image_services.iter().any(|service| {
             service.uses_retired_subscription()
