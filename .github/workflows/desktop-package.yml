@@ -432,6 +432,22 @@ jobs:
       - name: Build plugin Host resources
         run: pnpm run plugin-host:prepare
 
+      - name: Install LLVM tools for the NSH browser runtime on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          llvm_bin="$(brew --prefix llvm@18)/bin"
+          if [[ ! -x "${llvm_bin}/clang" ]]; then
+            llvm_bin="$(brew --prefix llvm)/bin"
+          fi
+          if [[ ! -x "${llvm_bin}/clang" ]]; then
+            brew install llvm
+          fi
+          echo "CC_wasm32_unknown_unknown=${llvm_bin}/clang" >> "$GITHUB_ENV"
+          echo "AR_wasm32_unknown_unknown=${llvm_bin}/llvm-ar" >> "$GITHUB_ENV"
+
       - name: Build desktop app
         run: ${{ matrix.platform.build_command }}${{ runner.os == 'Windows' && ' --no-installer' || '' }}
 

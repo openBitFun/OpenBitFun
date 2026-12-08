@@ -15,7 +15,8 @@ import { findMatchingNsh, NSH_VERSION } from './ci/install-nsh.mjs';
 const root = path.resolve(import.meta.dirname, '..');
 const version = NSH_VERSION.slice(1);
 const patches = path.join(root, 'patches', `nsh-${version}`);
-const cache = path.join(root, 'target', 'nsh-runtime', version);
+// Cargo's CI cache can keep the directory while pruning the packaged Wasm files.
+const cache = path.join(root, '.openbitfun', 'build-cache', 'nsh-runtime', version);
 const checksum = {
   core: 'ad4d1b16bf80a42175276b5e918fe38babab810f735cad7b72a7253d9d7515b3',
   base: 'c1b3a7027e64e2c3eb90011eac9ba2a5153612fc94ce708a82b3dbcd4d341e92',
