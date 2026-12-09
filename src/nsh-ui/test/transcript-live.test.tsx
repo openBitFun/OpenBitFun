@@ -3,6 +3,8 @@
 // the session is hydrated from the view's `runningTurn` snapshot.
 import { expect, open, test } from "nsh/test";
 import { createBackend, openSession } from "./support";
+import { liveTurn } from "../src/agentEvents";
+import { selectSession, selectWorkspace } from "../src/state";
 
 const DESKTOP = { width: 1440, height: 900, platform: "macos" as const };
 
@@ -264,6 +266,47 @@ test("a turn this surface followed from its start is not replayed again", async 
   await app.waitFor("Port the terminal.");
   await openSession(app, "NSH skeleton");
   await app.waitFor("Snapshot text and live text.");
+});
+
+test("switching workspaces parks a running turn before clearing the visible transcript", async () => {
+  const backend = createBackend();
+  withRunningTurn(backend, "session-1", {
+    sessionId: "session-1",
+    streamId: "stream-workspace-switch",
+    cursor: 10,
+    activeTurnId: "turn-workspace-switch",
+    events: [
+      {
+        eventName: "agentic://dialog-turn-started",
+        payload: {
+          sessionId: "session-1",
+          turnId: "turn-workspace-switch",
+          turnIndex: 2,
+          userInput: "Keep the running progress visible",
+        },
+      },
+      {
+        eventName: "agentic://text-chunk",
+        payload: {
+          sessionId: "session-1",
+          turnId: "turn-workspace-switch",
+          roundId: "r1",
+          text: "Progress before switching.",
+        },
+      },
+    ],
+  });
+
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.waitFor("Progress before switching.");
+
+  selectWorkspace("workspace-other", { loadSessions: false, syncHost: false });
+  expect(liveTurn()).toBe(null);
+  selectWorkspace("workspace-1", { loadSessions: false, syncHost: false });
+  selectSession("session-1", undefined, "workspace-1");
+  await app.waitFor("Progress before switching.");
+  expect(app.texts()).toContain("Keep the running progress visible");
 });
 
 test("a Mermaid reply keeps its source while streaming and uses the shared block when settled", async () => {

@@ -1213,6 +1213,7 @@ export async function loadWorkspaces(options?: { autoOpenRecent?: boolean }): Pr
 function clearWorkspaceSelection(): void {
   forgetRecentTails();
   batch(() => {
+    notifySessionSwitch("leave", activeSessionId(), activeSessionKey());
     setActiveWorkspaceKey(null);
     setActiveSession(null);
     sessionTurns.set([]);
@@ -1318,6 +1319,7 @@ export function selectWorkspace(
     }
   }
   batch(() => {
+    notifySessionSwitch("leave", activeSessionId(), activeSessionKey());
     setActiveWorkspaceKey(workspaceId, device);
     setActiveSession(null);
     sessionTurns.set([]);
