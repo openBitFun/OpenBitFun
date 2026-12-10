@@ -724,26 +724,24 @@ pub(crate) async fn get_session_transcript_view(
     }
     let running_turn = if is_before_page {
         None
-    } else if metadata
-        .as_ref()
-        .is_some_and(|metadata| metadata.agent_type.starts_with("acp:"))
+    } else if let Some(snapshot) =
+        crate::get_acp_client_service().and_then(|service| service.execution_snapshot(&session_id))
     {
-        crate::get_acp_client_service()
-            .and_then(|service| service.execution_snapshot(&session_id))
-            .filter(|snapshot| snapshot.running)
-            .and_then(|snapshot| {
-                let projection = snapshot.projection;
-                running_turn_snapshot_to_json(
-                    SessionEventProjectionSnapshot {
-                        session_id: projection.session_id,
-                        stream_id: projection.stream_id,
-                        cursor: projection.cursor,
-                        active_turn_id: projection.active_turn_id,
-                        events: projection.events,
-                    },
-                    true,
-                )
-            })
+        if snapshot.running {
+            let projection = snapshot.projection;
+            running_turn_snapshot_to_json(
+                SessionEventProjectionSnapshot {
+                    session_id: projection.session_id,
+                    stream_id: projection.stream_id,
+                    cursor: projection.cursor,
+                    active_turn_id: projection.active_turn_id,
+                    events: projection.events,
+                },
+                true,
+            )
+        } else {
+            None
+        }
     } else {
         state
             .agent_runtime
