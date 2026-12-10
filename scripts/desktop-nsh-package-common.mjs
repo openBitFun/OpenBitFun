@@ -51,7 +51,7 @@ import {
   readNshVersion,
   resolveNshEnvironment,
 } from "./build-desktop-web-ui.mjs";
-import { platformSource, sharedSources } from "./nsh-motion-runtime.mjs";
+import { platformSource } from "./nsh-motion-runtime.mjs";
 import { buildWithCargoInventory } from "./cargo-build-inventory.mjs";
 import { runGcBestEffort } from "./cargo-target-gc.mjs";
 import { ensureFlashgrepBinary, flashgrepBinaryName } from "./prepare-flashgrep-resource.mjs";
@@ -88,6 +88,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
     skipBuild: forwardArgs.includes("--skip-build"),
     updaterArchive: forwardArgs.includes("--updater-archive"),
     noInstaller: forwardArgs.includes("--no-installer"),
+    noArchive: forwardArgs.includes("--no-archive"),
     profileDir: profile === "dev" ? "debug" : profile,
     productConfig,
   };
@@ -321,7 +322,7 @@ function finalizeNativeUiBuild({ nshOut, app, apple, fingerprint, nshVersion }) 
   mkdirSync(dirname(stampPath), { recursive: true });
   writeFileSync(
     stampPath,
-    `${JSON.stringify({ schema: NATIVE_UI_STAMP_SCHEMA, fingerprint, nsh: nshVersion }, null, 2)}\n`,
+    `${JSON.stringify({ schema: NATIVE_UI_STAMP_SCHEMA, fingerprint, nsh: nshVersion, apple }, null, 2)}\n`,
   );
 }
 
@@ -381,8 +382,36 @@ export function buildNativeUi({ nshOut, target, release = false, force = false, 
   return { built: true, reason: plan.reason };
 }
 
+function verifyPrebuiltNativeUi({ nshOut, target }) {
+  const apple = target ? target.includes("apple-darwin") : process.platform === "darwin";
+  const stampPath = nativeUiStampPath(nshOut);
+  if (!existsSync(stampPath)) {
+    throw new Error(`OPENBITFUN_PREBUILT_UI=1 requires a prebuilt native UI stamp at ${stampPath}`);
+  }
+  const stamp = JSON.parse(readFileSync(stampPath, "utf8"));
+  if (stamp?.schema !== NATIVE_UI_STAMP_SCHEMA || typeof stamp?.fingerprint !== "string" || !stamp.fingerprint) {
+    throw new Error(`Prebuilt native UI stamp at ${stampPath} is invalid`);
+  }
+  if (typeof stamp.apple === "boolean" && stamp.apple !== apple) {
+    throw new Error(`Prebuilt native UI stamp apple=${stamp.apple} does not match target apple=${apple}`);
+  }
+  if (!existsSync(join(nshOut, "bundle.nshc")) || !existsSync(join(nshOut, "app.json"))) {
+    throw new Error(`Prebuilt native UI bundle at ${nshOut} is incomplete`);
+  }
+  if (!apple && ["harmonyos-sans", "fira-code"].some(font =>
+    !existsSync(join(nshOut, `third-party/fonts/${font}/LICENSE.txt`)))) {
+    throw new Error(`Prebuilt non-Apple native UI bundle at ${nshOut} is missing bundled font notices`);
+  }
+  return { built: false, reason: "prebuilt (OPENBITFUN_PREBUILT_UI=1)" };
+}
+
 /** Async variant of `buildNativeUi` for parallel build orchestration. */
 export async function buildNativeUiAsync({ nshOut, target, release = false, force = false, env = process.env }) {
+  if (!force && env.OPENBITFUN_PREBUILT_UI === "1") {
+    const verified = verifyPrebuiltNativeUi({ nshOut, target });
+    console.log(`[desktop-nsh] Native UI bundle ${verified.reason}`);
+    return verified;
+  }
   const nshEnv = resolveNshEnvironment(env);
   const nshVersion = readNshVersion(nshEnv);
   prepareWhiteboardRendererAsset();
@@ -433,7 +462,7 @@ export function buildDesktopCargo({ runner = false, profile, target, devServer =
   if (runner) {
     const os = target || process.platform;
     const platform = os.includes("darwin") ? "macos" : os.includes("win") ? "windows" : "linux";
-    args.push("--config", `paths = ${JSON.stringify([...sharedSources(env), platformSource(platform, env)])}`);
+    args.push("--config", `paths = ${JSON.stringify([platformSource(platform, env)])}`);
   }
   return buildWithCargoInventory(args, {
     cwd: root, env, profileDir: cargoOutDir({ profileDir, target }, outEnv),

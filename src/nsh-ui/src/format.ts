@@ -64,6 +64,8 @@ export interface ToolCallView {
   ptcToolCounts?: TranscriptToolView["ptcToolCounts"];
   /** The arguments as they were, so a card can read the ones it understands. */
   input?: unknown;
+  /** True while tool parameters are still streaming before `Started`. */
+  streamingParams?: boolean;
   /** Persisted execution status (e.g. `completed`, `error`, `running`, `cancelled`). */
   status?: string;
   interruptionReason?: string;
@@ -84,6 +86,12 @@ export interface ToolCallView {
   durationMs?: number;
   /** Epoch ms when a live tool call first started, for quiet elapsed timers. */
   startedAt?: number;
+  /** Persisted child session id linked to a subagent launch call. */
+  subagentSessionId?: string;
+  /** Model id recorded for the launched subagent session. */
+  subagentModelId?: string;
+  /** Human-readable model display name recorded for the launched subagent session. */
+  subagentModelDisplayName?: string;
   /** What a subagent the call started did, as the host nested it. */
   subagentItems?: TranscriptItemView[];
   /** A GenerativeUI call's source as it streamed (`GenUIStream`), before its arguments closed. */
@@ -149,6 +157,9 @@ export function toolCallOf(tool: TranscriptToolView, turn?: TranscriptTurnView):
     ...(tool.diffStats ? { diffStats: tool.diffStats } : {}),
     ...(tool.plan ? { plan: tool.plan } : {}),
     ...(typeof tool.durationMs === "number" ? { durationMs: tool.durationMs } : {}),
+    ...(tool.subagentSessionId ? { subagentSessionId: tool.subagentSessionId } : {}),
+    ...(tool.subagentModelId ? { subagentModelId: tool.subagentModelId } : {}),
+    ...(tool.subagentModelDisplayName ? { subagentModelDisplayName: tool.subagentModelDisplayName } : {}),
     ...(tool.subagentItems?.length ? { subagentItems: tool.subagentItems } : {}),
   };
 }
@@ -184,16 +195,30 @@ export interface FoldedProcessGroup {
   calls: ToolCallView[];
 }
 
+/** Consecutive subagent tool cards surfaced directly in the transcript as a card grid. */
+export interface SubagentCardGroup {
+  kind: "subagents";
+  key: string;
+  calls: ToolCallView[];
+}
+
+const SUBAGENT_CARD_TOOLS = new Set(["task", "agentspawn", "agentfork", "agentsendinput"]);
+
+function isSubagentCardToolName(name: string): boolean {
+  return SUBAGENT_CARD_TOOLS.has(normalizeToolName(name));
+}
+
 /**
- * One thing a reader sees in a turn, in the order it happened: only plain text
- * renders outside a fold; a standalone thinking block stays collapsed as its
- * own single toggle, and every tool call or multi-step non-text run folds into
+ * One thing a reader sees in a turn, in the order it happened: plain text and
+ * subagent card grids render outside a fold; a standalone thinking block stays
+ * collapsed as its own single toggle, and other non-text process steps fold into
  * one collapsible group row.
  */
 export type TranscriptItem =
   | { kind: "text"; key: string; text: string }
   | Extract<FoldedProcessItem, { kind: "thinking" }>
-  | FoldedProcessGroup;
+  | FoldedProcessGroup
+  | SubagentCardGroup;
 
 /**
  * The turn's items as the transcript draws them. Keys are the host's item ids,
@@ -243,18 +268,21 @@ function readTurnItems(view: TranscriptTurnView): TranscriptItem[] {
 
 /**
  * Universal transcript folding rule shared by settled and live turns:
- * only plain text renders outside a fold. Every non-text run between text
- * blocks folds together regardless of tool name, outcome, or count — with a
- * lone thinking block staying a single collapsed toggle so it opens in one
- * click instead of two.
+ * plain text and consecutive subagent calls (`AgentSpawn`, `AgentFork`, `AgentSendInput`,
+ * `Task`) render outside a fold. Every other non-text run between them folds
+ * together regardless of tool name, outcome, or count — with a lone thinking
+ * block staying a single collapsed toggle so it opens in one click instead of two.
  */
 export function foldNonTextRuns<TText extends { kind: string }>(
-  items: ReadonlyArray<TText | FoldedProcessItem | FoldedProcessGroup>,
-  isText: (item: TText | FoldedProcessItem | FoldedProcessGroup) => item is TText,
-): Array<TText | Extract<FoldedProcessItem, { kind: "thinking" }> | FoldedProcessGroup> {
-  const folded: Array<TText | Extract<FoldedProcessItem, { kind: "thinking" }> | FoldedProcessGroup> = [];
+  items: ReadonlyArray<TText | FoldedProcessItem | FoldedProcessGroup | SubagentCardGroup>,
+  isText: (item: TText | FoldedProcessItem | FoldedProcessGroup | SubagentCardGroup) => item is TText,
+): Array<TText | Extract<FoldedProcessItem, { kind: "thinking" }> | FoldedProcessGroup | SubagentCardGroup> {
+  const folded: Array<
+    TText | Extract<FoldedProcessItem, { kind: "thinking" }> | FoldedProcessGroup | SubagentCardGroup
+  > = [];
   let run: FoldedProcessItem[] = [];
-  const flush = () => {
+  let subagentRun: Array<Extract<FoldedProcessItem, { kind: "tool" }>> = [];
+  const flushRun = () => {
     if (run.length === 0) return;
     if (run.length === 1 && run[0]!.kind === "thinking") {
       folded.push(run[0]!);
@@ -270,19 +298,46 @@ export function foldNonTextRuns<TText extends { kind: string }>(
     }
     run = [];
   };
+  const flushSubagents = () => {
+    if (subagentRun.length === 0) return;
+    folded.push({
+      kind: "subagents",
+      key: `subagents:${subagentRun[0]!.key}`,
+      calls: subagentRun.map(entry => entry.call),
+    });
+    subagentRun = [];
+  };
+  const pushItem = (entry: FoldedProcessItem) => {
+    if (entry.kind === "tool" && isSubagentCardToolName(entry.call.name)) {
+      flushRun();
+      subagentRun.push(entry);
+      return;
+    }
+    flushSubagents();
+    run.push(entry);
+  };
   for (const item of items) {
     if (isText(item)) {
-      flush();
+      flushRun();
+      flushSubagents();
       folded.push(item);
       continue;
     }
     if (item.kind === "explore") {
-      run.push(...item.items);
+      for (const inner of item.items) pushItem(inner);
       continue;
     }
-    run.push(item);
+    if (item.kind === "subagents") {
+      flushRun();
+      item.calls.forEach((call, idx) => {
+        subagentRun.push({ kind: "tool", key: `tool:${call.id || `${item.key}-${idx}`}`, call });
+      });
+      continue;
+    }
+    pushItem(item);
   }
-  flush();
+  flushRun();
+  flushSubagents();
   return folded;
 }
 
@@ -303,7 +358,7 @@ const EDIT_TOOL_NAMES = new Set(["edit", "editfile", "multiedit", "strreplace", 
 const OTHER_STEP_TOOL_NAMES = new Set([
   "skill", "loadskill", "useskill", "invokeskill",
   "todo", "todowrite", "createplan",
-  "task", "agentspawn", "agentfork",
+  "task", "agentspawn", "agentfork", "agentsendinput",
   "askuserquestion", "submitcodereview", "launchreviewagent",
   "openbitfuncontrol", "controlhub", "worktree", "portforward",
   "generativeui", "genui", "nativeui",
@@ -625,6 +680,50 @@ export function formatRelativeTime(value?: number, nowMs: number = Date.now()): 
       : tr("format.inDays", { count: absDays });
   }
   return formatDate(value);
+}
+
+/**
+ * Compact English relative age for dense list rows (`1s`, `19m`, `16h`, `1d`,
+ * `2w`, `3mo`, `1y`), independent of the active UI locale.
+ */
+export function formatCompactRelativeTime(value?: number, nowMs: number = Date.now()): string {
+  if (!value || !Number.isFinite(value) || !Number.isFinite(nowMs)) return "";
+  const diffSec = Math.max(0, Math.floor((nowMs - value) / 1000));
+  if (diffSec < 60) return `${Math.max(1, diffSec)}s`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours}h`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 7) return `${diffDays}d`;
+  if (diffDays < 30) return `${Math.floor(diffDays / 7)}w`;
+  if (diffDays < 365) return `${Math.min(11, Math.floor(diffDays / 30))}mo`;
+  return `${Math.floor(diffDays / 365)}y`;
+}
+
+/**
+ * Compact multi-unit duration for turn metadata (`450ms`, `1s`, `1m2s`,
+ * `1h2m3s`, `1d2h3m4s`), rounding sub-second boundaries cleanly without decimals.
+ */
+export function formatCompactDuration(durationMs?: number | null): string {
+  if (durationMs === null || durationMs === undefined || !Number.isFinite(durationMs) || durationMs <= 0) {
+    return "";
+  }
+  const roundedMs = Math.round(durationMs);
+  if (roundedMs < 1000) {
+    return `${Math.max(1, roundedMs)}ms`;
+  }
+  const totalSeconds = Math.round(durationMs / 1000);
+  const days = Math.floor(totalSeconds / 86_400);
+  const hours = Math.floor((totalSeconds % 86_400) / 3_600);
+  const minutes = Math.floor((totalSeconds % 3_600) / 60);
+  const seconds = totalSeconds % 60;
+  return [
+    days > 0 ? `${days}d` : "",
+    hours > 0 ? `${hours}h` : "",
+    minutes > 0 ? `${minutes}m` : "",
+    seconds > 0 ? `${seconds}s` : "",
+  ].join("");
 }
 
 /**

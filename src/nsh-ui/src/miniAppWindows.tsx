@@ -28,7 +28,7 @@ import {
   type WebViewRef,
 } from "nsh";
 import { isAvailable, Window, type WindowOptions, type WindowRef } from "nsh/desktop";
-import { invokeCommand } from "./bridge";
+import { invokeCommand, localBinaryFileExport, localTextFileExport } from "./bridge";
 import { localizeHostError, tr } from "./i18n";
 import { resolvedScheme, palette, radii, space, textStyle } from "./theme";
 import {
@@ -43,7 +43,6 @@ import { createNormalSessionChatHooks } from "./miniAppChatBridge";
 import { openLibrary } from "./state";
 import { spacesView } from "./miniAppMarketStore";
 import { Icon, type IconName } from "./ui/icons";
-import { CrewBoardShell } from "./ui/CrewBoardChrome";
 import { Spinner } from "./ui/motion";
 import { ModalDialog } from "./ui/overlays";
 import { Button, IconButton, TextField } from "./ui/primitives";
@@ -335,6 +334,16 @@ function MiniAppWindowView(props: {
     openUrl: url => void openUrl(url).catch(() => undefined),
     writeClipboard: text => void Clipboard.writeText(text).catch(() => undefined),
     readClipboard: () => Clipboard.readText(),
+    saveTextFile: options => {
+      const exporter = localTextFileExport();
+      if (!exporter) return Promise.reject(new Error("File export is not available in this host"));
+      return exporter.run(options);
+    },
+    saveBinaryFile: options => {
+      const exporter = localBinaryFileExport();
+      if (!exporter) return Promise.reject(new Error("File export is not available in this host"));
+      return exporter.run(options);
+    },
     showNotification: props.deps.showNotification,
     pickFileDialog: props.deps.pickFileDialog,
     showMessageDialog: options =>
@@ -610,7 +619,6 @@ function MiniAppWindowView(props: {
       {/* Main body: WebView + optional collapsible Chat drawer */}
       <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
         <View style={{ flex: 1, minHeight: 0, position: "relative" }}>
-          <CrewBoardShell session={session}>
           <If when={session.bootstrap()}>
             {boot => (
               <WebView
@@ -625,18 +633,20 @@ function MiniAppWindowView(props: {
                 baseUrl={boot().baseUrl}
                 incognito
                 injectedJavaScriptBeforeContentLoaded={SPACE_FRAME_SHIM}
-                onDownload={session.appId === "builtin-mind-map" ? event => session.sendEvent("whiteboard:download", { state: event.state, filename: event.filename }) : undefined}
                 onMessage={event => void session.receive(event.data)}
                 onLoad={() => void session.pageLoaded()}
                 onError={event => {
+                  const message = event.message || "error";
+                  if (session.status() === "ready" && /navigation to .* is not granted/i.test(message)) {
+                    return;
+                  }
                   session.status.set("failed");
-                  session.error.set(event.message || "error");
+                  session.error.set(message);
                 }}
-                style={{ flex: 1, minHeight: 0, alignSelf: "stretch" }}
+                style={{ flex: 1, minHeight: 0, alignSelf: "stretch", backgroundColor: palette().canvas }}
               />
             )}
           </If>
-          </CrewBoardShell>
 
           <If when={session.status() === "opening" || session.status() === "failed"}>
             <View

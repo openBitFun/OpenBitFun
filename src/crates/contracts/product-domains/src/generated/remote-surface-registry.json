@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "fnv1a64:4dd3416df9a24ca8",
+  "digest": "fnv1a64:6b47b88da481181a",
   "capabilities": {
     "ids": [
       "model_routing_v1",
@@ -5866,7 +5866,7 @@
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteUnsupported",
       "peer": {
-        "kind": "operator_only"
+        "kind": "controller_local"
       },
       "cliPeer": {
         "kind": "unsupported",
@@ -6075,6 +6075,18 @@
       },
       "cliPeer": {
         "kind": "handled"
+      }
+    },
+    {
+      "id": "read_bundled_renderer_asset",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
       }
     },
     {
@@ -12251,9 +12263,7 @@
     {
       "id": "open_file_in_external_app",
       "route": {
-        "kind": "by_owner",
-        "entity": "workspace",
-        "path": "request.workspaceId"
+        "kind": "entry_local"
       }
     },
     {

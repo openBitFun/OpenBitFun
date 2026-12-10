@@ -1316,6 +1316,7 @@ fn remote_chat_history_turn_from_core_turn(
                 .tool_items
                 .iter()
                 .map(|item| RemoteChatHistoryToolItem {
+                    subagent_session_id: item.subagent_session_id.clone(),
                     id: item.id.clone(),
                     name: item.effective_name().to_string(),
                     call: RemoteChatHistoryToolCall {
@@ -1348,6 +1349,8 @@ fn remote_chat_history_turn_from_core_turn(
                     order_index: item.order_index,
                     is_subagent: item.is_subagent_item.unwrap_or(false),
                     parent_task_tool_id: item.parent_task_tool_id.clone(),
+                    subagent_model_id: item.subagent_model_id.clone(),
+                    subagent_model_display_name: item.subagent_model_display_name.clone(),
                 })
                 .collect(),
         })
@@ -2690,7 +2693,10 @@ impl CoreServiceAgentRuntime {
                 &global_config,
                 &effective_ai,
             );
-        let ai_config: AIConfig = global_config.ai;
+        let mut ai_config = global_config.ai;
+        global_config
+            .media
+            .disable_image_service_models(&mut ai_config);
         let defaults = ai_config.api_default_models();
         let models_dev = load_models_dev_reasoning_catalog().await;
         let models_dev_reasoning_catalog =

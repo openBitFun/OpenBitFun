@@ -241,6 +241,7 @@ export interface TranscriptImage {
 }
 
 export interface TranscriptToolView {
+  subagentSessionId?: string;
   ptcToolCounts?: Record<string, number>;
   id: string;
   name: string;
@@ -259,6 +260,8 @@ export interface TranscriptToolView {
   durationMs?: number;
   startMs?: number;
   plan?: { file_path?: string; filePath?: string; name: string; overview?: string };
+  subagentModelId?: string;
+  subagentModelDisplayName?: string;
   /** What a subagent this call started did; never the parent's own answer. */
   subagentItems?: TranscriptItemView[];
 }
@@ -328,6 +331,7 @@ export interface TranscriptContextUsage {
 }
 
 export interface SessionTranscriptView {
+  isSubagent?: boolean;
   /** Last measured context size, when the session owner has a persisted reading. */
   contextUsage?: TranscriptContextUsage;
   externalHistory?: ExternalTranscriptHistory;
@@ -385,11 +389,52 @@ export const getSessionTranscriptView = (
   }, options);
 
 /** Reads the owner metadata for a session whose fleet row only carries a summary. */
-export const loadPersistedSessionMetadata = (sessionId: string, workspaceId: string) =>
+export const loadPersistedSessionMetadata = (sessionId: string, workspaceId: string, options?: InvokeCommandOptions) =>
   invokeCommand<SessionSummary | null>("load_persisted_session_metadata", {
     session_id: sessionId,
     workspace_id: workspaceId,
-  });
+  }, options);
+
+export interface SessionLineageEntry {
+  sessionId: string;
+  sessionName?: string;
+  agentType?: string;
+  createdAtMs?: number;
+  status?: string;
+  activeTurnId?: string;
+  parentSessionId?: string;
+  parentToolCallId?: string;
+  subagentType?: string;
+  agentId?: string;
+  workspaceId?: string;
+  workspacePath?: string;
+  remoteConnectionId?: string;
+  remoteSshHost?: string;
+  unreadCompletion?: string;
+  needsUserAttention?: string;
+}
+
+export interface SessionLineageSnapshot {
+  rootSessionId?: string;
+  anchorSessionId?: string;
+  entries?: SessionLineageEntry[];
+  sessions?: SessionLineageEntry[];
+}
+
+export const getSessionLineage = (
+  sessionId: string,
+  workspaceId?: string | null,
+  options?: InvokeCommandOptions,
+) =>
+  invokeCommand<SessionLineageSnapshot | null>(
+    "get_session_lineage",
+    {
+      session_id: sessionId,
+      ...(workspaceId ? { workspace_id: workspaceId } : {}),
+      workspace_path: "",
+    },
+    options,
+  );
 
 export interface OperationDiffResult {
   filePath: string;
@@ -1267,6 +1312,7 @@ export interface SessionCommandDescriptor {
   idleOnly: boolean;
   available: boolean;
   args?: string[];
+  argHint?: string;
 }
 
 export const listSessionCommands = (sessionId: string | null, route?: InvokeCommandOptions) =>
@@ -1277,7 +1323,7 @@ export const executeSessionCommand = (request: {
   id: string;
   arg?: string;
   workspaceId?: string;
-}, route?: InvokeCommandOptions) => invokeCommand<{ id: string; outcome: string; turnId?: string }>("execute_session_command", request, route);
+}, route?: InvokeCommandOptions) => invokeCommand<{ id: string; outcome: string; turnId?: string; prune?: { recentTurns: number; earlierUserMessages: number; imagesReplaced: number; exceedsWindow: boolean } }>("execute_session_command", request, route);
 
 export const stopDialogTurn = (sessionId: string, dialogTurnId?: string, route?: InvokeCommandOptions) =>
   invokeCommand<{ turnId: string; method: string }>("stop_dialog_turn", {

@@ -2,12 +2,12 @@
   "schemaVersion": 2,
   "generatedFrom": "src/shared/interactive-capabilities/catalog.json",
   "catalogDigest": "d80601a6faf98eacd1a5136ab0ec4d12829845ad4d90e72f61a75f4740c33af6",
-  "commandCount": 736,
+  "commandCount": 737,
   "coverage": {
-    "commandCount": 736,
+    "commandCount": 737,
     "documentedCommandCount": 644,
-    "implementationCommandCount": 92,
-    "implementationDigest": "01413742f82c54132f20a91ebe5eb96b61d9a9030503b10944e83361b42f2c67"
+    "implementationCommandCount": 93,
+    "implementationDigest": "bb69d64c4768f0cf76c2e415d6951b2c7ada4bc3cc56fec4e26a689667e1bb18"
   },
   "commands": [
     {
@@ -385,7 +385,7 @@
       "visibility": "implementation",
       "rustPath": "api::settings_mutation_api::ai_model_upsert",
       "sourceFile": "src/apps/desktop/src/api/settings_mutation_api.rs",
-      "signature": "fn ai_model_upsert( app: HostHandle, request: AiModelUpsertCommandRequest, ) -> Result<Value, String>",
+      "signature": "fn ai_model_upsert( app: HostHandle, state: State<'_, AppState>, request: AiModelUpsertCommandRequest, ) -> Result<Value, String>",
       "remoteWorkspacePolicy": "WorkspaceAgnostic"
     },
     {
@@ -7647,6 +7647,20 @@
       "remoteWorkspacePolicy": "LegacyUnaudited"
     },
     {
+      "id": "read_bundled_renderer_asset",
+      "moduleId": "obp",
+      "capabilityId": "feature.remote-connect",
+      "capabilityIds": [
+        "feature.remote-connect"
+      ],
+      "documentedItemIds": [],
+      "visibility": "implementation",
+      "rustPath": "backend_protocol::ws::read_bundled_renderer_asset",
+      "sourceFile": "src/apps/desktop/src/backend_protocol/ws/obp_api.rs",
+      "signature": "fn read_bundled_renderer_asset( request: ReadBundledRendererAssetRequest, ) -> Result<String, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
       "id": "read_file_content",
       "moduleId": "commands",
       "capabilityId": null,
@@ -11192,7 +11206,7 @@
       "visibility": "documented",
       "rustPath": "api::settings_mutation_api::update_ai_model_provider",
       "sourceFile": "src/apps/desktop/src/api/settings_mutation_api.rs",
-      "signature": "fn update_ai_model_provider( app: HostHandle, request: ProviderChange, ) -> Result<Value, String>",
+      "signature": "fn update_ai_model_provider( app: HostHandle, state: State<'_, AppState>, request: ProviderChange, ) -> Result<Value, String>",
       "remoteWorkspacePolicy": "WorkspaceAgnostic"
     },
     {

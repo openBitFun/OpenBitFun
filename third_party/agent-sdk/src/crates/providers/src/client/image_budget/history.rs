@@ -96,9 +96,10 @@ fn normalize(mime: &str, data: &str, resizable: bool) -> Result<Option<(String, 
         use obf_agent_core::types::tool_image_attachment::{
             MAX_IMAGE_BASE64_BYTES, MAX_IMAGE_EDGE,
         };
-        let dimensions = obf_agent_core::types::token_estimate::inline_image_dimensions(mime, data);
         if data.len() > MAX_IMAGE_BASE64_BYTES
-            || (resizable && dimensions.is_some_and(|(w, h)| w.max(h) > MAX_IMAGE_EDGE))
+            || (resizable
+                && obf_agent_core::types::token_estimate::inline_image_dimensions(mime, data)
+                    .is_some_and(|(w, h)| w.max(h) > MAX_IMAGE_EDGE))
         {
             return Err(AiProviderError::classified(
                 "Image exceeds the input limit and this build cannot resize it. Supply a smaller image.".into(),
@@ -230,6 +231,15 @@ fn project_history(
 mod tests {
     use super::*;
     use crate::types::ToolImageAttachment;
+
+    #[cfg(not(feature = "vision-input"))]
+    #[test]
+    fn codec_free_projection_checks_the_long_edge_of_an_ordinary_image() {
+        // A 2,001 x 1 GIF logical screen descriptor.
+        let header = "R0lGODlh0QcBAAAAAA==";
+        assert!(normalize("image/gif", header, true).is_err());
+        assert_eq!(normalize("image/gif", header, false).unwrap(), None);
+    }
 
     #[test]
     fn oldest_images_drop_to_target_only_after_the_trigger() {

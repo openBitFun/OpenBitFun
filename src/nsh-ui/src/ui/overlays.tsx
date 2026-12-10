@@ -93,13 +93,13 @@ export function ModalDialog(props: ModalDialogProps) {
     <SharedModalDialog {...props} compact={compactLayout()} instantMotion={isHeadlessMotionSync()}
       closeHitSlop={touchSlop(controlHeight.sm)}
       labels={{ scrollbar: tr("common.verticalScrollbar"), confirmDiscard: tr("common.escapeAgainToDiscard") }}
-      notificationOptions={toastOptions()} />
+      notificationOptions={toastOptions} />
   </UiTheme.Provider>;
 }
 
 /** The workspace supplies localized labels and the system-owned presentation on iOS. */
 export type DropdownMenuProps = Omit<SharedDropdownMenuProps,
-  "compactItemHeight" | "instantMotion" | "confirmationLabels" | "renderTooltip" | "dangerPressed">;
+  "compactItemHeight" | "presentation" | "instantMotion" | "confirmationLabels" | "renderTooltip" | "dangerPressed">;
 
 export function DropdownMenu(props: DropdownMenuProps) {
   const nativePresented = signal(false);
@@ -118,6 +118,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
     <SharedDropdownMenu open={props.open && !useNativeSheet()} anchor={props.anchor} items={props.items}
       placement={props.placement} align={props.align} offset={props.offset} maxHeight={props.maxHeight}
       onClose={props.onClose} onExitComplete={props.onExitComplete}
+      presentation={compactLayout() ? "sheet" : "popover"}
       compactItemHeight={compactLayout() ? layout.touchTarget : undefined} instantMotion={isHeadlessMotionSync()}
       confirmationLabels={{ cancel: tr("common.cancel"), confirm: tr("common.confirm") }}
       renderTooltip={text => <TooltipBubble text={text} />} dangerPressed={palette().dangerHoverBg} />
@@ -157,13 +158,17 @@ async function copyToastText(text: string): Promise<boolean> {
   return false;
 }
 
-function toastOptions() {
-  return { copyLabel: tr("common.copy"), copiedLabel: tr("common.copied"), onCopy: copyToastText, surfaceColor: palette().glassOverlayBg };
-}
+// The toast host can mount before the saved appearance and locale are restored.
+const toastOptions = {
+  get copyLabel() { return tr("common.copy"); },
+  get copiedLabel() { return tr("common.copied"); },
+  onCopy: copyToastText,
+  get surfaceColor() { return palette().glassOverlayBg; },
+};
 
 /** Product labels and clipboard error handling for the shared notification stack. */
 export function ToastHost(props: { inOverlay?: boolean; bottomOffset?: number } = {}) {
   return <UiTheme.Provider value={componentAppearance()}>
-    <SharedToastHost {...toastOptions()} inOverlay={props.inOverlay} bottomOffset={props.bottomOffset} compact={compactLayout()} />
+    <SharedToastHost {...toastOptions} inOverlay={props.inOverlay} bottomOffset={props.bottomOffset} compact={compactLayout()} />
   </UiTheme.Provider>;
 }

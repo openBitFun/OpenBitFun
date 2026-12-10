@@ -34,7 +34,7 @@ import {
   type ToolCallView,
 } from "../format";
 import { tr, type MessageKey } from "../i18n";
-import { addReviewNote, editingReviewNote, removeReviewNote, reviewNotesFor, updateReviewNote, type ReviewNote } from "../reviewStore";
+import { addReviewNote, editingReviewNote, patchLineNumber, removeReviewNote, reviewNotesFor, updateReviewNote, type ReviewNote } from "../reviewStore";
 import { openSessionFileLink } from "../fileOpenAction";
 import { activeSessionId, activeSessionKey, activeWorkspace, deviceContext, selectSession } from "../state";
 import { FlowDisclosureRow, FlowRowIconSlot, flowTranscriptRowStyle } from "../../../../design-system/packages/nsh-ui/src/conversation";
@@ -133,6 +133,7 @@ const KIND_BY_NAME: Record<string, ToolKind> = {
   task: "task",
   agentspawn: "task",
   agentfork: "task",
+  agentsendinput: "task",
   askuserquestion: "question",
   submitcodereview: "review",
   viewimage: "image",
@@ -520,13 +521,34 @@ export function resetExpandedCards(): void {
 
 function toggleCard(cardId: string): void {
   const entry = expandedSignal(cardId);
-  entry.set(!entry());
+  const open = !entry();
+  entry.set(open);
+  if (open) for (const listener of foldedGroupOpenListeners) listener(cardId);
+}
+
+type FoldedGroupOpenListener = (cardId: string) => void;
+
+/**
+ * Transcript panes that draw a folded group's steps as their own rows listen here: opening
+ * the group inserts those rows where it sits, and a list keeps the rows under the click
+ * where they were, so an expansion at the bottom edge would land below the viewport with
+ * nothing to see. The pane scrolls the first step into view instead.
+ */
+const foldedGroupOpenListeners = new Set<FoldedGroupOpenListener>();
+
+/** Returns the call that stops listening. */
+export function addFoldedGroupOpenListener(listener: FoldedGroupOpenListener): () => void {
+  foldedGroupOpenListeners.add(listener);
+  return () => {
+    foldedGroupOpenListeners.delete(listener);
+  };
 }
 
 const copiedToolBlock = signal("");
 
 function SmallCopyButton(props: { copyKey: string; text: string }) {
   const copied = computed(() => copiedToolBlock() === props.copyKey);
+  const label = () => copied() ? tr("common.copied") : tr("common.copy");
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   cleanup(() => {
     if (copyTimer) {
@@ -535,9 +557,15 @@ function SmallCopyButton(props: { copyKey: string; text: string }) {
     }
   });
   return (
-    <View
-      role="button"
-      accessibilityLabel={`copy-${props.copyKey}`}
+    <IconButton
+      icon={copied() ? "check" : "copy"}
+      size="xs"
+      boxSize={compactLayout() ? layout.touchTarget : undefined}
+      iconSize={12}
+      iconColor={copied() ? stateColor("done") : palette().textMuted}
+      testID={`copy-${props.copyKey}`}
+      accessibilityLabel={label()}
+      tooltip={label()}
       onPress={() => {
         void Clipboard.writeText(props.text).then(() => {
           copiedToolBlock.set(props.copyKey);
@@ -548,37 +576,7 @@ function SmallCopyButton(props: { copyKey: string; text: string }) {
           }, 1500);
         });
       }}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "center",
-        minHeight: compactLayout() ? layout.touchTarget : undefined,
-        minWidth: compactLayout() ? layout.touchTarget : undefined,
-        gap: space.xs,
-        paddingHorizontal: space.chip,
-        paddingVertical: space.hair,
-        borderRadius: radii.xs,
-        borderCurve: "continuous",
-        cursor: "pointer",
-        userSelect: "none",
-        ...pressTransition(MOTION_DURATION.fast),
-      }}
-      hoverStyle={{ backgroundColor: palette().surfaceSubtle }}
-      activeStyle={tactileActiveStyle(0.97)}
-      focusVisibleStyle={focusRingStyle()}
-    >
-      <Icon name={copied() ? "check" : "copy"} size={12} color={copied() ? stateColor("done") : palette().textMuted} />
-      <Text
-        style={{
-          color: copied() ? stateColor("done") : palette().textMuted,
-          fontSize: textSize(12),
-          lineHeight: textLineHeight(12, 1.3),
-          fontWeight: "500",
-        }}
-      >
-        {copied() ? tr("common.copied") : tr("common.copy")}
-      </Text>
-    </View>
+    />
   );
 }
 
@@ -601,7 +599,7 @@ function SectionLabel(props: { label: string; children?: JSX.Element }) {
 }
 
 /** A bounded monospace block with its own copy button. */
-function MonoBlock(props: { copyKey: string; label: string; text: string; maxHeight?: number }) {
+function MonoBlock(props: { copyKey: string; label: string; text: string; displayPrefix?: string; maxHeight?: number }) {
   return (
     <View style={{ gap: space.xs }}>
       <SectionLabel label={props.label}>
@@ -630,7 +628,7 @@ function MonoBlock(props: { copyKey: string; label: string; text: string; maxHei
               userSelect: "text",
             }}
           >
-            {props.text}
+            {props.displayPrefix ? props.displayPrefix + props.text : props.text}
           </Text>
         </Scroll>
       </View>
@@ -824,6 +822,7 @@ function DiffBody(props: { call: ToolCallView; kind: ToolKind }) {
               indicators="bars"
               inline="wordAlt"
               lineNumbers={true}
+              selectLineOnPress={true}
               fontFamily={fontMono()}
               fontSize={textSize(12)}
               lineHeight={lineHeight()}
@@ -844,12 +843,20 @@ function DiffBody(props: { call: ToolCallView; kind: ToolKind }) {
                   onPress={() => {
                     const key = activeSessionKey();
                     if (!key) return;
+                    const side: "old" | "new" = range.side === "old" ? "old" : "new";
+                    const patch = "patch" in value() ? (value() as { patch: string }).patch : undefined;
                     addReviewNote({
                       sessionKey: key,
                       path: filePath() ?? "",
-                      side: range.side === "old" ? "old" : "new",
+                      side,
                       start: range.start,
                       end: range.end,
+                      ...(patch
+                        ? {
+                            startNumber: patchLineNumber(patch, side, range.start),
+                            endNumber: patchLineNumber(patch, side, range.end),
+                          }
+                        : {}),
                     });
                   }}
                   style={{
@@ -1069,9 +1076,11 @@ function WebLinkRow(props: { row: WebResultRow }) {
   );
 }
 
+const agentSessionTools = new Set(["agentspawn", "agentfork", "agentsendinput"]);
+
 function subagentSessionOf(call: ToolCallView): string {
-  const input = inputRecord(call);
-  const fromInput = firstStringOf(input, ["session_id", "sessionId"]);
+  if (call.subagentSessionId) return call.subagentSessionId;
+  const fromInput = firstStringOf(inputRecord(call), ["session_id", "sessionId"]);
   if (fromInput) return fromInput;
   const record = resultRecord(call.result);
   return record ? firstStringOf(record, ["session_id", "sessionId", "subagent_session_id", "subagentSessionId"]) : "";
@@ -1119,7 +1128,7 @@ function subagentStepRows(call: ToolCallView): SubagentStepRow[] {
 }
 
 /** The subagent's steps under a Task card, read from the transcript view's nested items. */
-function SubagentSteps(props: { call: ToolCallView; cardId: string }) {
+export function SubagentSteps(props: { call: ToolCallView; cardId: string }) {
   const rows = computed(() => subagentStepRows(props.call));
   const showAll = computed(() => subagentStepsOpen()[props.cardId] === true);
   const visible = computed(() => (showAll() ? rows() : rows().slice(-SUBAGENT_STEP_PREVIEW)));
@@ -1308,7 +1317,7 @@ function ToolImagePreview(props: { src: string }) {
   );
 }
 
-function ToolBody(props: { call: ToolCallView; cardId: string; kind: ToolKind; reviewTarget?: ReviewTarget | null; openFile: OpenToolFile }) {
+function ToolBody(props: { subagentHeaderAction?: boolean; call: ToolCallView; cardId: string; kind: ToolKind; reviewTarget?: ReviewTarget | null; openFile: OpenToolFile }) {
   const kind = () => props.kind;
   const isRunCode = () => normalizeToolName(props.call.name) === "runcode";
   const fetchedPage = computed(() => {
@@ -1335,7 +1344,8 @@ function ToolBody(props: { call: ToolCallView; cardId: string; kind: ToolKind; r
           <MonoBlock
             copyKey={`${props.cardId}-command`}
             label={tr(isRunCode() ? "chat.tool.code" : "chat.tool.command")}
-            text={isRunCode() ? command() : `$ ${command()}`}
+            text={command()}
+            displayPrefix={isRunCode() ? undefined : "$ "}
             maxHeight={140}
           />
         )}
@@ -1372,7 +1382,7 @@ function ToolBody(props: { call: ToolCallView; cardId: string; kind: ToolKind; r
       <If when={kind() === "task" && (props.call.subagentItems?.length ?? 0) > 0}>
         <SubagentSteps call={props.call} cardId={props.cardId} />
       </If>
-      <If when={kind() === "task" ? subagentSessionOf(props.call) : ""}>
+      <If when={kind() === "task" && !props.subagentHeaderAction ? subagentSessionOf(props.call) : ""}>
         {sessionId => (
           <SmallButton
             label={tr("chat.tool.openSession")}
@@ -1626,6 +1636,7 @@ function toolFilePath(call: ToolCallView): string | null {
  */
 export function ToolCard(props: {
   call: ToolCallView; cardId: string; status?: ToolRunState; reviewTarget?: ReviewTarget | null; live?: boolean;
+  onOpenSubagent?: () => void;
   activateFileWorkspace?: () => boolean;
   sessionId?: string | null;
   workspaceId?: string | null;
@@ -1693,10 +1704,13 @@ export function ToolCard(props: {
   };
   const stats = computed(() => (kind() === "edit" || kind() === "write" ? diffStatsOf(props.call) : null));
   const exitCode = computed(() => (kind() === "exec" ? exitCodeOf(props.call) : undefined));
-  const muted = computed(() => state() === "cancelled");
+  const rejected = computed(() => state() === "cancelled" && props.call.status?.toLowerCase() === "rejected");
+  const muted = computed(() => state() === "cancelled" && !rejected());
   const waiting = computed(() => ["queued", "waiting"].includes(props.call.status?.toLowerCase() ?? ""));
   const statusText = computed(() => stateLabel(state(), props.call));
-  const statusColor = computed(() => (state() === "confirmation" ? stateColor("needs_you") : palette().textMuted));
+  const statusColor = computed(() =>
+    state() === "confirmation" || rejected() ? stateColor("needs_you") : palette().textMuted,
+  );
   const hoverHint = computed(() => {
     const duration = state() === "completed" || state() === "failed" ? formatDuration(props.call.durationMs) : "";
     const code = exitCode();
@@ -1709,6 +1723,7 @@ export function ToolCard(props: {
   });
 
   const activelyRunning = computed(() => state() === "running" && !waiting());
+  const subagentHeaderAction = () => Boolean(props.onOpenSubagent) && agentSessionTools.has(normalizeToolName(props.call.name));
   const titleLabel = computed(() => toolTitleOf(props.call, state(), kind()));
   const targetLabel = computed(() => {
     if (kind() === "webfetch" && expanded() && expandable() && firstStringOf(inputRecord(props.call), ["url"])) return "";
@@ -1717,21 +1732,31 @@ export function ToolCard(props: {
 
   return <ToolCardFrame
     name={props.call.name} expanded={expanded()} canExpand={expandable()}
-    leadingKey={activelyRunning() ? "running" : waiting() ? "waiting" : `settled:${kind()}`}
+    leadingKey={activelyRunning() ? "running" : waiting() ? "waiting" : rejected() ? "rejected" : `settled:${kind()}`}
     live={props.live}
     muted={muted()} confirmation={state() === "confirmation"} hint={hoverHint() || undefined}
     onToggle={() => toggleCard(props.cardId)}
-    actions={<If when={filePath() ?? ""}>
-      {() => <IconButton icon="external-link" size="xs" iconSize={toolCardMetrics.iconSize}
-        accessibilityLabel={"open-tool-file-" + props.call.name}
-        tooltip={tr("sessions.openInFiles")}
-        style={{ alignSelf: "center", width: toolCardHeaderHeight(), height: toolCardHeaderHeight() }}
-        onPress={() => void openHeaderFile()} />}
-    </If>}
+    actions={<>
+      <If when={subagentHeaderAction()}>
+        <IconButton icon="panel-right" size="xs" iconSize={toolCardMetrics.iconSize}
+          boxSize={toolCardHeaderHeight()}
+          accessibilityLabel={tr("chat.tool.openSubagent")} tooltip={tr("chat.tool.openSubagent")}
+          testID={`open-subagent-${props.cardId}`}
+          onPress={() => props.onOpenSubagent?.()} />
+      </If>
+      <If when={filePath() ?? ""}>
+        {() => <IconButton icon="external-link" size="xs" iconSize={toolCardMetrics.iconSize}
+          accessibilityLabel={"open-tool-file-" + props.call.name}
+          tooltip={tr("sessions.openInFiles")}
+          style={{ alignSelf: "center", width: toolCardHeaderHeight(), height: toolCardHeaderHeight() }}
+          onPress={() => void openHeaderFile()} />}
+      </If>
+    </>}
     leading={
       <If when={activelyRunning()} else={
-          <Icon name={waiting() ? "clock" : ICON_BY_KIND[kind()]}
-            size={toolCardMetrics.iconSize} color={palette().textSecondary} />
+          <Icon name={waiting() ? "clock" : rejected() ? "shield" : ICON_BY_KIND[kind()]}
+            size={toolCardMetrics.iconSize}
+            color={rejected() ? stateColor("needs_you") : palette().textSecondary} />
         }>
         <BrandSpinner size={toolCardMetrics.iconSize} color={stateColor("working")} variant="matrix" />
       </If>
@@ -1807,8 +1832,8 @@ export function ToolCard(props: {
         </View>}
       </If>
       <If when={statusText()}>
-        {label => <View style={{ minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.xs }}>
-          <Text style={{ ...textStyle(), flexShrink: 1, color: statusColor() }}>{label()}</Text>
+        {label => <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: space.xs }}>
+          <Text style={{ ...textStyle(), flexShrink: 0, color: statusColor() }}>{label()}</Text>
         </View>}
       </If>
       <If when={Boolean(props.live) && activelyRunning() && props.call.startedAt !== undefined}>
@@ -1828,7 +1853,7 @@ export function ToolCard(props: {
       </If>
     </>}
     body={() => <>
-      <ToolBody call={detailedToolCall(props.call)} cardId={props.cardId} kind={kind()} reviewTarget={props.reviewTarget} openFile={openFile} />
+      <ToolBody subagentHeaderAction={subagentHeaderAction()} call={detailedToolCall(props.call)} cardId={props.cardId} kind={kind()} reviewTarget={props.reviewTarget} openFile={openFile} />
       <ToolDetailNotice call={props.call} cardId={props.cardId} />
     </>}
   />;
@@ -2227,6 +2252,8 @@ export function FoldedGroupStep(props: {
   index: number;
   first: boolean;
   stateOf: (call: ToolCallView) => ToolRunState;
+  /** The row's own node, for a transcript that measures where the group's first step landed. */
+  viewRef?: (el: ViewRef | null) => void;
   renderThinking?: (item: () => Extract<FoldedProcessItem, { kind: "thinking" }>) => JSX.Element;
   renderTool?: (item: () => Extract<FoldedProcessItem, { kind: "tool" }>, cardId: () => string) => JSX.Element;
 }) {
@@ -2234,6 +2261,7 @@ export function FoldedGroupStep(props: {
   const toolEntry = () => (props.entry.kind === "tool" ? props.entry : null);
   return (
     <View
+      ref={node => props.viewRef?.(node)}
       style={{
         marginLeft: TRANSCRIPT_ROW_RAIL_OFFSET,
         paddingLeft: space.lg,

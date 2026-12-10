@@ -59,6 +59,22 @@ test("a phone opens on Sessions, the device tree, with Library as the other tab"
   expect(app.shows("phone-tab-bar")).toBe(false);
   await app.press("phone-back");
   await app.waitFor("phone-tab-bar");
+
+  // Switching between Sessions (large title) and Library (compact bar) keeps phone-account working on both tabs.
+  await app.press("phone-tab-library");
+  await app.waitFor("library-tab-assistants");
+  await app.press("phone-account");
+  await app.waitFor("text:Preferences");
+  await app.press("phone-back");
+  await app.waitFor("library-tab-assistants");
+  await app.press("phone-tab-all-sessions");
+  await app.waitFor("label:session-list-scene");
+  await app.press("phone-tab-library");
+  await app.waitFor("library-tab-assistants");
+  await app.press("phone-account");
+  await app.waitFor("text:Preferences");
+  await app.press("phone-back");
+  await app.waitFor("library-tab-assistants");
 });
 
 test("with Super Agent on, a phone gets its three tabs and the top bar instead of the sidebar", async () => {
@@ -177,6 +193,11 @@ test("a wrapped turn footer on a phone expands vertically without overlapping th
   await app.waitFor("label:NSH skeleton");
   await app.press("label:NSH skeleton");
   await app.waitFor("turn-footer-turn-1");
+  expect(
+    app.shows(
+      "label:turn-footer-turn-1 >> text:DeepSeek-V4.1-Flash-1017-Long-Model-Name · 37m52s · 13.4M in · 62.9K out · 13.3M cached",
+    ),
+  ).toBe(true);
   await app.waitFor("text:Follow-up question after long metadata");
 
   const copyBox = app.layout("copy-answer-turn-1")!;
@@ -196,7 +217,8 @@ test("a phone session exposes the right sidebar beside ⋯ with touch-friendly i
   await app.press("sidebar-session-actions-session-1");
   await app.waitFor("session-menu-rename-session-1");
   expect(app.shows("session-menu-split-session-1")).toBe(false);
-  await app.press("sidebar-session-actions-session-1");
+  await app.press("id:menu-sheet-backdrop");
+  await app.waitUntil(() => !app.shows("menu-sheet-drag-handle"));
 
   // Open the session: right sidebar sits to the left of ⋯; split button stays hidden.
   await app.press("label:NSH skeleton");

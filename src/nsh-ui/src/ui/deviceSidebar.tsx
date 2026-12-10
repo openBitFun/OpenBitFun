@@ -5,11 +5,12 @@
 // sidebar (they remain listed in Settings › Account › Devices). A signed-out or
 // single-online-device user sees this device's workspaces with no device header.
 //
-// Display only. The rows, their order (newest session first), states and the
-// action gates are the backend's: the fleet navigator through `deviceTree()`,
-// or the host's own catalogue without the fleet layer. The only local state is
-// which rows are folded and how many sessions a workspace shows. On a phone the
-// same tree is the session list scene, with touch-sized rows.
+// Display only. The rows, their order (active sessions first, then newest;
+// assistant workspaces first, then active / most recently used workspaces),
+// states and the action gates are the backend's: the fleet navigator through
+// `deviceTree()`, or the host's own catalogue without the fleet layer. The only
+// local state is which rows are folded and how many sessions a workspace shows.
+// On a phone the same tree is the session list scene, with touch-sized rows.
 
 import { cleanup, computed, effect, platform, signal, Text, untracked, View, type JSX, type Point, type ViewRef } from "nsh";
 import { UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearance";
@@ -54,11 +55,12 @@ import {
 } from "../deviceTree";
 import { deviceCanCreateWorkspace, deviceMenuItems, newWorkspaceOn } from "../deviceActions";
 import { compactLayout, componentChromeAppearance, layout, palette, radii, space, textStyle } from "../theme";
-import { formatRelativeTime } from "../format";
+import { formatCompactRelativeTime, formatRelativeTime } from "../format";
 import { StateMark, deviceException, deviceGlyphIcon, stateColor, type MarkState } from "./fleet";
 import { Icon, type IconName } from "./icons";
 import { MOTION_DURATION, SmoothDisclosure, animateLayout, paintTransition, rotatingChevronStyle } from "./motion";
 import { ContextMenuOverlay, DropdownMenu, pushToast, type DropdownMenuItem } from "./overlays";
+import { createContextMenuTrigger } from "./touchInteraction";
 import { Badge, Button, IconButton, TooltipBubble } from "./primitives";
 import { externalSessionSourceLabel } from "../externalSession";
 import { sessionMenuItems } from "./sessionActions";
@@ -196,6 +198,7 @@ function TreeRow(props: {
     contextAt.set(point);
     props.onContextMenuOpenChange?.(point !== null);
   };
+  const contextTrigger = createContextMenuTrigger(pos => setContextAt(pos));
   return (
     <>
       <NavigationItem
@@ -209,7 +212,8 @@ function TreeRow(props: {
         tooltip={props.disabledReason && !compactLayout() ? <TooltipBubble text={props.disabledReason} /> : undefined}
         onPress={props.onPress}
         onHover={props.onHover}
-        onContextMenu={props.contextMenuItems ? event => setContextAt(event.pagePosition) : undefined}
+        onContextMenu={props.contextMenuItems ? contextTrigger.onContextMenu : undefined}
+        onLongPress={props.contextMenuItems ? contextTrigger.onLongPress : undefined}
         leading={props.leading}
         actions={props.trailing}
       >
@@ -299,6 +303,11 @@ function shownMark(mark: MarkState): MarkState | null {
   return mark === "idle" || mark === "stopped" ? null : mark;
 }
 
+/** Live active states that stay visible ahead of the collapsed preview cap. */
+function isLiveActiveMark(mark: MarkState): boolean {
+  return mark === "needs_you" || mark === "working" || mark === "queued";
+}
+
 function SessionRow(props: { node: DeviceTreeNode; workspaceId: string; row: TreeSession; indent: number; onNavigate?: () => void }) {
   const hovered = signal(false);
   const menuOpen = signal(false);
@@ -325,7 +334,7 @@ function SessionRow(props: { node: DeviceTreeNode; workspaceId: string; row: Tre
         <If
           when={hovered() || menuOpen() || alwaysShowRowActions()}
           else={
-            <If when={props.row.ageMs ? formatRelativeTime(props.row.ageMs) : ""}>
+            <If when={props.row.ageMs ? formatCompactRelativeTime(props.row.ageMs) : ""}>
               {age => (
                 <Text
                   style={{
@@ -399,8 +408,19 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
     const page = filtered()?.page;
     return page ? projectWorkspaceSessionPage(page, props.node.deviceId) : props.workspace.sessions;
   };
-  const rows = () => catalogRows().slice(0, visibleLimit());
-  const hasMoreLoaded = () => catalogRows().length > visibleLimit();
+  const leadingActiveCount = () => {
+    const list = catalogRows();
+    let count = 0;
+    while (count < list.length && isLiveActiveMark(list[count]!.mark)) count += 1;
+    return count;
+  };
+  const collapsedActiveMark = (): MarkState | null => {
+    const first = props.workspace.sessions[0]?.mark;
+    return first && isLiveActiveMark(first) ? first : null;
+  };
+  const effectiveLimit = () => Math.max(visibleLimit(), leadingActiveCount());
+  const rows = () => catalogRows().slice(0, effectiveLimit());
+  const hasMoreLoaded = () => catalogRows().length > effectiveLimit();
   const unlisted = () => Math.max(0,
     (filtered()?.page.totalTopLevelCount ?? props.workspace.total) - catalogRows().length);
   async function readCatalog(
@@ -443,12 +463,15 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
     return true;
   }
   const hasMore = () => hasMoreLoaded() || unlisted() > 0;
-  const canShowLess = () => !hasMore() && visibleLimit() > SESSION_PREVIEW && catalogRows().length > SESSION_PREVIEW;
+  const canShowLess = () => {
+    const baseline = Math.max(SESSION_PREVIEW, leadingActiveCount());
+    return !hasMore() && visibleLimit() > baseline && catalogRows().length > baseline;
+  };
   const loadingMore = signal(false);
   /** Shows the next sessions: those already read first, then the next page from the device that owns the workspace. */
   const showMore = async () => {
     const k = key();
-    const next = visibleLimit() + SESSION_MORE_STEP;
+    const next = effectiveLimit() + SESSION_MORE_STEP;
     if (next > catalogRows().length && unlisted() > 0) {
       loadingMore.set(true);
       try {
@@ -647,6 +670,11 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
                 }))}
               />
             </If>
+            <If when={!open() && !unavailable() && !(hovered() || menuOpen() || alwaysShowRowActions())}>
+              <If when={collapsedActiveMark()}>
+                {mark => <StateMark testID={`sidebar-workspace-active-mark-${props.workspace.workspaceId}`} state={mark()} />}
+              </If>
+            </If>
             <HoverActions visible={unavailable() || hovered() || menuOpen() || alwaysShowRowActions()}>
               <If when={!unavailable()}>
                 <IconButton
@@ -824,15 +852,15 @@ function DeviceSection(props: { node: DeviceTreeNode; onNavigate?: () => void })
             <If when={!(hovered() || menuOpen())}>
               <DevRouteTag node={props.node} />
             </If>
-            <If when={!(hovered() || menuOpen() || touchFirst)}>
+            <If when={!(hovered() || menuOpen() || alwaysShowRowActions())}>
               <DeviceState node={props.node} />
             </If>
-            <If when={hovered() || menuOpen() || touchFirst}>
+            <If when={hovered() || menuOpen() || alwaysShowRowActions()}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.hair }}>
                 <If when={canCreate()}>
                   <IconButton
                     icon="folder-plus"
-                    size="xs"
+                    size={compactLayout() ? "sm" : "xs"}
                     surface="chrome"
                     tooltip={tr("nav.newWorkspace")}
                     accessibilityLabel={`sidebar-new-workspace-${id()}`}
@@ -1094,10 +1122,12 @@ function SectionHeader(props: {
   contextMenuItems?: () => ReadonlyArray<DropdownMenuItem>;
 }) {
   const contextAt = signal<Point | null>(null);
+  const contextTrigger = createContextMenuTrigger(pos => contextAt.set(pos));
   return (
     <>
       <NavigationHeading label={props.label} actions={props.action}
-        onContextMenu={props.contextMenuItems ? event => contextAt.set(event.pagePosition) : undefined} />
+        onContextMenu={props.contextMenuItems ? contextTrigger.onContextMenu : undefined}
+        onLongPress={props.contextMenuItems ? contextTrigger.onLongPress : undefined} />
       <ContextMenuOverlay
         open={Boolean(props.contextMenuItems && contextAt())}
         position={contextAt()}
@@ -1145,7 +1175,7 @@ function SidebarTree(props: { onNavigate?: () => void }): JSX.Element {
             <View style={{ flexDirection: "row", alignItems: "center", gap: space.hair }}>
               <IconButton
                 icon="folder-plus"
-                size="xs"
+                size={compactLayout() ? "sm" : "xs"}
                 surface="chrome"
                 tooltip={tr("nav.newWorkspace")}
                 accessibilityLabel="sidebar-new-workspace"

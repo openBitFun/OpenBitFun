@@ -63,7 +63,6 @@ import {
 import { pinnedSpaceIds, setSpacePinned, spacePinsReady } from "../spaceNavigationStore";
 import { SPACE_FRAME_SHIM, type SpaceFrameSession } from "../spaceFrame";
 import { DeviceBadge, StateMark, deviceException } from "./fleet";
-import { CrewBoardShell } from "./CrewBoardChrome";
 import { Icon } from "./icons";
 import { pressTransition, Spinner, tactileActiveStyle } from "./motion";
 import { FloatingNotice, ModalDialog, pushToast, type DropdownMenuItem } from "./overlays";
@@ -196,13 +195,19 @@ function WebHostedMiniAppFrame(props: {
         sendRender(props.html());
       }}
       onError={event => {
+        const message = event.message || "error";
+        if (props.session.status() === "ready" && /navigation to .* is not granted/i.test(message)) {
+          pushToast(localizeHostError(message), "warning");
+          return;
+        }
         props.session.status.set("failed");
-        props.session.error.set(event.message || "error");
+        props.session.error.set(message);
       }}
       style={{
         flex: 1,
         minHeight: 0,
         alignSelf: "stretch",
+        backgroundColor: palette().canvas,
         borderRadius: concentricRadius(radii.lg, 1),
         overflow: "hidden",
       }}
@@ -217,7 +222,6 @@ export function MiniAppFrame(props: { session: SpaceFrameSession }) {
   return (
     <If when={props.session.bootstrap()}>
       {boot => (
-        <CrewBoardShell session={props.session}>
         <If
           when={host}
           else={
@@ -231,17 +235,22 @@ export function MiniAppFrame(props: { session: SpaceFrameSession }) {
               baseUrl={boot().baseUrl}
               incognito
               injectedJavaScriptBeforeContentLoaded={SPACE_FRAME_SHIM}
-              onDownload={props.session.appId === "builtin-mind-map" ? event => props.session.sendEvent("whiteboard:download", { state: event.state, filename: event.filename }) : undefined}
               onMessage={event => void props.session.receive(event.data)}
               onLoad={() => void props.session.pageLoaded()}
               onError={event => {
+                const message = event.message || "error";
+                if (props.session.status() === "ready" && /navigation to .* is not granted/i.test(message)) {
+                  pushToast(localizeHostError(message), "warning");
+                  return;
+                }
                 props.session.status.set("failed");
-                props.session.error.set(event.message || "error");
+                props.session.error.set(message);
               }}
               style={{
                 flex: 1,
                 minHeight: 0,
                 alignSelf: "stretch",
+                backgroundColor: palette().canvas,
                 borderRadius: concentricRadius(radii.lg, 1),
                 overflow: "hidden",
               }}
@@ -257,7 +266,6 @@ export function MiniAppFrame(props: { session: SpaceFrameSession }) {
             />
           )}
         </If>
-        </CrewBoardShell>
       )}
     </If>
   );

@@ -239,6 +239,7 @@ import {
   StackBackButton,
   WORKBENCH_TOUCH_MIN,
 } from "../ui/workbenchLayout";
+import { createContextMenuTrigger, touchAwareHoverStyle } from "../ui/touchInteraction";
 
 /** A directory that has not been read yet needs one row so that it can expand. */
 const PLACEHOLDER_SUFFIX = "/\u0000loading";
@@ -645,6 +646,7 @@ const treeItems = computed<TreeItem[]>(() => {
       const item: TreeItem = { id: entry.path, label: basename(entry.path) || entry.path };
       if (entry.isDirectory) {
         const loaded = children[entry.path];
+        item.expandable = true;
         item.children = loaded
           ? build(entry.path)
           : [{ id: `${entry.path}${PLACEHOLDER_SUFFIX}`, label: tr("common.loading"), disabled: true }];
@@ -1502,6 +1504,7 @@ function renderExplorerRow(
   }
 
   const guideLevels = guideLevelsFor(entry.depth);
+  const contextTrigger = createContextMenuTrigger(pos => onContext(entry.id, pos));
 
   return (
     <View
@@ -1509,7 +1512,8 @@ function renderExplorerRow(
       onFileDragEnter={drop.enter}
       onFileDragLeave={drop.leave}
       onFileDrop={canImportNativeFiles() ? drop.receive : undefined}
-      onContextMenu={event => onContext(entry.id, event.pagePosition)}
+      onContextMenu={contextTrigger.onContextMenu}
+      onLongPress={contextTrigger.onLongPress}
       style={{
         position: "relative",
         height: touch ? WORKBENCH_TOUCH_MIN : 26,
@@ -1518,7 +1522,7 @@ function renderExplorerRow(
         alignItems: "center",
         gap: space.xs,
         paddingLeft: explorerIndentLeft(entry.depth),
-        paddingRight: space.sm,
+        paddingRight: touch ? space.xs : space.sm,
         paddingVertical: 0,
         borderRadius: radii.xs,
         borderCurve: "continuous",
@@ -1527,10 +1531,11 @@ function renderExplorerRow(
         userSelect: "none",
         ...paintTransition(MOTION_DURATION.fast),
       }}
-      hoverStyle={{
+      hoverStyle={touchAwareHoverStyle({
         backgroundColor:
           hovered() === entry.id || selectedPath() === entry.id ? palette().accentSoft : palette().panelHover,
-      }}
+      })}
+      activeStyle={{ backgroundColor: palette().accentSoft }}
     >
       <If when={guideLevels.length > 0}>
         <Each of={guideLevels} key={level => level}>
@@ -1645,6 +1650,16 @@ function renderExplorerRow(
           }}
         />
       </If>
+      <If when={touch && !entry.disabled}>
+        <IconButton
+          icon="more"
+          size="xs"
+          boxSize={28}
+          iconSize={14}
+          accessibilityLabel={`explorer-row-more-${entry.label}`}
+          onPress={() => onContext(entry.id, { x: 0, y: 0 })}
+        />
+      </If>
     </View>
   );
 }
@@ -1664,6 +1679,16 @@ function FileTree(props: {
   const rootDrop = explorerDropTarget(activeWorkspaceRoot, hoveredDirectory);
   let rowContextHandled = false;
   let treeRef: TreeRef | null = null;
+  const rootContextTrigger = createContextMenuTrigger(pos => {
+    // A row already claimed this press; the empty space below the rows is the root.
+    if (rowContextHandled) {
+      rowContextHandled = false;
+      return;
+    }
+    treeContextTarget.set(null);
+    treeContextPos.set(pos);
+    treeContextOpen.set(true);
+  });
 
   // "Locate in file tree": scroll to the row once the tree is mounted and shows it.
   effect(() => {
@@ -1924,16 +1949,8 @@ function FileTree(props: {
           flex: 1, minHeight: 0, overflow: "hidden",
           backgroundColor: hoveredDirectory() === activeWorkspaceRoot() ? palette().accentSoft : "transparent",
         }}
-        onContextMenu={event => {
-          // A row already claimed this press; the empty space below the rows is the root.
-          if (rowContextHandled) {
-            rowContextHandled = false;
-            return;
-          }
-          treeContextTarget.set(null);
-          treeContextPos.set(event.pagePosition);
-          treeContextOpen.set(true);
-        }}
+        onContextMenu={rootContextTrigger.onContextMenu}
+        onLongPress={rootContextTrigger.onLongPress}
       >
         <If
           when={Boolean(activeWorkspace())}
@@ -2182,6 +2199,7 @@ function OpenFileTabChip(props: {
   const active = () => openFile()?.path === props.path;
   const dirty = () => isDirtyPath(props.path);
   const showClose = () => compactLayout() || Boolean(props.compact) || hovered() || active();
+  const tabContextTrigger = createContextMenuTrigger(pos => props.onContext(props.path, pos));
 
   effect(() => {
     if (!active()) return;
@@ -2200,7 +2218,7 @@ function OpenFileTabChip(props: {
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
       onMouseUp={onMiddleClick(() => requestCloseTab(props.path))}
-      onContextMenu={event => props.onContext(props.path, event.pagePosition)}
+      onContextMenu={tabContextTrigger.onContextMenu}
       style={{
         boxSizing: "border-box",
         position: "relative",
@@ -2217,18 +2235,19 @@ function OpenFileTabChip(props: {
         userSelect: "none",
         ...pressTransition(MOTION_DURATION.fast),
       }}
-      hoverStyle={{
+      hoverStyle={touchAwareHoverStyle({
         backgroundColor: active() ? palette().panelHover : palette().surfaceSubtle,
-      }}
+      })}
     >
       <View
         role="tab"
-        tooltip={<TooltipBubble text={relativeDisplayPath(props.path, activeWorkspaceRoot())} />}
+        tooltip={compactLayout() ? undefined : <TooltipBubble text={relativeDisplayPath(props.path, activeWorkspaceRoot())} />}
         accessibilityLabel={`file-tab-${basename(props.path)}`}
         accessibilityState={{ selected: active() }}
         onPress={() => {
           if (!active()) void openFileAt(props.path);
         }}
+        onLongPress={tabContextTrigger.onLongPress}
         style={{
           flexDirection: "row",
           alignItems: "center",
@@ -2295,7 +2314,7 @@ function OpenFileTabChip(props: {
           boxSize={20}
           iconSize={11}
           shape="circle"
-          tooltip={tr("files.closeTab")}
+          tooltip={compactLayout() ? undefined : tr("files.closeTab")}
           accessibilityLabel={`close-file-tab-${basename(props.path)}`}
           onPress={() => requestCloseTab(props.path)}
         />
@@ -3255,6 +3274,7 @@ function PreviewBody(props: { compact?: boolean }) {
                   fontFamily={fontMono()}
                   fontSize={textSize(12)}
                   lineHeight={textLineHeight(12, 1.55)}
+                  contentInset={{ top: space.xs, bottom: space.xs }}
                   styles={createDiffViewStyles()}
                   style={{ flex: 1, minHeight: 0, minWidth: 0 }}
                 />
@@ -3446,7 +3466,7 @@ function PreviewBody(props: { compact?: boolean }) {
                   html={pdfDocumentHtml(encoded(), palette().canvas)}
                   javaScriptEnabled={false}
                   incognito={true}
-                  style={{ flex: 1, minHeight: 0, minWidth: 0, pointerEvents: splitDragging() ? "none" : "auto" }}
+                  style={{ flex: 1, minHeight: 0, minWidth: 0, backgroundColor: palette().canvas, pointerEvents: splitDragging() ? "none" : "auto" }}
                   onError={() =>
                     openFile.update(current =>
                       current && current.path === file().path ? { ...current, content: "" } : current,
@@ -3709,6 +3729,8 @@ function DocumentModeTabs(props: { narrow?: boolean }) {
 function Preview(props: { compact?: boolean; stacked?: boolean; onBack?: () => void }) {
   const docMenuOpen = signal(false);
   const docMenuAnchor = signal<ViewRef | null>(null);
+  const previewMenuOpen = signal(false);
+  const previewMenuAnchor = signal<ViewRef | null>(null);
   let lastDocMenuPath: string | null = null;
   // One gateway session for the HTML page on show; released when it goes.
   effect(() => {
@@ -3743,8 +3765,42 @@ function Preview(props: { compact?: boolean; stacked?: boolean; onBack?: () => v
       if (path === lastDocMenuPath) return;
       lastDocMenuPath = path;
       docMenuOpen.set(false);
+      previewMenuOpen.set(false);
     });
   });
+
+  const previewFileMenuItems = (): DropdownMenuItem[] => {
+    const file = openFile();
+    if (!file) return [];
+    const items: DropdownMenuItem[] = [];
+    if (hasSourceEditor() && !latexPreviewOnly()) {
+      items.push({
+        id: "preview-find",
+        label: tr("files.findPlaceholder"),
+        icon: "search",
+        accessibilityLabel: "file-preview-find",
+        onSelect: () => { openFind(); },
+      });
+    }
+    items.push({
+      id: "preview-add-to-chat",
+      label: tr("files.addToChat"),
+      icon: "at",
+      onSelect: () => addPathToChat(file.path, false),
+    });
+    const downloadMode = fileDownloadMode();
+    if (downloadMode !== null) {
+      items.push({
+        id: "preview-download",
+        label: tr(downloadMode === "share" ? "files.share" : "files.download"),
+        icon: downloadMode === "share" ? "upload" : "download",
+        onSelect: () => void downloadWorkspaceFile(file.path),
+      });
+    }
+    if (items.length > 0) items.push({ id: "preview-sep", label: "", separator: true });
+    items.push(...tabMenuItems(file.path));
+    return items;
+  };
 
   // Width-driven: stacked (< 600px) uses single-pane back+tabs; wide uses side-by-side explorer | preview.
   const narrow = () => Boolean(props.stacked);
@@ -3867,6 +3923,25 @@ function Preview(props: { compact?: boolean; stacked?: boolean; onBack?: () => v
                 </If>
                 <If when={!narrow()}>
                   <DocumentModeTabs narrow={false} />
+                </If>
+                <If when={narrow() && file().kind !== "markdown"}>
+                  <View ref={el => previewMenuAnchor.set(el)} style={{ flexShrink: 0 }}>
+                    <IconButton
+                      icon="more"
+                      size="sm"
+                      active={previewMenuOpen()}
+                      tooltip={compactLayout() ? undefined : tr("files.fileActions")}
+                      accessibilityLabel="file-preview-menu"
+                      onPress={() => previewMenuOpen.set(!previewMenuOpen())}
+                    />
+                  </View>
+                  <DropdownMenu
+                    open={previewMenuOpen()}
+                    anchor={previewMenuAnchor()}
+                    align="end"
+                    items={previewFileMenuItems()}
+                    onClose={() => previewMenuOpen.set(false)}
+                  />
                 </If>
                 <If when={file().kind === "markdown"}>
                   <If when={docMenuItems(narrow()).length > 0}>

@@ -291,3 +291,155 @@ test("swapping while a completed turn is settling completes the handoff on its n
   await completeEvent;
   expect(app.shows(`${PRIMARY} >> text:Persisted after swap.`)).toBe(true);
 });
+
+test("a directly opened subagent hides history actions while its neighboring session can fork", async () => {
+  const backend = createBackend();
+  const base = backend.handlers["openbitfun.invoke"];
+  backend.handlers["openbitfun.invoke"] = data => {
+    const { action, request } = data as { action: string; request?: { session_id?: string } };
+    const result = base(data);
+    if (action === "get_session_transcript_view" && request?.session_id === "session-1") {
+      const response = result as { ok: boolean; value: Record<string, unknown> };
+      return { ...response, value: { ...response.value, isSubagent: true } };
+    }
+    return result;
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.waitFor(`${PRIMARY} >> label:copy-answer-turn-2`);
+  expect(app.shows(`${PRIMARY} >> id:message-actions-turn-2`)).toBe(false);
+  expect(app.shows(`${PRIMARY} >> label:fork-turn-turn-2`)).toBe(false);
+
+  await app.press("id:session-split-toggle");
+  await app.waitFor(`${SECONDARY} >> id:message-actions-turn-2`);
+  await app.press(`${SECONDARY} >> label:fork-turn-turn-2`);
+  expect(backend.calls.find(call => call.action === "fork_session")?.request).toMatchObject({
+    source_session_id: "session-2", source_turn_id: "turn-2", workspace_id: "workspace-1",
+  });
+  await app.waitFor(`${SECONDARY} >> text:Fork of turn-2`);
+  expect(app.shows(`${PRIMARY} >> label:copy-answer-turn-2`)).toBe(true);
+});
+
+test("agent tool cards open their child in the right pane on the parent's device", async () => {
+  const backend = createBackend();
+  const childTurn = (text: string) => [{
+    turnId: "child-turn", userMessage: { content: text },
+    modelRounds: [{ textItems: [{ id: "reply", content: "Child reply" }] }],
+  }];
+  withTurns(backend, {
+    parent: [{
+      turnId: "delegation", userMessage: { content: "Delegate the checks" },
+      modelRounds: [{
+        toolItems: [
+          { id: "spawn", toolName: "AgentSpawn", subagentSessionId: "child-one" },
+          { id: "fork", toolName: "AgentFork" },
+          { id: "followup", toolName: "AgentSendInput", toolCall: { input: { agent_id: "worker", prompt: "Continue" } } },
+          { id: "missing", toolName: "AgentSendInput", toolCall: { input: { agent_id: "missing" } } },
+        ],
+      }],
+    }],
+    "child-one": childTurn("Spawned child transcript"),
+    "child-two": childTurn("Forked child transcript"),
+  });
+  const base = backend.handlers["openbitfun.invoke"];
+  backend.handlers["openbitfun.invoke"] = (data: unknown) => {
+    const { action, request } = data as { action: string; request: { session_id?: string; sessionId?: string; includeInternal?: boolean } };
+    if (action === "get_session_permission_mode" && request.sessionId === "child-two") {
+      return { ok: false, error: "Session not found: child-two" };
+    }
+    if (action.endsWith("_permission_mode") && request.sessionId === "child-one" && !request.includeInternal) {
+      return { ok: false, error: "Session not found: child-one" };
+    }
+    if (action === "load_persisted_session_metadata" && request.session_id === "child-one") {
+      return { ok: true, transport: "dev", value: {
+        sessionId: "child-one", sessionName: "Worker", agentType: "GeneralPurpose",
+      } };
+    }
+    if (action === "load_persisted_session_metadata" && request.session_id === "child-two") {
+      return { ok: true, transport: "dev", value: {
+        sessionId: "child-two", sessionName: "Explorer", agentType: "Explore",
+      } };
+    }
+    if (action !== "get_session_lineage") return base(data);
+    return { ok: true, transport: "dev", value: { sessions: [
+      { parentSessionId: "another-parent", agentId: "worker", sessionId: "unrelated-child" },
+      { parentSessionId: "parent", agentId: "worker", sessionId: "child-one", agentType: "GeneralPurpose", sessionName: "Worker" },
+      { parentSessionId: "parent", parentToolCallId: "fork", sessionId: "child-two", agentType: "Explore", sessionName: "Explorer" },
+    ] } };
+  };
+  const host = fleetObpHost(backend, {
+    fleet: { protocol: 1, cursorState: {}, deviceId: "entry" },
+    navigator: { revision: 1, full: true, removedDeviceIds: [], devices: [
+      fleetDeviceRow("entry", "Entry", [], { isClientDevice: true }),
+      fleetDeviceRow("owner", "Owner", [{ workspaceId: "ws", name: "Project", rootPath: "/project",
+        sessions: [fleetSessionRow("owner", "ws", "parent", "Parent session")] }]),
+    ] },
+  });
+  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, platform: "web", host: { handlers: host.handlers } });
+  await app.press("id:sidebar-session-parent");
+  await app.waitFor(`${PRIMARY} >> text:Delegate the checks`);
+  await app.waitFor("permission-mode-pill");
+  await app.press("label:subagent-card-spawn");
+  await app.waitFor(`${SECONDARY} >> text:Spawned child transcript`);
+  await app.waitFor("label:secondary-agent-picker >> text:GeneralPurpose");
+  expect(host.fleetCalls.find(c => c.command === "load_persisted_session_metadata")).toMatchObject({
+    target: "owner", args: { request: { session_id: "child-one", workspace_id: "ws" } },
+  });
+  expect(host.fleetCalls.filter(c => c.command === "get_session_lineage")).toHaveLength(1);
+  expect(host.fleetCalls).toContainEqual({
+    target: "owner", command: "get_session_permission_mode",
+    args: { request: { sessionId: "child-one", workspaceId: "ws", workspacePath: "/project", includeInternal: true } },
+  });
+  await app.press("secondary-permission-mode-pill");
+  await app.press("permission-mode-auto");
+  await app.waitFor(`${SECONDARY} >> id:permission-mode-icon-sparkles`);
+  expect(app.shows(`${PRIMARY} >> id:permission-mode-icon-shield`)).toBe(true);
+  expect(host.fleetCalls.find(c => c.command === "update_session_permission_mode")).toMatchObject({
+    target: "owner", args: { request: { sessionId: "child-one", includeInternal: true, mode: "auto" } },
+  });
+  await app.press("label:subagent-card-fork");
+  await app.waitFor(`${SECONDARY} >> text:Forked child transcript`);
+  await app.waitFor("label:secondary-agent-picker >> text:Explore");
+  await app.waitFor("secondary-permission-mode-pill", { state: "gone" });
+  expect(app.shows("permission-mode-pill")).toBe(true);
+  await app.press("session-pane-close-1");
+  await app.waitFor(SECONDARY, { state: "gone" });
+  await app.press("permission-mode-pill");
+  await app.waitFor("permission-mode-ask");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:subagent-card-followup >> text:GeneralPurpose");
+  await app.press("label:subagent-card-followup");
+  await app.waitFor(`${SECONDARY} >> text:Spawned child transcript`);
+  await app.waitFor("label:secondary-agent-picker >> text:GeneralPurpose");
+  await app.waitFor(`${SECONDARY} >> id:permission-mode-icon-sparkles`);
+  await app.waitFor(`${SECONDARY} >> label:copy-answer-child-turn`);
+  expect(app.shows(`${SECONDARY} >> id:message-actions-child-turn`)).toBe(false);
+  expect(app.shows(`${SECONDARY} >> label:fork-turn-child-turn`)).toBe(false);
+  await app.press("label:subagent-card-missing");
+  await app.waitFor("This tool call has no available child session.");
+  expect(app.shows(`${PRIMARY} >> text:Delegate the checks`)).toBe(true);
+  expect(app.shows(`${SECONDARY} >> text:Spawned child transcript`)).toBe(true);
+  expect(app.shows(`${PRIMARY} >> text:Standard`)).toBe(true);
+  await app.hover("id:split-divider-proximity-left");
+  await app.press("split-divider-swap");
+  await app.waitFor(`${PRIMARY} >> label:copy-answer-child-turn`);
+  expect(app.shows(`${PRIMARY} >> id:message-actions-child-turn`)).toBe(false);
+  expect(app.shows(`${PRIMARY} >> label:fork-turn-child-turn`)).toBe(false);
+  await app.waitFor(`${SECONDARY} >> id:message-actions-delegation`);
+  await app.waitFor(`${SECONDARY} >> label:fork-turn-delegation`);
+  await app.hover("id:split-divider-proximity-left");
+  await app.press("split-divider-swap");
+  await app.type("secondary-composer", "Continue the check");
+  await app.press("secondary-send-turn");
+  await app.waitUntil(() => host.fleetCalls.some(c => c.command === "submit_user_message"));
+  expect(host.fleetCalls.find(c => c.command === "submit_user_message")).toMatchObject({
+    target: "owner", args: { request: { sessionId: "child-one", agentType: "GeneralPurpose" } },
+  });
+  const lookups = host.fleetCalls.filter(c => c.command === "get_session_lineage");
+  expect(lookups.length).toBe(2);
+  expect(lookups.every(c => c.target === "owner")).toBe(true);
+  for (const sessionId of ["child-one", "child-two"]) {
+    expect(host.fleetCalls.some(c => c.command === "get_session_transcript_view" && c.target === "owner"
+      && (c.args.request as { session_id?: string }).session_id === sessionId)).toBe(true);
+  }
+});

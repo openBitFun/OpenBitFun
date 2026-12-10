@@ -1,10 +1,12 @@
-// NSH 0.8.1 consults the OS again below TSX (including style and layout
+// NSH 0.9.0 consults the OS again below TSX (including style and layout
 // transitions). Apply the product policy at its platform input. Stage immutable
 // copies per patch digest so Cargo, other apps and concurrent builds stay isolated.
-import { execFileSync, spawnSync } from 'node:child_process';
+// When upgrading NSH, update `patches/nsh-<version>/` and the platform crate
+// `checksum` table below per `docs/architecture/nsh-frontend.md#upgrading-nsh`.
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
+  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
   realpathSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -15,17 +17,13 @@ import { findMatchingNsh, NSH_VERSION } from './ci/install-nsh.mjs';
 const root = path.resolve(import.meta.dirname, '..');
 const version = NSH_VERSION.slice(1);
 const patches = path.join(root, 'patches', `nsh-${version}`);
-// Cargo's CI cache can keep the directory while pruning the packaged Wasm files.
-const cache = path.join(root, '.openbitfun', 'build-cache', 'nsh-runtime', version);
+const cache = path.join(root, 'target', 'nsh-runtime', version);
 const checksum = {
-  core: 'ad4d1b16bf80a42175276b5e918fe38babab810f735cad7b72a7253d9d7515b3',
-  base: 'c1b3a7027e64e2c3eb90011eac9ba2a5153612fc94ce708a82b3dbcd4d341e92',
-  web: 'e7a90f51c5bccabe32175b4b331db1363a9a7a0083ce3ee5b7019f6831d73556',
-  macos: '221e379a14774a9729ae5fb7488e91888d985d7a5eda9fa7441d904544df4284',
-  windows: '76fed6ee6b77aa72449c53a35898278e17a16a913e012b045fee2fcd3c259b87',
-  linux: '2ffa1e7308ee43e8c9fc56c7b9b4791c6131d7daba055d6b28fbfb9e43b0ecdb',
-  ios: 'cee27dbdb28626ba9ec1b7509361ad990c0644e81cbd82a49de2bc820f832675',
-  android: 'dc90e23e10811585b36e438df51260cd1ffe7190bb2962bd56884c83bf9fb967',
+  macos: 'c227159a9ceec5acacb2e15b47e7dd87a8aa16650d73587be4f987dbaa2c8203',
+  windows: 'cc4854f4c7d23fa6d0633adafcb60abbeeb3c626470ae142f008a3dc2018c999',
+  linux: '7bb86716ab993e9cfe562cfe9b3fcf135b80d16f7a0d7db8304ed9dda071d9b6',
+  ios: 'b5c3830e58c3af4f202e429f36f591ec7bdced92b1aaba8752c3488c73ce13d3',
+  android: 'e240772e6249019b0b6a900803326262e86dcabfe9c6616b2bfd1d7dbd3af55f',
 };
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -71,9 +69,6 @@ export function applyPatch(stage, patch) {
   }
 }
 
-const textViewPatch = path.join(patches, 'literal-tilde.patch');
-const linkHintPatch = path.join(patches, 'file-link-hint.patch');
-
 function crateSource(crate, digest, sourcePatches, env) {
   return prepare(crate, sourcePatches, stage => {
     const filename = `${crate}-${version}.crate`;
@@ -87,8 +82,6 @@ function crateSource(crate, digest, sourcePatches, env) {
     run('tar', ['-xf', archive, '--strip-components', '1'], stage, env);
     if (!local) rmSync(archive);
     for (const patch of sourcePatches) applyPatch(stage, patch);
-    // The Web crate is built as a standalone manifest below OpenBitFun's workspace.
-    if (crate === 'nsh-platform-web') appendFileSync(path.join(stage, 'Cargo.toml'), '\n[workspace]\n');
   });
 }
 
@@ -96,20 +89,9 @@ export function platformSource(platform, env = process.env) {
   return crateSource(`nsh-platform-${platform}`, checksum[platform], [path.join(patches, platform + '.patch')], env);
 }
 
-export function baseSource(env = process.env) {
-  return crateSource('nsh-base', checksum.base, [textViewPatch], env);
-}
-
-export function sharedSources(env = process.env) {
-  return [
-    baseSource(env),
-    crateSource('nsh-core', checksum.core, [linkHintPatch], env),
-  ];
-}
-
 function pinnedNsh(env) {
   const nsh = findMatchingNsh({ env });
-  if (!nsh) throw new Error(`OpenBitFun requires nsh ${version}`);
+  if (!nsh) throw new Error(`OpenBitFun requires nsh ${version}. Run pnpm install (or pnpm run nsh:install).`);
   return nsh.binary;
 }
 
@@ -121,72 +103,20 @@ function installedComponent(component, env) {
   return dir;
 }
 
-// nsh package links its browser runtime from a prebuilt Wasm module. Build
-// that input from the matching published crate, using the same profile and
-// flags as NSH's distribution. The dev host uses a different feature set.
-function buildWebModule(web, development, env) {
-  const source = crateSource('nsh-platform-web', checksum.web, [], env);
-  const target = 'wasm32-unknown-unknown';
-  const targetDir = path.join(path.dirname(web), 'cargo-target');
-  const options = { cwd: source, env, windowsHide: true, encoding: 'utf8' };
-  const libdir = execFileSync('rustc', ['--print', 'target-libdir', '--target', target], options).trim();
-  if (!existsSync(libdir) || !readdirSync(libdir).some(name => name.startsWith('libcore-'))) {
-    run('rustup', ['target', 'add', target], source, env);
-  }
-  const suffix = process.platform === 'win32' ? '.exe' : '';
-  const compilerDirs = (env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
-  if (process.platform === 'darwin') {
-    compilerDirs.unshift('/opt/homebrew/opt/llvm/bin', '/usr/local/opt/llvm/bin');
-  } else if (process.platform === 'win32' && env.ProgramFiles) {
-    compilerDirs.push(path.join(env.ProgramFiles, 'LLVM', 'bin'));
-  }
-  const ndks = [env.ANDROID_NDK_HOME, env.ANDROID_NDK_ROOT].filter(Boolean);
-  const sdk = env.ANDROID_HOME || env.ANDROID_SDK_ROOT || (process.platform === 'darwin' && path.join(homedir(), 'Library/Android/sdk'));
-  if (sdk && existsSync(path.join(sdk, 'ndk'))) {
-    ndks.push(...readdirSync(path.join(sdk, 'ndk')).sort().reverse().map(name => path.join(sdk, 'ndk', name)));
-  }
-  for (const ndk of ndks) {
-    const prebuilts = path.join(ndk, 'toolchains', 'llvm', 'prebuilt');
-    if (existsSync(prebuilts)) compilerDirs.push(...readdirSync(prebuilts).map(host => path.join(prebuilts, host, 'bin')));
-  }
-  const compiler = env.CC_wasm32_unknown_unknown || env['CC_wasm32-unknown-unknown'] || compilerDirs
-    .map(dir => path.join(dir, 'clang' + suffix))
-    .find(bin => existsSync(bin) && spawnSync(bin, ['--target=wasm32', '-x', 'c', '-c', '-', '-o', process.platform === 'win32' ? 'NUL' : '/dev/null'],
-      { ...options, input: '' }).status === 0);
-  if (!compiler) throw new Error('Building the NSH web runtime requires LLVM clang with wasm32 support. Set CC_wasm32_unknown_unknown to its path.');
-  const ar = path.join(path.dirname(compiler), 'llvm-ar' + suffix);
-  const cargoEnv = {
-    ...env,
-    CC_wasm32_unknown_unknown: compiler,
-    AR_wasm32_unknown_unknown: env.AR_wasm32_unknown_unknown || env['AR_wasm32-unknown-unknown'] || (existsSync(ar) ? ar : 'llvm-ar'),
-    // This distributable module needs the upstream stack and entropy settings
-    // even when a desktop build supplies native-target flags through RUSTFLAGS.
-    CARGO_ENCODED_RUSTFLAGS: ['-C', 'link-arg=-zstack-size=8388608', '--cfg', 'getrandom_backend="custom"'].join('\x1f'),
-  };
-  run(env.CARGO || 'cargo', ['build', '--lib', '--locked', '--manifest-path', path.join(source, 'Cargo.toml'),
-    '--target', target, '--target-dir', targetDir, '--release', '--no-default-features',
-    '--features', development ? 'dev' : 'browser,linkable',
-    '--config', `paths = ${JSON.stringify(sharedSources(env))}`,
-    '--config', 'profile.release.opt-level="z"', '--config', 'profile.release.lto="fat"',
-    '--config', 'profile.release.codegen-units=1', '--config', 'profile.release.strip=true',
-    '--config', 'profile.release.panic="abort"',
-  ], source, cargoEnv);
-  copyFileSync(path.join(targetDir, target, 'release', 'nsh_platform_web.wasm'),
-    path.join(web, development ? 'nsh-dev.wasm' : 'nsh-browser.wasm'));
-  rmSync(targetDir, { recursive: true });
-}
-
 export function webRuntimeEnv(env, development = false) {
   const source = installedComponent('web', env);
   const patch = path.join(patches, 'web.patch');
   const module = development ? 'nsh-dev.wasm' : 'nsh-browser.wasm';
-  const runtime = prepare(development ? 'web-dev' : 'web', [patch, textViewPatch, linkHintPatch, path.join(source, 'nsh.js'), path.join(source, module)], stage => {
+  const runtime = prepare(development ? 'web-dev' : 'web', [patch, path.join(source, 'nsh.js'), path.join(source, module)], stage => {
     const web = path.join(stage, 'web');
     cpSync(source, web, { recursive: true });
     applyPatch(web, patch);
-    buildWebModule(web, development, env);
   });
   return { ...env, NSH_RUNTIME: runtime };
+}
+
+export async function webRuntimeEnvAsync(env, development = false) {
+  return webRuntimeEnv(env, development);
 }
 
 // Generated mobile crates are built by NSH itself. A config file keeps paths
@@ -203,7 +133,7 @@ function mobileCargoEnv(env, paths) {
 }
 
 export function iosRuntimeEnv(env) {
-  return mobileCargoEnv(env, [...sharedSources(env), platformSource('ios', env)]);
+  return mobileCargoEnv(env, [platformSource('ios', env)]);
 }
 
 // The HarmonyOS adapter is a separately locked NSH module. Give this build
@@ -269,8 +199,8 @@ export function androidRuntimeEnv(env) {
 export function runtimeEnv(target, env, development = false) {
   switch (target) {
     case 'web': return webRuntimeEnv(env, development);
-    case 'android': return mobileCargoEnv(androidRuntimeEnv(env), sharedSources(env));
-    case 'harmonyos': return mobileCargoEnv(harmonyRuntimeEnv(env), sharedSources(env));
+    case 'android': return androidRuntimeEnv(env);
+    case 'harmonyos': return harmonyRuntimeEnv(env);
     case 'ios':
     case 'ios-simulator': return iosRuntimeEnv(env);
     default: throw new Error(`Unsupported NSH target: ${target}`);

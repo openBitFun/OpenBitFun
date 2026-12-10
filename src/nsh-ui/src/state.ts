@@ -98,6 +98,24 @@ import {
 import { compactLayout, layout } from "./theme";
 import { noteTranscriptSource } from "./toolDetailStore";
 import {
+  BACKFILL_DELAY_MS,
+  BACKFILL_TURN_BATCH,
+  countTranscriptItems,
+  createTranscriptWindow,
+  earlierPageSizeFor,
+  earliestTurnIndexOf,
+  INITIAL_BACKFILL_MAX_ITEMS,
+  INITIAL_BACKFILL_TARGET,
+  INITIAL_FAST_TURN_COUNT,
+  mergePrependedTurns,
+  settledTurnsOf,
+  shouldAutoBackfillTurns,
+  TAIL_REFRESH_MIN_LIMIT,
+  TURN_WINDOW_STEP,
+  type TranscriptWindowCursor,
+} from "./transcript/windowStore";
+import { removeSessionTab } from "./workbenchTabStore";
+import {
   activeSessionId, activeSessionDevice, activeSessionKey,
   secondarySessionId, secondarySessionDevice, secondarySessionKey, splitPaneOpen, sideQuestionOpen,
 } from "./sessionIdentity";
@@ -306,6 +324,20 @@ export function resetNavigation(scene: SceneId): void {
     activeScene.set(resolved);
     navHistory.set([resolved]);
     navIndex.set(0);
+  });
+}
+
+/** Replaces the current history entry in place (e.g. responsive phone→desktop scene sync). */
+export function replaceCurrentScene(scene: SceneId): void {
+  const resolved = resolveSceneAlias(scene);
+  batch(() => {
+    const history = navHistory();
+    const idx = navIndex();
+    if (history[idx] === resolved && activeScene() === resolved) return;
+    openSceneTab(resolved);
+    const next = history.slice();
+    next[idx] = resolved;
+    navHistory.set(next);
   });
 }
 
@@ -593,6 +625,23 @@ export const deviceContext = computed<string>(() => {
 export const activeDeviceId = deviceContext;
 setFleetDeviceContextReader(() => deviceContext() || null);
 export const sessions = signal<SessionSummary[]>([]);
+
+// Child identity follows the owner session across pane swaps and transcript pages.
+const subagentSessions = signal<{ connection: ReturnType<typeof backendConnection>; keys: Set<string> } | null>(null);
+
+export function rememberSubagentSession(key: string): void {
+  const connection = backendConnection();
+  subagentSessions.update(current => {
+    const keys = current?.connection === connection ? current.keys : undefined;
+    return keys?.has(key) ? current : { connection, keys: new Set(keys).add(key) };
+  });
+}
+
+export function isSubagentSession(key: string | null): boolean {
+  const current = subagentSessions();
+  return !!key && current?.connection === backendConnection() && current.keys.has(key);
+}
+
 // Review children are opened by a direct host response. The workspace catalogue
 // can omit internal sessions, so an open Review retains its own display facts.
 const reviewSessionHeaders = signal<Record<string, SessionSummary>>({});
@@ -639,7 +688,8 @@ export function rememberWorkspaceSessionSummaries(
       const dev = fleetActive() ? (row.deviceId ?? deviceId) : "";
       const key = `${dev}/${row.sessionId}`;
       const existing = next[key];
-      if (!existing || existing.sessionName !== row.sessionName || existing.lastUpdated !== row.lastUpdated || existing.workspaceId !== row.workspaceId) {
+      if (!existing || existing.sessionName !== row.sessionName || existing.agentType !== row.agentType
+        || existing.lastUpdated !== row.lastUpdated || existing.workspaceId !== row.workspaceId) {
         next[key] = row;
         changed = true;
       }
@@ -651,7 +701,11 @@ export function rememberWorkspaceSessionSummaries(
 export function sessionSummaryOnDevice(sessionId: string | null, deviceId: string): SessionSummary | null {
   if (!sessionId) return null;
   const effectiveDevice = fleetActive() ? deviceId : "";
-  return sessions().find(row => row.sessionId === sessionId && (!fleetActive() || (row.deviceId ?? deviceContext()) === deviceId))
+  const first = sessionRowsById().get(sessionId);
+  const listed = first && fleetActive() && (first.deviceId ?? deviceContext()) !== deviceId
+    ? sessions().find(row => row.sessionId === sessionId && (row.deviceId ?? deviceContext()) === deviceId)
+    : first;
+  return listed
     ?? reviewSessionHeaders()[`${deviceId}/${sessionId}`]
     ?? workspaceSessionSummaryCacheFor(backendConnection())()[`${effectiveDevice}/${sessionId}`]
     ?? null;
@@ -713,15 +767,107 @@ function setActiveWorkspaceKey(workspaceId: string | null, deviceId?: string): v
   if (current && current.workspaceId === workspaceId && current.deviceId === device) return;
   activeWorkspaceKey.set({ deviceId: device, workspaceId });
 }
+function resolvePrimaryWorkspaceId(sessionId: string, deviceId: string): string | null {
+  const row = sessionSummaryOnDevice(sessionId, deviceId);
+  if (row?.workspaceId) return row.workspaceId;
+  if (fleetActive()) {
+    const fleetRow = fleetSessionRow(deviceId, sessionId);
+    if (fleetRow?.workspaceId) return fleetRow.workspaceId;
+  }
+  return untracked(activeWorkspaceId);
+}
+
+const primaryTranscriptWindow = createTranscriptWindow({
+  getSessionKey: () => activeSessionKey(),
+  getSessionId: () => activeSessionId(),
+  getDeviceId: () => activeSessionDevice(),
+  resolveWorkspaceId: resolvePrimaryWorkspaceId,
+  hasActiveTurn: (sessionId, key) => {
+    if (untracked(runningTurns)[key]) return true;
+    if (untracked(activeSessionKey) === key && untracked(runningTurnId)) return true;
+    const pending = untracked(pendingTurnState);
+    return Boolean(pending && matchesPendingSession(pending, sessionId, key));
+  },
+  fetchView: ({ sessionId, workspaceId, deviceId, limit, cursor, beforeTurnIndex, refreshExternalHistory }) => {
+    const matchedPrefetch =
+      !cursor && beforeTurnIndex === undefined && (!limit || limit <= INITIAL_FAST_TURN_COUNT)
+        ? matchingTranscript(deviceId, workspaceId, sessionId)
+        : null;
+    if (beforeTurnIndex === undefined) prefetchedTranscript = null;
+    if (matchedPrefetch) return matchedPrefetch;
+    return getSessionTranscriptView(sessionId, workspaceId, limit, cursor, beforeTurnIndex, {
+      target: deviceId,
+      refreshExternalHistory,
+    });
+  },
+  runTailStep: (step, options) =>
+    runStep(step, options?.silent ? { trackBusy: false, clearError: false } : undefined),
+  isMissingTranscriptCommand: error => isMissingCommand(error, "get_session_transcript_view"),
+  outdatedHostMessage: () => tr("sessions.transcriptHostOutdated"),
+  onTurnsReceived: (turns, meta) => {
+    noteTranscriptSource(turns, meta);
+    if (!meta.isBeforePage) {
+      reconcilePlanBuildTurns(sessionKey(meta.sessionId, meta.deviceId), turns);
+    }
+  },
+  captureReadStart: key => untracked(() => contextUsage()[key]),
+  onTailCommit: ({ sessionId, key, deviceId, view, turns, usageAtReadStart, customOnCommit }) => {
+    if (view.isSubagent) rememberSubagentSession(key);
+    restoreContextUsage(key, view.contextUsage, usageAtReadStart as ReturnType<typeof contextUsage>[string]);
+    primaryExternalHistory.update(key, view.externalHistory);
+    if (customOnCommit) {
+      customOnCommit(turns);
+    } else {
+      reconcilePendingTurnWithPersisted(sessionId, turns, key);
+    }
+    hydratePromptSuggestionFromTranscript(
+      sessionId,
+      view.runningTurn?.activeTurnId ? null : view.promptSuggestion,
+      turns[turns.length - 1],
+      deviceId,
+    );
+  },
+  afterTailCommit: ({ sessionId, key, view }) => {
+    if (view.runningTurn?.activeTurnId) {
+      notifyRunningTurn(sessionId, view.runningTurn);
+    } else {
+      // Reconcile stale local running state when the authoritative transcript
+      // view reports no running turn (e.g. missed terminal event or after stop).
+      const staleTurn = runningTurns()[key];
+      const pending = pendingTurnState();
+      const optimisticStart =
+        pending &&
+        matchesPendingSession(pending, sessionId, key) &&
+        (!pending.turnId || pending.turnId === staleTurn);
+      if (staleTurn && !optimisticStart) {
+        runningTurns.update(current => {
+          if (current[key] !== staleTurn) return current;
+          const next = { ...current };
+          delete next[key];
+          return next;
+        });
+        if (activeSessionKey() === key && runningTurnId() === staleTurn) {
+          runningTurnId.set(null);
+        }
+      }
+    }
+  },
+  onTailSettled: () => {
+    markInitialHydrationReady();
+  },
+});
+
 /** The open session's turns, as the host's transcript view projects them. */
-export const sessionTurns = signal<TranscriptTurnView[]>([]);
+export const sessionTurns = primaryTranscriptWindow.turns;
 /**
  * Why the transcript cannot be shown (the host predates the transcript view);
  * empty otherwise. There is no client-side projection to fall back to.
  */
-export const transcriptNotice = signal("");
-/** True from selecting a session until its first `load_session_turns` answer lands. */
-export const turnsLoading = signal(false);
+export const transcriptNotice = primaryTranscriptWindow.notice;
+/** True from selecting a session until its first transcript view answer lands. */
+export const turnsLoading = primaryTranscriptWindow.loading;
+/** True while an explicit upward history page read is in flight for Pane 0. */
+export const loadingEarlierTurns = primaryTranscriptWindow.loadingEarlier;
 export const busy = signal(false);
 export const lastError = signal<string | null>(null);
 
@@ -977,6 +1123,7 @@ export function notifySecondaryRunningTurn(
 }
 
 export interface SecondaryPaneBridge {
+  selectSession: (id: string, device: string, workspaceId: string) => void;
   loadTurns: (
     sessionId: string,
     options?: { silent?: boolean; onCommit?: (loaded: TranscriptTurnView[]) => void },
@@ -1073,15 +1220,13 @@ export function removeSessionFromEvent(sessionId: string, device: string): void 
   const key = sessionKey(sessionId, owner);
   forgetRecentTails(key);
   if (activeSessionKey() === key) {
-    cancelPendingTranscriptBackfill();
-    transcriptCursor = null;
-    transcriptHasEarlier.set(false);
     setActiveSession(null);
-    sessionTurns.set([]);
+    primaryTranscriptWindow.reset();
     clearPendingTurn(sessionId);
     clearStreamedText();
   }
   secondaryPaneBridge?.clearIfMatches({ sessionId, deviceId: owner });
+  removeSessionTab(sessionId, owner);
 }
 
 let activeStepCount = 0;
@@ -1188,9 +1333,10 @@ export async function loadWorkspaces(options?: { autoOpenRecent?: boolean }): Pr
 function clearWorkspaceSelection(): void {
   forgetRecentTails();
   batch(() => {
+    notifySessionSwitch("leave", activeSessionId(), activeSessionKey());
     setActiveWorkspaceKey(null);
     setActiveSession(null);
-    sessionTurns.set([]);
+    primaryTranscriptWindow.reset();
     sessions.set([]);
     sessionCursor.set(null);
     sessionHasMore.set(false);
@@ -1293,9 +1439,10 @@ export function selectWorkspace(
     }
   }
   batch(() => {
+    notifySessionSwitch("leave", activeSessionId(), activeSessionKey());
     setActiveWorkspaceKey(workspaceId, device);
     setActiveSession(null);
-    sessionTurns.set([]);
+    primaryTranscriptWindow.reset();
     sessions.set([]);
     sessionCursor.set(null);
     runningTurnId.set(null);
@@ -1357,7 +1504,7 @@ export async function closeWorkspace(workspaceId: string): Promise<void> {
       const next = remaining.find(item => !item.directoryUnavailable);
       setActiveWorkspaceKey(null);
       setActiveSession(null);
-      sessionTurns.set([]);
+      primaryTranscriptWindow.reset();
       sessions.set([]);
       sessionCursor.set(null);
       runningTurnId.set(null);
@@ -1528,24 +1675,22 @@ export function selectSession(
   const freshlyCreated = options?.freshlyCreated === true;
 
   batch(() => {
+    // Stash the leaving session's tail BEFORE `selectWorkspace` resets the window.
+    const tail = previousKey !== key ? swapRecentTail(previousKey, key) : null;
     if (owner && (current?.workspaceId !== owner || current?.deviceId !== device)) {
       selectWorkspace(owner, { deviceId: device, loadSessions: false });
       if (!fleetActive()) void loadSessions({ autoSelect: false, background: true });
     }
     setActiveSession(sessionId, device);
     if (previousKey !== key) {
-      cancelPendingTranscriptBackfill();
-      turnsLoadSeq += 1;
-      earlierLoadSeq += 1;
-      earlierLoadInFlight = false;
       notifySessionSwitch("leave", previous, previousKey);
       attachmentNotice.set("");
-      const tail = swapRecentTail(previousKey, key);
-      transcriptCursor = null;
-      transcriptHasEarlier.set(freshlyCreated ? false : tail.hasEarlier);
-      sessionTurns.set(freshlyCreated ? [] : tail.turns);
-      turnsLoading.set(!freshlyCreated && tail.turns.length === 0);
-      if (freshlyCreated) transcriptNotice.set("");
+      primaryTranscriptWindow.reset({
+        turns: freshlyCreated ? [] : (tail?.turns ?? []),
+        hasEarlier: freshlyCreated ? false : (tail?.hasEarlier ?? false),
+        loading: !freshlyCreated && (tail?.turns.length ?? 0) === 0,
+        clearNotice: freshlyCreated,
+      });
       clearPendingTurn();
       clearStreamedText();
       turnError.set("");
@@ -1570,9 +1715,10 @@ export function selectSession(
   }
   const accountId = controllerAccount()?.accountId;
   if (accountId && device && resolvedWs) rememberSessionHint(accountId, { deviceId: device, workspaceId: resolvedWs, sessionId });
+  const currentCursor = primaryTranscriptWindow.getCursor();
   const sameSessionWithHistory =
     previousKey === key &&
-    Boolean(transcriptCursor && transcriptCursor.sessionKey === key) &&
+    Boolean(currentCursor && currentCursor.sessionKey === key) &&
     untracked(sessionTurns).length > 0;
   const needsExternalRefresh =
     !sameSessionWithHistory ||
@@ -1581,6 +1727,7 @@ export function selectSession(
     Boolean(fleetRow?.importedSource && primaryExternalHistory.history()?.kind !== "branch");
   void loadTurns(sessionId, {
     silent: true,
+    ...(resolvedWs ? { workspaceId: resolvedWs } : {}),
     ...(needsExternalRefresh ? { refreshExternalHistory: true } : {}),
   });
   // A question asked before this surface looked at the session has no event left
@@ -1597,18 +1744,25 @@ export function closeSessionView(): void {
   const key = activeSessionKey();
   if (!sessionId || !key) return;
   batch(() => {
-    cancelPendingTranscriptBackfill();
-    turnsLoadSeq += 1;
-    earlierLoadSeq += 1;
-    earlierLoadInFlight = false;
     setActiveSession(null);
     notifySessionSwitch("leave", sessionId, key);
-    transcriptCursor = null;
-    transcriptHasEarlier.set(false);
-    sessionTurns.set([]);
-    turnsLoading.set(false);
-    transcriptNotice.set("");
+    primaryTranscriptWindow.reset();
     attachmentNotice.set("");
+    runningTurnId.set(null);
+    clearPendingTurn();
+    clearStreamedText();
+    turnError.set("");
+  });
+}
+
+/**
+ * Clears the active primary session selection and transcript window cleanly
+ * (used when dismissing a stale/absent session outside `closeSessionView`).
+ */
+export function clearActiveSessionSelection(): void {
+  batch(() => {
+    setActiveSession(null);
+    primaryTranscriptWindow.reset();
     runningTurnId.set(null);
     clearPendingTurn();
     clearStreamedText();
@@ -1628,17 +1782,18 @@ const recentTails = new Map<string, { turns: TranscriptTurnView[]; hasEarlier: b
 function stashRecentTail(
   leaving: string | null,
   turns: ReadonlyArray<TranscriptTurnView>,
-  cursor: { sessionKey: string; cursor: string } | null,
+  cursor: TranscriptWindowCursor | null,
   loading: boolean,
   leavingHasEarlier: boolean,
 ): void {
   if (!leaving || cursor?.sessionKey !== leaving || loading) return;
-  const tail = turns.slice(-INITIAL_FAST_TURN_COUNT);
+  const settled = settledTurnsOf(turns);
+  const tail = settled.slice(-INITIAL_FAST_TURN_COUNT);
   recentTails.delete(leaving);
   if (tail.length > 0 && countTranscriptItems(tail) <= RECENT_TAIL_MAX_ITEMS) {
     recentTails.set(leaving, {
       turns: tail,
-      hasEarlier: leavingHasEarlier || turns.length > tail.length,
+      hasEarlier: leavingHasEarlier || settled.length > tail.length,
     });
     if (recentTails.size > RECENT_TAIL_SESSIONS) {
       recentTails.delete(recentTails.keys().next().value!);
@@ -1652,13 +1807,8 @@ function stashRecentTail(
  * paint, not a truth: the read that follows is the full one and replaces it.
  */
 function swapRecentTail(leaving: string | null, entering: string): { turns: TranscriptTurnView[]; hasEarlier: boolean } {
-  stashRecentTail(
-    leaving,
-    untracked(sessionTurns),
-    transcriptCursor,
-    untracked(turnsLoading),
-    untracked(transcriptHasEarlier),
-  );
+  const snap = primaryTranscriptWindow.snapshot();
+  stashRecentTail(leaving, snap.turns, snap.cursor, snap.turnsLoading, snap.hasEarlier);
   return recentTails.get(entering) ?? { turns: [], hasEarlier: false };
 }
 
@@ -1684,16 +1834,17 @@ export function replacePrimaryPaneFromTransfer(
   const prevDev = untracked(activeSessionDevice);
   const prevKey = untracked(activeSessionKey);
   const prevWs = untracked(activeSession)?.workspaceId || untracked(activeWorkspaceId) || null;
+  const prevWindow = primaryTranscriptWindow.snapshot();
 
   const previousPrimary: PaneTranscriptSnapshot = {
     sessionId: prevId,
     deviceId: prevDev,
     workspaceId: prevWs,
-    turns: untracked(sessionTurns),
-    turnsLoading: untracked(turnsLoading),
-    cursor: transcriptCursor,
-    hasEarlier: untracked(transcriptHasEarlier),
-    transcriptNotice: untracked(transcriptNotice),
+    turns: prevWindow.turns,
+    turnsLoading: prevWindow.turnsLoading,
+    cursor: prevWindow.cursor,
+    hasEarlier: prevWindow.hasEarlier,
+    transcriptNotice: prevWindow.transcriptNotice,
     turnError: untracked(turnError),
     sendNotice: untracked(sendNotice),
     pendingTurn: untracked(pendingTurnState),
@@ -1723,11 +1874,6 @@ export function replacePrimaryPaneFromTransfer(
     );
   }
 
-  cancelPendingTranscriptBackfill();
-  turnsLoadSeq += 1;
-  earlierLoadSeq += 1;
-  earlierLoadInFlight = false;
-
   batch(() => {
     notifySplitPaneTransfer(transfer);
 
@@ -1741,11 +1887,13 @@ export function replacePrimaryPaneFromTransfer(
 
     activeSessionDevice.set(incoming.sessionId ? nextDevice : "");
     activeSessionId.set(incoming.sessionId);
-    transcriptCursor = incoming.cursor;
-    transcriptHasEarlier.set(incoming.hasEarlier);
-    sessionTurns.set(incoming.turns);
-    turnsLoading.set(incoming.turnsLoading);
-    transcriptNotice.set(incoming.transcriptNotice);
+    primaryTranscriptWindow.restore({
+      turns: incoming.turns,
+      turnsLoading: incoming.turnsLoading,
+      cursor: incoming.cursor,
+      hasEarlier: incoming.hasEarlier,
+      transcriptNotice: incoming.transcriptNotice,
+    });
     turnError.set(incoming.turnError);
     sendNotice.set(incoming.sendNotice);
     attachmentNotice.set("");
@@ -1769,11 +1917,10 @@ export function replacePrimaryPaneFromTransfer(
   }
 
   if (incoming.sessionId) {
-    const nextKey = `${nextDevice}/${incoming.sessionId}`;
     if (incoming.turnsLoading) {
       void loadTurns(incoming.sessionId, { silent: true, refreshExternalHistory: true });
-    } else if (incoming.hasEarlier && shouldAutoBackfillTurns(incoming.turns)) {
-      scheduleTranscriptBackfill(incoming.sessionId, nextKey, turnsLoadSeq);
+    } else {
+      primaryTranscriptWindow.resumeAutoBackfillIfNeeded();
     }
   }
 
@@ -1791,199 +1938,43 @@ function forgetRecentTails(key?: string): void {
   else recentTails.clear();
 }
 
-/**
- * Progressive transcript loading constants:
- * 1. Open on the newest `INITIAL_FAST_TURN_COUNT` turns for instant first paint.
- * 2. Smoothly backfill small `BACKFILL_TURN_BATCH` chunks up to
- *    `INITIAL_BACKFILL_TARGET` while idle at the bottom.
- * 3. Load `TURN_WINDOW_STEP` earlier turns per page on scroll-up / "Load earlier".
- */
-export const INITIAL_FAST_TURN_COUNT = 2;
-export const BACKFILL_TURN_BATCH = 4;
-export const INITIAL_BACKFILL_TARGET = 10;
-/** Stop automatic idle backfill once the loaded tail already holds enough items to fill several screens. */
-export const INITIAL_BACKFILL_MAX_ITEMS = 120;
-export const BACKFILL_DELAY_MS = 160;
-export const TURN_WINDOW_STEP = 10;
-export const TAIL_REFRESH_MIN_LIMIT = 6;
-/** Average items per turn above which manual "Load earlier" uses a smaller turn page. */
-const HEAVY_TURN_AVG_ITEMS = 40;
-/** Authoritative `hasEarlier` from the last `full` or `before` host read. */
-const transcriptHasEarlier = signal(false);
-
-/** Counts total display items across a list of turns (1 user bubble + assistant items per turn). */
-export function countTranscriptItems(turns: ReadonlyArray<TranscriptTurnView>): number {
-  let total = 0;
-  for (const turn of turns) {
-    total += 1 + (Array.isArray(turn.items) ? turn.items.length : 0);
-  }
-  return total;
-}
-
-/** Whether idle auto-backfill should fetch another small page of earlier turns. */
-export function shouldAutoBackfillTurns(turns: ReadonlyArray<TranscriptTurnView>): boolean {
-  return (
-    turns.length > 0 &&
-    turns.length < INITIAL_BACKFILL_TARGET &&
-    countTranscriptItems(turns) < INITIAL_BACKFILL_MAX_ITEMS
-  );
-}
-
-/** Picks an adaptive page size for upward history loads so dense agent turns don't pull 10 multi-MB files at once. */
-export function earlierPageSizeFor(turns: ReadonlyArray<TranscriptTurnView>): number {
-  if (turns.length === 0) return TURN_WINDOW_STEP;
-  return countTranscriptItems(turns) / turns.length >= HEAVY_TURN_AVG_ITEMS
-    ? BACKFILL_TURN_BATCH
-    : TURN_WINDOW_STEP;
-}
-
-export function earliestTurnIndexOf(turns: ReadonlyArray<TranscriptTurnView>): number | undefined {
-  let min: number | undefined;
-  for (const turn of turns) {
-    if (typeof turn.turnIndex === "number" && Number.isFinite(turn.turnIndex)) {
-      min = min === undefined ? turn.turnIndex : Math.min(min, turn.turnIndex);
-    }
-  }
-  return min;
-}
-
-/** Prepends an older page onto `existing` without duplicating or reordering turns. */
-export function mergePrependedTurns(
-  older: ReadonlyArray<TranscriptTurnView>,
-  existing: ReadonlyArray<TranscriptTurnView>,
-): TranscriptTurnView[] {
-  if (older.length === 0) return [...existing];
-  const seenIndices = new Set<number>();
-  const seenIds = new Set<string>();
-  for (const turn of existing) {
-    if (typeof turn.turnIndex === "number" && Number.isFinite(turn.turnIndex)) {
-      seenIndices.add(turn.turnIndex);
-    }
-    if (turn.turnId) seenIds.add(turn.turnId);
-  }
-  const uniqueOlder: TranscriptTurnView[] = [];
-  for (const turn of older) {
-    if (typeof turn.turnIndex === "number" && Number.isFinite(turn.turnIndex) && seenIndices.has(turn.turnIndex)) {
-      continue;
-    }
-    if (turn.turnId && seenIds.has(turn.turnId)) continue;
-    if (typeof turn.turnIndex === "number" && Number.isFinite(turn.turnIndex)) {
-      seenIndices.add(turn.turnIndex);
-    }
-    if (turn.turnId) seenIds.add(turn.turnId);
-    uniqueOlder.push(turn);
-  }
-  if (uniqueOlder.length === 0) return [...existing];
-  return [...uniqueOlder, ...existing].sort((a, b) => a.turnIndex - b.turnIndex);
-}
-
-let transcriptAutoBackfillGuard: (() => boolean) | null = null;
-let transcriptBackfillTimer: ReturnType<typeof setTimeout> | null = null;
-let transcriptBeforePrependListener: (() => void) | null = null;
+export {
+  BACKFILL_DELAY_MS,
+  BACKFILL_TURN_BATCH,
+  countTranscriptItems,
+  earlierPageSizeFor,
+  earliestTurnIndexOf,
+  INITIAL_BACKFILL_MAX_ITEMS,
+  INITIAL_BACKFILL_TARGET,
+  INITIAL_FAST_TURN_COUNT,
+  mergePrependedTurns,
+  shouldAutoBackfillTurns,
+  TAIL_REFRESH_MIN_LIMIT,
+  TURN_WINDOW_STEP,
+};
 
 /** Registers a guard so idle backfill only runs while the viewport follows the bottom. */
 export function registerTranscriptAutoBackfillGuard(guard: (() => boolean) | null): void {
-  transcriptAutoBackfillGuard = guard;
+  primaryTranscriptWindow.setAutoBackfillGuard(guard);
 }
 
-/** Notifies the transcript view right before an automatic or manual prepend commits. */
-export function registerTranscriptBeforePrependListener(listener: (() => void) | null): void {
-  transcriptBeforePrependListener = listener;
+/** Resumes idle auto-backfill when the primary viewport returns to the bottom. */
+export function resumePrimaryAutoBackfill(options?: { onlyIfPaused?: boolean }): void {
+  primaryTranscriptWindow.resumeAutoBackfillIfNeeded(options);
 }
 
-function cancelPendingTranscriptBackfill(): void {
-  if (transcriptBackfillTimer !== null) {
-    clearTimeout(transcriptBackfillTimer);
-    transcriptBackfillTimer = null;
-  }
+/** Whether Pane 0 can start an upward history page right now (respecting error cooldown). */
+export function canLoadEarlierTurnsNow(options?: { force?: boolean }): boolean {
+  return primaryTranscriptWindow.canLoadEarlierNow(options);
 }
 
 /** Whether the host holds turns older than the currently loaded prefix. */
-export const hasEarlierTurns = computed(() => Boolean(activeSessionId()) && transcriptHasEarlier());
-
-/** Monotonic sequence for backward page reads so switches cancel in-flight prepends. */
-let earlierLoadSeq = 0;
-let earlierLoadInFlight = false;
-
-function scheduleTranscriptBackfill(sessionId: string, key: string, expectedLoadSeq: number): void {
-  cancelPendingTranscriptBackfill();
-  if (!transcriptHasEarlier()) return;
-  if (!shouldAutoBackfillTurns(sessionTurns())) return;
-  transcriptBackfillTimer = setTimeout(() => {
-    transcriptBackfillTimer = null;
-    if (turnsLoadSeq !== expectedLoadSeq || activeSessionKey() !== key) return;
-    if (earlierLoadInFlight || !transcriptHasEarlier()) return;
-    if (!shouldAutoBackfillTurns(sessionTurns())) return;
-    if (transcriptAutoBackfillGuard && !transcriptAutoBackfillGuard()) return;
-    void fetchEarlierTurnsPage(sessionId, key, BACKFILL_TURN_BATCH, {
-      isAutoBackfill: true,
-      expectedLoadSeq,
-    });
-  }, BACKFILL_DELAY_MS);
-}
-
-async function fetchEarlierTurnsPage(
-  sessionId: string,
-  key: string,
-  pageSize: number,
-  options?: { isAutoBackfill?: boolean; expectedLoadSeq?: number },
-): Promise<void> {
-  const workspaceId = activeWorkspaceId();
-  if (!workspaceId || earlierLoadInFlight) return;
-  const earliest = earliestTurnIndexOf(sessionTurns());
-  if (earliest === undefined || earliest === 0) {
-    transcriptHasEarlier.set(false);
-    return;
-  }
-
-  const reqSeq = ++earlierLoadSeq;
-  const loadSeqSnapshot = options?.expectedLoadSeq ?? turnsLoadSeq;
-  const current = () => reqSeq === earlierLoadSeq && turnsLoadSeq === loadSeqSnapshot && activeSessionKey() === key;
-  earlierLoadInFlight = true;
-  try {
-    const view = await getSessionTranscriptView(sessionId, workspaceId, pageSize, undefined, earliest, { target: deviceIdOfKey(key) });
-    if (!current()) return;
-    noteTranscriptSource(view.turns, { sessionId, workspaceId, deviceId: activeSessionDevice() });
-    if (view.mode !== "before") return;
-    const older = Array.isArray(view.turns) ? view.turns : [];
-    const more = Boolean(view.hasEarlier);
-    if (older.length > 0) {
-      transcriptBeforePrependListener?.();
-    }
-    batch(() => {
-      if (older.length > 0) {
-        sessionTurns.set(mergePrependedTurns(older, sessionTurns()));
-      }
-      transcriptHasEarlier.set(more);
-    });
-    if (
-      options?.isAutoBackfill &&
-      more &&
-      older.length > 0 &&
-      shouldAutoBackfillTurns(sessionTurns())
-    ) {
-      scheduleTranscriptBackfill(sessionId, key, loadSeqSnapshot);
-    }
-  } catch (error) {
-    if (current() && !options?.isAutoBackfill) throw error;
-  } finally {
-    if (reqSeq === earlierLoadSeq) earlierLoadInFlight = false;
-  }
-}
+export const hasEarlierTurns = computed(() => primaryTranscriptWindow.hasEarlier());
 
 /** Loads the next page of older turns strictly before the earliest held turn. */
-export async function loadEarlierTurns(): Promise<void> {
-  const sessionId = activeSessionId();
-  const key = activeSessionKey();
-  if (!sessionId || !key) return;
-  cancelPendingTranscriptBackfill();
-  await fetchEarlierTurnsPage(sessionId, key, earlierPageSizeFor(sessionTurns()), { isAutoBackfill: false });
+export async function loadEarlierTurns(options?: { force?: boolean }): Promise<void> {
+  await primaryTranscriptWindow.loadEarlier(options);
 }
-
-/** What the last view read returned, so the next one asks only for what changed. */
-let transcriptCursor: { sessionKey: string; cursor: string } | null = null;
-/** Monotonic sequence for transcript view loads so an older overlapping response never overwrites newer state. */
-let turnsLoadSeq = 0;
 
 let prefetchedTranscript: {
   connection: ReturnType<typeof backendConnection>;
@@ -2025,141 +2016,13 @@ function matchingTranscript(deviceId: string, workspaceId: string, sessionId: st
 }
 
 /**
- * Re-reads the open session's transcript view. On initial open it asks for only
- * the newest `INITIAL_FAST_TURN_COUNT` turns for instant paint, then lazily
- * backfills earlier turns via `before_turn_index`. With a tail `cursor`, the
- * host answers only turns after the last settled one (`after`) while keeping
- * already-loaded older turns intact.
+ * Re-reads the open session's transcript view via the unified transcript window.
  */
 export async function loadTurns(
   sessionId: string,
-  options?: { silent?: boolean; refreshExternalHistory?: boolean; onCommit?: (loaded: TranscriptTurnView[]) => void },
+  options?: { silent?: boolean; refreshExternalHistory?: boolean; workspaceId?: string; onCommit?: (loaded: TranscriptTurnView[]) => void },
 ): Promise<TranscriptTurnView[] | null> {
-  const workspaceId = activeWorkspaceId();
-  if (!workspaceId) {
-    if (activeSessionId() === sessionId) turnsLoading.set(false);
-    return null;
-  }
-  const key = activeSessionId() === sessionId && activeSessionKey() ? activeSessionKey()! : sessionKey(sessionId);
-  const seq = ++turnsLoadSeq;
-  const usageAtReadStart = untracked(() => contextUsage()[key]);
-  const route = { target: deviceIdOfKey(key) };
-  let loaded: TranscriptTurnView[] | null = null;
-  await runStep(
-    async () => {
-      const held = sessionTurns();
-      const hasSameSessionCursor =
-        Boolean(transcriptCursor && transcriptCursor.sessionKey === key) &&
-        activeSessionKey() === key &&
-        held.length > 0;
-      const useCursor = !options?.refreshExternalHistory && hasSameSessionCursor;
-      const cursor = useCursor ? transcriptCursor!.cursor : undefined;
-      const limit = useCursor
-        ? Math.max(TAIL_REFRESH_MIN_LIMIT, INITIAL_FAST_TURN_COUNT)
-        : hasSameSessionCursor
-          ? Math.min(Math.max(held.length, INITIAL_FAST_TURN_COUNT), 30)
-          : INITIAL_FAST_TURN_COUNT;
-      let view: SessionTranscriptView | null = null;
-      const matchedPrefetch = cursor ? null : matchingTranscript(deviceIdOfKey(key) ?? "", workspaceId, sessionId);
-      prefetchedTranscript = null;
-      try {
-        view = matchedPrefetch
-          ? await matchedPrefetch
-          : await getSessionTranscriptView(sessionId, workspaceId, limit, cursor, undefined, {
-              ...route, refreshExternalHistory: options?.refreshExternalHistory,
-            });
-        if (seq !== turnsLoadSeq || activeSessionKey() !== key) return;
-        if (view.mode === "after" && !held.some(turn => turn.turnIndex === view!.keptThroughIndex)) {
-          // The turns this surface holds are not the ones the cursor named.
-          const fallbackLimit = Math.min(Math.max(held.length, INITIAL_FAST_TURN_COUNT), 30);
-          view = await getSessionTranscriptView(sessionId, workspaceId, fallbackLimit, undefined, undefined, route);
-        }
-      } catch (error) {
-        if (seq !== turnsLoadSeq || activeSessionKey() !== key) return;
-        if (isMissingCommand(error, "get_session_transcript_view")) {
-          transcriptCursor = null;
-          transcriptHasEarlier.set(false);
-          transcriptNotice.set(tr("sessions.transcriptHostOutdated"));
-          sessionTurns.set([]);
-          loaded = [];
-          return;
-        }
-        throw error;
-      } finally {
-        if (seq === turnsLoadSeq && activeSessionKey() === key) turnsLoading.set(false);
-      }
-      if (seq !== turnsLoadSeq || activeSessionKey() !== key || !view) return;
-      const unchanged =
-        view.mode === "after" &&
-        view.turns.length === 0 &&
-        held.length > 0 &&
-        held.every(turn => turn.turnIndex <= (view!.keptThroughIndex ?? -1));
-      const list = unchanged
-        ? held
-        : view.mode === "after"
-          ? [...held.filter(turn => turn.turnIndex <= (view!.keptThroughIndex ?? -1)), ...view.turns]
-          : Array.isArray(view.turns)
-            ? view.turns
-            : [];
-      noteTranscriptSource(view.turns, { sessionId, workspaceId, deviceId: activeSessionDevice() });
-      reconcilePlanBuildTurns(key, view.turns);
-      transcriptCursor = view.cursor ? { sessionKey: key, cursor: view.cursor } : null;
-      batch(() => {
-        restoreContextUsage(key, view!.contextUsage, usageAtReadStart);
-        primaryExternalHistory.update(key, view!.externalHistory);
-        transcriptNotice.set("");
-        turnsLoading.set(false);
-        if (view!.mode === "full") {
-          transcriptHasEarlier.set(Boolean(view!.hasEarlier));
-        }
-        if (!unchanged) sessionTurns.set(list);
-        if (options?.onCommit) {
-          options.onCommit(list);
-        } else {
-          reconcilePendingTurnWithPersisted(sessionId, list, key);
-        }
-        hydratePromptSuggestionFromTranscript(
-          sessionId,
-          view.runningTurn?.activeTurnId ? null : view.promptSuggestion,
-          list[list.length - 1],
-          activeSessionDevice(),
-        );
-      });
-      if (view.runningTurn?.activeTurnId) {
-        notifyRunningTurn(sessionId, view.runningTurn);
-      } else {
-        // Reconcile stale local running state when the authoritative transcript
-        // view reports no running turn (e.g. missed terminal event or after stop).
-        const staleTurn = runningTurns()[key];
-        const pending = pendingTurnState();
-        const optimisticStart =
-          pending &&
-          matchesPendingSession(pending, sessionId, key) &&
-          (!pending.turnId || pending.turnId === staleTurn);
-        if (staleTurn && !optimisticStart) {
-          runningTurns.update(current => {
-            if (current[key] !== staleTurn) return current;
-            const next = { ...current };
-            delete next[key];
-            return next;
-          });
-          if (activeSessionKey() === key && runningTurnId() === staleTurn) {
-            runningTurnId.set(null);
-          }
-        }
-      }
-      if (
-        ((view.mode === "full" && view.hasEarlier) || (view.mode === "after" && transcriptHasEarlier())) &&
-        shouldAutoBackfillTurns(list)
-      ) {
-        scheduleTranscriptBackfill(sessionId, key, seq);
-      }
-      loaded = list;
-    },
-    options?.silent ? { trackBusy: false, clearError: false } : undefined,
-  );
-  markInitialHydrationReady();
-  return loaded;
+  return primaryTranscriptWindow.loadTail(sessionId, options);
 }
 
 let clientTurnSeq = 0;
@@ -2181,6 +2044,8 @@ export interface PendingTurnState {
   sessionId: string;
   /** Device-scoped session key (`"<deviceId>/<sessionId>"`) to prevent cross-device collisions. */
   sessionKey?: string;
+  /** Stable per-submission identity preserved even if a legacy/ACP host rebinds `turnId`. */
+  submissionId?: string;
   turnId?: string;
   userText: string;
   /** Image attachments sent with this turn so the live bubble renders them before history settles. */
@@ -2215,6 +2080,7 @@ export function setPendingTurn(
   pendingTurnState.set({
     sessionId,
     sessionKey: key,
+    submissionId: turnId || createClientTurnId(),
     ...(turnId ? { turnId } : {}),
     userText: trimmed,
     ...(images && images.length > 0 ? { images: [...images] } : {}),
@@ -2503,7 +2369,14 @@ export async function sendTurn(
         if (result.outcome === "failed") restoreDraft();
         else outcome = result.outcome;
         if (target.isVisible()) {
+          const forkedKey = `${device}/${result.forkedSessionId}`;
+          if (result.outcome === "started" && result.turnId) {
+            runningTurns.update(current => ({ ...current, [forkedKey]: result.turnId }));
+          }
           selectSession(result.forkedSessionId, device, workspaceId ?? fallbackWorkspaceId);
+          if (result.outcome === "started" && result.turnId) {
+            setPendingTurn(result.forkedSessionId, effectiveDisplayText, result.turnId, outgoingImages, pendingRefDraft);
+          }
           void refreshSessionsSilently();
           if (result.outcome === "failed") {
             transferComposerDraft(target, primaryComposerDraft.capture(), draft);
@@ -2626,7 +2499,7 @@ export function agentTypeOf(sessionId: string | null, deviceId?: string): string
   if (bound) return bound;
   const fleetRow = fleetSessionRow(device, sessionId);
   if (deviceId && fleetRow?.agentType?.trim()) return fleetRow.agentType.trim();
-  const stored = sessionRowsById().get(sessionId)?.agentType;
+  const stored = sessionSummaryOnDevice(sessionId, device)?.agentType;
   if (stored && stored.trim()) return stored.trim();
   if (fleetRow?.agentType && fleetRow.agentType.trim()) return fleetRow.agentType.trim();
   if (sessionId !== activeSessionId()) return DEFAULT_AGENT_TYPE;
@@ -2766,21 +2639,21 @@ export async function renameSession(sessionId: string, name: string): Promise<bo
 /** Apply an owner-confirmed archive or restore to any pane showing that session. */
 export function applySessionArchive(sessionId: string, workspace: WorkspaceKey, archived: boolean): void {
   const device = fleetActive() ? workspace.deviceId : "";
-  if (archived) secondaryPaneBridge?.clearIfMatches({ sessionId, deviceId: device });
   const current = activeWorkspaceKey();
-  if (current?.workspaceId !== workspace.workspaceId || current.deviceId !== device) return;
-  catalogueGeneration++;
-  // An archived session keeps its row so the archived list can restore it.
-  const nextStatus = archived ? "archived" : "active";
-  sessions.update(rows => rows.map(item => item.sessionId === sessionId
-    ? { ...item, status: nextStatus, persistedStatus: nextStatus } : item));
-  if (archived && activeSessionKey() === sessionKey(sessionId, device)) {
-    cancelPendingTranscriptBackfill();
-    transcriptCursor = null;
-    transcriptHasEarlier.set(false);
-    setActiveSession(null);
-    sessionTurns.set([]);
+  if (current?.workspaceId === workspace.workspaceId && current.deviceId === device) {
+    catalogueGeneration++;
+    // An archived session keeps its row so the archived list can restore it.
+    const nextStatus = archived ? "archived" : "active";
+    sessions.update(rows => rows.map(item => item.sessionId === sessionId
+      ? { ...item, status: nextStatus, persistedStatus: nextStatus } : item));
   }
+  if (!archived) return;
+  if (activeSessionKey() === sessionKey(sessionId, device)) {
+    setActiveSession(null);
+    primaryTranscriptWindow.reset();
+  }
+  secondaryPaneBridge?.clearIfMatches({ sessionId, deviceId: device });
+  removeSessionTab(sessionId, device);
 }
 
 export async function archiveSessionRow(sessionId: string, archived: boolean): Promise<boolean> {
@@ -2824,17 +2697,18 @@ function persistedTurnIdOf(turn: TranscriptTurnView | undefined): string {
 }
 
 /**
- * Forks the active session at one turn (the last loaded one when no turn is
- * named) and opens the fork the host made.
+ * Forks from the named turn (or the pane's last loaded turn) on its owning device.
  */
-export async function forkActiveSession(atTurnId?: string): Promise<void> {
-  const workspaceId = activeWorkspaceId();
-  const sessionId = activeSessionId();
-  if (!workspaceId || !sessionId) return;
-  const device = fleetActive() ? deviceContext() : "";
-  const workspace = activeWorkspaceKey();
-  const source = activeSessionKey();
-  const turns = sessionTurns();
+export async function forkActiveSession(atTurnId?: string, pane: 0 | 1 = 0): Promise<void> {
+  const secondary = pane === 1;
+  const readKey = secondary ? secondarySessionKey : activeSessionKey;
+  const readWorkspace = secondary ? secondaryWorkspaceId : activeWorkspaceId;
+  const workspaceId = readWorkspace();
+  const source = readKey();
+  if (!workspaceId || !source || isSubagentSession(source)) return;
+  const sessionId = sessionIdOfKey(source);
+  const device = deviceIdOfKey(source);
+  const turns = secondary ? secondaryPaneBridge?.getTurns() ?? [] : sessionTurns();
   const turnId = atTurnId || persistedTurnIdOf(turns[turns.length - 1]);
   if (!turnId) {
     lastError.set(tr("sessions.forkNoTurn"));
@@ -2844,8 +2718,9 @@ export async function forkActiveSession(atTurnId?: string): Promise<void> {
     const forked = await forkSession(sessionId, turnId, workspaceId, { target: device });
     const forkedId = lineageSessionIdOf(forked);
     refreshCreatedSessionRow(workspaceId, device, forkedId);
-    if (forkedId && activeWorkspaceKey() === workspace && activeSessionKey() === source) {
-      selectSession(forkedId, device, workspaceId);
+    if (forkedId && readWorkspace() === workspaceId && readKey() === source) {
+      if (secondary) secondaryPaneBridge?.selectSession(forkedId, device, workspaceId);
+      else selectSession(forkedId, device, workspaceId);
     }
   });
 }

@@ -75,13 +75,13 @@ test("a Task card lists the subagent's steps from the transcript view", async ()
   // The subagent's own answer belongs to the card, not the transcript.
   expect(app.texts()).not.toContain("Every module is small.");
 
-  await app.press("label:explore-group-explore:tool:task-1");
-  await app.press("tool-card-Task");
+  // The Task subagent card surfaces directly outside the exploration fold and opens its inline steps in one click.
+  await app.press("label:subagent-card-task-1");
   await app.waitFor("11 steps");
   // Only the latest steps show at first; the rest are one press away.
   expect(app.texts()).toContain("module-9.ts");
   expect(app.texts().join("\n")).not.toContain("module-0.ts");
-  await app.press("label:subagent-steps-all-explore:tool:task-1|task-1");
+  await app.press("label:subagent-steps-all-subagents:tool:task-1|task-1");
   await app.waitFor("module-0.ts");
   expect(app.texts()).toContain("Every module is small.");
 });
@@ -91,7 +91,7 @@ for (const name of ["RunCode", "ExecCommand"]) {
     const backend = createBackend();
     const source = name === "RunCode"
       ? 'const value = 1;\ntext(value);\ntext("finished");'
-      : 'printf "first"\nprintf "finished"';
+      : 'time sleep 20\nprintf "%s" "$HOME"';
     const displayed = name === "RunCode" ? source : `$ ${source}`;
     withTurns(backend, {
       "session-1": [{
@@ -117,8 +117,11 @@ for (const name of ["RunCode", "ExecCommand"]) {
     expect(app.texts()).toContain(name === "RunCode" ? "Result" : "Output");
     expect(app.texts()).not.toContain(name === "RunCode" ? "Command" : "Code");
     expect(app.texts()).not.toContain(name === "RunCode" ? "Output" : "Result");
-    await app.press("label:copy-explore:tool:full-input|full-input-command");
-    await app.waitUntil(() => app.clipboard() === displayed);
+    expect(app.texts()).not.toContain("Copy");
+    await app.press("id:copy-explore:tool:full-input|full-input-command");
+    await app.waitUntil(() => app.clipboard() === source);
+    await app.press("id:copy-explore:tool:full-input|full-input-result");
+    await app.waitUntil(() => app.clipboard() === "finished");
   });
 }
 
@@ -263,6 +266,30 @@ test("a turn this surface followed from its start is not replayed again", async 
   await app.waitFor("Snapshot text and live text.");
 });
 
+test("switching workspaces parks a running turn before clearing the visible transcript", async () => {
+  const backend = createBackend();
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.waitFor("Port the session list.");
+  const turn = { sessionId: "session-1", turnId: "turn-workspace-switch" };
+  await app.host.send("openbitfun.event", {
+    event: "agentic://dialog-turn-started",
+    payload: { ...turn, userInput: "Keep the running progress visible" },
+  });
+  await app.host.send("openbitfun.event", {
+    event: "agentic://text-chunk",
+    payload: { ...turn, roundId: "r1", text: "Progress before switching." },
+  });
+  await app.waitFor("Progress before switching.");
+
+  await app.hover("id:sidebar-workspace-row-workspace-2");
+  await app.press("sidebar-new-session-workspace-2");
+  await app.waitUntil(() => !app.texts().includes("Progress before switching."));
+  await app.press("label:sidebar-workspace-workspace-1 >> NSH skeleton");
+  await app.waitFor("Progress before switching.");
+  expect(app.texts()).toContain("Keep the running progress visible");
+});
+
 test("a Mermaid reply keeps its source while streaming and uses the shared block when settled", async () => {
   const backend = createBackend();
   const history: Record<string, unknown[]> = { "session-1": [] };
@@ -337,8 +364,7 @@ test("streaming ParamsPartial chunks resolve semantic targets without leaking ra
     roundId: "r1",
     toolEvent: { event_type: "ParamsPartial", tool_id: "t-task", tool_name: "Task", params: '{"pro' },
   });
-  await app.press("label:explore-group-explore:tool:t-task");
-  await app.waitFor("tool-card-Task");
+  await app.waitFor("label:subagent-card-t-task");
   expect(app.texts().join("\n")).not.toContain('{"pro');
 
   // Prompt streams first: only its clean first line surfaces, never raw escapes.
@@ -380,7 +406,7 @@ test("streaming ParamsPartial chunks resolve semantic targets without leaking ra
       params: "ntrollers.rs, do not over-read",
     },
   });
-  // ExecCommand accumulates partial cmd chunks cleanly.
+  // ExecCommand accumulates partial cmd chunks cleanly inside its own explore group.
   await send("agentic://tool-event", {
     roundId: "r1",
     toolEvent: { event_type: "EarlyDetected", tool_id: "t-exec", tool_name: "ExecCommand" },
@@ -393,8 +419,34 @@ test("streaming ParamsPartial chunks resolve semantic targets without leaking ra
     roundId: "r1",
     toolEvent: { event_type: "ParamsPartial", tool_id: "t-exec", tool_name: "ExecCommand", params: ' --short"}' },
   });
+  await app.press("label:explore-group-explore:tool:t-exec");
   await app.waitFor("git status --short");
   expect(app.texts().join("\n")).not.toContain("ntrollers.rs");
+
+  const followup = { tool_id: "t-followup", tool_name: "AgentSendInput" };
+  await send("agentic://tool-event", {
+    roundId: "r1",
+    toolEvent: { ...followup, event_type: "ParamsPartial", params: '{"agent_id":"explore_hello","prompt":"Check the total' },
+  });
+  const followupCard = "label:subagent-card-t-followup";
+  await app.waitFor(`${followupCard} >> text:Sending…`);
+  await app.waitFor(`${followupCard} >> text:Check the total`);
+  await send("agentic://tool-event", {
+    roundId: "r1",
+    toolEvent: { ...followup, event_type: "Started", params: { agent_id: "explore_hello", prompt: "Check the total again" } },
+  });
+  await send("agentic://tool-event", {
+    roundId: "r1", toolEvent: { ...followup, event_type: "Completed",
+      result: { status: "started", agent_id: "explore_hello", bg_task_id: "followup-job" } },
+  });
+  await app.waitFor(`${followupCard} >> text:Running`);
+  await send("agentic://subagent-session-linked", {
+    sessionId: "child-explore", parentSessionId: "session-1", parentToolCallId: followup.tool_id,
+    agentType: "Explore", modelId: "deepseek-flash",
+  });
+  await app.waitFor(`${followupCard} >> text:Explore`);
+  await app.waitFor(`${followupCard} >> text:deepseek-flash`);
+  expect(app.texts()).not.toContain("AgentSendInput");
 });
 
 test("waiting hands off cleanly to live thinking and SmoothDisclosure toggles without stale content", async () => {
@@ -419,11 +471,14 @@ test("waiting hands off cleanly to live thinking and SmoothDisclosure toggles wi
   backend.setRunningTurn("session-flow", turnId);
   await send("agentic://dialog-turn-started", { userInput: "Explain the pipeline" });
   await app.waitFor("label:turn-waiting-indicator");
+  expect(app.texts()).toContain("Waiting");
+  expect(app.texts()).not.toContain("Thinking…");
 
   // First thinking chunk hands off from TurnWaitingIndicator to ThinkingBlock in place.
   await send("agentic://text-chunk", { roundId: "r1", contentType: "thinking", text: "Tracing event pipeline carefully." });
   await app.waitUntil(() => !app.shows("label:turn-waiting-indicator"));
   expect(app.texts()).toContain("Thinking…");
+  expect(app.texts()).not.toContain("Waiting");
   expect(app.texts().join("\n")).not.toContain("Tracing event pipeline carefully.");
 
   // SmoothDisclosure opens to show reasoning, then collapses cleanly.

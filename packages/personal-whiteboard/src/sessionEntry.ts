@@ -1,5 +1,9 @@
-// The desktop uses this bundle in both the interactive sidebar and isolated draft views.
-if (document.getElementById('native-scene-renderer')) {
+// Whiteboard runtime for the session sidebar,
+// native WebView scene renderer, and offline Agent scene renderer from one bundle.
+const offlineRequest = document.getElementById('offline-scene-request');
+if (offlineRequest) {
+  void import('./sceneTools.js').then(({ runOfflineSceneTool }) => runOfflineSceneTool(offlineRequest));
+} else if (document.getElementById('native-scene-renderer')) {
   const channel = 'whiteboard-renderer';
   const post = (payload: Record<string, unknown>) =>
     (window as Window & { nsh?: { postMessage(raw: string): void } }).nsh?.postMessage(

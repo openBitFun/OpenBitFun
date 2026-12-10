@@ -1,9 +1,10 @@
 import { ToolPaneHeader } from "../ui/toolPane";
-import { cleanup, Clipboard, computed, effect, fontScale, keymap, pixelRatio, platform, Scroll, signal, Text, untracked, View, type Point, type TextStyle, type ViewRef, type ViewStyle } from "nsh";
+import { cleanup, Clipboard, computed, effect, fontScale, keymap, pixelRatio, platform, Scroll, signal, Text, untracked, View, type Point, type ViewRef } from "nsh";
 import { Terminal, type TerminalRef } from "nsh/base";
 import { UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import { OverflowText } from "../../../../design-system/packages/nsh-ui/src/content";
 import { DocumentTabTrigger, onMiddleClick } from "../../../../design-system/packages/nsh-ui/src/navigation";
+import { ScrollArea } from "../../../../design-system/packages/nsh-ui/src/content";
 import { fleetDeviceById } from "../fleetStore";
 import { formatCount } from "../format";
 import { localizeHostError, tr } from "../i18n";
@@ -74,6 +75,7 @@ import {
 } from "../theme";
 import { deviceException, stateColor, StateMark, type MarkState } from "../ui/fleet";
 import { Icon } from "../ui/icons";
+import { createContextMenuTrigger, touchAwareHoverStyle, triggerTouchHaptic } from "../ui/touchInteraction";
 import {
   MOTION_DURATION,
   paintTransition,
@@ -200,11 +202,12 @@ function TabChip(props: {
     renameDraft.set(displayTitle());
     renamingTerminal.set(props.tabId);
   };
+  const tabMenuTrigger = createContextMenuTrigger(pos => menuPosition.set(pos));
 
   return (
     <View
       ref={el => chipRef.set(el)}
-      onContextMenu={event => menuPosition.set(event.pagePosition)}
+      onContextMenu={tabMenuTrigger.onContextMenu}
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
       onMouseUp={onMiddleClick(() => {
@@ -230,7 +233,7 @@ function TabChip(props: {
         userSelect: "none",
         ...paintTransition(MOTION_DURATION.fast),
       }}
-      hoverStyle={compactLayout() ? undefined : { backgroundColor: props.active ? palette().panelHover : palette().surfaceSubtle }}
+      hoverStyle={touchAwareHoverStyle({ backgroundColor: props.active ? palette().panelHover : palette().surfaceSubtle })}
     >
       <UiTheme.Provider value={componentAppearance()}><DocumentTabTrigger
         tooltip={
@@ -240,7 +243,7 @@ function TabChip(props: {
         }
         selected={props.active}
         label={`terminal-tab-${displayTitle()}`}
-        onLongPress={event => menuPosition.set(event.pagePosition)}
+        onLongPress={tabMenuTrigger.onLongPress}
         onPress={event => {
           if (event?.clickCount === 2) {
             startRename();
@@ -449,10 +452,9 @@ function quickProfileOptions(): SelectDropdownOption<string>[] {
 
 export interface TerminalGrid {
   fontFamily: string;
-  /** Unscaled base size inherited by `<Text>` inside `<Terminal>`, which NSH multiplies by `fontScale()`. */
+  /** Unscaled base font size; NSH 0.9+ scales both cell metrics and row text by `fontScale()`. */
   fontSize: number;
-  /** Drawn glyph size (`fontSize * fontScale()`) passed to `<Terminal>` so cell metrics match drawn glyphs. */
-  drawnFontSize: number;
+  /** Unscaled base line height aligned so `lineHeight * fontScale()` lands on whole device pixels. */
   lineHeight: number;
   scrollback: number;
 }
@@ -460,13 +462,9 @@ export interface TerminalGrid {
 /**
  * Resolves `<Terminal>` grid metrics for the active display density and OS text scale.
  *
- * NSH 0.7.2's `<Terminal>` measures cell width, wide-glyph advances, and row height from
- * `props.fontSize` / `props.lineHeight` without multiplying by `fontScale()` (unlike
- * `Editor` and `DiffView`), while `nsh-core` still scales every `<Text>` node inside its
- * rows by `fontScale()` (e.g. Windows Accessibility `TextScaleFactor`). Passing
- * `drawnFontSize = fontSize * textScale` to `<Terminal>` while overriding the host view's
- * inherited `style.fontSize = fontSize` keeps measured cells, cursor, backgrounds, PTY
- * columns, and drawn glyphs identical at every text scale.
+ * NSH 0.9+ scales `<Terminal>` cell width, row height, and row `<Text>` by `fontScale()`
+ * directly, so we pass unscaled `fontSize` and `lineHeight` aligned to whole device pixels
+ * after scaling.
  */
 export function resolveTerminalGrid(options: {
   fontFamily?: string | null;
@@ -481,11 +479,10 @@ export function resolveTerminalGrid(options: {
   return {
     fontFamily: terminalFontFamily(options.fontFamily),
     fontSize: options.fontSize,
-    drawnFontSize: options.fontSize * textScale,
-    // NSH lays out each rendered row on whole device pixels. Its grid and
-    // cursor must use that same height, including on fractional displays and
-    // non-100% OS text scales.
-    lineHeight: Math.round(baseLineHeight * textScale * scale) / scale,
+    // NSH lays out each rendered row on whole device pixels. Align the unscaled
+    // base line height so `lineHeight * fontScale()` lands on whole device pixels
+    // on fractional displays and non-100% OS text scales.
+    lineHeight: Math.round(baseLineHeight * textScale * scale) / (textScale * scale),
     scrollback: options.scrollback ?? 10_000,
   };
 }
@@ -659,10 +656,10 @@ function TerminalViewport(props: TerminalViewportProps) {
     terminalFocused.set(mountedTerminals.size > 0);
   });
 
-  // `nsh-core` inherits `fontSize` on component host views so descendant `<Text>`
-  // scales from the base size (`props.fontSize * fontScale() === props.drawnFontSize`),
-  // even though generated `ComponentHostProps.style` narrows to `ViewStyle`.
-  const hostStyle: TextStyle = { flex: 1, minHeight: 0, minWidth: 0, fontSize: props.fontSize };
+  const viewportMenuTrigger = createContextMenuTrigger(pos => {
+    menuSelection.set(selectedText());
+    menuPosition.set(pos);
+  });
 
   return (
     <>
@@ -672,10 +669,8 @@ function TerminalViewport(props: TerminalViewportProps) {
         ref={node => { wrapperRef = node; }}
         selectable
         onSelectionChange={event => selectedText.set(event.text)}
-        onContextMenu={event => {
-          menuSelection.set(selectedText());
-          menuPosition.set(event.pagePosition);
-        }}
+        onContextMenu={viewportMenuTrigger.onContextMenu}
+        onLongPress={viewportMenuTrigger.onLongPress}
         style={{ flex: 1, minHeight: 0, minWidth: 0 }}
         onFocusIn={() => {
           viewportFocused.set(true);
@@ -699,13 +694,9 @@ function TerminalViewport(props: TerminalViewportProps) {
               mountedTerminals.add(renderer);
             });
           }}
-          // A VT row is already wrapped to the emulator's columns; disallowing
-          // soft-wrap stops any overflow during resize settle from wrapping
-          // inside a centered fixed-height row and colliding with adjacent rows.
-          class="whitespace-nowrap"
-          style={hostStyle as ViewStyle}
+          style={{ flex: 1, minHeight: 0, minWidth: 0 }}
           fontFamily={props.fontFamily}
-          fontSize={props.drawnFontSize}
+          fontSize={props.fontSize}
           lineHeight={props.lineHeight}
           cursorStyle={cursorStyle()}
           accessibilityLabel="terminal-viewport"
@@ -1366,6 +1357,104 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
           </View>
         </If>
       </View>
+
+      {/* Touch accessory key bar for control and navigation keys missing on phone keyboards. */}
+      <If when={compactLayout() && visibleTerminalTabs().length > 0 && !deviceOffline() && !activeExited()}>
+        <View
+          testID="terminal-mobile-keys"
+          style={{
+            height: WORKBENCH_TOUCH_MIN,
+            flexShrink: 0,
+            borderTopWidth: 1,
+            borderColor: palette().borderSubtle,
+            backgroundColor: palette().canvasSubtle,
+            justifyContent: "center",
+          }}
+        >
+          <ScrollArea
+            orientation="horizontal"
+            smoothWheel
+            edgeFade
+            edgeColor={palette().canvasSubtle}
+            scrollbarVisibility="hidden"
+            style={{ flex: 1, minWidth: 0 }}
+            contentStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingLeft: space.sm, paddingRight: space.lg }}
+          >
+            <Each
+              of={[
+                { id: "esc", label: "Esc", data: "\x1b" },
+                { id: "tab", label: "Tab", data: "\t" },
+                { id: "ctrl-c", label: "^C", data: "\x03" },
+                { id: "ctrl-d", label: "^D", data: "\x04" },
+                { id: "ctrl-l", label: "^L", data: "\x0c" },
+                { id: "up", label: "↑", data: "\x1b[A" },
+                { id: "down", label: "↓", data: "\x1b[B" },
+                { id: "left", label: "←", data: "\x1b[D" },
+                { id: "right", label: "→", data: "\x1b[C" },
+              ]}
+              key={item => item.id}
+            >
+              {item => (
+                <View
+                  role="button"
+                  accessibilityLabel={`terminal-key-${item().id}`}
+                  hitSlop={touchSlop(32)}
+                  onPress={() => {
+                    triggerTouchHaptic("light");
+                    sendTerminalInput(item().data);
+                  }}
+                  activeStyle={tactileActiveStyle(0.95, { backgroundColor: palette().panelHover })}
+                  style={{
+                    minWidth: 36,
+                    height: 32,
+                    paddingHorizontal: space.sm,
+                    borderRadius: radii.sm,
+                    borderCurve: "continuous",
+                    borderWidth: 1,
+                    borderColor: palette().borderSubtle,
+                    backgroundColor: palette().panelRaised,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                    userSelect: "none",
+                  }}
+                >
+                  <Text style={{ ...textStyle("mono", { color: palette().text }), fontWeight: "500" }}>
+                    {item().label}
+                  </Text>
+                </View>
+              )}
+            </Each>
+            <View
+              role="button"
+              accessibilityLabel="terminal-key-paste"
+              hitSlop={touchSlop(32)}
+              onPress={() => {
+                triggerTouchHaptic("light");
+                void activeViewportPaste?.();
+              }}
+              activeStyle={tactileActiveStyle(0.95, { backgroundColor: palette().panelHover })}
+              style={{
+                height: 32,
+                paddingHorizontal: space.sm,
+                borderRadius: radii.sm,
+                borderCurve: "continuous",
+                borderWidth: 1,
+                borderColor: palette().borderSubtle,
+                backgroundColor: palette().panelRaised,
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+                userSelect: "none",
+              }}
+            >
+              <Text style={{ ...textStyle("caption", { color: palette().text }), fontWeight: "500" }}>
+                {tr("common.paste")}
+              </Text>
+            </View>
+          </ScrollArea>
+        </View>
+      </If>
 
       {/* Visual spec §4.10: 32px bottom offline or run-ended bar. */}
       <If when={deviceOffline()}>

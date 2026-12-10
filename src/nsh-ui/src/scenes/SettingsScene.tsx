@@ -568,6 +568,7 @@ import {
 import { ExternalBrowserSection } from "../ui/externalBrowser";
 // wave22-p5 settings parity: shortcut remapping, desktop control permissions, settings export/import.
 import { keymap } from "nsh";
+import { keyHintTokenGap, splitKeyHintTokens } from "../../../../design-system/packages/nsh-ui/src/selection";
 import { bindPickerNavigation } from "../ui/pickerNavigation";
 import { FieldInput, resolveTooltip, EmptyStateCard, TextField } from "../ui/primitives";
 import {
@@ -9381,6 +9382,24 @@ export function SettingsScene(props: { dockedNavigation?: boolean; shellBackButt
             borderColor: palette().borderSubtle,
           }}
         >
+          <View style={{ paddingHorizontal: settingsNavigationMetrics.padding, paddingTop: settingsNavigationMetrics.padding, flexShrink: 0 }}>
+            <UiTheme.Provider value={componentAppearance()}>
+              <NavigationItem
+                label={tr("common.back")}
+                testID="settings-exit-back"
+                height={settingsNavigationMetrics.itemHeight}
+                onPress={() => {
+                  if (canGoBack()) goBackScene();
+                  else navigateScene(landingScene());
+                }}
+                leading={<Icon name="arrow-left" size={14} color={palette().textMuted} />}
+              >
+                <Text style={{ ...textStyle("label", { color: palette().text }), fontWeight: "500" }}>
+                  {tr("common.back")}
+                </Text>
+              </NavigationItem>
+            </UiTheme.Provider>
+          </View>
           <SettingsNavigationPanel />
         </View>
       </If>
@@ -9720,19 +9739,28 @@ function KeyCaps(props: { keystroke: string }) {
       return props.keystroke;
     }
   };
+  const tokens = () => splitKeyHintTokens(label());
   return (
     <View
+      accessibilityLabel={label()}
       style={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: keyHintTokenGap(tokens(), space.xs),
         paddingHorizontal: space.chip,
         minHeight: space.xxl,
-        justifyContent: "center",
         borderRadius: radii.sm,
         borderWidth: 1,
         borderColor: palette().borderSubtle,
         backgroundColor: palette().surfaceTertiary,
       }}
     >
-      <Text style={textStyle("label", { color: palette().textSecondary, tabular: true })}>{label()}</Text>
+      <Each of={tokens()} key="index">
+        {part => (
+          <Text style={textStyle("label", { color: palette().textSecondary, tabular: true })}>{part()}</Text>
+        )}
+      </Each>
     </View>
   );
 }

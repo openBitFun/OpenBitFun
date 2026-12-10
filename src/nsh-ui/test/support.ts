@@ -171,6 +171,8 @@ function fakeToolView(raw: unknown, fallbackId: string): FixtureRecord | null {
   const status = text(pick(record, "status")) || (hasResult ? "completed" : "completed");
   const error = text(pick(result, "error")) || text(pick(record, "error"));
   const out: FixtureRecord = { id, name, input: input ?? null, status, startMs: num(pick(record, "startTime", "start_time")) ?? 0 };
+  const childSessionId = text(pick(record, "subagentSessionId", "subagent_session_id"));
+  if (childSessionId) out.subagentSessionId = childSessionId;
   const success = pick(result, "success");
   if (typeof success === "boolean") out.success = success;
   if (error) out.error = error;
@@ -181,6 +183,10 @@ function fakeToolView(raw: unknown, fallbackId: string): FixtureRecord | null {
   if (forAssistant) out.resultForAssistant = forAssistant;
   const duration = num(pick(record, "durationMs", "duration_ms")) ?? num(pick(result, "durationMs", "duration_ms"));
   if (duration !== undefined) out.durationMs = duration;
+  const subagentModelId = text(pick(record, "subagentModelId", "subagent_model_id"));
+  if (subagentModelId) out.subagentModelId = subagentModelId;
+  const subagentModelDisplayName = text(pick(record, "subagentModelDisplayName", "subagent_model_display_name"));
+  if (subagentModelDisplayName) out.subagentModelDisplayName = subagentModelDisplayName;
   return out;
 }
 
@@ -2666,6 +2672,7 @@ export function createBackend(options: BackendOptions = {}): Backend {
         const busy = Boolean(runningTurnsBySession[sessionId]);
         return [
           { id: "compact", command: "/compact", labelKey: "chat.slash.compact", description: "Summarize the conversation to free context", idleOnly: true, available: !busy },
+          { id: "prune", command: "/prune", labelKey: "chat.slash.prune", description: "Prune context without a model call (default: keep 3 turns)", argHint: "[N]", idleOnly: true, available: !busy },
           { id: "init", command: "/init", labelKey: "chat.slash.init", description: "Generate or update AGENTS.md for this workspace", idleOnly: true, available: !busy },
           { id: "reload", command: "/reload", labelKey: "chat.slash.reload", description: "Reload skills and project instructions", idleOnly: false, available: true, args: ["skills", "instructions"] },
         ];
@@ -2676,6 +2683,7 @@ export function createBackend(options: BackendOptions = {}): Backend {
         if (id === "reload" && arg !== undefined && !["skills", "instructions"].includes(arg)) {
           throw new Error(`unknown variant \`${arg}\``);
         }
+        if (id === "prune") return { id, outcome: "pruned", prune: { recentTurns: 1, earlierUserMessages: 2, imagesReplaced: 3, exceedsWindow: false } };
         const outcome = { compact: "compaction_started", init: "init_started", reload: "reloaded" }[id];
         if (!outcome) throw new Error(`unknown_session_command: ${id}`);
         return { id, outcome, ...(id === "reload" ? {} : { turnId: `${id}-turn` }) };
@@ -3320,6 +3328,9 @@ export function createBackend(options: BackendOptions = {}): Backend {
       const raw = Object.prototype.hasOwnProperty.call(args, "raw");
       // A read the fake host makes of itself is not a command the client sent.
       if (!args.internal) calls.push({ action, request: raw ? args.raw : args.request, raw });
+      if (action === "get_session_lineage") {
+        return { ok: true, value: null, transport: "dev" };
+      }
       if (action === "get_session_transcript_view" && !options.transcriptViewUnsupported) {
         // The view projects the persisted turns, so a test that answers
         // `load_session_turns` itself feeds the view the same turns.

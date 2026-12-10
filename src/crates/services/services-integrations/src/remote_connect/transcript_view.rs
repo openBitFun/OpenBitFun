@@ -371,6 +371,7 @@ impl SessionTranscriptView {
         metadata: &openbitfun_services_core::session::SessionMetadata,
         viewed_turn_id: Option<&str>,
     ) {
+        self.is_subagent = metadata.is_subagent();
         self.external_history = ExternalTranscriptHistory::from_metadata(metadata, viewed_turn_id);
         self.context_usage = if metadata.agent_type.starts_with("acp:") {
             metadata
@@ -536,10 +537,17 @@ pub struct TranscriptToolView {
     pub start_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<RemotePlanTool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_model_display_name: Option<String>,
     /// What a subagent this call started did, in order. Never drawn as the
     /// parent's own answer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagent_items: Vec<TranscriptItemView>,
+    /// The child session linked to this invocation by the runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_session_id: Option<String>,
 }
 
 /// One thing a reader sees in a turn, in the order it happened.
@@ -724,6 +732,8 @@ pub struct TranscriptContextUsage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionTranscriptView {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_subagent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_history: Option<ExternalTranscriptHistory>,
     pub session_id: String,
@@ -942,6 +952,9 @@ fn transcript_turn_view(turn: RemoteChatHistoryTurn) -> TranscriptTurnView {
                         duration_ms: item.duration_ms,
                         start_ms: item.start_ms,
                         plan,
+                        subagent_session_id: item.subagent_session_id,
+                        subagent_model_id: item.subagent_model_id,
+                        subagent_model_display_name: item.subagent_model_display_name,
                         subagent_items: Vec::new(),
                     },
                 },
@@ -1266,6 +1279,7 @@ pub fn session_transcript_view(
                 .map(cursor_for)
                 .or_else(|| cursor.map(ToOwned::to_owned));
             SessionTranscriptView {
+                is_subagent: false,
                 external_history: None,
                 session_id,
                 mode: "after".to_string(),
@@ -1278,6 +1292,7 @@ pub fn session_transcript_view(
             }
         }
         None => SessionTranscriptView {
+            is_subagent: false,
             external_history: None,
             session_id,
             mode: "full".to_string(),
@@ -1301,6 +1316,7 @@ pub fn session_transcript_view_before(
     has_earlier: bool,
 ) -> SessionTranscriptView {
     SessionTranscriptView {
+        is_subagent: false,
         external_history: None,
         session_id: session_id.into(),
         mode: "before".to_string(),
@@ -1320,6 +1336,23 @@ mod tests {
         RemoteChatHistoryRound, RemoteChatHistoryTextItem, RemoteChatHistoryThinkingItem,
         RemoteChatHistoryToolCall, RemoteChatHistoryToolItem,
     };
+
+    #[test]
+    fn identifies_subagent_transcripts_independently_of_agent_mode() {
+        use openbitfun_services_core::session::{SessionKind, SessionMetadata};
+        let mut metadata = SessionMetadata::new(
+            "s".into(),
+            "child".into(),
+            "Standard".into(),
+            "primary".into(),
+        );
+        let mut view = session_transcript_view("s", vec![], None, false);
+        view.attach_session_metadata(&metadata, None);
+        assert!(!view.is_subagent);
+        metadata.session_kind = SessionKind::Subagent;
+        view.attach_session_metadata(&metadata, None);
+        assert_eq!(serde_json::to_value(view).unwrap()["isSubagent"], true);
+    }
 
     #[test]
     fn reads_context_from_native_and_acp_session_metadata_without_turns() {
@@ -1409,6 +1442,7 @@ mod tests {
                 tool_items: vec![RemoteChatHistoryToolItem {
                     id: "tool-task".to_string(),
                     name: "Task".to_string(),
+                    subagent_session_id: Some("child-session".into()),
                     call: RemoteChatHistoryToolCall {
                         id: "call-1".to_string(),
                         input: serde_json::json!({"description": "look around"}),
@@ -1506,6 +1540,11 @@ mod tests {
         assert_eq!(tool.success, Some(true));
         assert_eq!(tool.result_for_assistant.as_deref(), Some("done"));
         assert_eq!(tool.subagent_items.len(), 1);
+        let mut wire = serde_json::to_value(tool).unwrap();
+        assert_eq!(wire["subagentSessionId"], "child-session");
+        wire.as_object_mut().unwrap().remove("subagentSessionId");
+        let legacy: TranscriptToolView = serde_json::from_value(wire).unwrap();
+        assert!(legacy.subagent_session_id.is_none());
     }
 
     #[test]
@@ -1842,6 +1881,9 @@ mod tests {
                     duration_ms: None,
                     start_ms: 1,
                     plan: None,
+                    subagent_session_id: None,
+                    subagent_model_id: None,
+                    subagent_model_display_name: None,
                     subagent_items: Vec::new(),
                 }
             };
@@ -1903,6 +1945,7 @@ mod tests {
             ..build_transcript_view(vec![RemoteChatHistoryTurn::default()]).remove(0)
         };
         let mut view = SessionTranscriptView {
+            is_subagent: false,
             external_history: None,
             session_id: "s".into(),
             mode: "full".into(),
@@ -2033,6 +2076,9 @@ mod tests {
             duration_ms: None,
             start_ms: 1,
             plan: None,
+            subagent_session_id: None,
+            subagent_model_id: None,
+            subagent_model_display_name: None,
             subagent_items: Vec::new(),
         };
         let mut tool = edit.clone();
@@ -2055,5 +2101,50 @@ mod tests {
         );
         // A whole read keeps the input and leaves the counting to the client.
         assert_eq!(serde_json::to_value(&edit).unwrap().get("diffStats"), None);
+    }
+
+    #[test]
+    fn subagent_metadata_survives_summary_and_legacy_deserialization() {
+        let mut turn = history_turn(0, false);
+        let item = &mut turn.rounds[0].tool_items[0];
+        item.name = "AgentSpawn".into();
+        item.subagent_session_id = Some("child-session-42".into());
+        item.subagent_model_id = Some("deepseek-flash".into());
+        item.subagent_model_display_name = Some("DeepSeek Flash".into());
+
+        let mut projected = build_transcript_view(vec![turn]).remove(0);
+        let tool = projected
+            .items
+            .iter_mut()
+            .find_map(|entry| match entry {
+                TranscriptItemView::Tool { tool, .. } => Some(tool),
+                _ => None,
+            })
+            .unwrap();
+        summarize_tool(tool);
+        assert_eq!(
+            tool.subagent_session_id.as_deref(),
+            Some("child-session-42")
+        );
+        assert_eq!(tool.subagent_model_id.as_deref(), Some("deepseek-flash"));
+        assert_eq!(
+            tool.subagent_model_display_name.as_deref(),
+            Some("DeepSeek Flash")
+        );
+
+        let mut wire = serde_json::to_value(&*tool).unwrap();
+        assert_eq!(wire["subagentSessionId"], "child-session-42");
+        assert_eq!(wire["subagentModelId"], "deepseek-flash");
+        assert_eq!(wire["subagentModelDisplayName"], "DeepSeek Flash");
+
+        // Legacy payload without subagent metadata still deserializes cleanly.
+        let obj = wire.as_object_mut().unwrap();
+        obj.remove("subagentSessionId");
+        obj.remove("subagentModelId");
+        obj.remove("subagentModelDisplayName");
+        let legacy: TranscriptToolView = serde_json::from_value(wire).unwrap();
+        assert_eq!(legacy.subagent_session_id, None);
+        assert_eq!(legacy.subagent_model_id, None);
+        assert_eq!(legacy.subagent_model_display_name, None);
     }
 }

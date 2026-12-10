@@ -1,6 +1,71 @@
 import { expect, open, test } from "nsh/test";
 import { clearComposer, composerValue, openSession } from "./support";
 
+test("soft wrapping digits and punctuation keeps both composer lines visible", async () => {
+  const app = await open("./fixtures/composerApp.tsx", { width: 1100, height: 800, platform: "macos" });
+  await openSession(app, "NSH skeleton");
+  const editor = () => app.layout("composer-editor")!;
+  const sample = "1".repeat(32);
+  await app.type("composer", sample);
+  const lineHeight = editor().height;
+  // Approach the wrap boundary using the host font's digit advance.
+  const advance = (app.layout("id:rich-editor-caret")!.x - editor().x) / sample.length;
+  expect(advance).toBeGreaterThan(0);
+  const count = Math.max(sample.length, Math.floor(editor().width / advance) - 2);
+  let digits = "1".repeat(count);
+  await app.type("composer", digits.slice(sample.length));
+  while (editor().height === lineHeight && digits.length < count + 10) {
+    await app.keyboard.press("1");
+    digits += "1";
+  }
+  expect(editor().height).toBeGreaterThan(lineHeight);
+  for (const last of ["1", "。"]) {
+    await app.keyboard.press("backspace");
+    expect(editor().height).toBe(lineHeight);
+    await app.type("composer", last);
+    const draft = digits.slice(0, -1) + last;
+    expect(composerValue(app)).toBe(draft);
+    expect(editor().height).toBeGreaterThan(lineHeight);
+    expect(app.layout("text:" + draft)!.clipped).toBe(false);
+  }
+
+  await app.paste("composer", { text: "\n2\n3\n4\n5\n6" });
+  expect(editor().height).toBe(5 * lineHeight);
+  await app.keyboard.press("x");
+  await app.waitUntil(() => app.layout("id:rich-editor-caret")?.clipped === false);
+  await clearComposer(app);
+  expect(editor().height).toBe(lineHeight);
+});
+
+test("multiline paste reveals the insertion caret in the five-line composer", async () => {
+  const app = await open("./fixtures/composerApp.tsx", { width: 1100, height: 800, platform: "macos" });
+  await openSession(app, "NSH skeleton");
+  const editor = () => app.layout("composer-editor")!;
+  const lineHeight = editor().height;
+  const lineVisible = (text: string) => {
+    const line = app.layout("composer-editor >> text:" + text + " >> nth=0")!;
+    const middle = line.y + line.height / 2;
+    return middle >= editor().y && middle < editor().y + editor().height;
+  };
+
+  const numbers = "1\n2\n3\n4\n5\n6\n7";
+  await app.paste("composer", { text: numbers });
+  expect(composerValue(app)).toBe(numbers);
+  expect(editor().height).toBe(5 * lineHeight);
+  await app.waitUntil(() => lineVisible("7") && app.layout("id:rich-editor-caret")?.clipped === false);
+  expect(lineVisible("3")).toBe(true);
+  expect(lineVisible("2")).toBe(false);
+
+  // Paste after the first digit, leaving six original lines below the caret.
+  await app.keyboard.press("mod+a");
+  await app.keyboard.press("left");
+  await app.keyboard.press("right");
+  await app.paste("composer", { text: "\na\nb\nc\nd\ne\nf" });
+  expect(composerValue(app)).toBe("1\na\nb\nc\nd\ne\nf\n2\n3\n4\n5\n6\n7");
+  await app.waitUntil(() => lineVisible("f") && app.layout("id:rich-editor-caret")?.clipped === false);
+  expect(lineVisible("7")).toBe(false);
+});
+
 test("composer context menu edits the selection and keeps the editor focused", async () => {
   const app = await open("./fixtures/composerApp.tsx", { width: 1440, height: 900, platform: "macos" });
   await openSession(app, "NSH skeleton");
@@ -55,7 +120,7 @@ test("skill selection and deletion keep the same keyboard target", async () => {
     await app.keyboard.press("/");
     await app.waitFor("slash-command-compact");
     await app.keyboard.press("down");
-    expect(app.accessibility("slash-command-init")?.selected).toBe(true);
+    expect(app.accessibility("slash-command-prune")?.selected).toBe(true);
     await app.keyboard.press("backspace");
     await app.waitFor("slash-command-compact", { state: "gone" });
     await app.keyboard.press("/");

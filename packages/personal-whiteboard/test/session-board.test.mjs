@@ -3,15 +3,22 @@ import { after, before, test } from 'node:test';
 import { createServer } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
-import { decodeBuiltinRuntime } from '../builtinRuntime.mjs';
 
 let server, browser, url;
 const channel = 'session-whiteboard';
+const mermaidScriptPath = new URL('../../../src/nsh-ui/assets/vendor/mermaid-11.17.2/mermaid.min.js', import.meta.url);
+const boardScriptPath = new URL('../../../src/nsh-ui/assets/vendor/session-whiteboard.js', import.meta.url);
 before(async () => {
-  const script = readFileSync(new URL('../../../src/nsh-ui/assets/vendor/session-whiteboard.js', import.meta.url));
+  const mermaidScript = readFileSync(mermaidScriptPath);
+  const script = readFileSync(boardScriptPath);
   const html = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; font-src data: blob:; img-src data: blob:; connect-src data: blob:">
-    <style>html,body,#root{height:100%;margin:0}</style><div id="root"></div><script src="/board.js"></script>`;
+    <style>html,body,#root{height:100%;margin:0}</style><div id="root"></div><script src="/mermaid.min.js"></script><script src="/board.js"></script>`;
   server = createServer((req, res) => {
+    if (req.url === '/mermaid.min.js') {
+      res.writeHead(200, {'content-type':'application/javascript'});
+      res.end(mermaidScript);
+      return;
+    }
     const js = req.url === '/board.js';
     res.writeHead(200, {'content-type':js ? 'application/javascript' : 'text/html; charset=utf-8'});
     res.end(js ? script : html);
@@ -33,7 +40,7 @@ async function next(page,type) {
   await page.evaluate(type => window.receipts.splice(window.receipts.findIndex(r => r.type === type), 1), type);
   return receipt;
 }
-async function board(t, scene, {width = 840, height = 700, dark = false, libraryHost} = {}) {
+async function board(t, scene, {width = 840, height = 700, dark = false, libraryHost, fileExport = false, previewFormat} = {}) {
   const page = await browser.newPage({viewport:{width,height}});
   const errors = [];
   page.on('pageerror',err => errors.push(err.message));
@@ -53,7 +60,7 @@ async function board(t, scene, {width = 840, height = 700, dark = false, library
   });
   await page.goto(url);
   await next(page,'ready');
-  await send(page,'init',{scene,lang:'zh-CN',dark,libraryIO:!!libraryHost,noteStyle:{paper:'wheat',border:'orange'}});
+  await send(page,'init',{scene,lang:'zh-CN',dark,libraryIO:!!libraryHost,fileExport,previewFormat,noteStyle:{paper:'wheat',border:'orange'}});
   await next(page,'mounted');
   await page.locator('canvas').first().waitFor();
   return page;
@@ -119,7 +126,7 @@ test('browse, collect, import and reuse library items in another session', async
     revision = String(++saves);
     return {};
   };
-  const first = await board(t,null,{libraryHost});
+  const first = await board(t,null,{libraryHost,fileExport:true});
   const toggle = first.locator('.default-sidebar-trigger');
   await toggle.click();
   await first.locator('.library-menu-browse-button').click();
@@ -133,6 +140,12 @@ test('browse, collect, import and reuse library items in another session', async
   const library = JSON.parse(stored);
   assert.equal(library.libraryItems.length,1);
   assert.equal(library.libraryItems[0].elements[0].type,'rectangle');
+  await first.locator('.library-menu-dropdown-container .dropdown-menu-button').first().click();
+  await first.getByTestId('lib-dropdown--export').click({timeout:3000});
+  const file = await next(first,'exportFile');
+  assert.ok(file.fileName.endsWith('.excalidrawlib'));
+  assert.equal(JSON.parse(Buffer.from(file.base64,'base64')).libraryItems[0].id,library.libraryItems[0].id);
+  await send(first,'exportResult',{id:file.id});
 
   const second = await board(t,null,{libraryHost});
   await second.locator('.default-sidebar-trigger').click();
@@ -321,6 +334,45 @@ test('Mermaid becomes connected editable objects and survives a restored convers
   await next(restored,'empty');
 });
 
+test('Chinese diagrams preview with offline fonts and send SVG and PNG exports to the host', async t => {
+  const page = await board(t, null, {fileExport:true,previewFormat:'png'});
+  const review = {id:'chinese',revisions:[],proposal:{summary:'架构',boardCreates:{
+    mermaid:'flowchart LR\n A[用戶端] --> B[服務端]',
+  }}};
+  await send(page,'previewProposal',{review});
+  const {picture} = await next(page,'previewed');
+  assert.match(picture.src,/^data:image\/png;base64,iVBOR/);
+  assert.ok(picture.width > 0 && picture.height > 0);
+  assert.equal(await page.evaluate(() => window.receipts.some(r=>r.type==='change')),false);
+  await send(page,'applyProposal',{review});
+  await next(page,'applied');
+  for (const format of ['SVG','PNG']) {
+    await page.getByTestId('main-menu-trigger').click({timeout:3000});
+    await page.getByTestId('dropdown-menu').getByText(/导出图片/).click({timeout:3000});
+    await page.locator('.ImageExportModal__settings__buttons__button').filter({hasText:format}).click({timeout:3000});
+    const file = await next(page,'exportFile');
+    assert.ok(file.fileName.endsWith('.'+format.toLowerCase()));
+    const bytes = Buffer.from(file.base64,'base64');
+    if (format === 'PNG') assert.equal(bytes.readUInt32BE(),0x89504e47);
+    else {
+      const svg = bytes.toString();
+      assert.ok(svg.includes('用戶端') && svg.includes('服務端'));
+      const subset = readFileSync(new URL('../assets/Xiaolai-GB2312.woff2', import.meta.url)).toString('base64');
+      assert.ok(svg.includes('Xiaolai') && svg.includes('data:font/woff2;base64,' + subset));
+      assert.ok(await page.evaluate(async () => {
+        const faces = await document.fonts.load('20px Xiaolai','用户端服务');
+        // The SDK may also register a face for frequently used characters.
+        return faces.some(face => face.unicodeRange.includes('U+4E00-9FFF')) &&
+          faces.every(face => face.status === 'loaded');
+      }));
+    }
+    await send(page,'exportResult',{id:file.id,cancelled:format === 'SVG'});
+    const backdrop = page.locator('.Modal__background');
+    await backdrop.click({position:{x:4,y:4},timeout:3000});
+    await backdrop.waitFor({state:'hidden',timeout:3000});
+  }
+});
+
 test('a sticky note keeps its editable bound text in a selection', async t => {
   const page = await board(t,null);
   await send(page,'note');
@@ -425,17 +477,15 @@ test('a legacy Mermaid proposal can be previewed and added again after keyboard 
 });
 
 async function sceneWorker(t) {
-  const assets = new URL('../../../src/crates/contracts/product-domains/src/miniapp/builtin/assets/mind-map/', import.meta.url);
-  const archive = readFileSync(new URL('dist/ui.bundle.js', assets), 'utf8');
-  const packed = readFileSync(new URL('ui.runtime.pack', assets), 'utf8');
-  const [css, script] = decodeBuiltinRuntime(archive, packed);
+  const mermaid = readFileSync(mermaidScriptPath, 'utf8');
+  const script = readFileSync(boardScriptPath, 'utf8');
   const page=await browser.newPage();
   t.after(()=>page.close());
   return async function run(name,input,scene) {
     const request=Buffer.from(JSON.stringify({name,input,scene,sceneId:'fixture'})).toString('base64');
     await page.goto('about:blank');
     await page.setContent('<div hidden id="offline-scene-request">'+request+'</div>');
-    await page.addStyleTag({content:css});
+    await page.addScriptTag({content:mermaid});
     await page.addScriptTag({content:script});
     const value=await page.locator('#scene-result').textContent({timeout:12000});
     const result=JSON.parse(Buffer.from(value,'base64').toString());

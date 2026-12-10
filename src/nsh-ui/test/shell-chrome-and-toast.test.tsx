@@ -81,6 +81,28 @@ for (const setting of [
   });
 }
 
+test("ToastHost follows the selected appearance after mounting", async () => {
+  const darkOverlay = "#26262af7";
+  const lightOverlay = "#fffffff5";
+  const app = await open("./fixtures/toastFixture.tsx", { ...DESKTOP, colorScheme: "dark", clock: {} });
+  await app.press("push-success");
+  const toast = "label:Saved settings";
+  await app.waitFor(toast);
+  expect(app.viewStyle(toast)?.backgroundColor).toBe(darkOverlay);
+
+  await app.setColorScheme("light");
+  expect(app.viewStyle(toast)?.backgroundColor).toBe(lightOverlay);
+  await app.press("push-error");
+  expect(app.viewStyle("label:Action failed")?.backgroundColor).toBe(lightOverlay);
+
+  await app.press("open-modal");
+  await app.press("validate");
+  const modalToast = "label:Validation failed";
+  expect(app.viewStyle(modalToast)?.backgroundColor).toBe(lightOverlay);
+  await app.setColorScheme("dark");
+  expect(app.viewStyle(modalToast)?.backgroundColor).toBe(darkOverlay);
+});
+
 test("ToastHost appears at the bottom-left on desktop and auto-dismisses all notifications after 10s", async () => {
   const app = await open("./fixtures/toastFixture.tsx", { ...DESKTOP, clock: {} });
 
@@ -399,7 +421,7 @@ test("desktop workbench tabs keep their width and centered content as close butt
   expect(tabFrames().map(frame => frame?.width)).toEqual(frames.map(frame => frame?.width));
 });
 
-test("desktop workbench tabs show scroll buttons only in available directions while hovered", async () => {
+test("desktop workbench tabs auto-scroll the active tab into view and place scroll buttons outside the tab strip without overlap", async () => {
   const backend = createBackend();
   const app = await open("./fixtures/windowsCaptionApp.tsx", {
     platform: "windows", width: 1440, height: 900, reducedMotion: true, host: { handlers: backend.handlers },
@@ -407,6 +429,7 @@ test("desktop workbench tabs show scroll buttons only in available directions wh
   const strip = "id:workbench-tab-scroll";
   const left = "id:workbench-scroll-left";
   const right = "id:workbench-scroll-right";
+  const first = "id:workbench-session-/session-1";
   const second = "id:workbench-session-/session-2";
   const board = "id:workbench-scene-task-board";
   await openSession(app, "NSH skeleton");
@@ -414,58 +437,79 @@ test("desktop workbench tabs show scroll buttons only in available directions wh
   await app.press("nav-overview");
   await app.press("nav-task-board");
   await app.waitFor(board);
-  await app.hover(second);
   expect(app.shows(left)).toBe(false);
   expect(app.shows(right)).toBe(false);
 
-  await app.hover("nav-task-board");
+  // Narrowing auto-scrolls the active tab (Task board) into view and exposes non-overlapping scroll controls without requiring hover.
   await app.setViewport(1000, 900);
-  expect(app.shows(right)).toBe(false);
-  await app.hover(second);
-  await app.waitFor(right);
-  expect(app.shows(left)).toBe(false);
-  const tabViewport = app.layout(strip)!;
-  const tab = app.layout(second)!;
-  const rightButton = app.layout(right)!;
-  expect(rightButton.y).toBe(tab.y);
-  expect(rightButton.height).toBe(tab.height);
-  expect(rightButton.width).toBe(tab.height);
-  expect(rightButton.height).toBeLessThan(tabViewport.height);
-  expect(rightButton.x + rightButton.width).toBe(tabViewport.x + tabViewport.width);
-
-  await app.scroll(strip, 60);
   await app.waitFor(left);
-  expect(app.shows(right)).toBe(true);
+  expect(app.shows(right)).toBe(false);
+  expect(app.layout(board)?.clipped).toBe(false);
+  const tabViewport = app.layout(strip)!;
+  const tab = app.layout(board)!;
   const leftButton = app.layout(left)!;
-  expect(leftButton.x).toBe(tabViewport.x);
   expect(leftButton.y).toBe(tab.y);
   expect(leftButton.height).toBe(tab.height);
-  await app.hover("nav-task-board");
-  expect(app.shows(left)).toBe(false);
-  expect(app.shows(right)).toBe(false);
+  expect(leftButton.width).toBe(tab.height);
+  expect(leftButton.height).toBeLessThan(tabViewport.height);
+  expect(leftButton.x + leftButton.width).toBeLessThanOrEqual(tabViewport.x);
 
-  await app.hover(second);
+  // Scrolling left exposes earlier tabs and shows the right scroll button cleanly outside the scroll viewport.
+  await app.press(left);
+  await app.waitFor(right);
+  expect(app.shows(left)).toBe(false);
+  const rightViewport = app.layout(strip)!;
+  const rightButton = app.layout(right)!;
+  expect(rightButton.x).toBeGreaterThanOrEqual(rightViewport.x + rightViewport.width);
+  expect(app.layout(first)?.clipped).toBe(false);
+  expect(app.shows("id:workbench-new-tab")).toBe(true);
+
+  // Scrolling right brings the rightmost tab back into view.
   await app.press(right);
   await app.waitFor(right, { state: "gone" });
   expect(app.shows(left)).toBe(true);
   expect(app.layout(board)?.clipped).toBe(false);
-  await app.press(left);
-  await app.waitFor(left, { state: "gone" });
-  expect(app.shows(right)).toBe(true);
-  expect(app.shows("id:workbench-new-tab")).toBe(true);
 
-  await app.press(right);
-  await app.waitFor(left);
+  // Widening back removes both overflow scroll buttons cleanly.
   await app.setViewport(1440, 900);
-  await app.hover(second);
-  expect(app.shows(left)).toBe(false);
+  await app.waitFor(left, { state: "gone" });
   expect(app.shows(right)).toBe(false);
+  expect(app.layout(second)?.clipped).toBe(false);
 
+  // Narrowing again keeps the active rightmost tab visible and shows left scroll affordance.
   await app.setViewport(1000, 900);
-  await app.hover(second);
-  await app.waitFor(right);
-  expect(app.shows(left)).toBe(false);
+  await app.waitFor(left);
+  expect(app.layout(board)?.clipped).toBe(false);
 });
+
+for (const action of ["archive", "delete"] as const) {
+  test(`sidebar ${action} closes the background session tab and keeps the current conversation open`, async () => {
+    const backend = createBackend();
+    const app = await open("./fixtures/windowsCaptionApp.tsx", {
+      platform: "windows", width: 1440, height: 900, host: { handlers: backend.handlers },
+    });
+    const first = "id:workbench-session-/session-1";
+    const second = "id:workbench-session-/session-2";
+    await openSession(app, "NSH skeleton");
+    await app.waitFor(first);
+    await openSession(app, "Terminal migration");
+    await app.waitFor(second);
+
+    async function removeFromSidebar(sessionId: string) {
+      await app.hover(`id:sidebar-session-${sessionId} >> nth=0`);
+      await app.press(`sidebar-session-actions-${sessionId}`);
+      await app.press(`session-menu-${action}-${sessionId}`);
+      if (action === "delete") await app.press("session-delete-confirm");
+    }
+    await removeFromSidebar("session-1");
+    await app.waitFor(first, { state: "gone" });
+    expect(app.shows(second)).toBe(true);
+    expect(app.shows("Port the terminal.")).toBe(true);
+
+    await removeFromSidebar("session-2");
+    await app.waitFor(second, { state: "gone" });
+  });
+}
 
 test("desktop workbench tabs keep sessions, Home, and the task board reachable from the caption", async () => {
   const backend = createBackend();

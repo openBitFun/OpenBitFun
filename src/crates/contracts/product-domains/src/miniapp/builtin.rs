@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 pub const BUILTIN_INSTALL_MARKER: &str = ".builtin-manifest.json";
 pub const BUILTIN_PLACEHOLDER_COMPILED_HTML: &str =
     "<!DOCTYPE html><html><body>Loading...</body></html>";
+/// Reserved ID of the retired standalone board. Old installations keep their local data.
+pub const RETIRED_MIND_MAP_ID: &str = "builtin-mind-map";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuiltinInstallMarker {
@@ -151,23 +153,13 @@ pub static BUILTIN_APPS: &[BuiltinMiniAppBundle] = &[
     },
     BuiltinMiniAppBundle {
         id: "builtin-ppt-live",
-        version: 263,
+        version: 264,
         meta_json: include_str!("builtin/assets/ppt-live/meta.json"),
         html: include_str!("builtin/assets/ppt-live/index.html"),
         css: include_str!("builtin/assets/ppt-live/style.css"),
         ui_js: include_str!("builtin/assets/ppt-live/dist/ui.bundle.js"),
         worker_js: include_str!("builtin/assets/ppt-live/worker.js"),
         esm_dependencies_json: include_str!("builtin/assets/ppt-live/esm_dependencies.json"),
-    },
-    BuiltinMiniAppBundle {
-        id: "builtin-mind-map",
-        version: 5,
-        meta_json: include_str!("builtin/assets/mind-map/meta.json"),
-        html: include_str!("builtin/assets/mind-map/index.html"),
-        css: include_str!("builtin/assets/mind-map/style.css"),
-        ui_js: include_str!(concat!(env!("OUT_DIR"), "/builtin-mind-map.js")),
-        worker_js: "module.exports = {};",
-        esm_dependencies_json: "[]",
     },
 ];
 
@@ -373,7 +365,6 @@ mod tests {
                 "builtin-regex-playground",
                 "builtin-coding-selfie",
                 "builtin-ppt-live",
-                "builtin-mind-map",
             ]
         );
 

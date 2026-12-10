@@ -720,3 +720,93 @@ for (const legacy of [false, true]) {
     expect(host.fleetCalls.some(call => ["get_workspace_icon", "set_workspace_icon"].includes(call.command))).toBe(false);
   });
 }
+
+test("sidebar session timestamps always render compact English units (1s/1m/1h/1d)", async () => {
+  const now = Date.now();
+  const nav = {
+    revision: 12,
+    full: true,
+    removedDeviceIds: [],
+    totals: { running: 0, waiting: 0, unread: 0 },
+    devices: [
+      fleetDeviceRow(
+        "dev-a",
+        "MacBook",
+        [
+          {
+            workspaceId: "ws-1",
+            name: "OpenBitFun",
+            rootPath: "/repo",
+            isHostCurrent: true,
+            sessions: [
+              fleetSessionRow("dev-a", "ws-1", "s-min", "Recent minutes", now - 19 * 60_000),
+              fleetSessionRow("dev-a", "ws-1", "s-hour", "Recent hours", now - 16 * 3_600_000),
+              fleetSessionRow("dev-a", "ws-1", "s-day", "Recent day", now - 86_400_000),
+            ],
+          },
+        ],
+        { isClientDevice: true },
+      ),
+    ],
+  };
+  const backend = createBackend({ configs: { app: { language: "zh-CN" } } });
+  const host = fleetObpHost(backend, { fleet: ENTRY, navigator: nav });
+  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+  await showDevices(app);
+  await app.waitFor("text:工作区");
+  await app.waitFor("text:19m");
+  expect(app.shows("text:16h")).toBe(true);
+  expect(app.shows("text:1d")).toBe(true);
+  expect(app.texts().some(t => t.includes("分钟前") || t.includes("小时前") || t.includes("天前"))).toBe(false);
+});
+
+test("leading active sessions stay visible past the 3-row preview and collapsed workspaces show their active mark", async () => {
+  const nav = {
+    revision: 13,
+    full: true,
+    removedDeviceIds: [],
+    totals: { running: 3, waiting: 1, unread: 0 },
+    devices: [
+      fleetDeviceRow(
+        "dev-a",
+        "MacBook",
+        [
+          {
+            workspaceId: "ws-active",
+            name: "ActiveRepo",
+            rootPath: "/repo/active",
+            isHostCurrent: true,
+            sessions: [
+              { ...fleetSessionRow("dev-a", "ws-active", "s-wait", "Needs approval"), status: "waiting", needsAttention: true },
+              { ...fleetSessionRow("dev-a", "ws-active", "s-run-1", "Build backend"), status: "running" },
+              { ...fleetSessionRow("dev-a", "ws-active", "s-run-2", "Run tests"), status: "running" },
+              { ...fleetSessionRow("dev-a", "ws-active", "s-run-3", "Lint workspace"), status: "running" },
+              fleetSessionRow("dev-a", "ws-active", "s-idle-1", "Old idle thread"),
+            ],
+            sessionTotal: 5,
+          },
+        ],
+        { isClientDevice: true },
+      ),
+    ],
+  };
+  const { app } = await openFleet(nav);
+  await app.waitFor("id:sidebar-session-s-wait");
+  // All 4 leading active sessions stay visible without clicking "Show more".
+  expect(app.shows("id:sidebar-session-s-run-1")).toBe(true);
+  expect(app.shows("id:sidebar-session-s-run-2")).toBe(true);
+  expect(app.shows("id:sidebar-session-s-run-3")).toBe(true);
+  // Idle rows beyond the active prefix stay behind "Show more".
+  expect(app.shows("id:sidebar-session-s-idle-1")).toBe(false);
+  expect(app.shows("label:sidebar-show-more-ws-active")).toBe(true);
+
+  // Expanding does not draw a duplicate mark on the workspace row itself.
+  expect(app.shows("id:sidebar-workspace-active-mark-ws-active")).toBe(false);
+
+  // Folding the workspace surfaces the leading active mark on the workspace row once unhovered.
+  await app.press("label:sidebar-workspace-toggle-ws-active");
+  await app.waitUntil(() => !app.shows("id:sidebar-session-s-wait"));
+  await app.hover("text:Workspaces");
+  await app.waitFor("id:sidebar-workspace-active-mark-ws-active");
+  expect(app.shows("label:sidebar-workspace-ws-active >> label:Needs you")).toBe(true);
+});

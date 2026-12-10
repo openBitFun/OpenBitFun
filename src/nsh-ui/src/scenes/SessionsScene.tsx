@@ -24,14 +24,15 @@ import type {
   ViewStyle,
   ViewToken,
 } from "nsh";
-import { DiffView, Input, TextView } from "nsh/base";
+import { Button as NativeButton, DiffView, Input, TextView } from "nsh/base";
 import { Haptics } from "nsh/mobile";
 import { CaptionActionStrip, SceneAtWindowTop, SceneCaptionInset, SceneLeadingNavigation, SceneToolbarBottomPadding, SceneWorkbenchTabs } from "../ui/titleBar";
-import { backendConnection, fleetActive, fleetDeviceContext, invokeCommand } from "../bridge";
+import { backendConnection, entryDeviceId, fleetActive, fleetDeviceContext, invokeCommand, transportKind } from "../bridge";
 import { errorMessageOf } from "../backendConnection";
 import { bindPickerNavigation } from "../ui/pickerNavigation";
 import { ConversationGreeting, WelcomeGreeting } from "../../../../design-system/packages/nsh-ui/src/welcome";
 import { bindShortcutById } from "../shortcutsStore";
+import { openToolSubagent } from "../subagentNavigation";
 import { captureSessionDraft, primaryComposerDraft, secondaryComposerDraft, stageComposerChange, type ComposerDraft, type ComposerDraftTarget } from "../composerDraftStore";
 import {
   dismissExternalSlashDialog,
@@ -94,9 +95,12 @@ import {
 import { recoverInterruptedDialogTurn, rollbackSessionToTurn, type ExternalCommandSubmission, type TranscriptItemView as ApiTranscriptItemView, type TranscriptTurnView, type WorkspaceRecord } from "../api";
 import {
   chooseSessionPermissionMode,
+  clearContextComposition,
+  contextCompositionState,
   contextUsage,
   effectivePermissionMode,
   followsDefaultMode,
+  loadContextComposition,
   loadSessionPermissionMode,
   permissionModeNotice,
   permissionModePickerOpen,
@@ -143,6 +147,7 @@ import {
 import {
   ExploreGroupCard,
   FoldedGroupStep,
+  addFoldedGroupOpenListener,
   isCardExpanded,
   persistedToolState,
   resetExpandedCards,
@@ -175,6 +180,7 @@ import {
   sessionReferenceAttachments,
   toRelativeWorkspacePath,
   type ComposerAttachmentTarget,
+  type ComposerDropEvent,
   type FileAttachment,
   type ImageAttachment,
 } from "../attachmentStore";
@@ -233,6 +239,7 @@ import {
   updateQuestionDraft,
 } from "../userQuestionStore";
 import {
+  clearQueuedForActive,
   hostQueueReorderSupported,
   loadQueueForSession,
   moveQueued,
@@ -287,6 +294,7 @@ import { ensureSendPolicy, midTurnSendPolicy } from "../sendPolicyStore";
 import { runAfterInitialHydration } from "../startupScheduler";
 import {
   type AgentChoice,
+  agentAgents,
   agentCatalogNotice,
   agentChoices,
   agentExternalChoices,
@@ -326,11 +334,13 @@ import {
   promptSuggestionForSession,
 } from "../promptSuggestionStore";
 import {
+  attachCurrentMentionDir,
   browseMentionDir,
   browseMentionParent,
   closeMention,
   insertMention,
   createSlashCommandCatalog,
+  mentionBrowseBreadcrumbs,
   mentionBrowseDir,
   mentionHits,
   mentionSelectedPath,
@@ -376,6 +386,7 @@ import {
   auxPaneSide,
   auxPaneTab,
   canGoBack,
+  canLoadEarlierTurnsNow,
   composerFocusRequest,
   goBackScene,
   navigateScene,
@@ -393,14 +404,16 @@ import {
   forkActiveSession,
   hasEarlierTurns,
   isSessionArchived,
+  isSubagentSession,
   loadEarlierTurns,
+  loadingEarlierTurns,
   loadTurns,
   onSplitPaneTransfer,
   openInAuxPane,
   pendingTurnState,
   registerTranscriptAutoBackfillGuard,
-  registerTranscriptBeforePrependListener,
   renameSession,
+  resumePrimaryAutoBackfill,
   runningTurnId,
   secondarySessionDevice,
   secondarySessionId,
@@ -430,20 +443,22 @@ import {
 import {
   addSecondaryFileAttachment,
   addSecondarySessionReference,
+  canLoadSecondaryEarlierTurnsNow,
   closeSplitPane,
   createSecondarySession,
   loadSecondaryEarlierTurns,
   loadSecondaryTurns,
   openSplitPane,
   registerSecondaryAutoBackfillGuard,
-  registerSecondaryBeforePrependListener,
   removeSecondaryFileAttachment,
   removeSecondaryImageAttachment,
   removeSecondarySessionReference,
+  resumeSecondaryAutoBackfill,
   secondaryComposerText,
   secondaryFileAttachments,
   secondaryHasEarlierTurns,
   secondaryImageAttachments,
+  secondaryLoadingEarlierTurns,
   secondaryPendingTurnState,
   secondaryRunningTurnId,
   secondarySendNotice,
@@ -492,18 +507,18 @@ import { searchOpen, searchRevealTurn } from "../globalSearchStore";
 import { RemoteWorkspaceStatusBanner } from "../ui/RemoteWorkspaceStatusBanner";
 import { agentModeIcon, Icon, type IconName } from "../ui/icons";
 import { CHAT_COMPOSER_MAX_LINES, ChatComposer, chatComposerMetrics } from "../ui/ChatComposer";
-import { phoneGlassStyle } from "../ui/phone/PhoneMaterial";
+import { phoneGlassInteractiveStyle } from "../ui/phone/PhoneMaterial";
 import { nativeIOSPhone } from "../ui/phone/phoneTokens";
 import { SessionReferenceChip } from "../ui/SessionReferenceChip";
 import { PromptReferenceText } from "../ui/PromptReferenceText";
 import { PromptReferenceEditor, type ComposerInputHandle, type ComposerPaste } from "../ui/PromptReferenceEditor";
 import { skillPromptToken } from "../promptReferences";
-import { TabGroup } from "../ui/TabGroup";
 import { filterModelPickerCatalog, findModelPickerMatches, modelPickerCatalog, modelPickerProviders,
   readModelPickerCatalog, type ModelPickerGroup } from "../ui/modelPickerCatalog";
 import { composerReferenceDisplayText, mergeSessionReferences, sessionReferenceKey, type SessionReferenceCandidate,
   type SessionReferenceDraft } from "../sessionReferences";
 import { openImageLightboxFromRef } from "../ui/ImageLightbox";
+import { SubagentCardGrid } from "../ui/SubagentCard";
 import { AssistantAvatar } from "../ui/studio";
 import { boardOwnerForPane, requestedBoardReview, openSessionDiagram, openSessionReview, openSessionWhiteboard, chatBoardReview } from "../sessionWhiteboard";
 import { MERMAID_MARKDOWN_EXTENSIONS, renderMarkdownDiagram } from "../ui/markdownEditor";
@@ -554,7 +569,6 @@ import {
   ModalDialog,
   listRowHoverBg,
   listRowTitleLineHeight,
-  menuSurfaceStyle,
   popoverWidth,
   pushToast,
   ToastHost,
@@ -580,6 +594,7 @@ import {
   removeSideQuestionImageAttachment,
   removeSideQuestionSessionReference,
   requestSideQuestionClose,
+  saveSideQuestionAsSession,
   sideQuestion,
   sideQuestionChildId,
   sideQuestionCloseRequest,
@@ -661,6 +676,7 @@ const renaming = signal(false);
 const renameValue = signal("");
 const permissionModeTarget = signal<{
   sessionId: string;
+  deviceId: string;
   workspaceId?: string | null;
   workspacePath?: string | null;
   turnId?: string | null;
@@ -710,7 +726,10 @@ const slashMenuPlacement = signal<Placement>("top");
 const permissionModePlacement = signal<Placement>("top");
 const contextUsagePlacement = signal<Placement>("top");
 const primaryScroll = createTranscriptScrollController({
-  onAtBottom: () => syncActiveRailForLatest(),
+  onAtBottom: () => {
+    syncActiveRailForLatest();
+    resumePrimaryAutoBackfill({ onlyIfPaused: true });
+  },
   onScrollStart: () => {
     if (hoveredPrimaryTurnKey()) hoveredPrimaryTurnKey.set("");
   },
@@ -909,12 +928,20 @@ function closePickers(except?: "model" | "agent" | "actions"): void {
   permissionModePlacement.set("top");
   contextPopoverOpen.set(false);
   contextUsagePlacement.set("top");
+  clearContextComposition();
   composerPlusOpen.set(false);
 }
 
-/** Shared surface of the anchored composer & thread menus (the overlays menu surface). */
+/** Shared surface of the anchored composer & thread menus: borderless opaque elevated sheet. */
 function overlayPopoverStyle(maxWidth: number): ViewStyle {
-  return { ...menuSurfaceStyle(), ...popoverWidth(maxWidth) };
+  return {
+    ...popoverWidth(maxWidth),
+    borderRadius: radii.xl,
+    borderCurve: "continuous",
+    borderWidth: 0,
+    backgroundColor: palette().popoverBg,
+    boxShadow: palette().shadowOverlay,
+  };
 }
 
 /** Shared geometry for all anchored composer popovers, concentric with `menuSurfaceStyle()` (`16 - 8 = 8`). */
@@ -959,17 +986,20 @@ function PopoverCheck() {
   return <Icon name="check" size={13} color={palette().accent} />;
 }
 
-/** Section header inside a popover: 12 px, medium, muted, no glyph, optional count. */
-function PopoverSectionHeader(props: { label: string; count?: number; first?: boolean }) {
+/** Section header inside a popover: muted label with optional count and compact editorial styling. */
+function PopoverSectionHeader(props: { label: string; count?: number; first?: boolean; compact?: boolean; testID?: string }) {
+  const insetX = props.compact ? space.sm + 2 : space.sm;
+  const labelSize = props.compact ? 11 : 12;
   return (
     <View
+      testID={props.testID}
       style={{
         flexDirection: "row",
         alignItems: "center",
         gap: space.sm,
-        paddingHorizontal: space.sm,
-        paddingTop: props.first === false ? space.sm : space.xs,
-        paddingBottom: space.xs,
+        paddingHorizontal: insetX,
+        paddingTop: props.first === false ? space.sm : props.compact ? space.hair : space.xs,
+        paddingBottom: props.compact ? space.hair + 1 : space.xs,
         pointerEvents: "none",
       }}
     >
@@ -978,9 +1008,11 @@ function PopoverSectionHeader(props: { label: string; count?: number; first?: bo
           flex: 1,
           minWidth: 0,
           color: palette().textMuted,
-          fontSize: textSize(12),
+          opacity: props.compact ? 0.78 : 1,
+          fontSize: textSize(labelSize),
           fontWeight: "500",
-          lineHeight: textLineHeight(12, 1.3),
+          lineHeight: textLineHeight(labelSize, 1.3),
+          letterSpacing: props.compact ? 0.2 : undefined,
           numberOfLines: 1,
           textOverflow: "ellipsis",
         }}
@@ -992,8 +1024,8 @@ function PopoverSectionHeader(props: { label: string; count?: number; first?: bo
           style={{
             flexShrink: 0,
             color: palette().textMuted,
-            fontSize: textSize(12),
-            lineHeight: textLineHeight(12, 1.3),
+            fontSize: textSize(labelSize),
+            lineHeight: textLineHeight(labelSize, 1.3),
             fontVariant: ["tabular-nums"],
           }}
         >
@@ -1351,6 +1383,28 @@ function insertIntoDraft(target: ComposerDraftTarget, insert: (text: string) => 
   else target.update(draft => ({ ...draft, text: draft.text + text }));
 }
 
+function appendDroppedText(existing: string, text: string): string {
+  const needsLead = existing.length > 0 && !/\s$/.test(existing);
+  return existing + (needsLead ? " " : "") + text;
+}
+
+function insertDroppedText(
+  input: ComposerInputHandle | undefined,
+  read: () => string,
+  write: (next: string) => void,
+  text: string,
+): void {
+  if (input) {
+    const sel = input.selection();
+    const current = read();
+    const prefix = sel && sel.start > 0 && !/\s$/.test(current.slice(0, sel.start)) ? " " : "";
+    const suffix = sel && sel.end < current.length && !/^\s/.test(current.slice(sel.end)) ? " " : "";
+    input.insertText(prefix + text + suffix);
+    return;
+  }
+  write(appendDroppedText(read(), text));
+}
+
 function primaryAttachmentTarget(target = primaryComposerDraft.capture()): ComposerAttachmentTarget {
   return {
     workspaceId: activeWorkspaceId() ?? undefined,
@@ -1362,6 +1416,13 @@ function primaryAttachmentTarget(target = primaryComposerDraft.capture()): Compo
     isVisible: target.isVisible,
     onAddImage: item => attachImageToDraft(target, item),
     onAddFile: item => attachFileToDraft(target, item),
+    onInsertText: text => {
+      if (target.isVisible()) {
+        insertDroppedText(composerInputRef, composerText, composerText.set, text);
+      } else {
+        target.update(draft => ({ ...draft, text: appendDroppedText(draft.text, text) }));
+      }
+    },
     onNotice: (message, tone = "error") => {
       if (!target.isVisible()) return;
       if (tone === "error") attachmentNotice.set(message);
@@ -1382,7 +1443,7 @@ function handleComposerPaste(event: ComposerPaste, insertText: (text: string) =>
   );
 }
 
-function handleComposerFileDrop(event: { uris: string[]; mimeTypes: string[]; files?: File[] }): void {
+function handleComposerFileDrop(event: ComposerDropEvent): void {
   composerFileDragActive.set(false);
   intakeComposerDrop(event, primaryAttachmentTarget());
 }
@@ -1468,14 +1529,16 @@ function shouldShowBreadcrumbDevice(deviceId: string, compact: boolean): boolean
  * Shared across Primary and Split sessions.
  */
 function DeviationChip(props: {
+  deviceId?: () => string;
   sessionId?: () => string | null;
   accessibilityLabel?: string;
   compact?: () => boolean;
 } = {}) {
   const mode = () => {
     const id = (props.sessionId ?? activeSessionId)();
-    if (!id || permissionModeSupported() === false || followsDefaultMode(id)) return null;
-    const current = effectivePermissionMode(id);
+    const device = props.deviceId?.();
+    if (!permissionModeSupported(id, device) || followsDefaultMode(id, device)) return null;
+    const current = effectivePermissionMode(id, device);
     return current === permissionMode() ? null : current;
   };
   return (
@@ -2180,7 +2243,7 @@ function ConversationHeader(props: { paneToRight: () => boolean; auxPaneHosted?:
             alignItems: "center",
             flexShrink: 0,
             ...(glass ? {
-              ...phoneGlassStyle,
+              ...phoneGlassInteractiveStyle,
               borderRadius: radii.pill,
               boxShadow: palette().shadowComposer,
             } : {}),
@@ -2657,7 +2720,7 @@ function UserBubble(props: {
           <If when={props.showCopy !== false}>
             <CopyChip partKey={props.partKey} text={composerReferenceDisplayText(props.referenceDraft, props.text)} />
           </If>
-          <If when={props.historyAction ? props.turnId : ""}>
+          <If when={props.historyAction && !isSubagentSession(props.historyAction.sessionKey) ? props.turnId : ""}>
             {turnId => (
               <>
                 <IconButton
@@ -2737,7 +2800,9 @@ function messagePaneHasWork(pane: 0 | 1): boolean {
 
 function messageActionDisabledReason(pane: 0 | 1, sessionKey: string): string {
   const secondary = pane === 1;
-  if ((secondary ? secondarySessionKey() : activeSessionKey()) !== sessionKey) return tr("chat.historyActionNotReady");
+  if ((secondary ? secondarySessionKey() : activeSessionKey()) !== sessionKey || isSubagentSession(sessionKey)) {
+    return tr("chat.historyActionNotReady");
+  }
   const history = (secondary ? secondaryExternalHistory : primaryExternalHistory).history();
   const summary = secondary ? secondarySessionSummary() : activeSession();
   if (history?.kind === "source" || (!history && summary?.customMetadata?.externalHistoryMode === "follow")) {
@@ -3461,7 +3526,9 @@ function SessionToolCard(props: {
   const toolWorkspaceId = () => owner()?.workspace.workspaceId ?? (props.pane === 1 ? secondaryWorkspaceId() : activeWorkspaceId());
   return <If when={artifact()} else={
     <If when={toolKindOf(props.call) === "question" && state() !== "running" && state() !== "confirmation"}
-      else={<ToolCard call={props.call} cardId={props.cardId} status={state()} reviewTarget={reportTarget()} live={props.live} activateFileWorkspace={activateFileWorkspace} sessionId={toolSessionId()} workspaceId={toolWorkspaceId()} />}>
+      else={<ToolCard call={props.call} cardId={props.cardId} status={state()} reviewTarget={reportTarget()} live={props.live} activateFileWorkspace={activateFileWorkspace}
+        onOpenSubagent={() => void openToolSubagent(props.call, props.pane, props.sessionKey, toolWorkspaceId())}
+        sessionId={toolSessionId()} workspaceId={toolWorkspaceId()} />}>
       <QuestionOutcomeCard call={props.call} id={props.call.id ?? props.cardId} sessionKey={props.sessionKey}
         turnId={props.turnId} send={(origin, message) => sendSessionCardMessage(origin, message, "immediate")}
         fallback={<ToolCard call={props.call} cardId={props.cardId} status={state()} live={props.live} />} />
@@ -3580,6 +3647,7 @@ function TranscriptItemView(props: {
   const textItem = () => (props.item.kind === "text" ? props.item : null);
   const thinkingItem = () => (props.item.kind === "thinking" ? props.item : null);
   const exploreItem = () => (props.item.kind === "explore" ? props.item : null);
+  const subagentsItem = () => (props.item.kind === "subagents" ? props.item : null);
   return (
     <View style={{ width: "100%" }}>
       <If when={textItem()}>
@@ -3607,6 +3675,18 @@ function TranscriptItemView(props: {
             kind={item().reasoningKind}
             live={item().live}
             startedAt={item().startedAt}
+          />
+        )}
+      </If>
+      <If when={subagentsItem()}>
+        {item => (
+          <SubagentCardGrid
+            calls={item().calls}
+            groupKey={`${prefix()}${item().key}`}
+            sessionKey={props.sessionKey ?? null}
+            pane={pane}
+            live={props.live}
+            ephemeral={props.ephemeral}
           />
         )}
       </If>
@@ -3672,7 +3752,7 @@ function TurnWaitingIndicator(props: {
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexShrink: 1, minWidth: 0 }}>
         <ActiveFlowText
           active={() => true}
-          text={() => tr("state.thinking")}
+          text={() => tr("state.waiting")}
           mutedColor={() => palette().textMuted}
           brightColor={() => palette().text}
           style={textStyle("label", { color: palette().textMuted, tabular: true })}
@@ -3778,7 +3858,10 @@ function WhiteboardTurnReview(props: { turnId: () => string; sessionKey: () => s
 
 /** One footer per settled turn: copy the answer, fork from here, and what it cost. */
 /** Copy, fork and "{model} · {duration}": on hover only (spec §3 Assistant). */
-function TurnFooter(props: { turn: unknown; visible?: boolean; allowFork?: boolean }) {
+function TurnFooter(props: { turn: unknown; visible?: boolean; allowFork?: boolean; pane: 0 | 1 }) {
+  const secondary = props.pane === 1;
+  const session = secondary ? secondarySessionKey : activeSessionKey;
+  const running = secondary ? secondaryRunningTurnId : runningTurnId;
   const hasAnswer = computed(() => turnHasAssistantText(props.turn));
   const turnId = computed(() => turnKeyOf(props.turn));
   const meta = computed(() =>
@@ -3818,7 +3901,7 @@ function TurnFooter(props: { turn: unknown; visible?: boolean; allowFork?: boole
           }}
         />
       </If>
-      <If when={props.allowFork !== false && turnId() && !runningTurnId() ? turnId() : ""}>
+      <If when={props.allowFork !== false && !running() && !isSubagentSession(session()) ? turnId() : ""}>
         {id => (
           <IconButton
             icon="git-branch"
@@ -3826,7 +3909,7 @@ function TurnFooter(props: { turn: unknown; visible?: boolean; allowFork?: boole
             iconSize={flowMetadata.metadataIconSize}
             accessibilityLabel={`fork-turn-${id()}`}
             tooltip={tr("chat.forkFromHere")}
-            onPress={() => void forkActiveSession(id())}
+            onPress={() => void forkActiveSession(id(), props.pane)}
           />
         )}
       </If>
@@ -3940,6 +4023,24 @@ function TurnFailureNotice(props: { turn: unknown; failure: TurnFailure; pane?: 
     props.ephemeral
       ? sideQuestion()?.state === "running"
       : Boolean(isSecondary ? secondaryRunningTurnId() : runningTurnId());
+  const hasModelAction = computed(() => Boolean(guidance()?.modelAction));
+  const hasGuidanceDiagnostic = computed(() => Boolean(guidance()?.diagnostic));
+  const canResume = computed(() =>
+    !props.ephemeral && Boolean(interruptedRecoveryOf(props.turn)) && Boolean(recoveryTarget(props.pane ?? 0)) && !isBusy(),
+  );
+  const canRetry = computed(() =>
+    Boolean(prompt() || promptImages().length > 0 || referenceDraft()?.references.length) && !isBusy(),
+  );
+  const hasActions = computed(() =>
+    hasModelAction() || hasGuidanceDiagnostic() || canResume() || canRetry(),
+  );
+  const primaryAction = computed(() => {
+    if (hasModelAction()) return "model" as const;
+    if (canResume()) return "resume" as const;
+    if (canRetry()) return "retry" as const;
+    if (hasGuidanceDiagnostic()) return "diagnostic" as const;
+    return null;
+  });
   const raw = computed(() => {
     try {
       return JSON.stringify({ error: props.failure.message, detail: props.failure.detail ?? null }, null, 2);
@@ -3948,68 +4049,111 @@ function TurnFailureNotice(props: { turn: unknown; failure: TurnFailure; pane?: 
     }
   });
   return (
-    <TurnNotice title={title()} summary={summary()} tone={cancelled() ? "muted" : "danger"}
+    <TurnNotice
+      title={title()}
+      summary={summary()}
+      tone={cancelled() ? "muted" : "danger"}
       testID={`${isSecondary ? "secondary-" : ""}turn-notice-${turnKeyOf(props.turn)}`}
       detailsLabel={showDetails() ? tr("common.details") : undefined}
-      facts={facts()} diagnostic={props.failure.message}
-      diagnosticAction={<CopyChip partKey={`failure-${isSecondary ? "sec-" : ""}${turnKeyOf(props.turn)}`} text={raw()} />}>
+      facts={facts()}
+      diagnostic={props.failure.message}
+      diagnosticAction={<CopyChip partKey={`failure-${isSecondary ? "sec-" : ""}${turnKeyOf(props.turn)}`} text={raw()} />}
+      actions={hasActions() ? (
+        <>
+          <If when={guidance()?.modelAction}>
+            {label => (
+              <SharedButton
+                label={tr(label())}
+                size="sm"
+                pill={false}
+                variant={primaryAction() === "model" ? "fill" : "quiet"}
+                style={{
+                  height: 24,
+                  paddingHorizontal: primaryAction() === "model" ? space.sm : space.chip,
+                  borderRadius: radii.sm,
+                  borderWidth: 0,
+                }}
+                accessibilityLabel="review-recovery-model-settings"
+                onPress={() => {
+                  const target = reviewTarget();
+                  if (target) openDeviceSettings("models", target.deviceId, "models");
+                }}
+              />
+            )}
+          </If>
+          <If when={canResume()}>
+            <SharedButton
+              label={tr("chat.resume")}
+              size="sm"
+              pill={false}
+              variant={primaryAction() === "resume" ? "fill" : "quiet"}
+              style={{
+                height: 24,
+                paddingHorizontal: primaryAction() === "resume" ? space.sm : space.chip,
+                borderRadius: radii.sm,
+                borderWidth: 0,
+              }}
+              loading={resumingTurns().has(recoveryKey(recoveryTarget(props.pane ?? 0), props.turn))}
+              accessibilityLabel={`${isSecondary ? "secondary-" : ""}resume-turn-${turnKeyOf(props.turn)}`}
+              onPress={() => void resumeInterruptedTurn(props.turn, props.pane ?? 0)}
+            />
+          </If>
+          <If when={canRetry()}>
+            <SharedButton
+              label={tr("common.tryAgain")}
+              size="sm"
+              pill={false}
+              variant={primaryAction() === "retry" ? "fill" : "quiet"}
+              style={{
+                height: 24,
+                paddingHorizontal: primaryAction() === "retry" ? space.sm : space.chip,
+                borderRadius: radii.sm,
+                borderWidth: 0,
+              }}
+              accessibilityLabel={`${props.ephemeral ? "btw-" : isSecondary ? "secondary-" : ""}retry-turn-${turnKeyOf(props.turn)}`}
+              onPress={() => {
+                const preserved = userImagesToAttachments(promptImages());
+                const references = referenceDraft()?.references;
+                if (props.ephemeral) {
+                  focusPane(1);
+                  for (const img of preserved) addSideQuestionImageAttachment(img);
+                  for (const ref of references ?? []) addSideQuestionSessionReference(ref);
+                  submitSideQuestionPrompt(prompt());
+                  return;
+                }
+                if (isSecondary) {
+                  focusPane(1);
+                  void sendSecondaryTurn(prompt(), undefined, { attachments: preserved, references: references ?? [] });
+                  return;
+                }
+                jumpToTranscriptEnd();
+                void sendTurn(prompt(), undefined, { attachments: preserved, files: [], references: references ?? [] });
+              }}
+            />
+          </If>
+          <If when={guidance()?.diagnostic}>
+            {diagnostic => (
+              <IconButton
+                icon="copy"
+                size="sm"
+                tooltip={tr("review.recovery.copyDiagnostics")}
+                accessibilityLabel={tr("review.recovery.copyDiagnostics")}
+                testID="review-recovery-copy-diagnostics"
+                onPress={() => {
+                  void Clipboard.writeText(diagnostic()).then(
+                    () => pushToast(tr("common.copied"), "success"),
+                    () => pushToast(tr("review.recovery.copyFailed"), "warning"),
+                  );
+                }}
+              />
+            )}
+          </If>
+        </>
+      ) : undefined}
+    >
       <If when={guidance()?.constraint}>
-        {constraint => <Text style={textStyle("caption")}>{constraint()}</Text>}
+        {constraint => <Text style={textStyle("caption", { color: palette().textMuted })}>{constraint()}</Text>}
       </If>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-        <If when={guidance()?.modelAction}>
-          {label => <SharedButton label={tr(label())} size="sm" variant="secondary"
-            accessibilityLabel="review-recovery-model-settings" onPress={() => {
-              const target = reviewTarget();
-              if (target) openDeviceSettings("models", target.deviceId, "models");
-            }} />}
-        </If>
-        <If when={guidance()?.diagnostic}>
-          {diagnostic => <SharedButton label={tr("review.recovery.copyDiagnostics")} size="sm" variant="quiet"
-            accessibilityLabel="review-recovery-copy-diagnostics" onPress={() => {
-              void Clipboard.writeText(diagnostic()).then(
-                () => pushToast(tr("common.copied"), "success"),
-                () => pushToast(tr("review.recovery.copyFailed"), "warning"),
-              );
-            }} />}
-        </If>
-        <If when={!props.ephemeral && interruptedRecoveryOf(props.turn) && recoveryTarget(props.pane ?? 0) && !isBusy()}>
-          <SharedButton
-            label={tr("chat.resume")}
-            variant="quiet"
-            size="sm"
-            loading={resumingTurns().has(recoveryKey(recoveryTarget(props.pane ?? 0), props.turn))}
-            accessibilityLabel={`${isSecondary ? "secondary-" : ""}resume-turn-${turnKeyOf(props.turn)}`}
-            onPress={() => void resumeInterruptedTurn(props.turn, props.pane ?? 0)}
-          />
-        </If>
-        <If when={(prompt() || promptImages().length > 0 || referenceDraft()?.references.length) && !isBusy()}>
-          <SharedButton
-            label={tr("common.tryAgain")}
-            variant="quiet"
-            size="sm"
-            accessibilityLabel={`${props.ephemeral ? "btw-" : isSecondary ? "secondary-" : ""}retry-turn-${turnKeyOf(props.turn)}`}
-            onPress={() => {
-              const preserved = userImagesToAttachments(promptImages());
-              const references = referenceDraft()?.references;
-              if (props.ephemeral) {
-                focusPane(1);
-                for (const img of preserved) addSideQuestionImageAttachment(img);
-                for (const ref of references ?? []) addSideQuestionSessionReference(ref);
-                submitSideQuestionPrompt(prompt());
-                return;
-              }
-              if (isSecondary) {
-                focusPane(1);
-                void sendSecondaryTurn(prompt(), undefined, { attachments: preserved, references: references ?? [] });
-                return;
-              }
-              jumpToTranscriptEnd();
-              void sendTurn(prompt(), undefined, { attachments: preserved, files: [], references: references ?? [] });
-            }}
-          />
-        </If>
-      </View>
     </TurnNotice>
   );
 }
@@ -4144,18 +4288,18 @@ function DesktopWelcome() {
 /** Subtle elevated floating circular scroll-to-bottom control. */
 function LatestPill(props?: { onPress?: () => void; accessibilityLabel?: string }) {
   const motion = enterMotion("fadeInUp", MOTION_DURATION.fast);
-  const size = () => (compactLayout() ? layout.touchTarget : controlHeight.md);
+  const size = () => (compactLayout() ? 36 : controlHeight.md);
   return (
-    <View
-      role="button"
+    <NativeButton
       accessibilityLabel={props?.accessibilityLabel ?? "Latest"}
       tooltip={resolveTooltip(tr("sessions.latest"))}
+      hitSlop={compactLayout() ? touchSlop(36) : undefined}
       onPress={props?.onPress ?? jumpToTranscriptEndSmooth}
       style={[
         {
           position: "absolute",
           bottom: space.sm,
-          ...(compactLayout() ? { right: space.lg } : { alignSelf: "center" }),
+          ...(compactLayout() ? { right: space.md } : { alignSelf: "center" }),
           width: size(),
           height: size(),
           alignItems: "center",
@@ -4178,7 +4322,7 @@ function LatestPill(props?: { onPress?: () => void; accessibilityLabel?: string 
       focusVisibleStyle={focusRingStyle()}
     >
       <Icon name="arrow-down" size={14} color={palette().text} />
-    </View>
+    </NativeButton>
   );
 }
 
@@ -4302,20 +4446,19 @@ const visibleTurnRows = computed<TurnRow[]>(() => {
 /** The persisted turns the transcript draws, in order. */
 const visibleTurns = computed(() => visibleTurnRows().map(row => row.turn));
 
-const loadingEarlier = signal(false);
-
 /**
  * Widens the history window while NSH `<List maintainVisibleContentPosition>`
  * natively keeps the visible rows anchored in place above the reader's viewport.
  */
-async function showEarlierTurns(): Promise<void> {
-  if (loadingEarlier() || !hasEarlierTurns()) return;
-  loadingEarlier.set(true);
-  primaryScroll.detachForNavigation(300);
+async function showEarlierTurns(options?: { force?: boolean }): Promise<void> {
+  if (!canLoadEarlierTurnsNow(options)) return;
+  primaryScroll.detachForEarlierHistory();
   try {
-    await loadEarlierTurns();
-  } finally {
-    loadingEarlier.set(false);
+    await loadEarlierTurns(options);
+  } catch (error) {
+    if (options?.force) {
+      turnError.set(error instanceof Error ? error.message : String(error));
+    }
   }
 }
 
@@ -4466,6 +4609,8 @@ function TranscriptBlockCell(props: {
   ephemeral?: boolean;
   onTailResize?: (deltaHeight: number) => void;
   isScrolling?: () => boolean;
+  /** The node of a folded group's first step row, so the pane can reveal it once opened. */
+  onFoldStepView?: (groupCardId: string, el: ViewRef | null) => void;
 }) {
   const isSecondary = props.pane === 1;
   const activeLivePane: LivePane = props.livePane ?? (props.pane ?? 0);
@@ -4607,6 +4752,10 @@ function TranscriptBlockCell(props: {
               index={r().index}
               first={r().first}
               stateOf={persistedToolState}
+              viewRef={el => {
+                const step = untracked(groupStepRow);
+                if (step?.first) props.onFoldStepView?.(step.groupCardId, el);
+              }}
               renderThinking={entry => renderFoldedThinking(entry, activeLivePane, r().cardPrefix ?? "")}
               renderTool={(entry, cardId) => (
                 <SessionTranscriptTool
@@ -4685,6 +4834,7 @@ function TranscriptBlockCell(props: {
                     {key => <WhiteboardTurnReview turnId={() => r().turnId} sessionKey={key} attached={() => Boolean(r().attachedWhiteboard)} pane={isSecondary ? 1 : 0} />}
                   </If>
                   <TurnFooter
+                    pane={props.pane ?? 0}
                     turn={r().turn}
                     visible={hoveredSignal() === r().turnKey || compactLayout()}
                     allowFork={!r().ephemeral && !props.ephemeral}
@@ -4753,7 +4903,7 @@ interface SessionTranscriptListProps {
   railTurnRows: () => TurnRow[];
   hasEarlier: () => boolean;
   loadingEarlier: () => boolean;
-  onLoadEarlier: () => void;
+  onLoadEarlier: (options?: { force?: boolean }) => void;
   scrollController: TranscriptScrollController;
   onListRef: (ref: ListRef | undefined) => void;
   onViewableItemsChange: (viewableItems: ReadonlyArray<ViewToken<TranscriptBlockRow>>) => void;
@@ -4786,6 +4936,9 @@ interface TranscriptSnapshot {
   showEmpty: boolean;
   showLoading: boolean;
 }
+
+/** Room kept under an opened folded group's first step, so the steps read as the expansion. */
+const FOLDED_STEP_REVEAL_ROOM = 96;
 
 /**
  * Single virtualized transcript list shared by Primary, Secondary Split, and BTW panes.
@@ -4828,6 +4981,7 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
 
   let lastLive: TranscriptSnapshot | null = null;
   let mountedListEl: ListRef | undefined;
+  let stageViewEl: ViewRef | undefined;
   let activeFade: CompositeAnimation | null = null;
   let fadeSeq = 0;
   let fadeInRaf: number | null = null;
@@ -5108,40 +5262,44 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
     for (const row of activeSnapshot().railRows) map.set(row.key, row);
     return map;
   });
-  let deferredEarlierLoad: ReturnType<typeof setTimeout> | null = null;
+  const isTransitioning = () => stage() === "fading-out" || stage() === "waiting-load";
+  props.scrollController.setStartReachHandler(() => {
+    if (isTransitioning() || !props.hasEarlier() || props.loadingEarlier()) return;
+    props.onLoadEarlier();
+  });
   cleanup(() => {
+    props.scrollController.setStartReachHandler(null);
     cancelGrace();
     stopFade();
-    if (deferredEarlierLoad) clearTimeout(deferredEarlierLoad);
-    deferredEarlierLoad = null;
   });
-  const isTransitioning = () => stage() === "fading-out" || stage() === "waiting-load";
-  const requestEarlierTurns = (): void => {
-    // A short tail can touch both edges on mount. Its initial backfill already
-    // owns paging until the reader scrolls or jumps away from the latest turn.
-    if (isTransitioning() || props.scrollController.following() || !props.hasEarlier() || props.loadingEarlier()) return;
-    const wait = props.scrollController.navigationSettlesAt() - Date.now();
-    if (wait > 0) {
-      if (deferredEarlierLoad) return;
-      const key = displayedKey();
-      deferredEarlierLoad = setTimeout(() => {
-        deferredEarlierLoad = null;
-        if (displayedKey() === key && !isTransitioning()) requestEarlierTurns();
-      }, wait);
+  // The list inserts a folded group's steps where the group sits and keeps the rows under the
+  // click where they were, so opening a group near the bottom edge puts its steps below the
+  // viewport: the chevron turns and nothing else appears until the reader scrolls by hand.
+  const foldStepViews = new Map<string, ViewRef>();
+  const revealFoldedSteps = (cardId: string, attempt = 0): void => {
+    // Reading back through the transcript rather than following a live end: a following list
+    // keeps the new rows in view by itself, while here they land under the click, off screen.
+    if (props.scrollController.following()) return;
+    const step = foldStepViews.get(cardId);
+    const stageView = stageViewEl;
+    if (!step || !stageView) {
+      if (attempt < 2 && typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => revealFoldedSteps(cardId, attempt + 1));
+      }
       return;
     }
-    props.onLoadEarlier();
+    void Promise.all([step.measure(), stageView.measure()]).then(([stepBox, stageBox]) => {
+      if (!stepBox || !stageBox || isTransitioning()) return;
+      const readable = stageBox.pagePosition.y + stageBox.bounds.size.height - FOLDED_STEP_REVEAL_ROOM;
+      const top = stepBox.pagePosition.y;
+      if (top <= readable) return;
+      props.scrollController.revealPoints(top - readable);
+    });
   };
-  // A folded history can reach both edges before the first gesture. Paging on
-  // explicit input also works after the native list has reported its top edge.
-  const requestUnderfilledPage = () => {
-    if (!isTransitioning() && props.hasEarlier() && !props.loadingEarlier() && props.scrollController.navigationSettlesAt() <= Date.now()) {
-      props.onLoadEarlier();
-    }
-  };
+  cleanup(addFoldedGroupOpenListener(revealFoldedSteps));
 
   const renderHeader = () => (
-    <If when={activeSnapshot().hasEarlier && activeSnapshot().visibleTurnCount > 0}>
+    <If when={activeSnapshot().hasEarlier}>
       <View style={{ width: "100%", alignItems: "center", paddingTop: TRANSCRIPT_TURN_GAP }}>
         <View style={{ width: "100%", maxWidth: contentWidth(), gap: space.md }}>
           <View style={{ alignSelf: "center" }}>
@@ -5152,7 +5310,7 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
               leadingIcon="history"
               loading={props.loadingEarlier()}
               accessibilityLabel={props.loadEarlierAccessibilityLabel}
-              onPress={props.onLoadEarlier}
+              onPress={() => props.onLoadEarlier({ force: true })}
             />
           </View>
         </View>
@@ -5185,14 +5343,16 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
               initialScrollAtEnd={startAtEnd}
               maintainVisibleContentPosition={{}}
               loadMoreAtStartThreshold={0.5}
-              onLoadMoreAtStart={requestEarlierTurns}
+              onLoadMoreAtStart={() => {
+                if (!isTransitioning()) props.scrollController.handleLoadMoreAtStart();
+              }}
               onWheel={e => {
-                if (!isTransitioning()) props.scrollController.handleWheel(e, requestUnderfilledPage);
+                if (!isTransitioning()) props.scrollController.handleWheel(e);
               }}
               onMoveShouldSetResponderCapture={(e, gesture) => {
                 if (!isTransitioning() && e.pointerType === "touch" && gesture.numberActiveTouches === 1 &&
-                    gesture.dy > 8 && gesture.dy > Math.abs(gesture.dx) && props.scrollController.isUnderfilled()) {
-                  requestUnderfilledPage();
+                    gesture.dy > 8 && gesture.dy > Math.abs(gesture.dx)) {
+                  props.scrollController.handleTouchPullStart();
                 }
                 return false;
               }}
@@ -5226,6 +5386,10 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
                     onTailResize={delta => {
                       if (!isTransitioning()) props.scrollController.handleTailResize(delta);
                     }}
+                    onFoldStepView={(groupCardId, el) => {
+                      if (el) foldStepViews.set(groupCardId, el);
+                      else foldStepViews.delete(groupCardId);
+                    }}
                     isScrolling={props.scrollController.isScrolling}
                   />
                 </TranscriptSelectionContext.Provider>
@@ -5247,6 +5411,9 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
       </If>
 
       <View
+        ref={el => {
+          stageViewEl = el;
+        }}
         testID={props.isBtw ? "btw-transcript-stage" : props.pane === 0 ? "primary-transcript-stage" : "secondary-transcript-stage"}
         style={{
           flex: 1,
@@ -5323,16 +5490,97 @@ function remapPaneUiStateForTransfer(kind: "swap" | "promote"): void {
   });
 }
 
+/**
+ * Stable identity key for deciding when a brand-new user prompt or steer
+ * should re-lock follow mode and jump to the bottom. Keyed on turnId (when
+ * available) plus steer count so mid-turn timestamp or metadata hydration
+ * never yanks a scrolled-up reader back to the tail.
+ */
+function livePromptTriggerKey(params: {
+  sessionKey: string | null;
+  liveTurnId: string | null | undefined;
+  liveSettling?: boolean;
+  pendingSubmissionId: string | null | undefined;
+  pendingTurnId: string | null | undefined;
+  prompt: ResolvedLiveUserPrompt;
+  steeredCount: number;
+}): string {
+  const { sessionKey, liveTurnId, liveSettling, pendingSubmissionId, pendingTurnId, prompt, steeredCount } = params;
+  // Never re-trigger scroll-to-end when an already-finishing turn is merely settling on disk.
+  if (!pendingSubmissionId && !pendingTurnId && liveSettling) return "";
+  const hasPrompt = Boolean(
+    prompt.text ||
+      prompt.images.length > 0 ||
+      prompt.referenceDraft?.references.length ||
+      steeredCount > 0,
+  );
+  if (!hasPrompt) return "";
+  // Single unified prefix so clearing `pendingTurnState` while `liveTurn` holds the same
+  // turnId never mutates the key and never yanks a scrolled-up reader back to the tail.
+  const stableTurnId = pendingSubmissionId || pendingTurnId || liveTurnId || "";
+  if (stableTurnId) {
+    return `${sessionKey ?? ""}|turn:${stableTurnId}|steer:${steeredCount}`;
+  }
+  return `${sessionKey ?? ""}|anon:${prompt.text}|${prompt.images.length}|${prompt.referenceDraft?.references.length ?? 0}|steer:${steeredCount}`;
+}
+
+/** Tracks structural transcript changes to distinguish earlier-turn prepends from tail growth. */
+function createTranscriptFollowTracker(scrollController: TranscriptScrollController) {
+  let lastStructureKey = "";
+  let lastTailKey = "";
+  let lastStructuralCount = 0;
+
+  return {
+    reset() {
+      lastStructureKey = "";
+      lastTailKey = "";
+      lastStructuralCount = 0;
+    },
+    observe(params: {
+      sessionId: string | null;
+      deviceId: string;
+      blocks: TranscriptBlockProjection;
+      liveTurnId: string;
+      liveRoundCount: number;
+      liveStepCount: number;
+      steeredCount: number;
+      awaitingResponse: boolean;
+    }) {
+      const nextTailKey = [
+        params.sessionId ?? "",
+        params.deviceId,
+        params.blocks.lastStructuralRowKey,
+        params.liveTurnId,
+        params.liveRoundCount,
+        params.liveStepCount,
+        params.steeredCount,
+        params.awaitingResponse ? 1 : 0,
+      ].join("|");
+      const nextFollowKey = `${nextTailKey}|${params.blocks.structuralRowCount}`;
+      if (nextFollowKey === lastStructureKey) return;
+      const prependedOnly =
+        lastStructureKey !== "" &&
+        nextTailKey === lastTailKey &&
+        params.blocks.structuralRowCount > lastStructuralCount;
+      lastStructureKey = nextFollowKey;
+      lastTailKey = nextTailKey;
+      lastStructuralCount = params.blocks.structuralRowCount;
+      if (prependedOnly) {
+        scrollController.notifyPrepended();
+      } else {
+        scrollController.notifyContentChanged();
+      }
+    },
+  };
+}
+
 function Transcript() {
   resetTranscriptScrollTracking();
   registerTranscriptAutoBackfillGuard(() => followLatest());
-  registerTranscriptBeforePrependListener(null);
   let lastSessionKey = activeSessionKey();
   let skipNextPrimarySessionReset: string | null = null;
   let lastLiveTurnId = liveTurn()?.turnId ?? "";
-  let lastFollowStructureKey = "";
-  let lastFollowTailKey = "";
-  let lastFollowStructuralCount = 0;
+  const followTracker = createTranscriptFollowTracker(primaryScroll);
   const stopSplitTransfer = onSplitPaneTransfer(event => {
     skipNextPrimarySessionReset = event.previousSecondaryKey;
     turnChangesReview.set(null);
@@ -5358,16 +5606,26 @@ function Transcript() {
   cleanup(() => {
     stopSplitTransfer();
     registerTranscriptAutoBackfillGuard(null);
-    registerTranscriptBeforePrependListener(null);
     primaryScroll.dispose();
     transcriptListRef = undefined;
   });
   const promptTriggerKey = () => {
-    const prompt = primaryLiveUserPrompt();
-    const steeredLen = liveTurn()?.steeredMessages?.length ?? 0;
-    const hasPrompt = Boolean(prompt.text || prompt.images.length > 0 || prompt.referenceDraft?.references.length || steeredLen > 0);
-    if (!hasPrompt) return "";
-    return `${prompt.createdAt ?? ""}|${prompt.text}|${prompt.images.length}|${prompt.referenceDraft?.references.length ?? 0}|${steeredLen}`;
+    const live = liveTurn();
+    const openKey = activeSessionKey();
+    const liveMatches = Boolean(
+      live?.turnId && live.sessionId === activeSessionId() && (live.deviceId ?? "") === activeSessionDevice(),
+    );
+    const pending = pendingTurnState();
+    const pendingMatches = Boolean(pending && (!pending.sessionKey || !openKey || pending.sessionKey === openKey));
+    return livePromptTriggerKey({
+      sessionKey: openKey,
+      liveTurnId: liveMatches ? live?.turnId : null,
+      liveSettling: liveMatches ? Boolean(live?.settling) : false,
+      pendingSubmissionId: pendingMatches ? pending?.submissionId : null,
+      pendingTurnId: pendingMatches ? pending?.turnId : null,
+      prompt: primaryLiveUserPrompt(),
+      steeredCount: liveMatches ? live?.steeredMessages?.length ?? 0 : 0,
+    });
   };
   let lastPromptKey = promptTriggerKey();
   const primarySessionStageKey = () => activeSessionKey() || "welcome";
@@ -5383,18 +5641,13 @@ function Transcript() {
     const id = nextStageKey === "welcome" ? null : nextStageKey;
     if (id !== lastSessionKey) {
       lastSessionKey = id;
+      followTracker.reset();
       if (id && id === skipNextPrimarySessionReset) {
         skipNextPrimarySessionReset = null;
         lastPromptKey = untracked(promptTriggerKey);
         lastLiveTurnId = untracked(liveTurn)?.turnId ?? "";
-        lastFollowStructureKey = "";
-        lastFollowTailKey = "";
-        lastFollowStructuralCount = 0;
       } else {
         skipNextPrimarySessionReset = null;
-        lastFollowStructureKey = "";
-        lastFollowTailKey = "";
-        lastFollowStructuralCount = 0;
         resetTranscriptScrollTracking();
         turnChangesReview.set(null);
         // The previous transcript's rows are disposed with their keys; drop the
@@ -5420,11 +5673,15 @@ function Transcript() {
   });
 
   // Whenever a new prompt (text, image, reference, or mid-turn steer) starts,
-  // re-lock follow mode and scroll to the latest tail.
+  // re-lock follow mode and scroll to the latest tail — except during an in-place
+  // split-pane transfer where the incoming pane keeps its restored scroll position.
   effect(() => {
     const key = promptTriggerKey();
     if (key && key !== lastPromptKey) {
       lastPromptKey = key;
+      if (skipNextPrimarySessionReset && untracked(activeSessionKey) === skipNextPrimarySessionReset) {
+        return;
+      }
       jumpToTranscriptEnd();
     } else if (!key) {
       lastPromptKey = "";
@@ -5455,31 +5712,16 @@ function Transcript() {
     const liveStepCount = currentLiveId
       ? (live?.rounds ?? []).reduce((sum, round) => sum + round.tools.length + (round.thinking ? 1 : 0), 0)
       : 0;
-    const nextTailKey = [
-      activeId ?? "",
-      activeDev,
-      blocks.lastStructuralRowKey,
-      currentLiveId,
-      currentLiveId ? live?.rounds.length ?? 0 : 0,
+    followTracker.observe({
+      sessionId: activeId,
+      deviceId: activeDev,
+      blocks,
+      liveTurnId: currentLiveId,
+      liveRoundCount: currentLiveId ? live?.rounds.length ?? 0 : 0,
       liveStepCount,
-      currentLiveId ? live?.steeredMessages?.length ?? 0 : 0,
-      primaryAwaitingResponse() ? 1 : 0,
-    ].join("|");
-    const nextFollowKey = `${nextTailKey}|${blocks.structuralRowCount}`;
-    if (nextFollowKey !== lastFollowStructureKey) {
-      const prependedOnly =
-        lastFollowStructureKey !== "" &&
-        nextTailKey === lastFollowTailKey &&
-        blocks.structuralRowCount > lastFollowStructuralCount;
-      lastFollowStructureKey = nextFollowKey;
-      lastFollowTailKey = nextTailKey;
-      lastFollowStructuralCount = blocks.structuralRowCount;
-      if (prependedOnly) {
-        primaryScroll.notifyPrepended();
-      } else {
-        primaryScroll.notifyContentChanged();
-      }
-    }
+      steeredCount: currentLiveId ? live?.steeredMessages?.length ?? 0 : 0,
+      awaitingResponse: primaryAwaitingResponse(),
+    });
   });
 
   return (
@@ -5491,9 +5733,9 @@ function Transcript() {
       blocks={primaryTranscriptBlocks}
       visibleTurnRows={visibleTurnRows}
       railTurnRows={primaryRailTurnRows}
-      hasEarlier={() => hasEarlierTurns() && sessionTurns().length > 0}
-      loadingEarlier={loadingEarlier}
-      onLoadEarlier={() => void showEarlierTurns()}
+      hasEarlier={hasEarlierTurns}
+      loadingEarlier={loadingEarlierTurns}
+      onLoadEarlier={opts => void showEarlierTurns(opts)}
       scrollController={primaryScroll}
       onListRef={el => {
         transcriptListRef = el;
@@ -5632,10 +5874,32 @@ type SlashPickerRow = { kind: "command"; item: SlashCommand }
   | { kind: "mcp"; item: McpPromptEntry }
   | { kind: "external"; item: ExternalSlashItem };
 
+function slashCommandIcon(id: string): IconName {
+  switch (id) {
+    case "goal":
+      return "circle-dot";
+    case "btw":
+      return "message-circle";
+    case "model":
+      return "cpu";
+    case "review":
+      return "search";
+    case "usage":
+      return "sliders";
+    default:
+      return "command";
+  }
+}
+
 function slashPickerRowContent(row: SlashPickerRow): { id: string; icon: IconName; title: string; subtitle: string } {
   switch (row.kind) {
     case "command":
-      return { id: "slash-command-" + row.item.id, icon: "command", title: row.item.command, subtitle: slashCommandLabel(row.item) };
+      return {
+        id: "slash-command-" + row.item.id,
+        icon: slashCommandIcon(row.item.id),
+        title: [row.item.command, row.item.argHint].filter(Boolean).join(" "),
+        subtitle: slashCommandLabel(row.item),
+      };
     case "acp":
       return {
         id: "slash-acp-" + row.item.name,
@@ -6068,6 +6332,10 @@ function createComposerSlash(pane: ComposerSlashPane) {
         }
       }
     }
+    if (line?.name === "prune") {
+      notice(tr(pane.references().length ? "chat.externalSlash.nativeContext" : "chat.slash.hostUpdateRequired"));
+      return;
+    }
     await pane.send(draft, policy);
   }
 
@@ -6235,30 +6503,50 @@ function SlashCommandsUnavailable(props: { placement: Placement; dismiss: () => 
   );
 }
 
+function usePopoverRowReveal(selected: () => boolean) {
+  let rowRef: ViewRef | null = null;
+  let laidOut = false;
+  const revealSelected = () => {
+    if (selected() && laidOut) rowRef?.reveal({ vertical: "nearest", animated: false });
+  };
+  effect(revealSelected);
+  return {
+    ref: (node: ViewRef | null) => { rowRef = node; },
+    onLayout: () => {
+      laidOut = true;
+      revealSelected();
+    },
+  };
+}
+
 function SlashCommandRow(props: {
   selected: () => boolean;
   accessibilityLabel: string;
   onPress: () => void;
   children: JSX.Element;
 }) {
-  let rowRef: ViewRef | null = null;
-  let laidOut = false;
-  const revealSelected = () => {
-    if (props.selected() && laidOut) rowRef?.reveal({ vertical: "nearest", animated: false });
-  };
-  effect(revealSelected);
+  const { ref, onLayout } = usePopoverRowReveal(props.selected);
   return (
     <View
-      ref={el => { rowRef = el; }}
-      onLayout={() => {
-        laidOut = true;
-        revealSelected();
-      }}
+      ref={ref}
+      onLayout={onLayout}
       role="button"
       accessibilityLabel={props.accessibilityLabel}
       accessibilityState={{ selected: props.selected() }}
       onPress={props.onPress}
-      style={popoverRowStyle(props.selected())}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: space.sm + 2,
+        height: compactLayout() ? layout.touchTarget : 36,
+        paddingHorizontal: space.sm + 2,
+        borderRadius: POPOVER_ROW_RADIUS,
+        borderCurve: "continuous",
+        backgroundColor: props.selected() ? listRowHoverBg() : "transparent",
+        cursor: "pointer",
+        userSelect: "none",
+        ...paintTransition(MOTION_DURATION.fast),
+      }}
       hoverStyle={popoverRowHoverStyle()}
       activeStyle={popoverRowActiveStyle()}
       focusVisibleStyle={focusRingStyle(-1)}
@@ -6272,33 +6560,82 @@ function SlashCommandSurface(props: { placement: Placement; slash: ComposerSlash
   const slash = props.slash;
   const prefix = slash.pane.index === 1 ? "secondary-" : "";
   const motion = usePopoverMotion(() => props.placement, "start", slash.cancel);
+  const sheetWidth = () => Math.min(432, Math.max(260, windowSize().width - 32));
   return (
     <View
       style={[
-        overlayPopoverStyle(380),
+        overlayPopoverStyle(432),
         {
-          padding: POPOVER_PADDING, gap: space.hair,
+          width: sheetWidth(),
+          padding: space.sm,
+          gap: space.xs,
           transformOrigin: popoverOrigin(props.placement, "start"),
         },
         motion.style,
       ]}
     >
-      <Scroll testID={`${prefix}slash-command-list`} smoothWheel style={{ maxHeight: 300, minHeight: 0 }} scrollbar={true}>
+      <Scroll testID={`${prefix}slash-command-list`} smoothWheel style={{ maxHeight: 312, minHeight: 0 }} contentStyle={{ paddingBottom: space.xs }} scrollbar={true}>
         <View style={{ gap: space.hair }}>
           <Each of={props.sections} key={section => section.label}>
             {section => (
               <View style={{ gap: space.hair }}>
-                <PopoverSectionHeader label={tr(section().label)} first={section().offset === 0} />
+                <PopoverSectionHeader label={tr(section().label)} first={section().offset === 0} compact />
                 <Each of={section().rows} key={row => row.kind === "mcp"
                   ? JSON.stringify([row.item.serverId, row.item.name]) : slashPickerRowContent(row).id}>
                   {(row, index) => {
                     const content = () => slashPickerRowContent(row());
+                    const selected = () => section().offset + index() === slash.selectedIndex();
                     return (
                       <SlashCommandRow accessibilityLabel={prefix + content().id}
-                        selected={() => section().offset + index() === slash.selectedIndex()}
+                        selected={selected}
                         onPress={() => slash.select(row())}>
-                        <ListRowContent icon={content().icon} iconColor={palette().textSecondary}
-                          title={content().title} titleWeight="500" subtitle={content().subtitle} />
+                        <Icon
+                          name={content().icon}
+                          size={14}
+                          color={selected() ? palette().accent : palette().textMuted}
+                        />
+                        <Text
+                          style={{
+                            flexShrink: 0,
+                            color: palette().text,
+                            fontSize: textSize(13),
+                            lineHeight: textLineHeight(13, 1.3),
+                            fontWeight: "500",
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {content().title}
+                        </Text>
+                        <If when={content().subtitle}>
+                          <Text
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              color: palette().textMuted,
+                              fontSize: textSize(12),
+                              lineHeight: textLineHeight(12, 1.3),
+                              numberOfLines: 1,
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {content().subtitle}
+                          </Text>
+                        </If>
+                        <If when={selected()}>
+                          <Text
+                            style={{
+                              flexShrink: 0,
+                              color: palette().textMuted,
+                              fontSize: textSize(11),
+                              lineHeight: textLineHeight(11, 1.2),
+                              fontWeight: "500",
+                              fontFamily: fontMono(),
+                              opacity: 0.72,
+                            }}
+                          >
+                            {"↵"}
+                          </Text>
+                        </If>
                       </SlashCommandRow>
                     );
                   }}
@@ -6308,7 +6645,7 @@ function SlashCommandSurface(props: { placement: Placement; slash: ComposerSlash
           </Each>
           <If when={props.unsupported}>
             <Text style={{
-              paddingHorizontal: space.sm, paddingTop: space.xs, paddingBottom: space.hair,
+              paddingHorizontal: space.sm + 2, paddingTop: space.xs, paddingBottom: space.hair,
               color: palette().textMuted, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4),
             }}>
               {tr("chat.slash.hostUpdateRequired")}
@@ -6316,6 +6653,19 @@ function SlashCommandSurface(props: { placement: Placement; slash: ComposerSlash
           </If>
         </View>
       </Scroll>
+      <If when={!compactLayout()}>
+        <View style={{ paddingHorizontal: space.sm + 2, paddingTop: space.hair }}>
+          <Text
+            style={{
+              color: palette().textElevatedMuted,
+              fontSize: textSize(11),
+              lineHeight: textLineHeight(11, 1.3),
+            }}
+          >
+            {tr("sessions.slashFooterHint")}
+          </Text>
+        </View>
+      </If>
     </View>
   );
 }
@@ -6377,6 +6727,8 @@ function mentionHitIcon(hit: MentionHit): IconName {
 
 function mentionEmptyMessageKey(source: MentionSource): MessageKey {
   switch (source) {
+    case "folders":
+      return "sessions.mentionFoldersEmpty";
     case "sessions":
       return "sessions.mentionSessionsEmpty";
     case "workspaces":
@@ -6462,6 +6814,10 @@ function handleMentionKeyNavigation(key: string): void {
   }
 }
 
+/** Unified desktop composer toolbar rhythm: every pill & icon button shares a 30 px track and 15 px icon scale. */
+const COMPOSER_CONTROL_HEIGHT = 30;
+const COMPOSER_CONTROL_ICON_SIZE = 15;
+
 /** Unified Floating 3-Band `ChatInput` dock with paste, file drop, and caret-anchored @ mentions. */
 const permissionPillAnchor = signal<ViewRef | null>(null);
 const permissionModeAlign = signal<"start" | "end">("end");
@@ -6519,6 +6875,7 @@ function permissionModeSoftBg(mode: "ask" | "auto" | "full_access"): string {
  * `auto` -> accent sparkles, `full_access` -> warning amber unlock.
  */
 function ComposerPermissionShield(props: {
+  deviceId?: () => string;
   pane: 0 | 1 | "btw";
   sessionId: () => string | null;
   compact?: () => boolean;
@@ -6534,7 +6891,7 @@ function ComposerPermissionShield(props: {
       if (override !== undefined) return override ?? permissionMode() ?? "ask";
     }
     const id = props.sessionId();
-    return id ? effectivePermissionMode(id) : "ask";
+    return effectivePermissionMode(id, props.deviceId?.());
   };
   const isFullAccess = () => mode() === "full_access";
   const pickerActive = () =>
@@ -6545,7 +6902,7 @@ function ComposerPermissionShield(props: {
         ? !permissionModeTarget()?.btw && permissionModeTarget()?.sessionId === props.sessionId()
         : !permissionModeTarget());
   return (
-    <If when={permissionModeControl() === true && permissionModeSupported() !== false && Boolean(props.sessionId())}>
+    <If when={permissionModeControl() === true && permissionModeSupported(props.sessionId(), props.deviceId?.())}>
       <View
         ref={el => {
           triggerRef = el;
@@ -6563,10 +6920,10 @@ function ComposerPermissionShield(props: {
           alignItems: "center",
           justifyContent: "center",
           flexShrink: 0,
-          width: props.showLabel ? undefined : compactLayout() || props.compact?.() ? layout.touchTarget : chatComposerMetrics.controlHeight,
+          width: props.showLabel ? undefined : compactLayout() || props.compact?.() ? layout.touchTarget : COMPOSER_CONTROL_HEIGHT,
           paddingHorizontal: props.showLabel ? space.sm : undefined,
           gap: props.showLabel ? space.xs : undefined,
-          height: compactLayout() || props.compact?.() ? layout.touchTarget : chatComposerMetrics.controlHeight,
+          height: compactLayout() || props.compact?.() ? layout.touchTarget : COMPOSER_CONTROL_HEIGHT,
           borderRadius: radii.pill,
           backgroundColor: pickerActive() || (props.showLabel && isFullAccess())
             ? permissionModeSoftBg(mode()) : "transparent",
@@ -6590,7 +6947,7 @@ function ComposerPermissionShield(props: {
           >
             <Icon
               name={permissionModeIcon(mode())}
-              size={16}
+              size={COMPOSER_CONTROL_ICON_SIZE}
               color={permissionModeTint(mode(), palette().textMuted)}
             />
           </View>
@@ -6617,16 +6974,16 @@ function PermissionModeSurface(props: { placement: Placement; align: "start" | "
     rowRects.update(current => ({ ...current, [key]: { y, height } }));
   };
   const targetSessionId = () => permissionModeTarget()?.sessionId ?? activeSessionId();
+  const targetDevice = () => permissionModeTarget()?.deviceId ?? activeSessionDevice();
   const isPreCreatedBtw = () => Boolean(permissionModeTarget()?.btw) && !sideQuestionChildId();
   const permissionRowCurrent = (mode: (typeof PERMISSION_MODE_ROWS)[number]["mode"]) => {
     if (isPreCreatedBtw()) {
       const override = sideQuestionPermissionOverride();
       if (override !== undefined) return override === mode;
     }
-    return (
-      (mode === null && followsDefaultMode(targetSessionId())) ||
-      (mode !== null && !followsDefaultMode(targetSessionId()) && effectivePermissionMode(targetSessionId()) === mode)
-    );
+    const id = targetSessionId();
+    const device = targetDevice();
+    return followsDefaultMode(id, device) ? mode === null : effectivePermissionMode(id, device) === mode;
   };
   return (
     <View
@@ -6713,6 +7070,93 @@ function PermissionModeSurface(props: { placement: Placement; align: "start" | "
 const contextTargetSessionId = signal<string | null>(null);
 const contextTargetDeviceId = signal<string>("");
 const contextTargetIsBtw = signal(false);
+const contextTargetPane = signal<0 | 1 | "btw">(0);
+
+const CONTEXT_COMPACT_COMMAND: SlashCommand = {
+  id: "compact",
+  command: "/compact",
+  labelKey: "chat.slash.compact",
+  description: "Compact conversation",
+  idleOnly: true,
+  available: true,
+  args: [],
+};
+
+function resolveContextTarget(pane = contextTargetPane(), sessionIdOverride?: string | null, deviceIdOverride?: string, btwOverride?: boolean) {
+  const isBtw = btwOverride ?? contextTargetIsBtw();
+  const sessionId = sessionIdOverride !== undefined ? sessionIdOverride : (contextTargetSessionId() ?? activeSessionId());
+  const deviceId = deviceIdOverride !== undefined ? deviceIdOverride : (contextTargetDeviceId() || activeSessionDevice());
+  const workspaceId = isBtw
+    ? currentSideQuestionParent()?.workspaceId ?? activeWorkspaceId()
+    : pane === 1
+      ? secondaryWorkspaceId()
+      : activeWorkspaceId();
+  const record = isBtw
+    ? btwParentWorkspaceRecord()
+    : pane === 1
+      ? secondaryWorkspaceRecord()
+      : activeWorkspace();
+  const fleet = fleetActive();
+  const owner = fleet && workspaceId ? fleetWorkspaceByKey({ deviceId, workspaceId }) : null;
+  const workspace = owner ?? (record && (record.id === workspaceId || (!fleet && !workspaceId)) ? record : null);
+  const remote = owner ? owner.kind === "remote_ssh" : isRemoteWorkspace(record);
+  const running = isBtw
+    ? false
+    : pane === 1
+      ? Boolean(secondaryRunningTurnId())
+      : Boolean(runningTurnId());
+  const isAcp = sessionId ? isAcpAgentType(agentTypeOf(sessionId, deviceId)) : false;
+  const route = fleet && deviceId ? { target: deviceId } : undefined;
+  const request = sessionId
+    ? {
+        session_id: sessionId,
+        ...(workspaceId ? { workspace_id: workspaceId } : {}),
+        workspace_path: workspace?.rootPath ?? "",
+        ...(remote && workspace?.connectionId ? { remote_connection_id: workspace.connectionId } : {}),
+        ...(remote && workspace?.sshHost ? { remote_ssh_host: workspace.sshHost } : {}),
+      }
+    : null;
+  return { pane, sessionId, deviceId, workspaceId, isBtw, running, isAcp, route, request };
+}
+
+function closeContextPopover(): void {
+  contextPopoverOpen.set(false);
+  contextTargetSessionId.set(null);
+  contextUsagePlacement.set("top");
+  clearContextComposition();
+}
+
+function openContextPopoverFor(options: {
+  pane: 0 | 1 | "btw";
+  sessionId: string | null;
+  deviceId: string;
+  btw: boolean;
+  anchor: ViewRef | null;
+  align: "start" | "end";
+}): void {
+  const sameTarget =
+    contextPopoverOpen() &&
+    contextTargetPane() === options.pane &&
+    contextTargetSessionId() === options.sessionId &&
+    contextTargetDeviceId() === options.deviceId &&
+    contextTargetIsBtw() === options.btw;
+  if (sameTarget) {
+    closeContextPopover();
+    return;
+  }
+  closePickers();
+  contextTargetPane.set(options.pane);
+  contextTargetSessionId.set(options.sessionId);
+  contextTargetDeviceId.set(options.deviceId);
+  contextTargetIsBtw.set(options.btw);
+  contextRingAnchor.set(options.anchor);
+  contextUsageAlign.set(options.align);
+  contextPopoverOpen.set(true);
+  const target = resolveContextTarget(options.pane, options.sessionId, options.deviceId, options.btw);
+  if (target.request && !target.isAcp) {
+    void loadContextComposition(target.request, target.route);
+  }
+}
 
 function contextUsageFor(sessionId: string | null, deviceId?: string, btw = false) {
   let usage = sessionId ? contextUsage()[sessionKey(sessionId, deviceId)] : undefined;
@@ -6734,12 +7178,13 @@ const activeContextUsage = computed(() => contextUsageFor(activeSessionId(), act
 
 const popoverContextUsage = computed(() => {
   const targetId = contextTargetSessionId();
-  if (targetId) return contextUsageFor(targetId, contextTargetDeviceId() || undefined, contextTargetIsBtw());
+  if (targetId || contextTargetIsBtw()) return contextUsageFor(targetId, contextTargetDeviceId() || undefined, contextTargetIsBtw());
   return activeContextUsage();
 });
 
 /** How full the context window is, with details on hover, focus or press. */
 function ContextUsageRing(props: {
+  pane?: 0 | 1 | "btw";
   sessionId?: () => string | null;
   deviceId?: () => string;
   btw?: boolean;
@@ -6752,6 +7197,8 @@ function ContextUsageRing(props: {
       ? contextUsageFor(props.sessionId(), props.deviceId?.(), Boolean(props.btw))
       : activeContextUsage(),
   );
+  const paneId = (): 0 | 1 | "btw" => props.pane ?? (props.btw ? "btw" : 0);
+  const ringActive = () => contextPopoverOpen() && contextTargetPane() === paneId();
   return (
     <If when={usageForPane()}>
       {usage => (
@@ -6772,21 +7219,22 @@ function ContextUsageRing(props: {
             )}
             onPress={() => {
               props.onFocusPane?.();
-              contextTargetSessionId.set(props.sessionId ? props.sessionId() : activeSessionId());
-              contextTargetDeviceId.set(props.deviceId ? props.deviceId() : activeSessionDevice());
-              contextTargetIsBtw.set(Boolean(props.btw));
-              contextRingAnchor.set(triggerRef);
-              contextUsageAlign.set("end");
-              const next = !contextPopoverOpen();
-              closePickers();
-              contextPopoverOpen.set(next);
+              openContextPopoverFor({
+                pane: paneId(),
+                sessionId: props.sessionId ? props.sessionId() : activeSessionId(),
+                deviceId: props.deviceId ? props.deviceId() : activeSessionDevice(),
+                btw: Boolean(props.btw),
+                anchor: triggerRef,
+                align: "end",
+              });
             }}
             style={{
-              width: chatComposerMetrics.controlHeight,
-              height: chatComposerMetrics.controlHeight,
+              width: COMPOSER_CONTROL_HEIGHT,
+              height: COMPOSER_CONTROL_HEIGHT,
               alignItems: "center",
               justifyContent: "center",
               borderRadius: radii.pill,
+              backgroundColor: ringActive() ? palette().surfaceSubtle : "transparent",
               cursor: "pointer",
               userSelect: "none",
               ...pressTransition(MOTION_DURATION.fast),
@@ -6796,13 +7244,14 @@ function ContextUsageRing(props: {
             focusVisibleStyle={focusRingStyle()}
           >
             <Canvas
-              style={{ width: 14, height: 14, pointerEvents: "none" }}
+              style={{ width: 16, height: 16, pointerEvents: "none" }}
               draw={(cx, size) => {
                 const ratio = usage().ratio ?? 0;
-                const r = Math.min(size.width, size.height) / 2 - 1.8;
+                const r = Math.min(size.width, size.height) / 2 - 2.1;
                 const x = size.width / 2;
                 const y = size.height / 2;
                 cx.lineWidth = 1.8;
+                cx.lineCap = "round";
                 cx.strokeStyle = palette().borderStrong;
                 cx.beginPath();
                 cx.arc(x, y, r, 0, Math.PI * 2);
@@ -6820,31 +7269,297 @@ function ContextUsageRing(props: {
   );
 }
 
+interface ContextBreakdownSegment {
+  id: "systemRules" | "toolsSkills" | "summary" | "conversation";
+  label: string;
+  tokens: number;
+  widthPct: number;
+  color: string;
+  opacity?: number;
+}
+
 function ContextUsageSurface(props: { usage: NonNullable<ReturnType<typeof popoverContextUsage>>; placement: Placement; align: "start" | "end" }) {
-  const motion = usePopoverMotion(() => props.placement, props.align, () => {
-    contextPopoverOpen.set(false);
-    contextTargetSessionId.set(null);
-    contextUsagePlacement.set("top");
+  const motion = usePopoverMotion(() => props.placement, props.align, closeContextPopover);
+  const compacting = signal(false);
+  const target = computed(() => resolveContextTarget());
+  const targetKey = () => {
+    const t = target();
+    return t.sessionId ? sessionKey(t.sessionId, t.route?.target) : null;
+  };
+  const composition = computed(() => {
+    const state = contextCompositionState();
+    return state.sessionKey === targetKey() ? state : null;
   });
+  const ratio = () => props.usage.ratio;
+  const fillColor = () => {
+    const r = ratio() ?? 0;
+    return r > 0.9 ? palette().danger : r > 0.75 ? palette().warning : palette().accent;
+  };
+  const segments = computed<ContextBreakdownSegment[]>(() => {
+    const b = composition()?.breakdown;
+    if (!b) return [];
+    const candidates: Array<Omit<ContextBreakdownSegment, "widthPct">> = [
+      {
+        id: "systemRules",
+        label: tr("chat.context.segmentSystemRules"),
+        tokens: b.systemPrompt + b.rules,
+        color: palette().textMuted,
+        opacity: 0.62,
+      },
+      {
+        id: "toolsSkills",
+        label: tr("chat.context.segmentToolsSkills"),
+        tokens: b.toolDefinitions + b.mcpTools + b.skills + b.subagentDefinitions,
+        color: palette().warning,
+      },
+      {
+        id: "summary",
+        label: tr("chat.context.segmentSummary"),
+        tokens: b.summarizedConversation,
+        color: palette().success,
+      },
+      {
+        id: "conversation",
+        label: tr("chat.context.segmentConversation"),
+        tokens: b.conversation,
+        color: palette().accent,
+      },
+    ];
+    const raw = candidates.filter(seg => seg.tokens > 0);
+    if (raw.length === 0) return [];
+    const total = raw.reduce((sum, seg) => sum + seg.tokens, 0);
+    const denom = Math.max(props.usage.max ?? b.contextWindow ?? total, total, 1);
+    const rawPcts = raw.map(seg => Math.max(1.8, (seg.tokens / denom) * 100));
+    const sumPct = rawPcts.reduce((a, c) => a + c, 0);
+    const scale = sumPct > 100 ? 100 / sumPct : 1;
+    return raw.map((seg, i) => ({ ...seg, widthPct: Number((rawPcts[i]! * scale).toFixed(2)) }));
+  });
+  const canCompact = () => {
+    const t = target();
+    return Boolean(t.sessionId) && !t.isBtw && !t.isAcp;
+  };
+  const compactDisabled = () => compacting() || target().running;
+  const triggerCompact = async () => {
+    const t = target();
+    if (!t.sessionId || compactDisabled()) return;
+    compacting.set(true);
+    try {
+      const result = await runSlashCommand(t.sessionId, CONTEXT_COMPACT_COMMAND, "", t.workspaceId, t.deviceId);
+      if (result.ok) {
+        closeContextPopover();
+        pushToast(result.message, "info");
+      } else {
+        pushToast(localizeHostError(result.message), "warning");
+      }
+    } finally {
+      compacting.set(false);
+    }
+  };
   return (
     <View
+      testID="context-usage-surface"
       style={[
-        overlayPopoverStyle(240),
+        overlayPopoverStyle(280),
         {
-          padding: space.md,
+          width: 276,
+          padding: space.sm + 4,
+          gap: space.sm + 2,
           transformOrigin: popoverOrigin(props.placement, props.align),
         },
         motion.style,
       ]}
     >
-      <ContextUsageDetails usage={props.usage} />
+      <View style={{ gap: space.xs }}>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm }}>
+          <Text style={{ color: palette().text, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.3), fontWeight: "600" }}>
+            {tr("chat.context.title")}
+          </Text>
+          <If when={ratio() !== null}>
+            <Text
+              style={{
+                color: fillColor(),
+                fontSize: textSize(12),
+                lineHeight: textLineHeight(12, 1.3),
+                fontWeight: "500",
+                fontFamily: fontMono(),
+                fontVariant: ["tabular-nums"],
+              }}
+            >
+              {formatPercent(ratio())}
+            </Text>
+          </If>
+        </View>
+        <Text style={{ color: palette().textSecondary, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.4), fontVariant: ["tabular-nums"] }}>
+          {props.usage.max
+            ? tr("chat.context.usedOf", {
+                used: formatTokens(props.usage.used),
+                max: formatTokens(props.usage.max ?? 0),
+                percent: formatPercent(props.usage.ratio),
+              })
+            : tr("chat.context.used", { used: formatTokens(props.usage.used) })}
+        </Text>
+      </View>
+
+      <If when={segments().length > 0 || ratio() !== null}>
+        <View
+          testID="context-usage-meter"
+          style={{
+            height: 4,
+            width: "100%",
+            borderRadius: radii.pill,
+            backgroundColor: palette().surfaceTertiary,
+            overflow: "hidden",
+            flexDirection: "row",
+            gap: 2,
+          }}
+        >
+          <If
+            when={segments().length > 0}
+            else={
+              <View
+                style={{
+                  height: "100%",
+                  width: `${Math.max(2, Math.round((ratio() ?? 0) * 100))}%`,
+                  borderRadius: radii.pill,
+                  backgroundColor: fillColor(),
+                }}
+              />
+            }
+          >
+            <Each of={segments()} key={seg => seg.id}>
+              {seg => (
+                <View
+                  style={{
+                    height: "100%",
+                    width: `${seg().widthPct}%`,
+                    borderRadius: radii.pill,
+                    backgroundColor: seg().color,
+                    opacity: seg().opacity ?? 1,
+                  }}
+                />
+              )}
+            </Each>
+          </If>
+        </View>
+      </If>
+
+      <If when={segments().length > 0}>
+        <View testID="context-breakdown-list" style={{ gap: space.chip }}>
+          <Each of={segments()} key={seg => seg.id}>
+            {seg => (
+              <View
+                testID={`context-breakdown-${seg().id}`}
+                style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: space.chip + 1, flex: 1, minWidth: 0 }}>
+                  <View
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: radii.pill,
+                      backgroundColor: seg().color,
+                      opacity: seg().opacity ?? 1,
+                      flexShrink: 0,
+                    }}
+                  />
+                  <Text
+                    style={{
+                      color: palette().textMuted,
+                      fontSize: textSize(12),
+                      lineHeight: textLineHeight(12, 1.35),
+                      numberOfLines: 1,
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {seg().label}
+                  </Text>
+                </View>
+                <Text
+                  style={{
+                    color: palette().textSecondary,
+                    fontSize: textSize(11),
+                    lineHeight: textLineHeight(11, 1.35),
+                    fontFamily: fontMono(),
+                    fontVariant: ["tabular-nums"],
+                    flexShrink: 0,
+                  }}
+                >
+                  {formatTokens(seg().tokens)}
+                </Text>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
+
+      <If when={composition()?.loading && segments().length === 0}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+          <BrandSpinner size={10} color={palette().textMuted} variant="matrix" />
+          <Text style={{ color: palette().textMuted, fontSize: textSize(11), lineHeight: textLineHeight(11, 1.35) }}>
+            {tr("chat.context.loadingBreakdown")}
+          </Text>
+        </View>
+      </If>
+
+      <If when={canCompact()}>
+        <View
+          role="button"
+          testID="context-compact-button"
+          accessibilityLabel="context-compact-button"
+          accessibilityState={{ disabled: compactDisabled() }}
+          disabled={compactDisabled()}
+          onPress={() => { if (!compactDisabled()) void triggerCompact(); }}
+          style={{
+            height: compactLayout() ? layout.touchTarget : 30,
+            width: "100%",
+            paddingHorizontal: space.sm + 2,
+            borderRadius: radii.md + 1,
+            borderCurve: "continuous",
+            backgroundColor: palette().surfaceTertiary,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: space.chip,
+            opacity: compactDisabled() ? 0.5 : 1,
+            cursor: compactDisabled() ? "not-allowed" : "pointer",
+            userSelect: "none",
+            ...pressTransition(MOTION_DURATION.fast),
+          }}
+          hoverStyle={compactDisabled() ? undefined : { backgroundColor: palette().buttonSecondaryHover }}
+          activeStyle={compactDisabled() ? undefined : tactileActiveStyle(0.97)}
+          focusVisibleStyle={focusRingStyle(-1)}
+        >
+          <If
+            when={compacting()}
+            else={<Icon name="minimize" size={13} color={compactDisabled() ? palette().textMuted : palette().text} />}
+          >
+            <BrandSpinner size={12} color={palette().accent} variant="matrix" />
+          </If>
+          <Text
+            style={{
+              color: compactDisabled() ? palette().textMuted : palette().text,
+              fontSize: textSize(12),
+              lineHeight: textLineHeight(12, 1.3),
+              fontWeight: "500",
+              numberOfLines: 1,
+              textOverflow: "ellipsis",
+            }}
+          >
+            {compacting()
+              ? tr("chat.slash.compactStarted")
+              : target().running
+                ? tr("chat.context.compactBusy")
+                : tr("chat.context.compactAction")}
+          </Text>
+        </View>
+      </If>
     </View>
   );
 }
 
 function ContextUsageDetails(props: { usage: NonNullable<ReturnType<typeof popoverContextUsage>> }) {
   return (
-    <View style={{ gap: space.chip }}>
+    <View style={{ gap: space.xs }}>
       <Text style={{ color: palette().text, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.35), fontWeight: "600" }}>
         {tr("chat.context.title")}
       </Text>
@@ -6902,7 +7617,7 @@ function TouchTargetButton(props: {
         cursor: props.disabled ? "default" : "pointer",
         userSelect: "none",
         ...(props.glass ? {
-          ...phoneGlassStyle,
+          ...phoneGlassInteractiveStyle,
           borderRadius: radii.pill,
           boxShadow: palette().shadowComposer,
         } : {}),
@@ -7034,22 +7749,6 @@ function composerPlusItems(compact: boolean): DropdownMenuItem[] {
             agentPickerOpen.set(true);
           }),
     });
-    const usage = activeContextUsage();
-    if (usage) {
-      items.push({
-        id: "context",
-        icon: "activity",
-        label: tr("chat.context.tooltip"),
-        trailingHint: usage.ratio !== null ? formatPercent(usage.ratio) : formatTokens(usage.used),
-        accessibilityLabel: "context-usage",
-        onSelect: fromPlus(() => {
-          contextRingAnchor.set(composerPlusAnchor());
-          contextUsageAlign.set("start");
-          closePickers();
-          contextPopoverOpen.set(true);
-        }),
-      });
-    }
   }
   return items;
 }
@@ -7172,8 +7871,6 @@ function ComposerAttachmentStrip(props: {
                 maxHeight: 34,
                 borderRadius: radii.md,
                 borderCurve: "continuous",
-                borderWidth: 1,
-                borderColor: palette().borderSubtle,
                 backgroundColor: palette().surfaceTertiary,
                 overflow: "hidden",
                 flexShrink: 0,
@@ -7270,11 +7967,11 @@ function ComposerAttachmentStrip(props: {
                   paddingRight: space.xs,
                   borderRadius: radii.md,
                   borderCurve: "continuous",
-                  borderWidth: 1,
-                  borderColor: palette().borderSubtle,
                   backgroundColor: palette().surfaceTertiary,
                   flexShrink: 0,
+                  ...paintTransition(MOTION_DURATION.fast),
                 }}
+                hoverStyle={{ backgroundColor: palette().panelHover }}
               >
                 <View
                   role="button"
@@ -7420,7 +8117,7 @@ function ComposerDockLayout(props: {
   onLayoutWidth?: (width: number) => void;
   onFileDragEnter?: () => void;
   onFileDragLeave?: () => void;
-  onFileDrop?: (event: { uris: string[]; mimeTypes: string[] }) => void;
+  onFileDrop?: (event: ComposerDropEvent) => void;
   aboveCard?: JSX.Element;
   belowCard?: JSX.Element;
   children?: JSX.Element;
@@ -7467,6 +8164,7 @@ function ComposerDockLayout(props: {
 function ComposerSubmitAction(props: {
   running: () => boolean;
   canSend: () => boolean;
+  willQueue?: () => boolean;
   disabled?: () => boolean;
   compact?: () => boolean;
   sendLabel?: string;
@@ -7478,8 +8176,14 @@ function ComposerSubmitAction(props: {
   const isDisabled = () => Boolean(props.disabled?.()) || !props.canSend();
   const useTouch = () => Boolean(props.compact?.()) || compactLayout();
   const disabled = () => !showStop() && isDisabled();
+  const queueMode = () => !showStop() && !disabled() && Boolean(props.willQueue?.());
   const icon = () => showStop() ? "stop" : "arrow-up";
   const label = () => showStop() ? props.stopLabel ?? "Stop" : props.sendLabel ?? "Send";
+  const tooltipKey = () => showStop()
+    ? "sessions.stopTurn"
+    : props.willQueue?.()
+      ? "sessions.queuedUntilFinish"
+      : "sessions.sendMessage";
   const activate = () => {
     if (useTouch()) Haptics.impact("light");
     if (showStop()) props.onStop();
@@ -7487,22 +8191,52 @@ function ComposerSubmitAction(props: {
   };
   return (
     <MorphSlot
-      morphKey={() => (showStop() ? "stop" : "send")}
+      morphKey={() => (showStop() ? "stop" : queueMode() ? "queue" : "send")}
       mode="scale"
       duration={140}
       style={{ flexShrink: 0, ...(useTouch() ? {} : { marginLeft: space.chip }) }}
     >
       <If when={useTouch()} else={
-        <IconCircleButton
-          icon={icon()}
-          variant={disabled() ? "subtle" : "primary"}
-          size={chatComposerMetrics.controlHeight}
-          iconSize={chatComposerMetrics.actionIconSize}
-          accessibilityLabel={label()}
-          tooltip={tr(showStop() ? "sessions.stopTurn" : "sessions.sendMessage")}
-          disabled={disabled()}
-          onPress={activate}
-        />
+        <If
+          when={queueMode()}
+          else={
+            <IconCircleButton
+              icon={icon()}
+              variant={disabled() ? "subtle" : "primary"}
+              size={COMPOSER_CONTROL_HEIGHT}
+              iconSize={COMPOSER_CONTROL_ICON_SIZE}
+              accessibilityLabel={label()}
+              tooltip={tr(tooltipKey())}
+              disabled={disabled()}
+              style={{ borderWidth: 0 }}
+              onPress={activate}
+            />
+          }
+        >
+          <View
+            role="button"
+            accessibilityLabel={label()}
+            tooltip={<TooltipBubble text={tr(tooltipKey())} />}
+            onPress={activate}
+            style={{
+              width: COMPOSER_CONTROL_HEIGHT,
+              height: COMPOSER_CONTROL_HEIGHT,
+              flexShrink: 0,
+              borderRadius: radii.pill,
+              backgroundColor: palette().accentSoft,
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer",
+              userSelect: "none",
+              ...pressTransition(MOTION_DURATION.fast),
+            }}
+            hoverStyle={{ opacity: 0.88 }}
+            activeStyle={tactileActiveStyle(0.95)}
+            focusVisibleStyle={focusRingStyle()}
+          >
+            <Icon name="arrow-up" size={COMPOSER_CONTROL_ICON_SIZE} color={palette().accent} />
+          </View>
+        </If>
       }>
         <TouchTargetButton
           icon={icon()}
@@ -7543,7 +8277,7 @@ interface SessionComposerProps {
   onFocusChange?: (focused: boolean) => void;
   onPaste?: (event: ComposerPaste, insertText: (text: string) => void) => void;
   dragActive?: Signal<boolean>;
-  onFileDrop?: (event: { uris: string[]; mimeTypes: string[] }) => void;
+  onFileDrop?: (event: ComposerDropEvent) => void;
   cardRef?: (el: ViewRef | null) => void;
   inputRef?: (el: ComposerInputHandle | undefined) => void;
   autoFocus?: boolean;
@@ -7575,6 +8309,7 @@ interface SessionComposerProps {
   onSelectionChange?: (end: number) => void;
   onCaretMove?: (bounds: Bounds) => void;
   onKeyPress?: (key: string) => void;
+  header?: JSX.Element;
   aboveCard?: JSX.Element;
   belowCard?: JSX.Element;
 }
@@ -7611,7 +8346,8 @@ function SessionComposer(props: SessionComposerProps) {
   });
   const editorFontSize = () => isTouch() ? Math.max(16, textSize(chatComposerMetrics.textSize)) : textSize(chatComposerMetrics.textSize);
   const editorLineHeight = () => Math.round(editorFontSize() * 1.5);
-  const editorMaxHeight = () => editorLineHeight() * CHAT_COMPOSER_MAX_LINES;
+  const compactSuggestionCap = () => collapseInline() && !props.draft() && Boolean(props.promptSuggestion?.());
+  const editorMaxHeight = () => editorLineHeight() * (compactSuggestionCap() ? 2 : CHAT_COMPOSER_MAX_LINES);
   // Text, selections and undo history belong to this pane's draft owner.
   const editorOwner = computed(() =>
     JSON.stringify([
@@ -7620,14 +8356,6 @@ function SessionComposer(props: SessionComposerProps) {
       props.workspaceId?.(),
     ]),
   );
-  const wrappedDraft = signal<{ owner: string; width: number; text: string } | null>(null);
-  const wrappedAtCompactWidth = () => {
-    const measured = wrappedDraft();
-    return measured?.owner === editorOwner() && measured.width === paneWidth() && measured.text === props.draft();
-  };
-  // Always use the stable 2-row floating composer card (editor row above, toolbar below)
-  // so typing, prompt suggestions, and full model names never crowd or jump mid-input.
-  const compactSurface = () => false;
   let inputHandle: ComposerInputHandle | undefined;
   const slash = props.pane === 0 ? primarySlash : props.pane === 1 ? secondarySlash : btwSlash;
   const mentionPaneId = props.pane === "btw" ? "btw" : props.pane === 1 ? "secondary" : "primary";
@@ -7635,6 +8363,14 @@ function SessionComposer(props: SessionComposerProps) {
     (slash.visible() && slash.rows().length) ||
     (mentionOpen() && mentionInline() && mentionHits().length > 0 && mentionPane() === mentionPaneId)
   ));
+  const pickerDrillOpen = () => Boolean(
+    !localComposing() &&
+    mentionOpen() &&
+    mentionInline() &&
+    mentionPane() === mentionPaneId &&
+    !mentionQuery().trim() &&
+    (mentionSource() === "all" || mentionSource() === "files" || mentionSource() === "folders"),
+  );
   const suggestionActive = () => Boolean(props.promptSuggestion?.()) && !isDisabled()
     && !localComposing() && !props.draft();
   const acceptPromptSuggestion = () => {
@@ -7668,15 +8404,42 @@ function SessionComposer(props: SessionComposerProps) {
       localPlusOpen.update(v => !v);
     }
   };
+  const plusMenuItems = () => {
+    const collapsed = collapseInline();
+    const items = props.plusItems(collapsed, localPlusAnchor, closePlus);
+    if (!collapsed || !props.showContextRing) return items;
+    const btw = props.pane === "btw";
+    const usage = contextUsageFor(props.sessionId(), props.deviceId?.(), btw);
+    if (usage) items.push({
+      id: "context",
+      icon: "activity",
+      label: tr("chat.context.tooltip"),
+      trailingHint: usage.ratio !== null ? formatPercent(usage.ratio) : formatTokens(usage.used),
+      accessibilityLabel: props.contextAccessibilityLabel ?? "context-usage",
+      onSelect: () => {
+        closePlus();
+        props.onFocusPane?.();
+        openContextPopoverFor({
+          pane: props.pane,
+          sessionId: props.sessionId(),
+          deviceId: props.deviceId?.() ?? "",
+          btw,
+          anchor: localPlusAnchor(),
+          align: "start",
+        });
+      },
+    });
+    return items;
+  };
   const sessionControls = () => <>
     <If when={Boolean(props.showPermissionShield)}>
-      <ComposerPermissionShield pane={props.pane} sessionId={props.sessionId} compact={isTouch}
+      <ComposerPermissionShield pane={props.pane} sessionId={props.sessionId} deviceId={props.deviceId} compact={isTouch}
         showLabel={false} accessibilityLabel={props.permissionAccessibilityLabel ?? "permission-mode-pill"}
         warningAccessibilityLabel={props.permissionWarningAccessibilityLabel ?? "permission-mode-warning"}
         onPress={anchor => props.onOpenPermissionPicker?.(anchor)} />
     </If>
     <If when={Boolean(props.showContextRing) && !collapseInline()}>
-      <ContextUsageRing sessionId={props.sessionId} deviceId={props.deviceId} btw={props.pane === "btw"}
+      <ContextUsageRing pane={props.pane} sessionId={props.sessionId} deviceId={props.deviceId} btw={props.pane === "btw"}
         accessibilityLabel={props.contextAccessibilityLabel} onFocusPane={props.onFocusPane} />
     </If>
   </>;
@@ -7705,7 +8468,8 @@ function SessionComposer(props: SessionComposerProps) {
         <ChatComposer
           cardRef={props.cardRef}
           dragging={localDrag()}
-          compact={compactSurface()}
+          compact={false}
+          header={props.header}
           attachmentStrip={
             <ComposerAttachmentStrip
               images={props.images}
@@ -7741,13 +8505,9 @@ function SessionComposer(props: SessionComposerProps) {
                       lineHeight={editorLineHeight()}
                       minHeight={editorLineHeight()}
                       maxHeight={editorMaxHeight()}
-                      onContentHeightChange={height => {
-                        if (compactSurface() && height > editorLineHeight() * 1.5) {
-                          wrappedDraft.set({ owner: editorOwner(), width: paneWidth(), text: props.draft() });
-                        }
-                      }}
                       autoFocus={props.autoFocus}
                       pickerOpen={pickerOpen}
+                      pickerDrillOpen={pickerDrillOpen}
                       suggestionActive={suggestionActive}
                       onAcceptSuggestion={acceptPromptSuggestion}
                       onChange={applyDraftValue}
@@ -7810,16 +8570,13 @@ function SessionComposer(props: SessionComposerProps) {
                     paddingHorizontal: space.chip,
                     borderRadius: radii.sm,
                     borderCurve: "continuous",
-                    borderWidth: 1,
-                    borderColor: palette().border,
-                    backgroundColor: palette().surfaceSubtle,
+                    backgroundColor: palette().surfaceTertiary,
                     cursor: "pointer",
                     userSelect: "none",
                     ...pressTransition(MOTION_DURATION.fast),
                   }}
                   hoverStyle={{
                     backgroundColor: palette().buttonSecondaryHover,
-                    borderColor: palette().borderStrong,
                   }}
                   activeStyle={tactileActiveStyle(0.95)}
                   focusVisibleStyle={focusRingStyle()}
@@ -7855,12 +8612,12 @@ function SessionComposer(props: SessionComposerProps) {
                   else={
                     <IconButton
                       icon="plus"
-                      size="sm"
-                      iconSize={chatComposerMetrics.actionIconSize}
+                      boxSize={COMPOSER_CONTROL_HEIGHT}
+                      iconSize={COMPOSER_CONTROL_ICON_SIZE}
+                      shape="circle"
                       active={localPlusOpen()}
                       accessibilityLabel={props.plusAccessibilityLabel}
                       tooltip={tr("chat.polish.moreControls")}
-                      style={{ width: chatComposerMetrics.controlHeight, height: chatComposerMetrics.controlHeight, borderRadius: radii.pill }}
                       onPress={togglePlus}
                     />
                   }
@@ -7874,15 +8631,6 @@ function SessionComposer(props: SessionComposerProps) {
                 </If>
               </View>
               <If when={!collapseInline() && props.showAgentPicker !== false}>
-                <View
-                  style={{
-                    width: 1,
-                    height: chatComposerMetrics.dividerHeight,
-                    marginHorizontal: space.hair,
-                    flexShrink: 0,
-                    backgroundColor: palette().borderSubtle,
-                  }}
-                />
                 <AgentPickerTrigger
                   compact={isTouch}
                   sessionId={props.pane === "btw" ? () => currentSideQuestionParent()?.sessionId ?? null : props.sessionId}
@@ -7914,6 +8662,8 @@ function SessionComposer(props: SessionComposerProps) {
               <ComposerSubmitAction
                 running={props.running}
                 canSend={props.canSend}
+                willQueue={() => props.pane !== "btw" && props.running()
+                  && (Boolean(props.references?.().length) || midTurnSendPolicy(policyDevice()) === "queue")}
                 disabled={props.disabled}
                 compact={isTouch}
                 sendLabel={props.sendAccessibilityLabel}
@@ -7929,7 +8679,7 @@ function SessionComposer(props: SessionComposerProps) {
       <DropdownMenu
         open={localPlusOpen()}
         anchor={localPlusAnchor()}
-        items={props.plusItems(collapseInline(), localPlusAnchor, closePlus)}
+        items={plusMenuItems()}
         placement="top"
         align="start"
         onClose={closePlus}
@@ -7945,7 +8695,7 @@ function ComposerSlashOverlay(props: { slash: ComposerSlash }) {
   return (
     <PopupPresence when={slash.visible() && (slash.rows().length || slash.unsupported())
       ? { sections: slash.sections(), unsupported: slash.unsupported() } : null}>
-      {result => <PopupOverlay anchor={slash.pane.anchor()} placement="top" align="start" offset={6} margin={8}
+      {result => <PopupOverlay anchor={slash.pane.anchor()} placement="top" align="start" offset={8} margin={8}
         onPosition={pos => slash.placement.set(pos.placement)} onPressOutside={() => slash.dismiss()} onCancel={dismiss}>
         <If when={result().sections.length > 0}
           else={<SlashCommandsUnavailable placement={slash.placement()} dismiss={dismiss} />}>
@@ -7969,18 +8719,11 @@ function ComposerOverlays() {
   });
   const mentionAnchor = () => {
     const pane = mentionPane();
-    const caret = pane === "secondary"
-      ? secondaryComposerCaretBounds()
+    return pane === "secondary"
+      ? secondaryComposerCardAnchor()
       : pane === "btw"
-        ? btwComposerCaretBounds()
-        : composerCaretBounds();
-    return mentionInline() && caret && caret.size.height > 0
-      ? caret
-      : pane === "secondary"
-        ? secondaryComposerCardAnchor()
-        : pane === "btw"
-          ? btwComposerCardAnchor()
-          : composerCardAnchor();
+        ? btwComposerCardAnchor()
+        : composerCardAnchor();
   };
   return (
     <>
@@ -7989,7 +8732,7 @@ function ComposerOverlays() {
           anchor={mentionAnchor()}
           placement="top"
           align="start"
-          offset={6}
+          offset={8}
           margin={8}
           onPosition={pos => mentionPlacement.set(pos.placement)}
           onPressOutside={closeMentionPopover}
@@ -8070,16 +8813,8 @@ function ComposerOverlays() {
           offset={6}
           margin={8}
           onPosition={pos => contextUsagePlacement.set(pos.placement)}
-          onPressOutside={() => {
-            contextPopoverOpen.set(false);
-            contextTargetSessionId.set(null);
-            contextUsagePlacement.set("top");
-          }}
-          onCancel={() => {
-            contextPopoverOpen.set(false);
-            contextTargetSessionId.set(null);
-            contextUsagePlacement.set("top");
-          }}
+          onPressOutside={closeContextPopover}
+          onCancel={closeContextPopover}
         >
           <ContextUsageSurface usage={usage()} placement={contextUsagePlacement()} align={contextUsageAlign()} />
         </PopupOverlay>}
@@ -8096,7 +8831,6 @@ function SessionPaneShell(props: {
   controlInsets?: () => ViewStyle;
   interactive?: () => boolean;
   onInteract?: () => void;
-  onPress?: () => (() => void) | undefined;
   header?: JSX.Element;
   banners?: JSX.Element;
   transcript: JSX.Element;
@@ -8123,7 +8857,6 @@ function SessionPaneShell(props: {
         focusable={false}
         onTouchStartCapture={active() ? props.onInteract : undefined}
         onPressDown={active() ? props.onInteract : undefined}
-        onPress={active() && props.onPress ? props.onPress() : undefined}
         onMouseUp={active() ? props.onInteract : undefined}
         onKeyDown={active() ? props.onInteract : undefined}
         style={{ flex: 1, minHeight: 0, flexDirection: "column" }}
@@ -8163,10 +8896,14 @@ function ComposerDock() {
   });
   effect(() => {
     const id = activeSessionId();
+    const deviceId = activeSessionDevice();
+    const turnId = runningTurnId();
     activeWorkspaceId();
     if (id) {
       return untracked(() => runAfterInitialHydration(() => {
-        if (activeSessionId() === id) void loadSessionPermissionMode(id);
+        if (activeSessionId() === id && activeSessionDevice() === deviceId) {
+          void loadSessionPermissionMode(id, { deviceId, turnId });
+        }
       }));
     }
   });
@@ -8311,6 +9048,12 @@ function ComposerDock() {
         }
         if (!followed()) primarySlash.handleKey(key);
       }}
+      header={
+        <>
+          <GoalStrip embedded />
+          <QueuedPanel />
+        </>
+      }
       aboveCard={
         <>
           <If when={relevantMiniAppClaim()}>
@@ -8330,9 +9073,7 @@ function ComposerDock() {
                         paddingHorizontal: space.sm,
                         paddingVertical: space.xs,
                         borderRadius: radii.pill,
-                        borderWidth: 1,
-                        borderColor: palette().borderSubtle,
-                        backgroundColor: palette().canvasSubtle,
+                        backgroundColor: palette().surfaceTertiary,
                         cursor: "pointer",
                       }}
                     >
@@ -8353,9 +9094,7 @@ function ComposerDock() {
                       paddingRight: space.xs,
                       paddingVertical: space.hair,
                       borderRadius: radii.pill,
-                      borderWidth: 1,
-                      borderColor: palette().border,
-                      backgroundColor: palette().canvasSubtle,
+                      backgroundColor: palette().surfaceTertiary,
                     }}
                   >
                     <Icon name="layout-grid" size={12} color={palette().accent} />
@@ -8384,26 +9123,28 @@ function ComposerDock() {
               <View
                 testID="acp-resume-degraded-banner"
                 style={{
+                  flexDirection: "row",
+                  alignItems: "flex-start",
                   paddingHorizontal: space.md,
-                  paddingVertical: space.sm,
-                  borderRadius: radii.md,
-                  borderWidth: 1,
-                  borderColor: palette().borderSubtle,
-                  backgroundColor: palette().surfaceSubtle,
-                  gap: space.hair,
+                  paddingVertical: space.xs,
+                  gap: space.sm,
                 }}
               >
-                <Text style={{ ...textStyle("caption", { color: stateColor("needs_you") }), fontWeight: "500" }}>
-                  {tr("sessions.acpResumeDegradedTitle")}
-                </Text>
-                <Text style={textStyle("caption", { color: palette().textMuted })}>
-                  {`${localizeHostError(reason())} ${tr("sessions.acpResumeDegradedHint")}`}
-                </Text>
+                <View style={{ height: textLineHeight(12, 1.45), justifyContent: "center", flexShrink: 0 }}>
+                  <Icon name="warning" size={14} color={stateColor("needs_you")} />
+                </View>
+                <View style={{ flex: 1, minWidth: 0, gap: space.hair }}>
+                  <Text style={{ ...textStyle("caption", { color: palette().text }), fontWeight: "500" }}>
+                    {tr("sessions.acpResumeDegradedTitle")}
+                  </Text>
+                  <Text style={textStyle("caption", { color: palette().textMuted })}>
+                    {`${localizeHostError(reason())} ${tr("sessions.acpResumeDegradedHint")}`}
+                  </Text>
+                </View>
               </View>
             )}
           </If>
           <QueueHostNotice />
-          <QueuedPanel />
         </>
       }
       belowCard={
@@ -8458,14 +9199,12 @@ function AgentPickerTrigger(props: {
             agentPickerOpen.set(next);
           }}
           style={{
-            height: chatComposerMetrics.controlHeight,
+            height: COMPOSER_CONTROL_HEIGHT,
             minWidth: 0,
             flexShrink: 1,
-            maxWidth: props.compact() ? 120 : 148,
-            paddingHorizontal: space.sm,
+            maxWidth: props.compact() ? 128 : 160,
+            paddingHorizontal: space.sm + 2,
             borderRadius: radii.pill,
-            borderWidth: 1,
-            borderColor: agentPickerOpen() ? palette().border : "transparent",
             backgroundColor: agentPickerOpen() ? palette().surfaceSubtle : "transparent",
             flexDirection: "row",
             alignItems: "center",
@@ -8476,19 +9215,18 @@ function AgentPickerTrigger(props: {
           }}
           hoverStyle={{
             backgroundColor: palette().surfaceSubtle,
-            borderColor: palette().borderSubtle,
           }}
           activeStyle={tactileActiveStyle(0.96)}
           focusVisibleStyle={focusRingStyle(-1)}
         >
-          <Icon name={agentModeIcon(modeType())} size={13} color={palette().textMuted} />
+          <Icon name={agentModeIcon(modeType())} size={14} color={agentPickerOpen() ? palette().accent : palette().textMuted} />
           <Text
             style={{
               flexShrink: 1,
               minWidth: 0,
               color: palette().textSecondary,
-              fontSize: textSize(12),
-              lineHeight: textLineHeight(12, 1.35),
+              fontSize: textSize(13),
+              lineHeight: textLineHeight(13, 1.3),
               fontWeight: "500",
               numberOfLines: 1,
               textOverflow: "ellipsis",
@@ -8506,14 +9244,12 @@ function AgentPickerTrigger(props: {
         accessibilityState={{ disabled: true }}
         accessibilityLabel={label}
         style={{
-          height: chatComposerMetrics.controlHeight,
+          height: COMPOSER_CONTROL_HEIGHT,
           minWidth: 0,
           flexShrink: 1,
-          maxWidth: props.compact() ? 120 : 148,
-          paddingHorizontal: space.sm,
+          maxWidth: props.compact() ? 128 : 160,
+          paddingHorizontal: space.sm + 2,
           borderRadius: radii.pill,
-          borderWidth: 1,
-          borderColor: "transparent",
           opacity: 0.5,
           flexDirection: "row",
           alignItems: "center",
@@ -8521,14 +9257,14 @@ function AgentPickerTrigger(props: {
           userSelect: "none",
         }}
       >
-        <Icon name={agentModeIcon(modeType())} size={13} color={palette().textMuted} />
+        <Icon name={agentModeIcon(modeType())} size={14} color={palette().textMuted} />
         <Text
           style={{
             flexShrink: 1,
             minWidth: 0,
             color: palette().textSecondary,
-            fontSize: textSize(12),
-            lineHeight: textLineHeight(12, 1.35),
+            fontSize: textSize(13),
+            lineHeight: textLineHeight(13, 1.3),
             fontWeight: "500",
             numberOfLines: 1,
             textOverflow: "ellipsis",
@@ -8879,7 +9615,7 @@ function ModelReasoningCapsule(props: {
           workspaceId: props.workspaceId ? props.workspaceId() : activeWorkspaceId(),
         };
   const modelNameMaxWidth = () =>
-    Math.round((props.compact() ? 148 : 260) * (textSize(12) / 12));
+    Math.round((props.compact() ? 148 : 260) * (textSize(13) / 13));
   return (
     <View
       style={{
@@ -8921,19 +9657,12 @@ function ModelReasoningCapsule(props: {
         }}
         hitSlop={compactLayout() ? touchSlop(40) : undefined}
         style={{
-          height: compactLayout() ? 40 : chatComposerMetrics.controlHeight,
+          height: compactLayout() ? 40 : COMPOSER_CONTROL_HEIGHT,
           minWidth: 0,
           flexShrink: 1,
           maxWidth: props.compact() ? 192 : 360,
-          paddingLeft: compactLayout() ? space.md : space.sm,
-          paddingRight: compactLayout() ? space.sm : space.chip,
+          paddingHorizontal: compactLayout() ? space.md : space.sm + 2,
           borderRadius: radii.pill,
-          borderWidth: 1,
-          borderColor: modelPickerOpen()
-            ? palette().border
-            : compactLayout()
-              ? palette().borderSubtle
-              : "transparent",
           flexDirection: "row",
           alignItems: "center",
           gap: space.chip,
@@ -8948,7 +9677,6 @@ function ModelReasoningCapsule(props: {
         }}
         hoverStyle={{
           backgroundColor: palette().surfaceSubtle,
-          borderColor: palette().borderSubtle,
         }}
         activeStyle={tactileActiveStyle(0.96)}
         focusVisibleStyle={focusRingStyle(-1)}
@@ -8959,8 +9687,8 @@ function ModelReasoningCapsule(props: {
             minWidth: 0,
             color: palette().text,
             maxWidth: modelNameMaxWidth(),
-            fontSize: textSize(12),
-            lineHeight: textLineHeight(12, 1.35),
+            fontSize: textSize(13),
+            lineHeight: textLineHeight(13, 1.3),
             fontWeight: "500",
             numberOfLines: 1,
             // DirectWrite can end a clamped line at the space before a long device name.
@@ -8972,26 +9700,205 @@ function ModelReasoningCapsule(props: {
         </Text>
         <If when={metaBadge()}>
           {meta => (
-            <Text
-              style={{
-                flexShrink: 0,
-                color: palette().textMuted,
-                fontSize: textSize(11),
-                lineHeight: textLineHeight(11, 1.3),
-                fontWeight: "500",
-                fontVariant: ["tabular-nums"],
-              }}
-            >
-              {meta()}
-            </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexShrink: 0 }}>
+              <Text
+                style={{
+                  color: palette().textMuted,
+                  fontSize: textSize(11),
+                  lineHeight: textLineHeight(11, 1.3),
+                  opacity: 0.5,
+                }}
+              >
+                {"·"}
+              </Text>
+              <Text
+                style={{
+                  flexShrink: 0,
+                  color: palette().textMuted,
+                  fontSize: textSize(12),
+                  lineHeight: textLineHeight(12, 1.3),
+                  fontWeight: "400",
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {meta()}
+              </Text>
+            </View>
           )}
         </If>
-        <Icon
-          name={modelPickerOpen() ? "chevron-up" : "chevron-down"}
-          size={10}
-          color={palette().textMuted}
-        />
       </View>
+    </View>
+  );
+}
+
+type MentionCategory = "folders" | "files" | "workspaces" | "devices" | "models" | "acp" | "sessions" | "skills" | "mcp";
+
+function mentionHitCategory(hit: MentionHit): MentionCategory {
+  if (hit.prompt?.kind) return hit.prompt.kind;
+  if (hit.session) return "sessions";
+  return hit.directory ? "folders" : "files";
+}
+
+function mentionCategoryLabelKey(category: MentionCategory): MessageKey {
+  switch (category) {
+    case "folders":
+      return "sessions.mentionFolders";
+    case "files":
+      return "sessions.mentionFiles";
+    case "workspaces":
+      return "sessions.mentionWorkspaces";
+    case "devices":
+      return "sessions.mentionDevices";
+    case "models":
+      return "sessions.mentionModels";
+    case "acp":
+      return "sessions.mentionAcp";
+    case "skills":
+      return "sessions.slashSkillsSection";
+    case "mcp":
+      return "sessions.mentionMcp";
+    case "sessions":
+      return "sessions.mentionSessions";
+  }
+}
+
+function mentionHitIconTint(hit: MentionHit, selected: boolean): string {
+  if (hit.directory) return palette().warning;
+  switch (hit.prompt?.kind) {
+    case "workspaces":
+      return palette().accent;
+    case "devices":
+      return palette().success;
+    case "skills":
+    case "mcp":
+      return selected ? palette().accent : palette().textSecondary;
+    case "models":
+    case "acp":
+      return selected ? palette().accent : palette().textSecondary;
+    default:
+      return selected ? palette().accent : palette().textMuted;
+  }
+}
+
+function mentionHitInlineMeta(hit: MentionHit): string {
+  if (hit.prompt || hit.session) return (hit.relativePath ?? "").trim();
+  const rel = (hit.relativePath ?? "").replace(/[\\/]+$/, "");
+  if (!rel || rel === hit.name) return "";
+  const sep = Math.max(rel.lastIndexOf("/"), rel.lastIndexOf("\\"));
+  return sep > 0 ? rel.slice(0, sep) : "";
+}
+
+function MentionHitRow(props: {
+  hit: () => MentionHit;
+  selected: () => boolean;
+  open: () => boolean;
+  onSelect: () => void;
+  onBrowse: () => void;
+}) {
+  const { ref, onLayout } = usePopoverRowReveal(() => props.selected() && props.open());
+  const meta = () => mentionHitInlineMeta(props.hit());
+  return (
+    <View
+      ref={ref}
+      onLayout={onLayout}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: space.hair,
+        borderRadius: POPOVER_ROW_RADIUS,
+        borderCurve: "continuous",
+        backgroundColor: props.selected() ? listRowHoverBg() : "transparent",
+        ...paintTransition(MOTION_DURATION.fast),
+      }}
+      hoverStyle={{ backgroundColor: listRowHoverBg() }}
+    >
+      <View
+        role="button"
+        accessibilityLabel={`mention-option-${props.hit().name}`}
+        accessibilityState={{ selected: props.selected() }}
+        onPress={props.onSelect}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: space.sm + 2,
+          height: compactLayout() ? layout.touchTarget : 36,
+          paddingLeft: space.sm + 2,
+          paddingRight: props.hit().directory ? space.xs : space.sm + 2,
+          cursor: "pointer",
+          userSelect: "none",
+        }}
+        activeStyle={{ opacity: 0.9 }}
+        focusVisibleStyle={focusRingStyle(-1)}
+      >
+        <Icon
+          name={mentionHitIcon(props.hit())}
+          size={14}
+          color={mentionHitIconTint(props.hit(), props.selected())}
+        />
+        <Text
+          style={{
+            flexShrink: 1,
+            minWidth: 0,
+            color: palette().text,
+            fontSize: textSize(13),
+            lineHeight: textLineHeight(13, 1.3),
+            fontWeight: "500",
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {props.hit().directory ? `${props.hit().name}/` : props.hit().name}
+        </Text>
+        <If when={meta()}>
+          <Text
+            style={{
+              flex: 1,
+              minWidth: 0,
+              color: palette().textMuted,
+              opacity: 0.72,
+              fontSize: textSize(12),
+              lineHeight: textLineHeight(12, 1.3),
+              numberOfLines: 1,
+              textOverflow: "ellipsis-middle",
+            }}
+          >
+            {meta()}
+          </Text>
+        </If>
+        <If when={props.selected() && !props.hit().directory}>
+          <Text
+            style={{
+              flexShrink: 0,
+              color: palette().textMuted,
+              fontSize: textSize(11),
+              lineHeight: textLineHeight(11, 1.2),
+              fontWeight: "500",
+              fontFamily: fontMono(),
+              opacity: 0.72,
+            }}
+          >
+            {"↵"}
+          </Text>
+        </If>
+      </View>
+      <If when={props.hit().directory}>
+        <View
+          style={{
+            alignSelf: "center",
+            paddingRight: space.xs,
+          }}
+        >
+          <IconButton
+            icon="chevron-right"
+            size="xs"
+            accessibilityLabel={`mention-browse-${props.hit().name}`}
+            tooltip={tr("sessions.mentionBrowseDir")}
+            onPress={props.onBrowse}
+          />
+        </View>
+      </If>
     </View>
   );
 }
@@ -9009,8 +9916,48 @@ function MentionPopoverSurface(props: { placement: Placement }) {
     motion = usePopoverMotion(() => props.placement, "start", closeMentionPopover);
   }
   const source = () => mentionResultSource();
+  const isDirectoryBrowseSource = () => source() === "files" || source() === "folders";
+  const drilledIn = () => mentionBrowseDir().length > 0 && !mentionQuery().trim();
   const browsedSource = () => inline() || mentionBrowseDir()
     ? undefined : mentionSourceRows.find(row => row.id === source());
+  const inlineTabs = computed<ReadonlyArray<{ value: MentionSource; label: string; testID: string }>>(() => [
+    { value: "all" as const, label: tr("common.all"), testID: "mention-source-all" },
+    { value: "folders" as const, label: tr("sessions.mentionFolders"), testID: "mention-source-folders" },
+    { value: "files" as const, label: tr("sessions.mentionFiles"), testID: "mention-source-files" },
+    ...mentionSourceRows
+      .filter(row => row.id !== "images" && row.id !== "files")
+      .map(row => ({ value: row.id, label: tr(row.label), testID: `mention-source-${row.id}` })),
+  ]);
+  const hitSections = computed(() => {
+    const hits = mentionHits();
+    const groups: Array<{ key: string; category: MentionCategory; offset: number; hits: MentionHit[] }> = [];
+    const seen = new Map<MentionCategory, number>();
+    let offset = 0;
+    for (const hit of hits) {
+      const category = mentionHitCategory(hit);
+      const last = groups[groups.length - 1];
+      if (last && last.category === category) {
+        last.hits.push(hit);
+      } else {
+        const run = seen.get(category) ?? 0;
+        seen.set(category, run + 1);
+        groups.push({ key: `${category}:${run}`, category, offset, hits: [hit] });
+      }
+      offset += 1;
+    }
+    return groups;
+  });
+  const showSectionHeaders = () => {
+    const groups = hitSections();
+    if (groups.length > 1) return true;
+    return groups.length === 1 && source() === "all" && !drilledIn();
+  };
+  const rootLabel = () =>
+    (mentionPane() === "secondary"
+      ? secondaryWorkspaceName()
+      : mentionPane() === "btw"
+        ? btwParentWorkspaceRecord()?.name
+        : activeWorkspace()?.name) || tr("sessions.mentionRootLabel");
   const confirmHighlighted = () => {
     if (source() === "sources") {
       const row = mentionSourceRows[mentionSelectedIndex()];
@@ -9038,12 +9985,19 @@ function MentionPopoverSurface(props: { placement: Placement }) {
       cleanup(keymap.bind("right", () => handleMentionKeyNavigation("ArrowRight"), { when: "always", overFocused: true }));
     }
   });
+  const sheetWidth = () => {
+    const cap = source() === "sources" ? 300 : 464;
+    const avail = Math.max(240, windowSize().width - 32);
+    return Math.min(cap, avail);
+  };
   return (
     <View
+      testID="mention-popover-surface"
       style={[
-        overlayPopoverStyle(524),
+        overlayPopoverStyle(464),
         {
-          gap: space.sm,
+          width: sheetWidth(),
+          gap: space.xs,
           padding: space.sm,
           transformOrigin: popoverOrigin(props.placement, "start"),
         },
@@ -9069,94 +10023,222 @@ function MentionPopoverSurface(props: { placement: Placement }) {
           }}
         />
       </If>
-      <If when={inline()}>
+      <If when={inline() && !drilledIn()}>
         <Scroll horizontal smoothWheel scrollbar={false} style={{ width: "100%", minWidth: 0, flexShrink: 0 }}
-          contentStyle={{ flexDirection: "row", alignItems: "center" }}>
-          <TabGroup<MentionSource> size="sm" wrap={false} value={mentionSource()} items={[
-            ...(inline() && mentionQuery().trim()
-              ? [{ value: "all" as const, label: tr("common.all"), testID: "mention-source-all" }] : []),
-            ...mentionSourceRows.filter(row => row.id !== "images").map(row => ({
-              value: row.id, label: tr(row.label), testID: `mention-source-${row.id}`,
-            })),
-          ]} onChange={source => {
-            selectMentionSource(source);
-            mentionSelectedIndex.set(0);
-            if (inline()) mentionInputRef()?.focus();
-          }} />
+          contentStyle={{ flexDirection: "row", alignItems: "center", gap: space.hair, paddingHorizontal: space.xs, paddingVertical: space.hair }}>
+          <Each of={inlineTabs()} key={tab => tab.value}>
+            {tab => {
+              const active = () => mentionSource() === tab().value;
+              return (
+                <View
+                  role="button"
+                  testID={tab().testID}
+                  accessibilityLabel={tab().label}
+                  accessibilityState={{ selected: active() }}
+                  onPress={() => {
+                    selectMentionSource(tab().value);
+                    mentionSelectedIndex.set(0);
+                    if (inline()) mentionInputRef()?.focus();
+                  }}
+                  style={{
+                    height: compactLayout() ? layout.touchTarget : 26,
+                    paddingHorizontal: space.sm + 1,
+                    borderRadius: radii.pill,
+                    borderCurve: "continuous",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                    backgroundColor: active() ? palette().surfaceTertiary : "transparent",
+                    cursor: "pointer",
+                    userSelect: "none",
+                    ...paintTransition(MOTION_DURATION.fast),
+                  }}
+                  hoverStyle={{ backgroundColor: active() ? palette().surfaceTertiary : palette().surfaceSubtle }}
+                  activeStyle={tactileActiveStyle(0.96)}
+                  focusVisibleStyle={focusRingStyle(-1)}
+                >
+                  <Text
+                    style={{
+                      color: active() ? palette().text : palette().textMuted,
+                      fontSize: textSize(12),
+                      lineHeight: textLineHeight(12, 1.3),
+                      fontWeight: active() ? "500" : "400",
+                      numberOfLines: 1,
+                    }}
+                  >
+                    {tab().label}
+                  </Text>
+                </View>
+              );
+            }}
+          </Each>
         </Scroll>
       </If>
       <If when={source() === "sources"}>
-        <Scroll smoothWheel style={{ maxHeight: 300, minHeight: 0 }} scrollbar={true}>
+        <Scroll testID="mention-source-list" smoothWheel style={{ maxHeight: 312, minHeight: 0 }} scrollbar={true}>
           <View style={{ gap: POPOVER_ROW_GAP }}>
-            <Each of={mentionSourceRows} key={row => row.id}>{(row, idx) => (
-              <View role="button" testID={`mention-source-${row().id}`}
-                accessibilityLabel={tr(row().label)} onPress={() => selectMentionSourceRow(row().id)}
-                style={{
-                  ...popoverRowStyle(idx() === mentionSelectedIndex()),
-                  gap: space.sm,
-                }}
-                hoverStyle={popoverRowHoverStyle()}
-                activeStyle={popoverRowActiveStyle()}
-                focusVisibleStyle={focusRingStyle(-1)}
-              >
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <ListRowContent title={tr(row().label)} icon={row().icon} iconColor={palette().textSecondary} titleWeight="400" />
-                </View>
-                <If when={row().id !== "images"}><Icon name="chevron-right" size={12} color={palette().textMuted} /></If>
-              </View>
-            )}</Each>
+            <Each of={mentionSourceRows} key={row => row.id}>
+              {(row, idx) => {
+                const selected = () => idx() === mentionSelectedIndex();
+                const { ref, onLayout } = usePopoverRowReveal(() => selected() && open());
+                return (
+                  <View role="button" testID={`mention-source-${row().id}`}
+                    ref={ref} onLayout={onLayout}
+                    accessibilityLabel={tr(row().label)} onPress={() => selectMentionSourceRow(row().id)}
+                    accessibilityState={{ selected: selected() }}
+                    style={{
+                      ...popoverRowStyle(selected()),
+                      gap: space.sm,
+                    }}
+                    hoverStyle={popoverRowHoverStyle()}
+                    activeStyle={popoverRowActiveStyle()}
+                    focusVisibleStyle={focusRingStyle(-1)}
+                  >
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <ListRowContent title={tr(row().label)} icon={row().icon} iconColor={palette().textSecondary} titleWeight="400" />
+                    </View>
+                    <If when={row().id !== "images"}><Icon name="chevron-right" size={12} color={palette().textMuted} /></If>
+                  </View>
+                );
+              }}
+            </Each>
           </View>
         </Scroll>
       </If>
       <If when={browsedSource()}>
-        {row => <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+        {row => <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.sm }}>
           <IconButton icon="arrow-left" size="xs" accessibilityLabel="mention-source-back"
             tooltip={tr("common.back")} onPress={() => selectMentionSource("sources")} />
           <Text style={textStyle("label")}>{tr(row().label)}</Text>
         </View>}
       </If>
-      <If when={source() === "files" && !mentionQuery().trim()}>
+      <If when={drilledIn()}>
         <View
           style={{
             flexDirection: "row",
             alignItems: "center",
             gap: space.xs,
+            paddingHorizontal: space.xs,
+            paddingVertical: space.hair,
+            minHeight: 30,
+            minWidth: 0,
           }}
         >
-          <If when={mentionBrowseDir().length > 0}>
-            <IconButton
-              icon="arrow-left"
-              size="xs"
-              accessibilityLabel="mention-browse-up"
-              tooltip={tr("common.back")}
-              onPress={browseMentionParent}
-            />
-          </If>
-          <Icon name="folder" size={12} color={palette().textElevatedMuted} />
-          <Text
+          <IconButton
+            icon="arrow-left"
+            size="xs"
+            accessibilityLabel="mention-browse-up"
+            tooltip={tr("common.back")}
+            onPress={browseMentionParent}
+          />
+          <Scroll horizontal smoothWheel scrollbar={false} style={{ flex: 1, minWidth: 0 }}
+            contentStyle={{ flexDirection: "row", alignItems: "center", gap: space.hair }}>
+            <View
+              role="button"
+              accessibilityLabel="mention-breadcrumb-root"
+              onPress={() => browseMentionDir("")}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: space.xs,
+                paddingHorizontal: space.xs,
+                paddingVertical: space.hair,
+                borderRadius: radii.sm,
+                cursor: "pointer",
+                userSelect: "none",
+              }}
+              hoverStyle={{ backgroundColor: palette().surfaceSubtle }}
+              focusVisibleStyle={focusRingStyle(-1)}
+            >
+              <Icon name="folder" size={12} color={palette().textMuted} />
+              <Text
+                style={{
+                  color: palette().textMuted,
+                  fontSize: textSize(12),
+                  lineHeight: textLineHeight(12, 1.3),
+                  fontWeight: "500",
+                  numberOfLines: 1,
+                }}
+              >
+                {rootLabel()}
+              </Text>
+            </View>
+            <Each of={mentionBrowseBreadcrumbs()} key={crumb => crumb.path}>
+              {(crumb, index) => {
+                const isLast = () => index() === mentionBrowseBreadcrumbs().length - 1;
+                return (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: space.hair, flexShrink: 0 }}>
+                    <Text style={{ color: palette().textMuted, opacity: 0.45, fontSize: textSize(11), lineHeight: textLineHeight(11, 1.2) }}>
+                      {"›"}
+                    </Text>
+                    <View
+                      role="button"
+                      accessibilityLabel={`mention-breadcrumb-${crumb().label}`}
+                      onPress={() => { if (!isLast()) browseMentionDir(crumb().path); }}
+                      style={{
+                        paddingHorizontal: space.xs,
+                        paddingVertical: space.hair,
+                        borderRadius: radii.sm,
+                        cursor: isLast() ? "default" : "pointer",
+                        userSelect: "none",
+                      }}
+                      hoverStyle={isLast() ? undefined : { backgroundColor: palette().surfaceSubtle }}
+                      focusVisibleStyle={focusRingStyle(-1)}
+                    >
+                      <Text
+                        style={{
+                          color: isLast() ? palette().text : palette().textMuted,
+                          fontSize: textSize(12),
+                          lineHeight: textLineHeight(12, 1.3),
+                          fontWeight: "500",
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {crumb().label}
+                      </Text>
+                    </View>
+                  </View>
+                );
+              }}
+            </Each>
+          </Scroll>
+          <View
+            role="button"
+            accessibilityLabel="mention-attach-current-dir"
+            onPress={() => attachCurrentMentionDir(mentionInputRef())}
             style={{
-              flexShrink: 1,
-              minWidth: 0,
-              color: palette().textElevatedMuted,
-              fontSize: textSize(12),
-              lineHeight: textLineHeight(12, 1.35),
-              fontWeight: "500",
-              numberOfLines: 1,
-              textOverflow: "ellipsis-middle",
+              flexShrink: 0,
+              height: 24,
+              paddingHorizontal: space.sm + 1,
+              borderRadius: radii.pill,
+              borderCurve: "continuous",
+              backgroundColor: palette().accentSoft,
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer",
+              userSelect: "none",
+              ...paintTransition(MOTION_DURATION.fast),
             }}
+            hoverStyle={{ opacity: 0.88 }}
+            activeStyle={tactileActiveStyle(0.95)}
+            focusVisibleStyle={focusRingStyle(-1)}
           >
-            {mentionBrowseDir()
-              ? toRelativeWorkspacePath(mentionBrowseDir(), mentionOwnerRoot()) || mentionBrowseDir()
-              : (mentionPane() === "secondary"
-                ? secondaryWorkspaceName()
-                : mentionPane() === "btw"
-                  ? btwParentWorkspaceRecord()?.name
-                  : activeWorkspace()?.name) || tr("sessions.mentionRootLabel")}
-          </Text>
+            <Text
+              style={{
+                color: palette().accent,
+                fontSize: textSize(11),
+                lineHeight: textLineHeight(11, 1.25),
+                fontWeight: "500",
+                numberOfLines: 1,
+              }}
+            >
+              {tr("sessions.mentionAttachCurrentDir")}
+            </Text>
+          </View>
         </View>
       </If>
       <If when={mentionLoading()}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm + 2 }}>
           <BrandSpinner size={12} color={palette().accent} variant="matrix" />
           <Text
             style={{
@@ -9167,7 +10249,7 @@ function MentionPopoverSurface(props: { placement: Placement }) {
           >
             {tr(source() === "all" ? "sessions.mentionSearchingReferences"
               : source() === "sessions" ? "sessions.mentionSearchingSessions"
-              : source() === "files" ? "sessions.searchingFiles" : "common.loading")}
+              : isDirectoryBrowseSource() ? "sessions.searchingFiles" : "common.loading")}
           </Text>
         </View>
       </If>
@@ -9189,12 +10271,13 @@ function MentionPopoverSurface(props: { placement: Placement }) {
       >
         <Text
           style={{
+            paddingHorizontal: space.sm + 2,
             color: palette().textElevatedMuted,
             fontSize: textSize(12),
             lineHeight: textLineHeight(12, 1.35),
           }}
         >
-            {tr(source() === "files" ? "sessions.mentionNoMatch"
+            {tr(isDirectoryBrowseSource() ? "sessions.mentionNoMatch"
               : source() === "sessions" ? "sessions.mentionSessionsNoMatch"
               : "sessions.mentionReferencesNoMatch",
             { query: mentionQuery().trim() })}
@@ -9211,6 +10294,7 @@ function MentionPopoverSurface(props: { placement: Placement }) {
       >
         <Text
           style={{
+            paddingHorizontal: space.sm + 2,
             color: palette().textElevatedMuted,
             fontSize: textSize(12),
             lineHeight: textLineHeight(12, 1.35),
@@ -9222,79 +10306,60 @@ function MentionPopoverSurface(props: { placement: Placement }) {
       <If when={mentionTruncated()}>
         <Text
           style={{
+            paddingHorizontal: space.sm + 2,
             color: palette().textElevatedMuted,
-            fontSize: textSize(12),
-            lineHeight: textLineHeight(12, 1.35),
+            fontSize: textSize(11),
+            lineHeight: textLineHeight(11, 1.3),
           }}
         >
           {tr("sessions.moreMatchesHint")}
         </Text>
       </If>
       <If when={mentionHits().length > 0}>
-        <Scroll smoothWheel style={{ maxHeight: 240, minHeight: 0 }} scrollbar={true}>
+        <Scroll testID="mention-result-list" smoothWheel style={{ maxHeight: 312, minHeight: 0 }} scrollbar={true}>
           <View style={{ gap: space.hair }}>
-            <Each of={mentionHits()} key={hit => hit.path}>
-              {(hit, idx) => (
-                <View
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "flex-start",
-                    gap: space.hair,
-                    borderRadius: radii.xs,
-                    borderCurve: "continuous",
-                    backgroundColor: idx() === mentionHitIndex() ? listRowHoverBg() : "transparent",
-                    ...paintTransition(MOTION_DURATION.fast),
-                  }}
-                  hoverStyle={{ backgroundColor: listRowHoverBg() }}
-                >
-                  <View
-                    role="button"
-                    accessibilityLabel={`mention-option-${hit().name}`}
-                    onPress={() => insertMention(hit(), mentionInputRef())}
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      minHeight: compactLayout() ? layout.touchTarget : controlHeight.md,
-                      paddingHorizontal: space.sm,
-                      paddingVertical: 7,
-                      cursor: "pointer",
-                      userSelect: "none",
-                    }}
-                    activeStyle={{ opacity: 0.9 }}
-                    focusVisibleStyle={focusRingStyle(-1)}
-                  >
-                    <ListRowContent
-                      icon={mentionHitIcon(hit())}
-                      iconColor={palette().textSecondary}
-                      title={hit().name}
-                      titleWeight="500"
-                      subtitle={hit().relativePath || hit().path}
-                      subtitleOverflow="ellipsis-middle"
+            <Each of={hitSections()} key={section => section.key}>
+              {(section, sectionIdx) => (
+                <View style={{ gap: space.hair }}>
+                  <If when={showSectionHeaders()}>
+                    <PopoverSectionHeader
+                      testID={`mention-section-${section().category}`}
+                      label={tr(mentionCategoryLabelKey(section().category))}
+                      first={sectionIdx() === 0}
+                      compact
                     />
-                  </View>
-                  <If when={hit().directory}>
-                    <View
-                      style={{
-                        alignSelf: "center",
-                        paddingRight: space.xs,
-                      }}
-                    >
-                      <IconButton
-                        icon="chevron-right"
-                        size="xs"
-                        accessibilityLabel={`mention-browse-${hit().name}`}
-                        tooltip={tr("sessions.mentionBrowseDir")}
-                        onPress={() => browseMentionDir(hit().path)}
-                      />
-                    </View>
                   </If>
+                  <Each of={section().hits} key={hit => hit.path}>
+                    {(hit, idx) => (
+                      <MentionHitRow
+                        hit={hit}
+                        selected={() => section().offset + idx() === mentionHitIndex()}
+                        open={open}
+                        onSelect={() => insertMention(hit(), mentionInputRef())}
+                        onBrowse={() => browseMentionDir(hit().path)}
+                      />
+                    )}
+                  </Each>
                 </View>
               )}
             </Each>
           </View>
         </Scroll>
+      </If>
+      <If when={!compactLayout() && source() !== "sources"}>
+        <View style={{ paddingHorizontal: space.sm + 2, paddingTop: space.hair }}>
+          <Text
+            style={{
+              color: palette().textElevatedMuted,
+              fontSize: textSize(11),
+              lineHeight: textLineHeight(11, 1.3),
+            }}
+          >
+            {tr((drilledIn() || ((source() === "all" || isDirectoryBrowseSource()) && !mentionQuery().trim()))
+              ? "sessions.mentionFooterBrowseHint"
+              : "sessions.mentionFooterHint")}
+          </Text>
+        </View>
       </If>
     </View>
   );
@@ -9353,7 +10418,15 @@ function QuickActionsSurface(props: { placement: Placement }) {
   );
 }
 
-function AgentRow(props: { choice: AgentChoice; onHover?: () => void; onRowLayout?: (y: number, height: number) => void; slidingHighlight?: boolean }) {
+type AgentSubmenuKind = "builtin" | "external";
+
+function AgentRow(props: {
+  choice: AgentChoice;
+  tooltipPlacement?: Placement;
+  onHover?: () => void;
+  onRowLayout?: (y: number, height: number) => void;
+  slidingHighlight?: boolean;
+}) {
   const current = () => agentIdsMatch(agentTypeOf(activeSessionId()), props.choice.id);
   const label = () => agentLabel(props.choice.id, props.choice.label);
   const needsSetup = () =>
@@ -9369,7 +10442,7 @@ function AgentRow(props: { choice: AgentChoice; onHover?: () => void; onRowLayou
       accessibilityLabel={`agent-option-${props.choice.id}`}
       accessibilityDescription={detail() || undefined}
       accessibilityState={{ selected: current() }}
-      tooltip={detail() ? <TooltipBubble text={detail()} placement="right" /> : undefined}
+      tooltip={detail() ? <TooltipBubble text={detail()} placement={props.tooltipPlacement ?? "right"} /> : undefined}
       onMouseEnter={props.onHover}
       onLayout={props.onRowLayout ? event => props.onRowLayout?.(event.bounds.origin.y, event.bounds.size.height) : undefined}
       onPress={() => {
@@ -9386,7 +10459,7 @@ function AgentRow(props: { choice: AgentChoice; onHover?: () => void; onRowLayou
       focusVisibleStyle={focusRingStyle(-1)}
     >
       <ListRowContent
-        icon={agentModeIcon(props.choice.id)}
+        leading={<Icon name={agentModeIcon(props.choice.id)} size={POPOVER_ICON_SIZE} color={palette().textMuted} />}
         title={label()}
         titleWeight={current() ? "500" : "400"}
         trailing={
@@ -9409,34 +10482,77 @@ function AgentRow(props: { choice: AgentChoice; onHover?: () => void; onRowLayou
   );
 }
 
-function AgentPickerSurface(props: { placement: Placement }) {
-  const motion = usePopoverMotion(() => props.placement, "start", () => closePickers());
+function AgentSubmenuTriggerRow(props: {
+  kind: AgentSubmenuKind;
+  icon: IconName;
+  label: string;
+  selected: boolean;
+  expanded: boolean;
+  onRef: (el: ViewRef | null) => void;
+  onRowLayout: (y: number, height: number) => void;
+  onMouseEnter: () => void;
+  onMouseLeave: () => void;
+  onPress: () => void;
+}) {
+  return (
+    <View
+      ref={props.onRef}
+      role="button"
+      accessibilityLabel={`agent-submenu-${props.kind}`}
+      accessibilityState={{ expanded: props.expanded, selected: props.selected }}
+      onMouseEnter={props.onMouseEnter}
+      onMouseLeave={props.onMouseLeave}
+      onLayout={event => props.onRowLayout(event.bounds.origin.y, event.bounds.size.height)}
+      onPress={props.onPress}
+      style={popoverRowStyle()}
+      activeStyle={popoverRowActiveStyle()}
+      focusVisibleStyle={focusRingStyle(-1)}
+    >
+      <ListRowContent
+        icon={props.icon}
+        title={props.label}
+        titleWeight={props.selected ? "500" : "400"}
+        trailing={
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexShrink: 0 }}>
+            <If when={props.selected}>
+              <PopoverCheck />
+            </If>
+            <Icon
+              name="chevron-right"
+              size={12}
+              color={props.expanded || props.selected ? palette().textSecondary : palette().textMuted}
+            />
+          </View>
+        }
+      />
+    </View>
+  );
+}
+
+function AgentSubmenuContent(props: {
+  kind: () => AgentSubmenuKind;
+  tooltipPlacement?: () => Placement;
+}) {
   const hoveredKey = signal<string | null>(null);
   const rowRects = signal<Record<string, { y: number; height: number }>>({});
+  effect(() => {
+    props.kind();
+    hoveredKey.set(null);
+    rowRects.set({});
+  });
   const recordRowRect = (key: string, y: number, height: number) => {
     const old = rowRects()[key];
     if (old && old.y === y && old.height === height) return;
     rowRects.update(current => ({ ...current, [key]: { y, height } }));
   };
-  const hasNotices = () => agentCatalogNotice().length > 0 || agentNotice().length > 0;
-  const hasBuiltin = () => agentProfiles().length > 0;
-  const hasExternal = () => agentExternalChoices().length > 0;
-  const isAssistantOnly = () =>
-    agentChoices().length === 1 && agentIdsMatch(agentChoices()[0]!.id, "Claw");
+  const choices = () => (props.kind() === "builtin" ? agentAgents() : agentExternalChoices());
+  const isExternal = () => props.kind() === "external";
+  const hasChoices = () => choices().length > 0;
+  const tooltipSide = (): Placement => (props.tooltipPlacement?.() === "left" ? "left" : "right");
   return (
-    <View
-      style={[
-        overlayPopoverStyle(312),
-        {
-          gap: POPOVER_ROW_GAP,
-          padding: POPOVER_PADDING,
-          transformOrigin: popoverOrigin(props.placement, "start"),
-        },
-        motion.style,
-      ]}
-    >
-      <If when={hasBuiltin() || hasExternal()}>
-        <Scroll smoothWheel style={{ maxHeight: 360, minHeight: 0 }} scrollbar={true}>
+    <View style={{ gap: POPOVER_ROW_GAP }}>
+      <If when={hasChoices()}>
+        <Scroll smoothWheel style={{ maxHeight: 320, minHeight: 0 }} scrollbar={true}>
           <View
             onMouseLeave={() => hoveredKey.set(null)}
             style={{ position: "relative", gap: POPOVER_ROW_GAP }}
@@ -9449,72 +10565,336 @@ function AgentPickerSurface(props: { placement: Placement }) {
               backgroundColor={listRowHoverBg}
               radius={POPOVER_ROW_RADIUS}
             />
-            <If when={hasBuiltin()}>
-              <If when={hasExternal()}>
-                <PopoverSectionHeader label={tr("sessions.agentGroupBuiltin")} first={true} />
-              </If>
-              <Each of={agentProfiles()} key={choice => choice.id}>
-                {choice => (
-                  <AgentRow
-                    choice={choice()}
-                    slidingHighlight
-                    onRowLayout={(y, height) => recordRowRect(choice().id, y, height)}
-                    onHover={() => hoveredKey.set(choice().id)}
-                  />
-                )}
-              </Each>
-            </If>
-            <If when={hasExternal()}>
-              <PopoverSectionHeader label={tr("sessions.agentGroupExternal")} first={!hasBuiltin()} />
-              <Each of={agentExternalChoices()} key={choice => choice.id}>
-                {choice => (
-                  <AgentRow
-                    choice={choice()}
-                    slidingHighlight
-                    onRowLayout={(y, height) => recordRowRect(choice().id, y, height)}
-                    onHover={() => hoveredKey.set(choice().id)}
-                  />
-                )}
-              </Each>
-            </If>
+            <Each of={choices()} key={choice => choice.id}>
+              {choice => (
+                <AgentRow
+                  choice={choice()}
+                  tooltipPlacement={tooltipSide()}
+                  slidingHighlight
+                  onRowLayout={(y, height) => recordRowRect(choice().id, y, height)}
+                  onHover={() => hoveredKey.set(choice().id)}
+                />
+              )}
+            </Each>
           </View>
         </Scroll>
       </If>
-      <If when={!isAssistantOnly()}>
+      <If when={isExternal() && !hasChoices()}>
         <View
           style={{
-            paddingTop: space.xs,
-            borderTopWidth: hasBuiltin() || hasExternal() ? 1 : 0,
-            borderColor: palette().borderSubtle,
+            paddingHorizontal: POPOVER_ROW_PADDING_X,
+            paddingVertical: space.sm,
           }}
         >
-          <View
-            role="button"
-            accessibilityLabel="agent-picker-manage-acp"
-            onPress={() => {
-              closePickers();
-              openDeviceSettings("mcp", activeSessionDevice() || deviceContext(), "acp");
+          <Text
+            style={{
+              color: palette().textMuted,
+              fontSize: textSize(12),
+              lineHeight: textLineHeight(12, 1.4),
             }}
-            style={popoverRowStyle()}
-            hoverStyle={popoverRowHoverStyle()}
-            activeStyle={popoverRowActiveStyle()}
-            focusVisibleStyle={focusRingStyle(-1)}
           >
-            <ListRowContent
-              icon="settings"
-              title={tr("sessions.agentManageExternal")}
-              titleWeight="400"
-            />
-          </View>
+            {tr("settings.acp.empty")}
+          </Text>
         </View>
+      </If>
+      <If when={isExternal()}>
+        <View
+          style={{
+            height: 1,
+            backgroundColor: palette().borderSubtle,
+            marginVertical: space.xs,
+            marginHorizontal: POPOVER_ROW_PADDING_X,
+          }}
+        />
+        <View
+          role="button"
+          accessibilityLabel="agent-picker-manage-acp"
+          onPress={() => {
+            closePickers();
+            openDeviceSettings("mcp", activeSessionDevice() || deviceContext(), "acp");
+          }}
+          style={popoverRowStyle()}
+          hoverStyle={popoverRowHoverStyle()}
+          activeStyle={popoverRowActiveStyle()}
+          focusVisibleStyle={focusRingStyle(-1)}
+        >
+          <ListRowContent
+            icon="settings"
+            title={tr("sessions.agentManageExternal")}
+            titleWeight="400"
+          />
+        </View>
+      </If>
+    </View>
+  );
+}
+
+function AgentSubmenuSurface(props: {
+  kind: () => AgentSubmenuKind;
+  placement: () => Placement;
+  onMouseEnter: () => void;
+  onMouseLeave: () => void;
+  onClose: () => void;
+}) {
+  const motion = usePopoverMotion(props.placement, "start", props.onClose);
+  return (
+    <View
+      testID="agent-picker-submenu"
+      accessibilityLabel={`agent-submenu-panel-${props.kind()}`}
+      onMouseEnter={props.onMouseEnter}
+      onMouseLeave={props.onMouseLeave}
+      style={[
+        overlayPopoverStyle(296),
+        {
+          minWidth: 196,
+          gap: POPOVER_ROW_GAP,
+          padding: POPOVER_PADDING,
+          transformOrigin: popoverOrigin(props.placement(), "start"),
+        },
+        motion.style,
+      ]}
+    >
+      <AgentSubmenuContent kind={props.kind} tooltipPlacement={props.placement} />
+    </View>
+  );
+}
+
+function AgentPickerSurface(props: { placement: Placement }) {
+  const hoveredKey = signal<string | null>(null);
+  const rowRects = signal<Record<string, { y: number; height: number }>>({});
+  const hoveredSubmenu = signal<AgentSubmenuKind | null>(null);
+  const pinnedSubmenu = signal<AgentSubmenuKind | null>(null);
+  const mobileSubmenu = signal<AgentSubmenuKind | null>(null);
+  const submenuPlacement = signal<Placement>("right");
+  const triggerRefs = new Map<AgentSubmenuKind, ViewRef>();
+  let submenuLeaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const isCompact = () => compactLayout() || sessionsCompact();
+  const cancelSubmenuLeave = () => {
+    if (submenuLeaveTimer !== null) {
+      clearTimeout(submenuLeaveTimer);
+      submenuLeaveTimer = null;
+    }
+  };
+  const scheduleSubmenuLeave = () => {
+    cancelSubmenuLeave();
+    submenuLeaveTimer = setTimeout(() => {
+      submenuLeaveTimer = null;
+      hoveredSubmenu.set(null);
+    }, 180);
+  };
+  const closeSubmenu = () => {
+    cancelSubmenuLeave();
+    hoveredSubmenu.set(null);
+    pinnedSubmenu.set(null);
+  };
+  cleanup(() => cancelSubmenuLeave());
+
+  const motion = usePopoverMotion(() => props.placement, "start", () => {
+    if (isCompact() && mobileSubmenu()) {
+      mobileSubmenu.set(null);
+      return;
+    }
+    closeSubmenu();
+    closePickers();
+  });
+
+  const recordRowRect = (key: string, y: number, height: number) => {
+    const old = rowRects()[key];
+    if (old && old.y === y && old.height === height) return;
+    rowRects.update(current => ({ ...current, [key]: { y, height } }));
+  };
+
+  const isAssistantOnly = () =>
+    agentChoices().length === 1 && agentIdsMatch(agentChoices()[0]!.id, "Claw");
+  const hasProfiles = () => agentProfiles().length > 0;
+  const hasOtherBuiltin = () => !isAssistantOnly() && agentAgents().length > 0;
+  const showExternalSubmenu = () => !isAssistantOnly();
+  const hasSubmenus = () => hasOtherBuiltin() || showExternalSubmenu();
+  const hasContent = () => hasProfiles() || hasSubmenus();
+  const hasNotices = () => agentCatalogNotice().length > 0 || agentNotice().length > 0;
+
+  const currentModeId = () => agentTypeOf(activeSessionId());
+  const builtinSubmenuSelected = () =>
+    agentAgents().some(choice => agentIdsMatch(currentModeId(), choice.id));
+  const externalSubmenuSelected = () =>
+    agentExternalChoices().some(choice => agentIdsMatch(currentModeId(), choice.id));
+
+  const desktopSubmenu = computed<AgentSubmenuKind | null>(() => {
+    if (isCompact()) return null;
+    const active = hoveredSubmenu() ?? pinnedSubmenu();
+    if (active === "builtin" && !hasOtherBuiltin()) return null;
+    if (active === "external" && !showExternalSubmenu()) return null;
+    return active;
+  });
+
+  const submenuRowKey = (kind: AgentSubmenuKind) => `__submenu_${kind}`;
+
+  const hoverSubmenuTrigger = (kind: AgentSubmenuKind) => {
+    hoveredKey.set(submenuRowKey(kind));
+    if (isCompact()) return;
+    cancelSubmenuLeave();
+    hoveredSubmenu.set(kind);
+    if (pinnedSubmenu() && pinnedSubmenu() !== kind) {
+      pinnedSubmenu.set(null);
+    }
+  };
+
+  const leaveSubmenuTrigger = () => {
+    if (isCompact()) return;
+    scheduleSubmenuLeave();
+  };
+
+  const pressSubmenuTrigger = (kind: AgentSubmenuKind) => {
+    if (isCompact()) {
+      mobileSubmenu.set(kind);
+      return;
+    }
+    cancelSubmenuLeave();
+    if (pinnedSubmenu() === kind) {
+      pinnedSubmenu.set(null);
+      hoveredSubmenu.set(null);
+    } else {
+      pinnedSubmenu.set(kind);
+      hoveredSubmenu.set(null);
+    }
+  };
+
+  const mobileSubmenuTitle = (kind: AgentSubmenuKind) =>
+    kind === "builtin" ? tr("sessions.agentSubmenuBuiltin") : tr("sessions.agentGroupExternal");
+
+  return (
+    <View
+      testID="agent-picker-popover"
+      style={[
+        overlayPopoverStyle(280),
+        {
+          minWidth: 176,
+          gap: POPOVER_ROW_GAP,
+          padding: POPOVER_PADDING,
+          transformOrigin: popoverOrigin(props.placement, "start"),
+        },
+        motion.style,
+      ]}
+    >
+      <If
+        when={isCompact() ? mobileSubmenu() : null}
+        else={
+          <If when={hasContent()}>
+            <Scroll smoothWheel style={{ maxHeight: 360, minHeight: 0 }} scrollbar={true}>
+              <View
+                onMouseLeave={() => hoveredKey.set(null)}
+                style={{ position: "relative", gap: POPOVER_ROW_GAP }}
+              >
+                <SlidingRowHighlight
+                  activeRect={() => {
+                    const active = desktopSubmenu();
+                    const key = hoveredKey() ?? (active ? submenuRowKey(active) : null);
+                    return key ? (rowRects()[key] ?? null) : null;
+                  }}
+                  backgroundColor={listRowHoverBg}
+                  radius={POPOVER_ROW_RADIUS}
+                />
+                <If when={hasProfiles()}>
+                  <Each of={agentProfiles()} key={choice => choice.id}>
+                    {choice => (
+                      <AgentRow
+                        choice={choice()}
+                        slidingHighlight
+                        onRowLayout={(y, height) => recordRowRect(choice().id, y, height)}
+                        onHover={() => {
+                          hoveredKey.set(choice().id);
+                          closeSubmenu();
+                        }}
+                      />
+                    )}
+                  </Each>
+                </If>
+                <If when={hasProfiles() && hasSubmenus()}>
+                  <View
+                    style={{
+                      height: 1,
+                      backgroundColor: palette().borderSubtle,
+                      marginVertical: space.xs,
+                      marginHorizontal: POPOVER_ROW_PADDING_X,
+                    }}
+                  />
+                </If>
+                <If when={hasOtherBuiltin()}>
+                  <AgentSubmenuTriggerRow
+                    kind="builtin"
+                    icon="layers"
+                    label={tr("sessions.agentSubmenuBuiltin")}
+                    selected={builtinSubmenuSelected()}
+                    expanded={desktopSubmenu() === "builtin"}
+                    onRef={el => {
+                      if (el) triggerRefs.set("builtin", el);
+                      else triggerRefs.delete("builtin");
+                    }}
+                    onRowLayout={(y, height) => recordRowRect(submenuRowKey("builtin"), y, height)}
+                    onMouseEnter={() => hoverSubmenuTrigger("builtin")}
+                    onMouseLeave={leaveSubmenuTrigger}
+                    onPress={() => pressSubmenuTrigger("builtin")}
+                  />
+                </If>
+                <If when={showExternalSubmenu()}>
+                  <AgentSubmenuTriggerRow
+                    kind="external"
+                    icon="bot"
+                    label={tr("sessions.agentGroupExternal")}
+                    selected={externalSubmenuSelected()}
+                    expanded={desktopSubmenu() === "external"}
+                    onRef={el => {
+                      if (el) triggerRefs.set("external", el);
+                      else triggerRefs.delete("external");
+                    }}
+                    onRowLayout={(y, height) => recordRowRect(submenuRowKey("external"), y, height)}
+                    onMouseEnter={() => hoverSubmenuTrigger("external")}
+                    onMouseLeave={leaveSubmenuTrigger}
+                    onPress={() => pressSubmenuTrigger("external")}
+                  />
+                </If>
+              </View>
+            </Scroll>
+          </If>
+        }
+      >
+        {activeMobile => (
+          <View style={{ gap: POPOVER_ROW_GAP }}>
+            <View
+              role="button"
+              accessibilityLabel="agent-submenu-back"
+              onPress={() => mobileSubmenu.set(null)}
+              style={popoverRowStyle()}
+              hoverStyle={popoverRowHoverStyle()}
+              activeStyle={popoverRowActiveStyle()}
+              focusVisibleStyle={focusRingStyle(-1)}
+            >
+              <ListRowContent
+                icon="chevron-left"
+                title={mobileSubmenuTitle(activeMobile())}
+                titleWeight="500"
+              />
+            </View>
+            <View
+              style={{
+                height: 1,
+                backgroundColor: palette().borderSubtle,
+                marginVertical: space.xs,
+                marginHorizontal: POPOVER_ROW_PADDING_X,
+              }}
+            />
+            <AgentSubmenuContent kind={activeMobile} />
+          </View>
+        )}
       </If>
       <If when={hasNotices()}>
         <View
           style={{
             paddingHorizontal: POPOVER_ROW_PADDING_X,
-            paddingTop: hasBuiltin() || hasExternal() ? space.sm : space.xs,
+            paddingTop: hasContent() ? space.sm : space.xs,
             paddingBottom: space.xs,
-            ...(hasBuiltin() || hasExternal()
+            ...(hasContent()
               ? {
                   borderTopWidth: 1,
                   borderColor: palette().borderSubtle,
@@ -9532,6 +10912,26 @@ function AgentPickerSurface(props: { placement: Placement }) {
           </If>
         </View>
       </If>
+      <PopupPresence when={desktopSubmenu()}>
+        {submenu => (
+          <PopupOverlay
+            anchor={triggerRefs.get(submenu())}
+            placement="right"
+            align="start"
+            offset={POPOVER_PADDING + space.xs}
+            margin={8}
+            onPosition={pos => submenuPlacement.set(pos.placement)}
+          >
+            <AgentSubmenuSurface
+              kind={submenu}
+              placement={submenuPlacement}
+              onMouseEnter={cancelSubmenuLeave}
+              onMouseLeave={scheduleSubmenuLeave}
+              onClose={closeSubmenu}
+            />
+          </PopupOverlay>
+        )}
+      </PopupPresence>
     </View>
   );
 }
@@ -9557,8 +10957,8 @@ function modelHeaderMeta(modelId: string, groups: ModelPickerGroup[]): { label: 
 
 const MODEL_PICKER_MIN_WIDTH = 248;
 const MODEL_PICKER_COMPACT_MIN_WIDTH = 288;
-const MODEL_PICKER_MAX_WIDTH = 348;
-const MODEL_PICKER_COMPACT_MAX_WIDTH = 332;
+const MODEL_PICKER_MAX_WIDTH = 392;
+const MODEL_PICKER_COMPACT_MAX_WIDTH = 360;
 
 /** Lightweight glyph-width estimate (px) so the model picker hugs its catalog without jittering on hover or search. */
 function estimateModelPickerTextPx(text: string, fontSize: number): number {
@@ -9591,7 +10991,7 @@ function estimateModelPickerTextPx(text: string, fontSize: number): number {
 
 function estimateModelPickerWidth(
   groups: ReadonlyArray<ModelPickerGroup>,
-  opts: { compact: boolean; hasFilter: boolean },
+  opts: { compact: boolean; hasFilter: boolean; activeModelId?: string; activeBadge?: string },
 ): number {
   const minW = opts.compact ? MODEL_PICKER_COMPACT_MIN_WIDTH : MODEL_PICKER_MIN_WIDTH;
   const maxW = opts.compact ? MODEL_PICKER_COMPACT_MAX_WIDTH : MODEL_PICKER_MAX_WIDTH;
@@ -9601,6 +11001,9 @@ function estimateModelPickerWidth(
   const deviceSize = textSize(12);
   const chromePadding = POPOVER_PADDING * 2 + POPOVER_ROW_PADDING_X * 2;
   const primaryTagWidth = estimateModelPickerTextPx(tr("models.primary"), tagSize) + 10 + space.chip;
+  const activeBadgeWidth = opts.activeBadge
+    ? estimateModelPickerTextPx(opts.activeBadge, tagSize) + 12 + space.chip
+    : 0;
   const trailingSlot = 30 + space.sm + 12;
 
   let widest =
@@ -9627,8 +11030,9 @@ function estimateModelPickerWidth(
       );
     }
     for (const row of group.rows) {
+      const badgeExtra = row.ref === opts.activeModelId ? activeBadgeWidth : 0;
       const line1 =
-        estimateModelPickerTextPx(row.label, titleSize) + (row.primary ? primaryTagWidth : 0);
+        estimateModelPickerTextPx(row.label, titleSize) + (row.primary ? primaryTagWidth : 0) + badgeExtra;
       const line2 = row.detail ? estimateModelPickerTextPx(row.detail, detailSize) : 0;
       widest = Math.max(widest, chromePadding + Math.max(line1, line2) + trailingSlot);
     }
@@ -10072,10 +11476,19 @@ function ModelPickerSurface(props: {
   const mobileTrayModelId = computed(() =>
     compactLayout() ? (modelConfigPinnedId() ?? "") : "",
   );
+  const activePickerBadge = computed(() => {
+    const parts: string[] = [];
+    const rId = pickerTargetReasoningId();
+    if (rId && rId !== "default") parts.push(pickerTargetReasoningLabel());
+    parts.push(formatContextLengthLabel(pickerTargetContextLength()));
+    return parts.join(" · ");
+  });
   const contentPanelWidth = computed(() =>
     estimateModelPickerWidth(catalog(), {
       compact: compactLayout(),
       hasFilter: providers().length > 0,
+      activeModelId: pickerTargetModelId() ?? undefined,
+      activeBadge: activePickerBadge(),
     }),
   );
   const panelWidth = () => {
@@ -10087,8 +11500,12 @@ function ModelPickerSurface(props: {
     <View
       testID="model-picker"
       style={[
-        menuSurfaceStyle(),
         {
+          borderRadius: radii.xl,
+          borderCurve: "continuous",
+          borderWidth: 0,
+          backgroundColor: palette().popoverBg,
+          boxShadow: palette().shadowOverlay,
           width: panelWidth(),
           padding: 0,
           overflow: "hidden",
@@ -10104,9 +11521,8 @@ function ModelPickerSurface(props: {
           alignItems: "center",
           gap: space.xs,
           paddingHorizontal: space.sm,
-          paddingVertical: space.sm,
-          borderBottomWidth: 1,
-          borderColor: palette().borderSubtle,
+          paddingTop: space.sm,
+          paddingBottom: space.xs,
         }}
       >
         <SearchField
@@ -11246,35 +12662,80 @@ function QueuedPanel() {
         const enter = isHeadlessMotionSync() ? null : liveBlockEnterMotion({ travel: 4, duration: 170 });
         return (
           <ChatComposerQueue
+            integrated
             label="queued-panel"
             toggleLabel="queued-panel-toggle"
             title={tr("sessions.queuedSummary", { count: formatCount(queuedForActive().length) })}
-            controlHeight={compactLayout() ? layout.touchTarget : undefined}
+            count={formatCount(queuedForActive().length)}
+            controlHeight={compactLayout() ? layout.touchTarget : 28}
             leading={<Icon name="clock" size={12} color={palette().textMuted} />}
+            actions={
+              <If when={queuedForActive().length > 1}>
+                <View
+                  role="button"
+                  accessibilityLabel="queued-panel-clear"
+                  onPress={() => void clearQueuedForActive()}
+                  style={{
+                    paddingHorizontal: space.sm,
+                    paddingVertical: space.xs,
+                    borderRadius: radii.pill,
+                    cursor: "pointer",
+                    userSelect: "none",
+                    ...paintTransition(MOTION_DURATION.fast),
+                  }}
+                  hoverStyle={{ backgroundColor: palette().surfaceSubtle }}
+                  activeStyle={tactileActiveStyle(0.95)}
+                  focusVisibleStyle={focusRingStyle(-1)}
+                >
+                  <Text
+                    style={{
+                      color: palette().textMuted,
+                      fontSize: textSize(11),
+                      lineHeight: textLineHeight(11, 1.3),
+                      fontWeight: "500",
+                    }}
+                  >
+                    {tr("sessions.queuedClearAll")}
+                  </Text>
+                </View>
+              </If>
+            }
             open={!queueCollapsed()}
             onOpenChange={open => queueCollapsed.set(!open)}
             style={enter?.style}
           >
             <Scroll smoothWheel style={{ maxHeight: 168, minHeight: 0 }} scrollbar={true}>
-              <View>
+              <View style={{ gap: space.hair }}>
                 <Each of={queuedForActive()} key={item => item.id}>
                   {(item, index) => (
                     <ChatComposerQueueItem
-                      leading={<If when={queuedForActive().length > 1}>
-                        <Text
+                      integrated
+                      leading={
+                        <View
                           style={{
-                            width: 14,
+                            width: 18,
+                            height: 18,
+                            borderRadius: radii.xs,
+                            backgroundColor: palette().surfaceSubtle,
+                            alignItems: "center",
+                            justifyContent: "center",
                             flexShrink: 0,
-                            color: palette().textMuted,
-                            fontSize: textSize(11),
-                            lineHeight: textLineHeight(11, 1.3),
-                            fontVariant: ["tabular-nums"],
-                            textAlign: "center",
                           }}
                         >
-                          {String(index() + 1)}
-                        </Text>
-                      </If>}
+                          <Text
+                            style={{
+                              color: palette().textMuted,
+                              fontSize: textSize(10.5),
+                              lineHeight: textLineHeight(10.5, 1.2),
+                              fontWeight: "600",
+                              fontVariant: ["tabular-nums"],
+                              textAlign: "center",
+                            }}
+                          >
+                            {String(index() + 1)}
+                          </Text>
+                        </View>
+                      }
                       message={<PromptReferenceText
                         labelPrefix="queued-prompt-reference"
                         text={composerReferenceDisplayText(item().referenceDraft, item().content) || formatPlural(
@@ -11307,10 +12768,8 @@ function QueuedPanel() {
                               gap: 3,
                               paddingHorizontal: space.chip,
                               paddingVertical: 2,
-                              borderRadius: radii.xs,
-                              backgroundColor: palette().surfaceTertiary,
-                              borderWidth: 1,
-                              borderColor: palette().borderSubtle,
+                              borderRadius: radii.sm,
+                              backgroundColor: palette().surfaceSubtle,
                             }}
                           >
                             <Icon name="image" size={11} color={palette().textMuted} />
@@ -11353,6 +12812,7 @@ function QueuedPanel() {
                           icon="arrow-up"
                           size="xs"
                           variant="annotation"
+                          disabled={item().status === "steering_pending"}
                           tooltip={tr("sessions.sendNow")}
                           accessibilityLabel={tr("sessions.sendNow")}
                           onPress={() => void sendQueuedNow(item().id)}
@@ -11409,10 +12869,8 @@ function QueuedPanel() {
                 <If when={queueFallbackReason().length > 0}>
                   <View
                     style={{
-                      paddingHorizontal: space.md,
+                      paddingHorizontal: space.sm,
                       paddingVertical: space.xs,
-                      borderTopWidth: 1,
-                      borderColor: palette().borderSubtle,
                     }}
                   >
                     <Text
@@ -11605,6 +13063,7 @@ function SecondaryHeader(props?: { auxPaneHosted?: boolean }) {
       deviation={compact => (
         <DeviationChip
           sessionId={secondarySessionId}
+          deviceId={secondarySessionDevice}
           accessibilityLabel="secondary-session-permission-deviation"
           compact={compact}
         />
@@ -11831,7 +13290,6 @@ function SecondaryTranscript() {
   let listRef: ListRef | undefined;
   let lastSessionKey = secondarySessionKey();
   let skipNextSecondarySessionReset: string | null = null;
-  const loadingEarlierSec = signal(false);
   const secActiveRailKey = signal("");
   let secFirstViewableIndex = -1;
   let secViewableCount = 0;
@@ -11849,7 +13307,10 @@ function SecondaryTranscript() {
   };
 
   const secScroll = createTranscriptScrollController({
-    onAtBottom: syncSecRailForLatest,
+    onAtBottom: () => {
+      syncSecRailForLatest();
+      resumeSecondaryAutoBackfill({ onlyIfPaused: true });
+    },
     onScrollStart: () => {
       if (hoveredSecondaryTurnKey()) hoveredSecondaryTurnKey.set("");
     },
@@ -11897,23 +13358,22 @@ function SecondaryTranscript() {
   };
   secondaryPaneUiBridge = uiBridge;
   registerSecondaryAutoBackfillGuard(() => secScroll.following());
-  registerSecondaryBeforePrependListener(null);
   cleanup(() => {
     if (secondaryPaneUiBridge === uiBridge) secondaryPaneUiBridge = null;
     registerSecondaryAutoBackfillGuard(null);
-    registerSecondaryBeforePrependListener(null);
     secScroll.dispose();
     listRef = undefined;
   });
 
-  const showEarlierSecTurns = async (): Promise<void> => {
-    if (loadingEarlierSec() || !secondaryHasEarlierTurns()) return;
-    loadingEarlierSec.set(true);
-    secScroll.detachForNavigation(300);
+  const showEarlierSecTurns = async (options?: { force?: boolean }): Promise<void> => {
+    if (!canLoadSecondaryEarlierTurnsNow(options)) return;
+    secScroll.detachForEarlierHistory();
     try {
-      await loadSecondaryEarlierTurns();
-    } finally {
-      loadingEarlierSec.set(false);
+      await loadSecondaryEarlierTurns(options);
+    } catch (error) {
+      if (options?.force) {
+        secondaryTurnError.set(error instanceof Error ? error.message : String(error));
+      }
     }
   };
 
@@ -11927,24 +13387,31 @@ function SecondaryTranscript() {
     !secondaryLiveTurn();
 
   const secPromptTriggerKey = () => {
-    const prompt = secondaryLiveUserPrompt();
-    const steeredLen = secondaryLiveTurn()?.steeredMessages?.length ?? 0;
-    const hasPrompt = Boolean(prompt.text || prompt.images.length > 0 || prompt.referenceDraft?.references.length || steeredLen > 0);
-    if (!hasPrompt) return "";
-    return `${prompt.createdAt ?? ""}|${prompt.text}|${prompt.images.length}|${prompt.referenceDraft?.references.length ?? 0}|${steeredLen}`;
+    const live = secondaryLiveTurn();
+    const openKey = secondarySessionKey();
+    const liveMatches = Boolean(
+      live?.turnId && live.sessionId === secondarySessionId() && (live.deviceId ?? "") === secondarySessionDevice(),
+    );
+    const pending = secondaryPendingTurnState();
+    const pendingMatches = Boolean(pending && (!pending.sessionKey || !openKey || pending.sessionKey === openKey));
+    return livePromptTriggerKey({
+      sessionKey: openKey,
+      liveTurnId: liveMatches ? live?.turnId : null,
+      liveSettling: liveMatches ? Boolean(live?.settling) : false,
+      pendingSubmissionId: pendingMatches ? pending?.submissionId : null,
+      pendingTurnId: pendingMatches ? pending?.turnId : null,
+      prompt: secondaryLiveUserPrompt(),
+      steeredCount: liveMatches ? live?.steeredMessages?.length ?? 0 : 0,
+    });
   };
   let lastSecPromptKey = secPromptTriggerKey();
-  let lastSecFollowStructureKey = "";
-  let lastSecFollowTailKey = "";
-  let lastSecFollowStructuralCount = 0;
+  const secFollowTracker = createTranscriptFollowTracker(secScroll);
 
   const commitSecondarySessionSwitch = (nextStageKey: string) => {
     const key = nextStageKey === "empty" ? null : nextStageKey;
     if (key !== lastSessionKey) {
       lastSessionKey = key;
-      lastSecFollowStructureKey = "";
-      lastSecFollowTailKey = "";
-      lastSecFollowStructuralCount = 0;
+      secFollowTracker.reset();
       hoveredSecondaryTurnKey.set("");
       if (key && key === skipNextSecondarySessionReset) {
         skipNextSecondarySessionReset = null;
@@ -11961,6 +13428,9 @@ function SecondaryTranscript() {
     const key = secPromptTriggerKey();
     if (key && key !== lastSecPromptKey) {
       lastSecPromptKey = key;
+      if (skipNextSecondarySessionReset && untracked(secondarySessionKey) === skipNextSecondarySessionReset) {
+        return;
+      }
       secScroll.jumpToEnd({ animated: false });
     } else if (!key) {
       lastSecPromptKey = "";
@@ -11982,31 +13452,16 @@ function SecondaryTranscript() {
     const liveStepCount = currentLiveId
       ? liveRounds.reduce((sum, round) => sum + round.tools.length + (round.thinking ? 1 : 0), 0)
       : 0;
-    const nextTailKey = [
-      id ?? "",
-      dev,
-      blocks.lastStructuralRowKey,
-      currentLiveId,
-      currentLiveId ? liveRounds.length : 0,
+    secFollowTracker.observe({
+      sessionId: id,
+      deviceId: dev,
+      blocks,
+      liveTurnId: currentLiveId,
+      liveRoundCount: currentLiveId ? liveRounds.length : 0,
       liveStepCount,
-      currentLiveId ? live?.steeredMessages?.length ?? 0 : 0,
-      secondaryAwaitingResponse() ? 1 : 0,
-    ].join("|");
-    const nextFollowKey = `${nextTailKey}|${blocks.structuralRowCount}`;
-    if (nextFollowKey !== lastSecFollowStructureKey) {
-      const prependedOnly =
-        lastSecFollowStructureKey !== "" &&
-        nextTailKey === lastSecFollowTailKey &&
-        blocks.structuralRowCount > lastSecFollowStructuralCount;
-      lastSecFollowStructureKey = nextFollowKey;
-      lastSecFollowTailKey = nextTailKey;
-      lastSecFollowStructuralCount = blocks.structuralRowCount;
-      if (prependedOnly) {
-        secScroll.notifyPrepended();
-      } else {
-        secScroll.notifyContentChanged();
-      }
-    }
+      steeredCount: currentLiveId ? live?.steeredMessages?.length ?? 0 : 0,
+      awaitingResponse: secondaryAwaitingResponse(),
+    });
   });
 
   const showSecondaryWelcome = computed(
@@ -12028,9 +13483,9 @@ function SecondaryTranscript() {
       blocks={secondaryTranscriptBlocks}
       visibleTurnRows={secondaryVisibleTurnRows}
       railTurnRows={secondaryRailTurnRows}
-      hasEarlier={() => secondaryHasEarlierTurns() && secondaryTurns().length > 0}
-      loadingEarlier={loadingEarlierSec}
-      onLoadEarlier={() => void showEarlierSecTurns()}
+      hasEarlier={secondaryHasEarlierTurns}
+      loadingEarlier={secondaryLoadingEarlierTurns}
+      onLoadEarlier={opts => void showEarlierSecTurns(opts)}
       scrollController={secScroll}
       onListRef={el => {
         listRef = el;
@@ -12090,6 +13545,7 @@ function SecondaryComposerDock() {
     const wsRoot = secondaryWorkspaceRoot();
     if (id) {
       void loadSessionPermissionMode(id, {
+        deviceId: secondarySessionDevice(),
         workspaceId: wsId,
         workspacePath: wsRoot,
         turnId: secondaryRunningTurnId(),
@@ -12110,6 +13566,7 @@ function SecondaryComposerDock() {
     focusPane(1);
     permissionModeTarget.set({
       sessionId: id,
+      deviceId: secondarySessionDevice(),
       workspaceId: secondaryWorkspaceId(),
       workspacePath: secondaryWorkspaceRoot(),
       turnId: secondaryRunningTurnId(),
@@ -12135,6 +13592,13 @@ function SecondaryComposerDock() {
       isVisible: target.isVisible,
       onAddImage: item => attachImageToDraft(target, item),
       onAddFile: item => attachFileToDraft(target, item),
+      onInsertText: text => {
+        if (target.isVisible()) {
+          insertDroppedText(inputRef, secondaryComposerText, secondaryComposerText.set, text);
+        } else {
+          target.update(draft => ({ ...draft, text: appendDroppedText(draft.text, text) }));
+        }
+      },
       onNotice: (message, tone = "error") => {
         if (target.isVisible()) pushToast(localizeHostError(message), tone);
       },
@@ -12236,6 +13700,12 @@ function SecondaryComposerDock() {
       showPermissionShield={!followed()}
       onOpenPermissionPicker={anchor => openSecondaryPermissionPicker(anchor, "end")}
       showContextRing={!followed()}
+      header={
+        <GoalStrip prefix="secondary-" embedded target={() => {
+          const id = secondarySessionId();
+          return id ? { sessionId: id, deviceId: secondarySessionDevice(), workspaceId: secondaryWorkspaceId() } : null;
+        }} />
+      }
       aboveCard={
         <If when={secondaryExternalHistory.history()}>
           {history => <ExternalHistoryBanner history={history()} sessionKey={secondarySessionKey()} sessionId={secondarySessionId()}
@@ -12344,7 +13814,6 @@ function SecondarySessionPane(props?: { auxPaneHosted?: boolean }) {
     <SessionPaneShell
       testID="secondary-session-pane"
       onInteract={activateSecondary}
-      onPress={() => (splitPaneOpen() && focusedPane() !== 1 ? activateSecondary : undefined)}
       style={() => ({
         flexGrow: 1 - sessionSplitRatio(),
         flexShrink: 1,
@@ -12352,13 +13821,7 @@ function SecondarySessionPane(props?: { auxPaneHosted?: boolean }) {
         minWidth: SESSION_PANE_MIN_WIDTH,
       })}
       header={<SecondaryHeader auxPaneHosted={props?.auxPaneHosted} />}
-      banners={<>
-        <RemoteWorkspaceStatusBanner compact={true} workspace={secondaryWorkspaceRecord} />
-        <GoalStrip prefix="secondary-" target={() => {
-          const id = secondarySessionId();
-          return id ? { sessionId: id, deviceId: secondarySessionDevice(), workspaceId: secondaryWorkspaceId() } : null;
-        }} />
-      </>}
+      banners={<RemoteWorkspaceStatusBanner compact={true} workspace={secondaryWorkspaceRecord} />}
       transcript={
         <If when={Boolean(secondarySessionId())} else={<SecondaryEmptyPicker />}>
           <SecondaryTranscript />
@@ -12538,6 +14001,11 @@ function BtwSessionPane(props?: { compact?: boolean; auxPaneHosted?: boolean }) 
   const current = () => sideQuestion();
   const history = () => sideQuestionHistory();
   const running = computed(() => current()?.state === "running");
+  const supportsSave = computed(() => {
+    const device = current()?.deviceId;
+    return !fleetActive() || (transportKind() === "native" && device === entryDeviceId()) ||
+      Boolean(device && fleetDeviceById(device)?.hostCapabilities?.includes("whole_session_copy_v1"));
+  });
   const canSend = computed(
     () =>
       !running() && !sideQuestionClosing() && !sideQuestionStopping() &&
@@ -12704,6 +14172,7 @@ function BtwSessionPane(props?: { compact?: boolean; auxPaneHosted?: boolean }) 
     const parent = currentSideQuestionParent();
     if (childId && parent) {
       void loadSessionPermissionMode(childId, {
+        deviceId: parent.deviceId,
         workspaceId: parent.workspaceId ?? null,
         workspacePath: parent.workspacePath ?? "",
         turnId: current()?.turnId ?? null,
@@ -12728,6 +14197,7 @@ function BtwSessionPane(props?: { compact?: boolean; auxPaneHosted?: boolean }) 
     if (!isCompact) focusPane(1);
     permissionModeTarget.set({
       sessionId: sideQuestionChildId() ?? parent.sessionId,
+      deviceId: parent.deviceId,
       workspaceId: parent.workspaceId ?? null,
       workspacePath: parent.workspacePath ?? "",
       turnId: current()?.turnId ?? null,
@@ -12755,6 +14225,7 @@ function BtwSessionPane(props?: { compact?: boolean; auxPaneHosted?: boolean }) 
       idPrefix: "btw-",
       onAddImage: addSideQuestionImageAttachment,
       onAddFile: addSideQuestionFileAttachment,
+      onInsertText: text => insertDroppedText(btwComposerInputRef, sideQuestionDraft, sideQuestionDraft.set, text),
       onNotice: (message, tone = "error") => pushToast(localizeHostError(message), tone),
       onFocus: () => btwComposerInputRef?.focus(),
     };
@@ -12782,7 +14253,6 @@ function BtwSessionPane(props?: { compact?: boolean; auxPaneHosted?: boolean }) 
       accessibilityLabel="side-question-sheet"
       interactive={() => !isCompact}
       onInteract={activateBtw}
-      onPress={() => (!isCompact && sideQuestionOpen() && focusedPane() !== 1 ? activateBtw : undefined)}
       style={() =>
         isCompact
           ? { flex: 1 }
@@ -12811,6 +14281,7 @@ function BtwSessionPane(props?: { compact?: boolean; auxPaneHosted?: boolean }) 
             deviation={compact => (
               <DeviationChip
                 sessionId={sideQuestionChildId}
+                deviceId={() => currentSideQuestionParent()?.deviceId ?? ""}
                 accessibilityLabel="btw-session-permission-deviation"
                 compact={compact}
               />
@@ -12824,6 +14295,20 @@ function BtwSessionPane(props?: { compact?: boolean; auxPaneHosted?: boolean }) 
                     accessibilityLabel="side-question-new"
                     tooltip={tr("nav.newSession")}
                     onPress={() => requestSideQuestionClose(undefined, "reset")}
+                  />
+                </If>
+                <If when={history().length > 0 && supportsSave() && !sideQuestionUnsupported()}>
+                  <IconButton
+                    icon="pin"
+                    size="xs"
+                    testID="side-question-save"
+                    accessibilityLabel={tr("btw.saveAsSession")}
+                    tooltip={tr("btw.saveAsSession")}
+                    disabled={running() || !current()?.workspaceId || sideQuestionClosing() || sideQuestionStopping()}
+                    onPress={() => void saveSideQuestionAsSession((id, device, workspace) => {
+                      if (compactLayout()) selectSession(id, device, workspace);
+                      else selectSecondarySession(id, device, workspace);
+                    }).catch(error => pushToast(tr("btw.saveFailed", { error: localizeHostError(error) }), "error"))}
                   />
                 </If>
                 <IconButton
@@ -13121,7 +14606,7 @@ function SessionWorkspace(props: SessionsSceneProps) {
     dividerLeaveTimer = setTimeout(() => {
       dividerLeaveTimer = null;
       dividerNear.set(false);
-    }, 120);
+    }, 200);
   };
   cleanup(() => {
     if (dividerLeaveTimer) {
@@ -13166,7 +14651,6 @@ function SessionWorkspace(props: SessionsSceneProps) {
         onInteract={() => {
           if (anyRightSplitOpen()) focusPane(0);
         }}
-        onPress={() => (anyRightSplitOpen() && focusedPane() !== 0 ? () => focusPane(0) : undefined)}
         controlInsets={() => reserveSpaceForPanes() ? {} : overlayInset()}
         style={() => ({
           flexGrow: showSplit() ? sessionSplitRatio() : 1,
@@ -13175,12 +14659,7 @@ function SessionWorkspace(props: SessionsSceneProps) {
           minWidth: showSplit() ? SESSION_PANE_MIN_WIDTH : 0,
         })}
         header={<ConversationHeader paneToRight={showSplit} auxPaneHosted={props?.auxPaneHosted} />}
-        banners={
-          <>
-            <RemoteWorkspaceStatusBanner />
-            <GoalStrip />
-          </>
-        }
+        banners={<RemoteWorkspaceStatusBanner />}
         transcript={<Transcript />}
         preComposer={
           <>
@@ -13266,8 +14745,7 @@ function SessionWorkspace(props: SessionsSceneProps) {
             onReset={() => setSessionSplitRatio(SESSION_SPLIT_DEFAULT_RATIO)}
           />
           <If when={canSwapSplit() && dividerNear()}>
-            <View
-              role="button"
+            <NativeButton
               tooltip={resolveTooltip(tr("sessions.splitSwap"))}
               accessibilityLabel="split-divider-swap"
               onMouseEnter={enterDividerNear}
@@ -13299,7 +14777,7 @@ function SessionWorkspace(props: SessionsSceneProps) {
               focusVisibleStyle={baseFocusRingStyle()}
             >
               <Icon name="arrow-left-right" size={12} color={palette().textSecondary} />
-            </View>
+            </NativeButton>
           </If>
         </View>
         <If when={showSecondarySplit()} else={<BtwSessionPane auxPaneHosted={props?.auxPaneHosted} />}>

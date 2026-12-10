@@ -679,13 +679,25 @@ mod tests {
     #[test]
     fn recognizes_all_image_content_dialects_and_keeps_non_image_parts() {
         let dialects = [
-            image("pixels"),
-            json!({"type": "input_image", "image_url": "data:image/png;base64,pixels"}),
-            json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "pixels"}}),
-            json!({"inline_data": {"mime_type": "image/png", "data": "pixels"}}),
-            json!({"inlineData": {"mimeType": "image/png", "data": "pixels"}}),
+            (ApiFormat::OpenAIChat, image("pixels")),
+            (
+                ApiFormat::OpenAIResponses,
+                json!({"type": "input_image", "image_url": "data:image/png;base64,pixels"}),
+            ),
+            (
+                ApiFormat::Anthropic,
+                json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "pixels"}}),
+            ),
+            (
+                ApiFormat::Gemini,
+                json!({"inline_data": {"mime_type": "image/png", "data": "pixels"}}),
+            ),
+            (
+                ApiFormat::Gemini,
+                json!({"inlineData": {"mimeType": "image/png", "data": "pixels"}}),
+            ),
         ];
-        for image_part in dialects {
+        for (format, image_part) in dialects {
             let text = json!({"type": "text", "text": "Preserve this text."});
             let parts = vec![
                 image_part.clone(),
@@ -693,8 +705,12 @@ mod tests {
                 image_part.clone(),
                 image_part,
             ];
-            let projected =
-                project(vec![Message::user(json!(parts).to_string())], Some(2)).unwrap();
+            let projected = super::project(
+                vec![Message::user(json!(parts).to_string())],
+                Some(2),
+                format,
+            )
+            .unwrap();
             let parts: Vec<Value> =
                 serde_json::from_str(projected[0].content.as_deref().unwrap()).unwrap();
             assert_eq!(parts.iter().filter(|part| is_image_part(part)).count(), 2);
@@ -775,7 +791,12 @@ mod tests {
                     {"type": "text", "text": "Inspect these images."}
                 ]).to_string());
             }
-            let projected = project(vec![user, tool_images("a", 2)], Some(3)).unwrap();
+            let projected = super::project(
+                vec![user, tool_images("a", 2)],
+                Some(3),
+                ApiFormat::parse(format).unwrap(),
+            )
+            .unwrap();
             let wire = match format {
                 "openai" => json!(OpenAIMessageConverter::convert_messages(projected)),
                 "responses" => {

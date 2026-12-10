@@ -1,6 +1,8 @@
 import { expect, open, test } from "nsh/test";
 import {
   formatBucket,
+  formatCompactDuration,
+  formatCompactRelativeTime,
   formatDate,
   formatDuration,
   formatMonthYear,
@@ -697,13 +699,15 @@ test("the composer's agent comes from the host catalogue and the shared preferen
     workspacePath: "/repo",
   });
 
-  // The composer mode picker offers only the four harness profiles (no agents section or footer hint).
+  // The top level offers only the four main modes plus secondary menu triggers; non-profile agents live in the submenu.
   await app.press("agent-picker");
   await app.waitFor("✓ Creative");
   expect(app.shows("agent-option-Minimal")).toBe(true);
   expect(app.shows("agent-option-Standard")).toBe(true);
   expect(app.shows("agent-option-Ultimate")).toBe(true);
   expect(app.shows("agent-option-Creative")).toBe(true);
+  expect(app.shows("agent-submenu-builtin")).toBe(true);
+  expect(app.shows("agent-submenu-external")).toBe(true);
   expect(app.texts()).not.toContain("Deep research");
   expect(app.texts()).not.toContain("OpenCode");
   expect(app.texts()).not.toContain("Claw");
@@ -713,13 +717,26 @@ test("the composer's agent comes from the host catalogue and the shared preferen
   expect(app.texts()).not.toContain(creativeDescription);
   await app.hover("agent-option-Creative");
   await app.waitFor(creativeDescription);
+
+  // Hovering the built-in agents submenu opens the cascading secondary menu beside the primary popover.
+  const mainBox = app.layout("id:agent-picker-popover")!;
+  await app.hover("agent-submenu-builtin");
+  await app.waitFor("id:agent-picker-submenu");
+  expect(app.shows("agent-option-DeepResearch")).toBe(true);
+  expect(app.shows("agent-option-opencode")).toBe(true);
+  const subBox = app.layout("id:agent-picker-submenu")!;
+  expect(subBox.x >= mainBox.x + mainBox.width || subBox.x + subBox.width <= mainBox.x).toBe(true);
+
+  // Moving hover back onto a main mode closes the cascading submenu cleanly.
+  await app.hover("agent-option-Standard");
+  await app.waitFor("id:agent-picker-submenu", { state: "gone" });
 });
 
-for (const [locale, labels, paperLabel] of [
-  ["zh-CN", ["极简", "标准", "极致", "创造"], "论文写作"],
-  ["zh-TW", ["極簡", "標準", "極致", "創造"], "論文寫作"],
+for (const [locale, labels, researchLabel, paperLabel, builtinSubmenuLabel] of [
+  ["zh-CN", ["极简", "标准", "极致", "创造"], "深度研究", "论文写作", "内置智能体"],
+  ["zh-TW", ["極簡", "標準", "極致", "創造"], "深度研究", "論文寫作", "內建智能體"],
 ] as const) {
-  test(`the agent picker localizes built-in profiles in ${locale} and omits non-profile agents`, async () => {
+  test(`the agent picker localizes built-in profiles and secondary built-in agents in ${locale}`, async () => {
     const profileIds = ["Minimal", "Standard", "Ultimate", "Creative"];
     const backend = createBackend({
       agentModes: [
@@ -741,9 +758,27 @@ for (const [locale, labels, paperLabel] of [
     expect(app.shows("agent-option-DeepResearch")).toBe(false);
     expect(app.shows("agent-option-PaperWriting")).toBe(false);
     expect(app.shows("agent-option-custom")).toBe(false);
+    expect(app.shows(`label:agent-submenu-builtin >> text:${builtinSubmenuLabel}`)).toBe(true);
+
+    // Opening the Built-in agents submenu reveals localized built-in and custom agents with active checkmark.
+    await app.press("agent-submenu-builtin");
+    await app.waitFor("agent-option-DeepResearch");
+    expect(app.shows(`label:agent-option-DeepResearch >> text:${researchLabel}`)).toBe(true);
+    expect(app.shows(`label:agent-option-PaperWriting >> text:${paperLabel}`)).toBe(true);
+    expect(app.shows(`✓ ${paperLabel}`)).toBe(true);
+    expect(app.shows("label:agent-option-custom >> text:My agent")).toBe(true);
+
+    // Selecting a built-in agent from the submenu binds it and closes the picker.
+    await app.press("agent-option-DeepResearch");
+    await app.waitFor(`label:agent-picker >> text:${researchLabel}`);
+    expect(backend.sessionModeWrites[0]?.modeId).toBe("DeepResearch");
+
+    // Switching back to one of the 4 main modes from the first level still works directly.
+    await app.press("agent-picker");
+    await app.waitFor("agent-option-Creative");
     await app.press("agent-option-Creative");
     await app.waitFor(`label:agent-picker >> text:${labels[3]}`);
-    expect(backend.sessionModeWrites[0]?.modeId).toBe("Creative");
+    expect(backend.sessionModeWrites[1]?.modeId).toBe("Creative");
   });
 }
 
@@ -1825,6 +1860,21 @@ test("i18n normalizes locales, translates reactively across en-US/zh-CN/zh-TW, a
     expect(weekdayShortLabels(true)[0]).toBe("一");
     expect(formatRelativeTime(1_000_000 - 5 * 60_000, 1_000_000)).toBe("5 分钟前");
     expect(formatRelativeTime(1_000_000 + 2 * 3_600_000, 1_000_000)).toBe("2 小时后");
+    expect(formatCompactRelativeTime(1_000_000 - 400, 1_000_000)).toBe("1s");
+    expect(formatCompactRelativeTime(1_000_000 - 19 * 60_000, 1_000_000)).toBe("19m");
+    expect(formatCompactRelativeTime(1_000_000 - 16 * 3_600_000, 1_000_000)).toBe("16h");
+    expect(formatCompactRelativeTime(1_000_000 - 2 * 86_400_000, 1_000_000)).toBe("2d");
+    expect(formatCompactRelativeTime(1_000_000 - 14 * 86_400_000, 1_000_000)).toBe("2w");
+    expect(formatCompactRelativeTime(1_000_000 - 65 * 86_400_000, 1_000_000)).toBe("2mo");
+    expect(formatCompactRelativeTime(1_000_000 - 400 * 86_400_000, 1_000_000)).toBe("1y");
+    expect(formatCompactDuration(450)).toBe("450ms");
+    expect(formatCompactDuration(999.6)).toBe("1s");
+    expect(formatCompactDuration(1_200)).toBe("1s");
+    expect(formatCompactDuration(17_600)).toBe("18s");
+    expect(formatCompactDuration(59_500)).toBe("1m");
+    expect(formatCompactDuration(62_000)).toBe("1m2s");
+    expect(formatCompactDuration(3_723_000)).toBe("1h2m3s");
+    expect(formatCompactDuration(90_061_000)).toBe("1d1h1m1s");
     expect(formatDate(Date.UTC(2026, 10, 19, 12, 0))).toContain("2026年");
     expect(formatTimestamp(Date.UTC(2026, 10, 19, 12, 30))).toContain("年");
     expect(formatBucket("2026-01-02T00:00:00Z", false)).toContain("月");
@@ -2179,7 +2229,7 @@ test("Settings › Shortcuts lists the shell's shortcuts with their keys and wri
   await app.waitFor("Keyboard shortcuts");
   await app.waitFor("shortcut-keys-search.global");
   expect(app.texts()).toContain("Show or hide the sidebar");
-  expect(app.texts()).toContain("⌘B");
+  expect(app.shows("label:⌘B")).toBe(true);
   // The fixture's legacy entries name no shell shortcut: nothing shows as changed.
   expect(app.shows("shortcut-reset-all")).toBe(false);
   expect(backend.settingsWrites.filter(entry => entry.path.startsWith("app.keybindings"))).toHaveLength(0);
@@ -3923,18 +3973,19 @@ test("the MCP JSON editor guards draft exits and blocks stale saves until the st
   expect(app.enabled("settings-unsaved-save")).toBe(false);
   await app.press("settings-unsaved-keep");
   expect(app.value("mcp-json")).toBe("{}");
-  const sceneBack = app.shows("nav-back") ? "nav-back" : "topbar-nav-back";
-  await app.press(sceneBack);
+  await app.keyboard.press("escape");
+  if (!app.shows("settings-unsaved-dialog")) await app.keyboard.press("escape");
   await app.waitFor("settings-unsaved-dialog");
   await app.press("settings-unsaved-keep");
   expect(app.value("mcp-json")).toBe("{}");
 
   const draft = JSON.stringify({ ...stored, localDraft: true });
   await app.clear("mcp-json");
-  await app.type("mcp-json", draft);
+  await app.paste("mcp-json", { text: draft });
   const moved = JSON.stringify({ ...stored, otherClientEdit: true });
   backend.changeMcpDocumentElsewhere(moved);
-  await app.press("nav-settings-page-general");
+  await app.press("mcp-json-cancel");
+  await app.waitFor("settings-unsaved-dialog");
   await app.press("settings-unsaved-save");
   await app.waitFor("Not saved");
   expect(app.shows("settings-unsaved-dialog")).toBe(false);
@@ -3951,20 +4002,26 @@ test("the MCP JSON editor guards draft exits and blocks stale saves until the st
   await app.waitUntil(() => app.value("mcp-json") === moved);
   const merged = JSON.stringify({ ...JSON.parse(moved), localDraft: true });
   await app.clear("mcp-json");
-  await app.type("mcp-json", merged);
-  await app.press("nav-settings-page-general");
+  await app.paste("mcp-json", { text: merged });
+  await app.press("mcp-json-cancel");
+  await app.waitFor("settings-unsaved-dialog");
   await app.press("settings-unsaved-save");
-  await app.waitFor("Interface language");
+  await app.waitFor("mcp-json-editor", { state: "gone" });
   expect(backend.mcpSaves).toEqual([{ jsonConfig: merged, expectedFingerprint: "fp-2" }]);
   expect(app.shows("mcp-json-editor")).toBe(false);
+  await app.press("nav-settings-page-general");
+  await app.waitFor("Interface language");
 
   await app.press("nav-settings-page-mcp");
   await app.press("mcp-json-toggle");
   await app.clear("mcp-json");
   await app.type("mcp-json", '{"mcpServers":{}}');
-  await app.press(sceneBack);
+  await app.press("mcp-json-cancel");
   await app.waitFor("settings-unsaved-dialog");
   await app.press("settings-unsaved-discard");
+  await app.waitFor("mcp-json-editor", { state: "gone" });
+  const sceneBack = app.shows("nav-back") ? "nav-back" : "topbar-nav-back";
+  await app.press(sceneBack);
   await app.waitFor("nav-settings-page-mcp", { state: "gone" });
   expect(backend.mcpSaves).toHaveLength(1);
 });

@@ -1,7 +1,7 @@
 import { cleanup, Clipboard, effect, keymap as keyboard, signal, type Bounds, type PasteEvent, type Point } from "nsh";
 import {
   createRichEditor, defineExtension, Document, HardBreak, Paragraph, RichEditor, RichEditorPlugin,
-  history, keymap, setTextSelection, type RichEditorRef, type RichNodeJSON, type RichStepJSON,
+  history, keymap, scrollIntoView, setTextSelection, type RichEditorRef, type RichNodeJSON, type RichStepJSON,
 } from "nsh/base";
 import { tr } from "../i18n";
 import { promptReferenceParts, promptReferencesIn } from "../promptReferences";
@@ -141,10 +141,10 @@ export function PromptReferenceEditor(props: {
   suggestionActive?: () => boolean;
   onAcceptSuggestion?: () => void;
   pickerOpen?: () => boolean;
+  pickerDrillOpen?: () => boolean;
   onChange: (draft: string, caret: number) => void;
   onSelection?: (selection: ComposerSelection) => void;
   onCaretMove?: (bounds: Bounds) => void;
-  onContentHeightChange?: (height: number) => void;
   onFocus?: () => void;
   onBlur?: () => void;
   onComposition?: (composing: boolean) => void;
@@ -156,7 +156,6 @@ export function PromptReferenceEditor(props: {
 }) {
   let ref: RichEditorRef | undefined;
   const menuPosition = signal<Point | null>(null);
-  const contentHeight = signal(props.minHeight);
   let composition = false;
   let mounted = true;
   const resetComposition = () => {
@@ -171,6 +170,11 @@ export function PromptReferenceEditor(props: {
   });
   const pickerKeys = new RichEditorPlugin("composer-picker").captureKeys(
     ["ArrowUp", "ArrowDown", "Escape", "Tab"], key => {
+      if (mounted && !composition && !editor.composing) props.onPickerKey?.(key);
+    },
+  );
+  const pickerDrillKeys = new RichEditorPlugin("composer-picker-drill").captureKeys(
+    ["ArrowRight", "ArrowLeft"], key => {
       if (mounted && !composition && !editor.composing) props.onPickerKey?.(key);
     },
   );
@@ -201,7 +205,7 @@ export function PromptReferenceEditor(props: {
   const behavior = defineExtension({
     name: "composerBehavior",
     priority: 1000,
-    addProseMirrorPlugins: () => [submitKeys, pickerKeys, escapeKey, suggestionKeys, shortcutKeys, pastePlugin, copyKeys, history(), keymap({
+    addProseMirrorPlugins: () => [submitKeys, pickerKeys, pickerDrillKeys, escapeKey, suggestionKeys, shortcutKeys, pastePlugin, copyKeys, history(), keymap({
       "Mod-z": { command: "undo" },
       "Mod-y": { command: "redo" },
       "Mod-Shift-z": { command: "redo" },
@@ -214,14 +218,29 @@ export function PromptReferenceEditor(props: {
   const initialDoc = draftDocument(initialText);
   let projection = draftProjection(initialDoc);
   const end = projection.positionAt(initialText.length);
+  // NSH v0.9.0's RichEditor starts with an empty native input sink (`sink_value = ""`)
+  // and only primes `sink_context()` after a click, key, or outside state change (`#4862`).
+  // With `autoFocus` on non-empty initial text, starting at pos 1 and advancing to `end`
+  // on mount focus seeds the sink before the first keystroke so typing a character matching
+  // the 8-byte macOS sink prefix (e.g. " ") cannot trip `#4440`'s strict refill check.
+  let syncedInitialSink = !props.autoFocus || end <= 1;
   const editor = createRichEditor({
     doc: initialDoc,
-    selection: { type: "text", anchor: end, head: end },
+    selection: syncedInitialSink ? { type: "text", anchor: end, head: end } : { type: "text", anchor: 1, head: 1 },
     extensions: [behavior, Document, Paragraph, textNode, HardBreak, references],
   });
+  const syncInitialSink = () => {
+    if (!mounted || syncedInitialSink) return;
+    syncedInitialSink = true;
+    if (editor.revision === lastRevision && editor.selection.head === 1) {
+      editor.run(setTextSelection(end, end));
+      lastRevision = editor.revision;
+    }
+  };
   submitKeys.capturing = Boolean(props.onSubmit);
   copyKeys.capturing = false;
   effect(() => { pickerKeys.capturing = Boolean(props.pickerOpen?.()); });
+  effect(() => { pickerDrillKeys.capturing = Boolean(props.pickerDrillOpen?.()); });
   effect(() => { escapeKey.capturing = Boolean(props.onEscape) && !props.disabled && !props.pickerOpen?.(); });
   effect(() => {
     try {
@@ -328,6 +347,7 @@ export function PromptReferenceEditor(props: {
       origin: "api",
     });
     editor.dispatch({ steps: [], meta: { "closeHistory$": true } });
+    editor.run(scrollIntoView());
     lastRevision = editor.revision;
     if (next !== props.draft()) props.onChange(next, caret);
     ref?.focus();
@@ -336,6 +356,7 @@ export function PromptReferenceEditor(props: {
     focus: () => { if (mounted) ref?.focus(); },
     setSelection: (start, end = start) => {
       if (!mounted) return;
+      syncedInitialSink = true;
       const snapshot = currentProjection();
       editor.run(setTextSelection(snapshot.positionAt(start), snapshot.positionAt(end)));
     },
@@ -379,13 +400,14 @@ export function PromptReferenceEditor(props: {
     if (editor.isFocused) ref?.blur();
     // Release the native view as well as its session: the focused view owns the hardware key bindings.
     ref = undefined;
-    for (const plugin of [submitKeys, pickerKeys, escapeKey, suggestionKeys, shortcutKeys, copyKeys]) plugin.capturing = false;
+    for (const plugin of [submitKeys, pickerKeys, pickerDrillKeys, escapeKey, suggestionKeys, shortcutKeys, copyKeys]) plugin.capturing = false;
     props.onMount?.(undefined);
     editor.dispose();
     behavior.dispose();
     if (references !== referenceExtension) references.dispose();
     submitKeys.dispose();
     pickerKeys.dispose();
+    pickerDrillKeys.dispose();
     escapeKey.dispose();
     suggestionKeys.dispose();
     shortcutKeys.dispose();
@@ -408,11 +430,8 @@ export function PromptReferenceEditor(props: {
         ref?.focus();
         menuPosition.set(event.pagePosition);
       }}
-      onContentSizeChange={({ contentSize }) => {
-        contentHeight.set(contentSize.height);
-        props.onContentHeightChange?.(contentSize.height);
-      }}
-      style={{ flex: 1, minWidth: 0, height: Math.min(props.maxHeight, Math.max(props.minHeight, contentHeight())) }}
+      // Let wrapping resize the viewport in the same layout pass that places the caret.
+      style={{ flex: 1, minWidth: 0, minHeight: props.minHeight, maxHeight: props.maxHeight }}
       styles={{
         content: { padding: 0, color: palette().text, fontFamily: inputFontSans(), fontSize: props.fontSize, lineHeight: props.lineHeight },
         nodes: { paragraph: { margin: 0, padding: 0 } },
@@ -438,7 +457,10 @@ export function PromptReferenceEditor(props: {
         text: "", uris: paste.uris,
         files: paste.files.map(file => new File([file.data], file.name, { type: file.mime })),
       }) : undefined}
-      onFocus={props.onFocus}
+      onFocus={() => {
+        syncInitialSink();
+        props.onFocus?.();
+      }}
       onBlur={() => {
         resetComposition();
         props.onBlur?.();

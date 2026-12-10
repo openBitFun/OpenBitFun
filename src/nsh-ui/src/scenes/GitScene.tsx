@@ -455,7 +455,7 @@ function GroupHeader(props: {
         userSelect: "none",
         ...paintTransition(MOTION_DURATION.fast),
       }}
-      hoverStyle={{ backgroundColor: palette().panelHover }}
+      hoverStyle={compactLayout() ? undefined : { backgroundColor: palette().panelHover }}
       activeStyle={{ opacity: 0.88 }}
       focusVisibleStyle={focusRingStyle()}
     >
@@ -942,7 +942,12 @@ function WorkingCopyView(props: { compact?: boolean; stacked?: boolean; aux?: bo
         <Scroll
           smoothWheel
           style={{ flex: 1, minHeight: 0 }}
-          contentStyle={{ padding: props.compact ? 6 : 8, gap: props.compact ? 6 : 8 }}
+          contentStyle={{
+            paddingHorizontal: props.compact ? 6 : 8,
+            paddingTop: props.compact ? 6 : 8,
+            paddingBottom: props.compact ? space.lg : space.md,
+            gap: props.compact ? 6 : 8,
+          }}
         >
           <If when={totalWorkingChanges() === 0}>
             <View style={{ alignItems: "center", justifyContent: "center", paddingVertical: 16 }}>
@@ -1467,6 +1472,7 @@ function WorkingCopyView(props: { compact?: boolean; stacked?: boolean; aux?: bo
               fontFamily={fontMono()}
               fontSize={textSize(12)}
               lineHeight={textLineHeight(12, 1.55)}
+              contentInset={{ top: space.xs, bottom: space.xs }}
               styles={createDiffViewStyles()}
               style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}
             />
@@ -1610,7 +1616,7 @@ function BranchesView(props: { compact?: boolean }) {
                         : "transparent",
                       ...paintTransition(MOTION_DURATION.fast),
                     }}
-                    hoverStyle={{ backgroundColor: palette().surfaceSubtle }}
+                    hoverStyle={compactLayout() ? undefined : { backgroundColor: palette().surfaceSubtle }}
                   >
                     <Icon
                       name="git-branch"
@@ -1962,7 +1968,7 @@ function HistoryRow(props: {
         userSelect: "none",
         ...paintTransition(MOTION_DURATION.fast),
       }}
-      hoverStyle={{ backgroundColor: selected() ? palette().accentSoft : palette().panelHover }}
+      hoverStyle={compactLayout() ? undefined : { backgroundColor: selected() ? palette().accentSoft : palette().panelHover }}
       focusVisibleStyle={focusRingStyle()}
     >
       <CommitGraphRail
@@ -2303,6 +2309,7 @@ function CommitDetailsPane(props: { compact?: boolean; stacked?: boolean; flexGr
                   fontFamily={fontMono()}
                   fontSize={textSize(12)}
                   lineHeight={textLineHeight(12, 1.55)}
+                  contentInset={{ top: space.xs, bottom: space.xs }}
                   styles={createDiffViewStyles()}
                   style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}
                 />

@@ -299,7 +299,7 @@ test("tauri transcript progressively discloses thinking, compact tool strips, ch
   await app.waitFor("label:explore-group-explore:tool:turn-rich-1-0-tool-0");
   expect(app.texts()).not.toContain("cargo test -p core");
   expect(app.texts()).not.toContain("main.rs");
-  await app.waitFor("Primary model · 1.2s");
+  await app.waitFor("Primary model · 1s");
 
   // Expanding the process group reveals every tool step in chronological order.
   await app.press("label:explore-group-explore:tool:turn-rich-1-0-tool-0");
@@ -972,6 +972,10 @@ test("the permission pill writes the session's mode", async () => {
   expect(app.shows("id:permission-mode-icon-shield")).toBe(true);
   await app.press("permission-mode-pill");
   await app.waitFor("label:permission-mode-popover-end");
+  const permBtn = app.layout("permission-mode-pill")!;
+  const permPop = app.layout("id:permission-mode-surface")!;
+  expect(Math.abs((permPop.x + permPop.width) - (permBtn.x + permBtn.width))).toBeLessThanOrEqual(1);
+  expect(Math.abs((permPop.y + permPop.height) - (permBtn.y - 6))).toBeLessThanOrEqual(1);
   const fullAccessDescription = "Runs tools without asking, within the deny rules";
   expect(app.texts()).not.toContain(fullAccessDescription);
   await app.hover("permission-mode-full_access");
@@ -1284,6 +1288,36 @@ test("the context ring restores the owner's reading and shows its details on hov
 
 test("the context ring reports the window the host measured", async () => {
   const backend = createBackend();
+  const baseInvoke = backend.handlers["openbitfun.invoke"];
+  const usageRequests: unknown[] = [];
+  backend.handlers["openbitfun.invoke"] = (data: unknown) => {
+    const args = (data ?? {}) as { action?: string; request?: Record<string, unknown> };
+    if (args.action === "get_session_usage_report") {
+      usageRequests.push(args.request);
+      return {
+        ok: true,
+        transport: "dev",
+        value: {
+          sessionId: "session-1",
+          contextEstimate: {
+            capturedAt: 1,
+            composition: {
+              systemPrompt: 400,
+              rules: 100,
+              toolDefinitions: 250,
+              skills: 50,
+              mcpTools: 0,
+              subagentDefinitions: 0,
+              summarizedConversation: 100,
+              conversation: 300,
+              contextWindow: 128000,
+            },
+          },
+        },
+      };
+    }
+    return baseInvoke(data);
+  };
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
   await openSession(app, "NSH skeleton");
   await app.waitFor("Port the session list.");
@@ -1295,6 +1329,64 @@ test("the context ring reports the window the host measured", async () => {
   await app.waitFor("context-usage");
   await app.press("context-usage");
   await app.waitFor("1.2K of 128K tokens (1%)");
+  await app.waitFor("id:context-breakdown-conversation");
+
+  // Context popover anchors directly over the context ring button (not forced to the outer composer card).
+  const ring = app.layout("context-usage")!;
+  const popover = app.layout("id:context-usage-surface")!;
+  expect(Math.abs((popover.x + popover.width) - (ring.x + ring.width))).toBeLessThanOrEqual(1);
+  expect(Math.abs((popover.y + popover.height) - (ring.y - 6))).toBeLessThanOrEqual(1);
+
+  // Composition breakdown reads the fast `contextOnly` estimate from the host and renders every non-zero segment.
+  expect(usageRequests.at(-1)).toMatchObject({
+    session_id: "session-1",
+    workspace_id: "workspace-1",
+    context_estimate: { includeContents: false, contextOnly: true },
+  });
+  expect(app.shows("id:context-breakdown-systemRules")).toBe(true);
+  expect(app.shows("id:context-breakdown-toolsSkills")).toBe(true);
+  expect(app.shows("id:context-breakdown-summary")).toBe(true);
+  expect(app.shows("id:context-breakdown-conversation")).toBe(true);
+
+  // Manual compaction button runs the shared host `compact` command and dismisses the popover.
+  await app.waitFor("id:context-compact-button");
+  await app.press("id:context-compact-button");
+  await app.waitFor("id:context-usage-surface", { state: "gone" });
+  expect(backend.calls.find(call => call.action === "execute_session_command")?.request).toMatchObject({
+    sessionId: "session-1",
+    id: "compact",
+    workspaceId: "workspace-1",
+  });
+});
+
+test("a split child restores its own context usage and keeps live updates in its narrow menu", async () => {
+  const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  backend.handlers["openbitfun.invoke"] = (data: unknown) => {
+    const response = invoke(data) as { ok: boolean; value?: Record<string, unknown> };
+    const { action, request } = data as { action?: string; request?: { session_id?: string } };
+    if (action !== "get_session_transcript_view" || !response.ok) return response;
+    const used = request?.session_id === "session-2" ? 16_000 : 32_000;
+    return { ...response, value: { ...response.value, contextUsage: { used, max: 128_000 } } };
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, width: 1600, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.press("id:session-split-toggle");
+  await app.waitFor("secondary-context-usage");
+  await app.hover("secondary-context-usage");
+  await app.waitFor("16.0K of 128K tokens (13%)");
+  await app.host.send("openbitfun.event", {
+    event: "agentic://token-usage-updated",
+    payload: { sessionId: "session-2", inputTokens: 64_000, maxContextTokens: 128_000, isSubagent: true },
+  });
+  await app.waitFor("64.0K of 128K tokens (50%)");
+  await app.hover("context-usage");
+  await app.waitFor("32.0K of 128K tokens (25%)");
+  await app.drag("session-split-handle", { x: 350 });
+  await app.waitFor("secondary-context-usage", { state: "gone" });
+  await app.press("secondary-composer-plus");
+  await app.press("secondary-context-usage");
+  await app.waitFor("64.0K of 128K tokens (50%)");
 });
 
 test("slash commands run the host command instead of sending a turn", async () => {
@@ -1315,6 +1407,11 @@ test("slash commands run the host command instead of sending a turn", async () =
   });
   expect(composerValue(app)).toBe("");
 
+  await app.type("composer", "/prune 1");
+  await app.submit("composer");
+  await app.waitFor("Recent turns kept: 1. Earlier user messages kept: 2. Images replaced: 3.");
+  expect(backend.calls.filter(call => call.action === "execute_session_command").at(-1)?.request)
+    .toMatchObject({ sessionId: "session-1", id: "prune", arg: "1" });
   await app.type("composer", "/reload skills");
   await app.submit("composer");
   const reload = backend.calls.filter(call => call.action === "execute_session_command").at(-1);
@@ -1346,8 +1443,11 @@ test("a host without session commands says so instead of listing a client copy",
   await openSession(app, "NSH skeleton");
   await app.waitFor("Port the session list.");
   await app.type("composer", "/");
-  await app.waitFor("Update OpenBitFun on this device to use /compact, /init, and /reload.");
+  await app.waitFor("Update OpenBitFun on the session’s device to use this command.");
   expect(app.shows("slash-command-compact")).toBe(false);
+  await app.type("composer", "prune 0");
+  await app.submit("composer");
+  expect(backend.actions()).not.toContain("submit_user_message");
 });
 
 test("the host decides whether a mid-turn message steers or queues", async () => {
@@ -3589,6 +3689,8 @@ test("sending a message immediately shows a waiting indicator until streaming st
   await app.press("Send");
   await app.waitFor("Explain the boot flow");
   await app.waitFor("label:turn-waiting-indicator");
+  expect(app.texts()).toContain("Waiting");
+  expect(app.texts()).not.toContain("Thinking…");
 
   // Still visible after dialog-turn-started while awaiting first token (TTFT).
   await app.host.send("openbitfun.event", {
@@ -3596,6 +3698,8 @@ test("sending a message immediately shows a waiting indicator until streaming st
     payload: { sessionId: "session-wait", turnId: "turn-wait-1", userInput: "Explain the boot flow" },
   });
   await app.waitFor("label:turn-waiting-indicator");
+  expect(app.texts()).toContain("Waiting");
+  expect(app.texts()).not.toContain("Thinking…");
 
   // Hides once a tool starts running inside the folded group, and the folded group absorbs
   // inter-round waiting in place ("Thinking…") with zero vertical bounce.
@@ -4183,17 +4287,30 @@ test("composer endActions keep uniform optical spacing across model pill, shield
   });
   await app.waitFor("context-usage");
 
+  const plus = app.layout("composer-plus")!;
+  const agent = app.layout("agent-picker")!;
   const model = app.layout("bot-capsule-trigger")!;
   const shield = app.layout("permission-mode-pill")!;
   const ring = app.layout("context-usage")!;
   const submit = app.layout("Send")!;
 
+  expect(plus).not.toBeNull();
+  expect(agent).not.toBeNull();
   expect(model).not.toBeNull();
   expect(shield).not.toBeNull();
   expect(ring).not.toBeNull();
   expect(submit).not.toBeNull();
 
-  // Transparent 24x24 controls sit 2px apart; the solid submit circle adds 6px left optical compensation (8px box gap).
+  // Every desktop composer toolbar control shares the same 30px height and baseline; circular icon buttons are 30x30.
+  for (const box of [plus, agent, model, shield, ring, submit]) {
+    expect(Math.abs(box.height - 30)).toBeLessThanOrEqual(1);
+    expect(Math.abs((box.y + box.height / 2) - (submit.y + submit.height / 2))).toBeLessThanOrEqual(1);
+  }
+  for (const circle of [plus, shield, ring, submit]) {
+    expect(Math.abs(circle.width - 30)).toBeLessThanOrEqual(1);
+  }
+
+  // Transparent 30x30 controls sit 2px apart; the solid submit circle adds 6px left optical compensation (8px box gap).
   const modelToShield = shield.x - (model.x + model.width);
   const shieldToRing = ring.x - (shield.x + shield.width);
   const ringToSubmit = submit.x - (ring.x + ring.width);
