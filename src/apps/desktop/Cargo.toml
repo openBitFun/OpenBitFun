@@ -45,7 +45,10 @@ base64 = { workspace = true }
 log = { workspace = true }
 chrono = { workspace = true }
 # Runtime logger (per-target levels, session log files).
-fern = { workspace = true }
+# `meta-logging-in-format` formats records before acquiring the file writer lock
+# so `Debug`/`Display` impls that take internal locks or log re-entrantly cannot
+# deadlock against threads logging while holding those locks.
+fern = { workspace = true, features = ["meta-logging-in-format"] }
 uuid = { workspace = true }
 regex = { workspace = true }
 dirs = { workspace = true }

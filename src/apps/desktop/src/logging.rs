@@ -881,4 +881,56 @@ mod tests {
         assert!(text.len() <= MAX_RECORD_BYTES);
         assert!(text.ends_with(" [truncated]\n"));
     }
+
+    #[test]
+    fn runtime_log_formats_records_before_locking_writer() {
+        use std::fmt;
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        struct ReentrantDisplay(Arc<Box<dyn log::Log>>);
+
+        impl fmt::Display for ReentrantDisplay {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.log(
+                    &log::Record::builder()
+                        .level(log::Level::Info)
+                        .target("openbitfun_desktop::logging_test")
+                        .args(format_args!("inner reentrant record"))
+                        .build(),
+                );
+                f.write_str("outer formatted record")
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.log");
+        let writer = RuntimeLogWriter::open(path.clone(), LOG_MAX_FILE_SIZE).unwrap();
+        let (_, logger) = fern::Dispatch::new()
+            .format(format_log_plain)
+            .chain(Box::new(writer) as Box<dyn Write + Send>)
+            .into_log();
+        let logger = Arc::new(logger);
+
+        let (tx, rx) = mpsc::channel();
+        let worker_logger = logger.clone();
+        thread::spawn(move || {
+            let value = ReentrantDisplay(worker_logger.clone());
+            worker_logger.log(
+                &log::Record::builder()
+                    .level(log::Level::Info)
+                    .target("openbitfun_desktop::logging_test")
+                    .args(format_args!("{value}"))
+                    .build(),
+            );
+            let _ = tx.send(());
+        });
+
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("formatting a record must not hold the fern writer lock");
+
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains("inner reentrant record"));
+        assert!(text.contains("outer formatted record"));
+    }
 }
