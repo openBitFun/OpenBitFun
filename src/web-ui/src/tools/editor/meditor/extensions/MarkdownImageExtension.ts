@@ -97,6 +97,9 @@ export const MarkdownImage = Node.create<MarkdownImageOptions>({
           image.removeAttribute('data-local-image');
           image.removeAttribute('data-local-path');
           image.removeAttribute('data-original-src');
+          // The registration marker for disk-refresh polling must not outlive
+          // the local source it points at.
+          image.removeAttribute('data-local-loaded-path');
           image.classList.remove('local-image-loading', 'local-image-loaded', 'local-image-error');
           const resolvedSrc = src && isLocalPath(src)
             ? getCachedLocalImageDataUrl(resolveImagePath(src, this.options.basePath), this.options.fileAccess) ?? src

@@ -88,6 +88,7 @@
       "preview": "预览",
       "copyMarkdown": "复制 Markdown",
       "copiedMarkdown": "已复制 Markdown",
+      "refreshImages": "刷新内嵌图片",
       "viewModeLabel": "文档与源码模式",
       "notice": {
         "fileLinkUnavailable": "无法从当前文档打开此文件链接。",
@@ -116,6 +117,7 @@
       "zoomIn": "放大 (Ctrl + +)",
       "rotate90": "旋转 90°",
       "download": "下载图片",
+      "refresh": "刷新图片",
       "enterFullscreen": "全屏显示",
       "exitFullscreen": "退出全屏",
       "imageUrlEmpty": "图片URL为空"
