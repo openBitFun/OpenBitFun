@@ -8,15 +8,25 @@ import { standaloneEditorFileAccess } from '../services/editorFileAccess';
  */
 
 import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
-import { ZoomIn, ZoomOut, RotateCw, Maximize2 } from 'lucide-react';
+import { ZoomIn, ZoomOut, RotateCw, Maximize2, RefreshCw } from 'lucide-react';
 import { Portal, OverflowText, Button, Icon, IconButton, Toolbar, ToolbarGroup, ToolbarSeparator, Tooltip } from '@openbitfun/ui';
 import { createLogger } from '@/shared/utils/logger';
 
 import { useI18n } from '@/infrastructure/i18n';
 import { formatBytes } from '@/shared/utils/format';
+import { diskVersionFromMetadata, diskVersionsDiffer, type DiskFileVersion } from '../utils/diskFileVersion';
+import { startEditorFileSyncPolling } from '../utils/fileSyncPolling';
 import './ImageViewer.scss';
 
 const log = createLogger('ImageViewer');
+
+function getPollOffsetMs(filePath: string): number {
+  let hash = 0;
+  for (let i = 0; i < filePath.length; i++) {
+    hash = ((hash << 5) - hash + filePath.charCodeAt(i)) | 0;
+  }
+  return Math.abs(hash) % 400;
+}
 
 export interface ImageViewerProps {
   /** Image file path */
@@ -62,6 +72,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     if (wasExpanded.current && !expanded && isActiveTab) fullscreenButtonRef.current?.focus({ preventScroll: true });
     wasExpanded.current = expanded;
   }, [expanded, isActiveTab]);
+  const diskVersionRef = useRef<DiskFileVersion | null>(null);
+  const externalReloadPendingRef = useRef(false);
   const [loadedOrigin, setLoadedOrigin] = useState<{ filePath: string; imageSource: typeof imageSource; documentSession: typeof documentSession }>();
   const originCurrent = loadedOrigin?.filePath === filePath && loadedOrigin.imageSource === imageSource && loadedOrigin.documentSession === documentSession;
   const [fileSize, setFileSize] = useState<number>(0);
@@ -82,11 +94,21 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     return mimeTypes[ext || ''] || 'image/jpeg';
   }, []);
 
+  const readDiskVersion = useCallback(async (path: string): Promise<DiskFileVersion | null> => {
+    try {
+      return diskVersionFromMetadata(await documentFiles.getFileMetadata(path));
+    } catch {
+      // Metadata unavailable (offline, missing workspace, remote hiccup); skip this probe.
+      return null;
+    }
+  }, [documentFiles]);
+
   useEffect(() => {
     let cancelled = false;
     setLoadedOrigin({ filePath, imageSource, documentSession });
     setImageUrl('');
     setImageDimensions(null);
+    diskVersionRef.current = null;
     if (imageSource) {
       setImageUrl(imageSource.dataUrl);
       setFileSize(imageSource.size);
@@ -111,28 +133,59 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         setLoading(true);
         setError(null);
 
+        // Probe the disk version before reading content: if the file changes
+        // between probe and read, the next poll tick detects the difference
+        // and reloads, converging on the current bytes.
+        const diskVersionBefore = await readDiskVersion(filePath);
+        if (cancelled) return;
+
         const result = await documentFiles.readFileContent(filePath);
 
         if (cancelled) return;
         const mimeType = getMimeType(filePath);
 
         const dataUrl = `data:${mimeType};base64,${result}`;
-        
+
+        diskVersionRef.current = diskVersionBefore;
         setImageUrl(dataUrl);
         setFileSize(Math.floor(result.length * 3 / 4) - (result.endsWith('==') ? 2 : result.endsWith('=') ? 1 : 0));
         setLoading(false);
-        
+
       } catch (err) {
         if (cancelled) return;
         log.error('Failed to load image', err);
         setError(t('editor.imageViewer.loadImageFailedWithMessage', { message: String(err) }));
         setLoading(false);
+      } finally {
+        externalReloadPendingRef.current = false;
       }
     };
 
     void loadImage();
     return () => { cancelled = true; };
-  }, [filePath, getMimeType, imageSource, t, documentFiles, documentSession, retryKey]);
+  }, [filePath, getMimeType, imageSource, t, documentFiles, documentSession, readDiskVersion, retryKey]);
+
+  const checkForExternalChange = useCallback(async () => {
+    if (!filePath || externalReloadPendingRef.current) return;
+    const current = await readDiskVersion(filePath);
+    if (!current) return;
+    const baseline = diskVersionRef.current;
+    if (!baseline) {
+      // Load completed while metadata was unavailable; adopt the current version.
+      diskVersionRef.current = current;
+      return;
+    }
+    if (!diskVersionsDiffer(baseline, current)) return;
+    externalReloadPendingRef.current = true;
+    setRetryKey(key => key + 1);
+  }, [filePath, readDiskVersion]);
+
+  useEffect(() => {
+    if (!filePath || !isActiveTab || imageSource || filePath.startsWith('dispatch-file://')) {
+      return;
+    }
+    return startEditorFileSyncPolling(() => { void checkForExternalChange(); }, getPollOffsetMs(filePath));
+  }, [checkForExternalChange, filePath, imageSource, isActiveTab]);
 
   const errorRef = useRef(error);
   errorRef.current = error;
@@ -188,6 +241,12 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
   const handleToggleFullscreen = useCallback(() => {
     setIsFullscreen(prev => !prev);
+  }, []);
+
+  const handleRefresh = useCallback(() => {
+    diskVersionRef.current = null;
+    externalReloadPendingRef.current = false;
+    setRetryKey(key => key + 1);
   }, []);
 
   const content = (
@@ -286,6 +345,15 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                   variant="quiet"
                   icon={<Maximize2 size={14} />}
                   onClick={handleToggleFullscreen}
+                />
+              </Tooltip>
+              <Tooltip content={t('editor.imageViewer.refresh')} placement="top">
+                <IconButton
+                  aria-label={t('editor.imageViewer.refresh')}
+                  size="sm"
+                  variant="quiet"
+                  icon={<RefreshCw size={14} />}
+                  onClick={handleRefresh}
                 />
               </Tooltip>
             </ToolbarGroup>

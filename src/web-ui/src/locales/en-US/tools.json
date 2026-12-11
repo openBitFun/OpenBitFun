@@ -116,6 +116,7 @@
       "zoomIn": "Zoom in (Ctrl + +)",
       "rotate90": "Rotate 90°",
       "download": "Download image",
+      "refresh": "Refresh image",
       "enterFullscreen": "Enter fullscreen",
       "exitFullscreen": "Exit fullscreen",
       "imageUrlEmpty": "Image URL is empty"
