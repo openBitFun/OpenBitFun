@@ -650,7 +650,65 @@ Second paragraph.
     expect(container.querySelectorAll('section[data-footnotes] li')).toHaveLength(1);
     expect(target.textContent).toContain('Definition');
     act(() => link.click());
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' });
+  });
+
+  it('scrolls to heading anchors without a source range', async () => {
+    const content = '# Getting Started\n\nRead [the intro](#getting-started) first.\n';
+    await act(async () => root.render(<MarkdownRenderer content={content} />));
+    const heading = container.querySelector('h1')!;
+    const scrollIntoView = vi.fn();
+    heading.scrollIntoView = scrollIntoView;
+    const link = container.querySelector<HTMLAnchorElement>('a[href="#getting-started"]')!;
+    act(() => link.click());
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' });
+  });
+
+  it('slugs CJK headings and jumps from percent-encoded in-document links', async () => {
+    const content = '## 安装指南\n\n参见 [安装指南](#安装指南) 与 [安装指南](#%E5%AE%89%E8%A3%85%E6%8C%87%E5%8D%97)。\n';
+    await act(async () => root.render(<MarkdownRenderer content={content} />));
+    const heading = container.querySelector('h2')!;
+    expect(heading.id).toBe('user-content-安装指南');
+    const scrollIntoView = vi.fn();
+    heading.scrollIntoView = scrollIntoView;
+    const links = [...container.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')];
+    expect(links).toHaveLength(2);
+    act(() => links[0].click());
+    act(() => links[1].click());
+    expect(scrollIntoView).toHaveBeenCalledTimes(2);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' });
+  });
+
+  it('deduplicates repeated heading slugs with GitHub-style numeric suffixes', async () => {
+    const content = '## Notes\n\n## Notes!\n\n## Notes\n\n[One](#notes) [Two](#notes-1) [Three](#notes-2)\n';
+    await act(async () => root.render(<MarkdownRenderer content={content} />));
+    const headings = [...container.querySelectorAll('h2')];
+    expect(headings.map(node => node.id)).toEqual([
+      'user-content-notes',
+      'user-content-notes-1',
+      'user-content-notes-2',
+    ]);
+    const scrollIntoView = vi.fn();
+    headings[1].scrollIntoView = scrollIntoView;
+    const link = container.querySelector<HTMLAnchorElement>('a[href="#notes-1"]')!;
+    act(() => link.click());
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' });
+  });
+
+  it('top-aligns the target even when the anchored heading sits at the document end', async () => {
+    const content = '# Title\n\nBody.\n\n## Wrap Up\n\n[Wrap Up](#wrap-up)\n';
+    await act(async () => root.render(<MarkdownRenderer content={content} />));
+    const headings = [...container.querySelectorAll('h2')];
+    const lastHeading = headings[headings.length - 1];
+    expect(lastHeading.id).toBe('user-content-wrap-up');
+    const scrollIntoView = vi.fn();
+    lastHeading.scrollIntoView = scrollIntoView;
+    const link = container.querySelector<HTMLAnchorElement>('a[href="#wrap-up"]')!;
+    act(() => link.click());
+    // jsdom does not clamp scroll positions, but the jump must still request
+    // top alignment; the browser clamps to max scroll when the container
+    // cannot place the heading at the top.
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' });
   });
 
   it.each([

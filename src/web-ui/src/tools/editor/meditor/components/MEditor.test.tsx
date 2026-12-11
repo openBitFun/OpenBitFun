@@ -160,6 +160,97 @@ describe('MEditorErrorBoundary', () => {
     expect(mocks.openFile).not.toHaveBeenCalled();
   });
 
+  const anchorMarkdown = [
+    '[First](#deploy-notes)',
+    '',
+    '[Second](#deploy-notes-1)',
+    '',
+    '[Encoded](#%E9%83%A8%E7%BD%B2%E8%AF%B4%E6%98%8E)',
+    '',
+    '[Missing](#nowhere)',
+    '',
+    '# Guide',
+    '',
+    '## Deploy Notes',
+    '',
+    'Body.',
+    '',
+    '## 部署说明',
+    '',
+    'Body.',
+    '',
+    '## Deploy Notes',
+  ].join('\n');
+
+  it('scrolls readonly rich text to the heading an in-document anchor names', async () => {
+    const scrolled: Element[] = [];
+    const scrollIntoView = vi.fn(function (this: HTMLElement) { scrolled.push(this); });
+    const previousScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const { ref } = await renderEditor(anchorMarkdown, true);
+      const [first, second, encoded, missing] = getEditor().view.dom.querySelectorAll('a');
+      const [deployNotes, cjk, deployNotesAgain] = getEditor().view.dom.querySelectorAll('h2');
+      const click = (link: HTMLAnchorElement) => {
+        const event = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+        act(() => { link.dispatchEvent(event); });
+        expect(event.defaultPrevented).toBe(true);
+        return event;
+      };
+
+      // The base slug keeps resolving to the first occurrence, as GitHub does,
+      // while the numbered duplicate stays reachable through its own fragment.
+      click(first);
+      expect(scrolled).toEqual([deployNotes]);
+      expect(scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: 'start' }));
+
+      click(second);
+      expect(scrolled).toEqual([deployNotes, deployNotesAgain]);
+
+      click(encoded);
+      expect(scrolled).toEqual([deployNotes, deployNotesAgain, cjk]);
+
+      const missingEvent = click(missing);
+      expect(scrolled).toHaveLength(3);
+      // Every anchor jump must top-align the heading in the scroll container.
+      for (const [options] of scrollIntoView.mock.calls) {
+        expect((options as ScrollIntoViewOptions).block).toBe('start');
+      }
+      expect(missingEvent.defaultPrevented).toBe(true);
+      expect(mocks.openFile).not.toHaveBeenCalled();
+      expect(ref.current?.getValue()).toBe(anchorMarkdown);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = previousScrollIntoView;
+    }
+  });
+
+  it('jumps to the named heading from editable rich text without editing the document', async () => {
+    const scrolled: Element[] = [];
+    const scrollIntoView = vi.fn(function (this: HTMLElement) { scrolled.push(this); });
+    const previousScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const { ref } = await renderEditor(anchorMarkdown);
+      const editor = getEditor();
+      const updates = vi.fn();
+      editor.on('update', updates);
+      const [, , encoded] = getEditor().view.dom.querySelectorAll('a');
+      const cjk = getEditor().view.dom.querySelectorAll('h2')[1];
+      expect(encoded.getAttribute('href')).toBe('#%E9%83%A8%E7%BD%B2%E8%AF%B4%E6%98%8E');
+
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+      act(() => { encoded.dispatchEvent(event); });
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(scrolled).toEqual([cjk]);
+      expect(updates).not.toHaveBeenCalled();
+      expect(ref.current?.getValue()).toBe(anchorMarkdown);
+      expect(ref.current?.isDirty).toBe(false);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = previousScrollIntoView;
+    }
+  });
+
   function pasteClipboard(text: string, html = '', metadata: Record<string, string> = {}) {
     const event = new Event('paste', { bubbles: true, cancelable: true });
     Object.defineProperty(event, 'clipboardData', { value: {

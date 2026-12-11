@@ -28,6 +28,7 @@ import {
   parseMarkdownLineRange,
   resolveBaseRelativePath,
 } from '@/infrastructure/markdown/markdownFileLinks';
+import { githubStyleHeadingSlug } from '@/infrastructure/markdown/rehypeHeadingAnchorIds';
 import { notificationService } from '@/shared/notification-system';
 import { createLogger } from '@/shared/utils/logger';
 import { getMotionAwareScrollBehavior } from '@/shared/utils/motionPreference';
@@ -401,6 +402,67 @@ function getSourceDocumentKey(doc: JSONContent): string {
   return JSON.stringify(doc, (key, value) => key === 'blockId' ? undefined : value);
 }
 
+const HEADING_SELECTOR = 'h1, h2, h3, h4, h5, h6';
+const SANITIZER_ID_PREFIX = 'user-content-';
+
+function scrollHeadingIntoView(element: HTMLElement): void {
+  // Top alignment so the heading lands on the first line of the scroll
+  // container; near the document end the browser clamps to max scroll.
+  element.scrollIntoView({
+    behavior: getMotionAwareScrollBehavior('smooth'),
+    block: 'start',
+  });
+}
+
+/**
+ * Resolves an in-document `[text](#heading)` fragment against rendered headings.
+ *
+ * Tiptap heading nodes carry random block identities instead of Markdown slugs,
+ * and the anchor target must not become document state, so the slug is
+ * recomputed from rendered heading text on click. Counting repeats with the
+ * GitHub `-n` rule keeps this in step with the ids the shared Markdown renderer
+ * assigns for the same headings. Headings that already carry an id (embedded
+ * blocks rendered by the shared renderer, raw HTML) are matched as written.
+ * A missing target is a silent no-op.
+ */
+function scrollToHeadingAnchor(view: TiptapEditorInstance['view'], rawHref: string): boolean {
+  const fragment = rawHref.slice(1);
+  if (!fragment) return false;
+
+  const candidates = new Set([fragment]);
+  try {
+    // Percent-encoded CJK and space anchors arrive encoded in the href.
+    candidates.add(decodeURIComponent(fragment));
+  } catch {
+    // An invalid escape sequence stays comparable as written.
+  }
+
+  const slugCounts = new Map<string, number>();
+  for (const heading of view.dom.querySelectorAll(HEADING_SELECTOR)) {
+    const element = heading as HTMLElement;
+    const explicitId = element.id.startsWith(SANITIZER_ID_PREFIX)
+      ? element.id.slice(SANITIZER_ID_PREFIX.length)
+      : element.id;
+    if (explicitId) {
+      if (candidates.has(explicitId)) {
+        scrollHeadingIntoView(element);
+        return true;
+      }
+      continue;
+    }
+
+    const slug = githubStyleHeadingSlug(element.textContent || '');
+    if (!slug) continue;
+    const seen = slugCounts.get(slug) ?? 0;
+    slugCounts.set(slug, seen + 1);
+    if (candidates.has(seen === 0 ? slug : `${slug}-${seen}`)) {
+      scrollHeadingIntoView(element);
+      return true;
+    }
+  }
+  return false;
+}
+
 export const TiptapEditor = React.forwardRef<TiptapEditorHandle, TiptapEditorProps>(({
   value,
   onChange,
@@ -447,7 +509,20 @@ export const TiptapEditor = React.forwardRef<TiptapEditorHandle, TiptapEditorPro
     const anchor = event.target.closest('a[href]');
     if (!anchor || !view.dom.contains(anchor)) return false;
     const href = anchor.getAttribute('href');
-    if (href === null || (href && !isMarkdownFileHref(href))) return false;
+    if (href === null) return false;
+
+    // An in-document anchor has no caret destination, so the click is handled as
+    // navigation in editable rich text too: a `[text](#heading)` click that only
+    // moved the caret reads as a broken anchor. Caret placement from the
+    // preceding pointer-down is untouched, and every other link kind keeps its
+    // existing behavior.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      scrollToHeadingAnchor(view, href);
+      return true;
+    }
+
+    if (href && !isMarkdownFileHref(href)) return false;
 
     event.preventDefault();
     if (!href) return true;

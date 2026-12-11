@@ -44,6 +44,7 @@ import { useStreamingTextReveal } from './useStreamingTextReveal';
 import { SessionMarkdownImage, type SessionImageReader } from './SessionMarkdownImage';
 import { ImageLightbox, type ImageLightboxState } from '@/shared/ui/ImageLightbox';
 import { rehypeSourceRange, type MarkdownSourceRange } from './rehypeSourceRange';
+import { rehypeHeadingAnchorIds } from './rehypeHeadingAnchorIds';
 import { rehypeWindowsDrivePaths } from './rehypeWindowsDrivePaths';
 import {
   COMPUTER_LINK_PREFIX,
@@ -1554,9 +1555,25 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
           {...props}
           onClick={(e) => {
             e.preventDefault();
-            if (isHashLink && sourceRangeRef.current) {
-              const target = document.getElementById(hrefValue.slice(1));
-              target?.scrollIntoView({ block: 'nearest' });
+            if (isHashLink && typeof hrefValue === 'string') {
+              // Heading anchors must work in every render root (preview panels
+              // pass no sourceRange), so scrolling is not gated on sourceRangeRef.
+              // Percent-encoded CJK anchors need decoding before the lookup.
+              let fragment = hrefValue.slice(1);
+              try {
+                fragment = decodeURIComponent(fragment);
+              } catch {
+                // Keep the raw fragment when it is not valid percent-encoding.
+              }
+              // The sanitizer namespaces allowed ids with `user-content-`;
+              // resolve the plain and namespaced forms. A missing target is
+              // a no-op, never an error.
+              const target = document.getElementById(fragment)
+                ?? document.getElementById(`user-content-${fragment}`);
+              // Top alignment so the target heading lands on the first line of
+              // the scroll container; near the document end the browser clamps
+              // to the maximum scroll position, which is the expected landing.
+              target?.scrollIntoView({ block: 'start' });
               target?.focus({ preventScroll: true });
             }
           }}
@@ -1742,7 +1759,7 @@ const MarkdownSurface = React.memo<MarkdownRendererProps & { thinking?: boolean;
   const basicMarkdownRenderer = (
     <ReactMarkdown
       remarkPlugins={[[remarkGfm, markdownGfmOptions], ...(!isStreaming ? [remarkCachedParse] : []), [remarkStreamingTableLinks, { isStreaming }], remarkAutolinkBoundaries, remarkAutolinkInternalLinks]}
-      rehypePlugins={[rehypeRawIfNeeded, [rehypeWindowsDrivePaths, { markdownSource: markdownContent }], [rehypeSanitize, sanitizeSchema], [rehypeSourceRange, sourceRange], [rehypeImageThumbnails, { enabled: imageThumbnails }]]}
+      rehypePlugins={[rehypeRawIfNeeded, [rehypeWindowsDrivePaths, { markdownSource: markdownContent }], rehypeHeadingAnchorIds, [rehypeSanitize, sanitizeSchema], [rehypeSourceRange, sourceRange], [rehypeImageThumbnails, { enabled: imageThumbnails }]]}
       urlTransform={markdownUrlTransform}
       components={components}
     >
