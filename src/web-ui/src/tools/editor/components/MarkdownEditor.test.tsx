@@ -21,6 +21,15 @@ vi.mock('../services/EditorDocument', () => ({
   useEditorDocument: () => documentMock.enabled ? documentMock.session : null,
 }));
 
+const localImageMocks = vi.hoisted(() => ({
+  refreshLoadedLocalImages: vi.fn(),
+  forceReloadLoadedLocalImages: vi.fn(),
+}));
+vi.mock('../meditor/utils/loadLocalImages', () => ({
+  refreshLoadedLocalImages: localImageMocks.refreshLoadedLocalImages,
+  forceReloadLoadedLocalImages: localImageMocks.forceReloadLoadedLocalImages,
+}));
+
 vi.mock('../meditor', () => ({
   MEditor: forwardRef((props: { value?: string; mode?: string; emptyDocumentPlaceholder?: string }, ref) => {
     useImperativeHandle(ref, () => ({
@@ -28,7 +37,7 @@ vi.mock('../meditor', () => ({
       markSaved: vi.fn(),
       setInitialContent: vi.fn(),
     }));
-    return <div data-testid="markdown-body" data-mode={props.mode} data-empty-placeholder={props.emptyDocumentPlaceholder} />;
+    return <div className="ProseMirror" data-testid="markdown-body" data-mode={props.mode} data-empty-placeholder={props.emptyDocumentPlaceholder} />;
   }),
 }));
 
@@ -210,5 +219,61 @@ describe('MarkdownEditor file load recovery', () => {
     await act(async () => root.render(<MarkdownEditor filePath={filePath} isActiveTab />));
     expect(read).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain('editor.common.loadFailed');
+  });
+});
+
+describe('MarkdownEditor embedded image refresh', () => {
+  let root: Root;
+  let container: HTMLDivElement;
+  const filePath = '/external/home/embedded-images.md';
+  const read = documentMock.session.files.readFileContent;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers();
+    documentMock.enabled = true;
+    documentMock.session.scope.remoteConnectionId = undefined;
+    documentMock.session.snapshot = undefined;
+    documentMock.session.isCurrent.mockReturnValue(true);
+    read.mockReset().mockResolvedValue('# Embedded');
+    documentMock.session.files.getFileMetadata.mockReset().mockResolvedValue({ isFile: true, size: 10, modified: 1 });
+    localImageMocks.refreshLoadedLocalImages.mockReset();
+    localImageMocks.forceReloadLoadedLocalImages.mockReset();
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    documentMock.enabled = false;
+    vi.useRealTimers();
+  });
+
+  it('refreshes embedded images on the polling tick while the tab is active', async () => {
+    await act(async () => root.render(<MarkdownEditor filePath={filePath} />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+    expect(localImageMocks.refreshLoadedLocalImages).toHaveBeenCalled();
+    expect(localImageMocks.refreshLoadedLocalImages).toHaveBeenLastCalledWith(container.querySelector('.ProseMirror'));
+
+    localImageMocks.refreshLoadedLocalImages.mockClear();
+    await act(async () => root.render(<MarkdownEditor filePath={filePath} isActiveTab={false} />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(localImageMocks.refreshLoadedLocalImages).not.toHaveBeenCalled();
+  });
+
+  it('force reloads embedded images from the toolbar refresh action', async () => {
+    await act(async () => root.render(<MarkdownEditor filePath={filePath} />));
+    const button = container.querySelector<HTMLButtonElement>('[aria-label="editor.markdownEditor.refreshImages"]');
+    expect(button).not.toBeNull();
+    expect(button!.disabled).toBe(false);
+    await act(async () => button!.click());
+    expect(localImageMocks.forceReloadLoadedLocalImages).toHaveBeenLastCalledWith(container.querySelector('.ProseMirror'));
+
+    // The source view renders no images; the action must degrade visibly
+    // instead of silently doing nothing.
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-openbitfun-value="source"]')!.click());
+    expect(button!.disabled).toBe(true);
   });
 });

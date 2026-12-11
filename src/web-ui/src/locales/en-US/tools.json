@@ -88,6 +88,7 @@
       "preview": "Preview",
       "copyMarkdown": "Copy Markdown",
       "copiedMarkdown": "Copied Markdown",
+      "refreshImages": "Refresh embedded images",
       "viewModeLabel": "Document and source mode",
       "notice": {
         "fileLinkUnavailable": "This file link could not be opened from the current document.",

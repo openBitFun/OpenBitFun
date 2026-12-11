@@ -18,6 +18,7 @@ import { elapsedMs, nowMs } from '@/shared/utils/timing';
 import { globalEventBus } from '@/infrastructure/event-bus';
 import { dirnameAbsolutePath, isSamePath } from '@/shared/utils/pathUtils';
 import { startEditorFileSyncPolling } from '../utils/fileSyncPolling';
+import { forceReloadLoadedLocalImages, refreshLoadedLocalImages } from '../meditor/utils/loadLocalImages';
 import { LoadingState } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
 import {
@@ -106,6 +107,7 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const editorRef = useRef<EditorInstance>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const isUnmountedRef = useRef(false);
   const diskVersionRef = useRef<DiskFileVersion | null>(null);
   const isCheckingDiskRef = useRef(false);
@@ -410,6 +412,32 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     );
   }, [checkMarkdownDisk, filePath, isActiveTab]);
 
+  // Embedded local images do not carry the document's disk version, so poll
+  // their own disk identity while the document tab is active.
+  useEffect(() => {
+    if (!isActiveTab) {
+      return;
+    }
+    return startEditorFileSyncPolling(
+      () => {
+        const container = bodyRef.current?.querySelector<HTMLElement>('.ProseMirror');
+        if (!container || isUnmountedRef.current) {
+          return;
+        }
+        void refreshLoadedLocalImages(container);
+      },
+      getPollOffsetMs(filePath ?? ''),
+    );
+  }, [filePath, isActiveTab]);
+
+  const handleRefreshLocalImages = useCallback(() => {
+    const container = bodyRef.current?.querySelector<HTMLElement>('.ProseMirror');
+    if (!container) {
+      return;
+    }
+    void forceReloadLoadedLocalImages(container);
+  }, []);
+
   useEffect(() => {
     if (!filePath) {
       return;
@@ -652,6 +680,15 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
             <IconButton
               type="button"
               size="sm"
+              onClick={handleRefreshLocalImages}
+              disabled={viewMode !== 'ir'}
+              aria-label={t('editor.markdownEditor.refreshImages')}
+              title={t('editor.markdownEditor.refreshImages')}
+              icon={<Icon name="refresh" size="lg" />}
+            />
+            <IconButton
+              type="button"
+              size="sm"
               onClick={() => void handleCopyMarkdown()}
               aria-label={copied
                 ? t('editor.markdownEditor.copiedMarkdown')
@@ -664,7 +701,7 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           </ToolbarGroup>
         )}
       />
-      <div className="openbitfun-markdown-editor__body" data-openbitfun-product-component="markdown-editor" data-openbitfun-product-part="body">
+      <div ref={bodyRef} className="openbitfun-markdown-editor__body" data-openbitfun-product-component="markdown-editor" data-openbitfun-product-part="body">
         <MEditor
           ref={editorRef}
           value={content}

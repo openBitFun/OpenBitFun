@@ -155,8 +155,9 @@ async function resolveEditorLocalImages(
       img.src = cachedDataUrl;
       img.classList.remove('local-image-loading', 'local-image-error');
       img.classList.add('local-image-loaded');
-      img.removeAttribute('data-local-image');
-      img.removeAttribute('data-local-path');
+      // Keep data-local-image / data-local-path: loadLocalImages below
+      // revalidates the cached bytes against the disk version and swaps in
+      // new content when the file changed.
       return;
     }
 
