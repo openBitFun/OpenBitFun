@@ -10,6 +10,7 @@ pub(crate) use bindings::{refreshed_figure_binding, sealed_figure_bindings};
 
 const URI_PREFIX: &str = "openbitfun://current-session/artifacts/visualizations/v2/";
 const LEGACY_URI_PREFIX: &str = "openbitfun://current-session/artifacts/visualizations/v1/";
+const VISUALIZATION_URI_ROOT: &str = "openbitfun://current-session/artifacts/visualizations/";
 pub(crate) const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 
 /// New writes use the v2 artifact namespace while reads continue to accept v1.
@@ -55,20 +56,107 @@ pub(super) fn written_figure_uri(
     context: &ToolUseContext,
     path: &ToolPathResolution,
 ) -> Option<String> {
-    if path.uses_remote_workspace_backend() {
-        return None;
+    match classify_written_figure(context, path) {
+        WrittenFigure::Figure(uri) => Some(uri),
+        WrittenFigure::NotFigure | WrittenFigure::Rejected(_) => None,
     }
-    if path.logical_path.starts_with(URI_PREFIX) || path.logical_path.starts_with(LEGACY_URI_PREFIX)
-    {
-        return figure_uri(&path.logical_path, None);
+}
+
+/// Why a write targeting the visualization tree was not accepted as an inline figure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FigureContractRejection {
+    /// The path is inside `artifacts/visualizations/` but outside the `v1`/`v2` namespace.
+    WrongNamespace,
+    /// The file name violates the figure slug rules.
+    InvalidFileName,
+}
+
+impl FigureContractRejection {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::WrongNamespace => "wrong_namespace",
+            Self::InvalidFileName => "invalid_file_name",
+        }
+    }
+
+    pub(crate) fn warning(self) -> String {
+        let rules = "Inline figure file names must be `<lowercase-slug>.html`: at most 96 characters, lowercase letters, digits, and hyphens only, and must not start with a hyphen.";
+        match self {
+            Self::WrongNamespace => format!(
+                "The file was written, but this path is under artifacts/visualizations without the required inline-figure namespace, so it will not render as a figure. Write it to `<session_dir>/artifacts/visualizations/v2/<slug>.html` instead. {rules}"
+            ),
+            Self::InvalidFileName => format!(
+                "The file was written, but its name does not satisfy the inline-figure contract, so it will not render as a figure. {rules}"
+            ),
+        }
+    }
+}
+
+/// The outcome of classifying a file write against the inline-figure contract.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WrittenFigure {
+    /// The path carries no figure intent; keep Write/Edit behavior unchanged.
+    NotFigure,
+    /// The path satisfies the contract; the payload renders as a figure.
+    Figure(String),
+    /// The path targets the visualization tree but violates the contract.
+    /// Callers must surface [`FigureContractRejection::warning`] instead of failing silently.
+    Rejected(FigureContractRejection),
+}
+
+fn classify_figure_uri(uri: &str) -> WrittenFigure {
+    let remainder = uri.strip_prefix(VISUALIZATION_URI_ROOT).unwrap_or_default();
+    let namespace = remainder.split('/').next().unwrap_or_default();
+    if namespace != "v1" && namespace != "v2" {
+        return WrittenFigure::Rejected(FigureContractRejection::WrongNamespace);
+    }
+    match figure_uri(uri, None) {
+        Some(uri) => WrittenFigure::Figure(uri),
+        None => WrittenFigure::Rejected(FigureContractRejection::InvalidFileName),
+    }
+}
+
+fn classify_resolved_figure_path(resolved_path: &str, session_dir: &Path) -> WrittenFigure {
+    if let Some(uri) = figure_uri(resolved_path, Some(session_dir)) {
+        return WrittenFigure::Figure(uri);
+    }
+    let path = Path::new(resolved_path);
+    if path.extension().and_then(|extension| extension.to_str()) != Some("html") {
+        return WrittenFigure::NotFigure;
+    }
+    let tree = session_dir.join("artifacts/visualizations");
+    let Some(parent) = path.parent() else {
+        return WrittenFigure::NotFigure;
+    };
+    if parent == tree.join("v1") || parent == tree.join("v2") {
+        return WrittenFigure::Rejected(FigureContractRejection::InvalidFileName);
+    }
+    if parent.starts_with(&tree) {
+        return WrittenFigure::Rejected(FigureContractRejection::WrongNamespace);
+    }
+    WrittenFigure::NotFigure
+}
+
+pub(super) fn classify_written_figure(
+    context: &ToolUseContext,
+    path: &ToolPathResolution,
+) -> WrittenFigure {
+    if path.uses_remote_workspace_backend() {
+        return WrittenFigure::NotFigure;
+    }
+    if path.logical_path.starts_with(VISUALIZATION_URI_ROOT) {
+        return classify_figure_uri(&path.logical_path);
     }
     if !path.logical_path.ends_with(".html") {
-        return None;
+        return WrittenFigure::NotFigure;
     }
-    let root = context
-        .current_workspace_session_dir(context.session_id.as_deref()?)
-        .ok()?;
-    figure_uri(&path.resolved_path, Some(&root))
+    let Some(session_id) = context.session_id.as_deref() else {
+        return WrittenFigure::NotFigure;
+    };
+    let Ok(root) = context.current_workspace_session_dir(session_id) else {
+        return WrittenFigure::NotFigure;
+    };
+    classify_resolved_figure_path(&path.resolved_path, &root)
 }
 
 pub(super) fn reference_hint(uri: &str) -> String {
@@ -346,7 +434,10 @@ pub(super) async fn verify_written_figure(
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical_figure_write_path, figure_uri, publishable_figure_payload};
+    use super::{
+        canonical_figure_write_path, classify_figure_uri, classify_resolved_figure_path,
+        figure_uri, publishable_figure_payload, FigureContractRejection, WrittenFigure,
+    };
     use std::path::Path;
 
     #[test]
@@ -436,6 +527,86 @@ mod tests {
                 Some(session)
             ),
             Some("openbitfun://current-session/artifacts/visualizations/v2/current.html".into())
+        );
+    }
+
+    #[test]
+    fn classifies_uri_form_figure_contracts() {
+        assert_eq!(
+            classify_figure_uri(
+                "openbitfun://current-session/artifacts/visualizations/v2/current.html"
+            ),
+            WrittenFigure::Figure(
+                "openbitfun://current-session/artifacts/visualizations/v2/current.html".into()
+            )
+        );
+        assert_eq!(
+            classify_figure_uri(
+                "openbitfun://current-session/artifacts/visualizations/v1/legacy.html"
+            ),
+            WrittenFigure::Figure(
+                "openbitfun://current-session/artifacts/visualizations/v2/legacy.html".into()
+            )
+        );
+        assert_eq!(
+            classify_figure_uri(
+                "openbitfun://current-session/artifacts/visualizations/v3/chart.html"
+            ),
+            WrittenFigure::Rejected(FigureContractRejection::WrongNamespace)
+        );
+        assert_eq!(
+            classify_figure_uri(
+                "openbitfun://current-session/artifacts/visualizations/v2/Chart.html"
+            ),
+            WrittenFigure::Rejected(FigureContractRejection::InvalidFileName)
+        );
+    }
+
+    #[test]
+    fn classifies_resolved_figure_contracts() {
+        let session = Path::new("/tmp/session");
+        assert_eq!(
+            classify_resolved_figure_path(
+                "/tmp/session/artifacts/visualizations/v2/current.html",
+                session
+            ),
+            WrittenFigure::Figure(
+                "openbitfun://current-session/artifacts/visualizations/v2/current.html".into()
+            )
+        );
+        assert_eq!(
+            classify_resolved_figure_path(
+                "/tmp/session/artifacts/visualizations/v3/chart.html",
+                session
+            ),
+            WrittenFigure::Rejected(FigureContractRejection::WrongNamespace)
+        );
+        assert_eq!(
+            classify_resolved_figure_path(
+                "/tmp/session/artifacts/visualizations/v2/nested/chart.html",
+                session
+            ),
+            WrittenFigure::Rejected(FigureContractRejection::WrongNamespace)
+        );
+        assert_eq!(
+            classify_resolved_figure_path(
+                "/tmp/session/artifacts/visualizations/v2/Chart.html",
+                session
+            ),
+            WrittenFigure::Rejected(FigureContractRejection::InvalidFileName)
+        );
+        // Files outside the visualization tree, and non-HTML files inside it,
+        // carry no figure intent and keep the previous silent behavior.
+        assert_eq!(
+            classify_resolved_figure_path("/tmp/session/notes.html", session),
+            WrittenFigure::NotFigure
+        );
+        assert_eq!(
+            classify_resolved_figure_path(
+                "/tmp/session/artifacts/visualizations/notes.md",
+                session
+            ),
+            WrittenFigure::NotFigure
         );
     }
 }

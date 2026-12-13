@@ -1,4 +1,6 @@
-use crate::agentic::inline_figure::{verify_written_figure, written_figure_uri, MAX_SOURCE_BYTES};
+use crate::agentic::inline_figure::{
+    classify_written_figure, verify_written_figure, WrittenFigure, MAX_SOURCE_BYTES,
+};
 use crate::agentic::tools::file_permissions::file_permission_intents_allowing_managed_plan_edits;
 use crate::agentic::tools::file_tool_guidance::file_tool_guidance_message;
 use crate::agentic::tools::framework::{
@@ -124,7 +126,8 @@ impl Tool for FileEditTool {
                 "match_count": {"type": "integer"},
                 "start_line": {"type": "integer"},
                 "old_end_line": {"type": "integer"},
-                "new_end_line": {"type": "integer"}
+                "new_end_line": {"type": "integer"},
+                "figure_contract": {"type": "object", "additionalProperties": true}
             },
             "required": ["file_path", "success"],
             "additionalProperties": false
@@ -366,20 +369,32 @@ impl Tool for FileEditTool {
         // The editor supports normalized and fuzzy matches. Preserve its exact
         // output for inline replay instead of reimplementing those rules in JS.
         let mut assistant_message = edit_success_message(&resolved.logical_path);
-        if let Some(uri) = written_figure_uri(context, &resolved) {
-            verify_written_figure(
-                context,
-                &uri,
-                &edit_result.new_content,
-                &mut data,
-                &mut assistant_message,
-            )
-            .await;
-            data["visualization_uri"] = json!(uri);
-            data["content_bytes"] = json!(edit_result.new_content.len());
-            if (1..=MAX_SOURCE_BYTES).contains(&edit_result.new_content.len()) {
-                data["visualization_source"] = json!(edit_result.new_content);
+        match classify_written_figure(context, &resolved) {
+            WrittenFigure::Figure(uri) => {
+                verify_written_figure(
+                    context,
+                    &uri,
+                    &edit_result.new_content,
+                    &mut data,
+                    &mut assistant_message,
+                )
+                .await;
+                data["visualization_uri"] = json!(uri);
+                data["content_bytes"] = json!(edit_result.new_content.len());
+                if (1..=MAX_SOURCE_BYTES).contains(&edit_result.new_content.len()) {
+                    data["visualization_source"] = json!(edit_result.new_content);
+                }
             }
+            WrittenFigure::Rejected(rejection) => {
+                assistant_message.push(' ');
+                assistant_message.push_str(&rejection.warning());
+                data["figure_contract"] = json!({
+                    "satisfied": false,
+                    "code": rejection.code(),
+                    "message": rejection.warning(),
+                });
+            }
+            WrittenFigure::NotFigure => {}
         }
         let result = ToolResult::Result {
             data,
