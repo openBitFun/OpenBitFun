@@ -39,6 +39,8 @@ export function ToolCardFrame(props: {
   summary: (engaged: () => boolean) => JSX.Element;
   actions?: JSX.Element;
   body: () => JSX.Element;
+  /** Optional always-visible alert row, rendered outside the disclosure so it shows while collapsed. */
+  alert?: JSX.Element;
 }) {
   const expanded = () => props.canExpand && props.expanded;
   const hovered = signal(false);
@@ -51,6 +53,7 @@ export function ToolCardFrame(props: {
     <ToolCardSurface testID="tool-card" confirmation={props.confirmation}
       mutedOpacity={props.muted ? designControlColors()?.mutedOpacity ?? 0.75 : undefined}
       style={paintTransition(MOTION_DURATION.base)}>
+      <>
       <SmoothDisclosure
         open={expanded}
         contentGap={space.sm}
@@ -119,6 +122,8 @@ export function ToolCardFrame(props: {
           {props.actions}
         </View>
       </SmoothDisclosure>
+      {props.alert}
+      </>
     </ToolCardSurface>
     </UiTheme.Provider>
   );

@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { canonicalVisualizePath, extractVisualizeDirectives } from "../src/ui/markdown";
+import { figureContractViolationOf, visualizationFiguresOf } from "../src/ui/toolCards";
 import { formatAxisTick, niceAxisScale } from "../src/visualize/chartScale";
 import { parseFigureMessage } from "../src/visualize/figureDocument";
 import {
@@ -286,4 +287,33 @@ test("Native specialist widgets and advanced charts mount and interact natively 
   // Filtered bar chart: switching Platform pills works interactively.
   await app.press("text:macOS");
   expect(app.shows("text:Baseline")).toBe(true);
+});
+
+const writeCall = (result: unknown) => ({ name: "Write", detail: "", result });
+
+test("figureContractViolationOf reads the backend figure_contract verdict", () => {
+  expect(figureContractViolationOf(writeCall({
+    figure_contract: { satisfied: false, code: "wrong_namespace", message: "not a figure path" },
+  }))).toBe("not a figure path");
+  // A satisfied contract, a missing contract, and a non-object result all read as no violation.
+  expect(figureContractViolationOf(writeCall({ figure_contract: { satisfied: true } }))).toBe("");
+  expect(figureContractViolationOf(writeCall({ visualization_uri: "openbitfun://current-session/artifacts/visualizations/v2/a.html" }))).toBe("");
+  expect(figureContractViolationOf(writeCall("plain text"))).toBe("");
+  // A JSON-string result is parsed before reading the contract.
+  expect(figureContractViolationOf(writeCall(JSON.stringify({
+    figure_contract: { satisfied: false, message: "bad slug" },
+  })))).toBe("bad slug");
+});
+
+test("visualizationFiguresOf suppresses the figure chip for a rejected write but keeps a valid one", () => {
+  const v2 = "openbitfun://current-session/artifacts/visualizations/v2/demo.html";
+  // A rejected write must not advertise a figure, even though its result carries a figure-looking uri.
+  const rejected = visualizationFiguresOf(writeCall({
+    uri: v2,
+    figure_contract: { satisfied: false, message: "wrong namespace" },
+  }));
+  expect(rejected).toEqual([]);
+  // A valid write still produces the figure reference.
+  const accepted = visualizationFiguresOf(writeCall({ uri: v2 }));
+  expect(accepted).toEqual([{ path: v2, slug: "demo" }]);
 });
