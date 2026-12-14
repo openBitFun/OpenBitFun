@@ -481,7 +481,7 @@ mod macos {
 
     fn project_normalized_rect(
         shot: &ComputerScreenshot,
-        bounding: objc2_foundation::CGRect,
+        bounding: objc2_foundation::NSRect,
         text: String,
         confidence: f32,
     ) -> Option<OcrTextMatch> {
