@@ -5,11 +5,12 @@ import sharp from 'sharp';
 
 const [mark, media] = process.argv.slice(2);
 const size = 1024;
-const transparent = { r: 0, g: 0, b: 0, alpha: 0 };
-// Remove the transparent margin in the brand master before fitting its silhouette.
-const foreground = await sharp(mark).trim({ background: transparent, threshold: 0 }).toBuffer();
+// The launcher masks the corners itself, so the layers stay flat: an opaque
+// full-bleed background and the brand mark at its own proportions. Trimming the
+// master's margin and stretching the result to the canvas flattens the mark's
+// silhouette against the tile edges.
 await Promise.all([
-  sharp(foreground).resize(size, size, { fit: 'fill' })
+  sharp(mark).resize(size, size, { fit: 'contain' })
     .png().toFile(path.join(media, 'icon_foreground.png')),
   sharp({ create: { width: size, height: size, channels: 3, background: 'black' } })
     .png().toFile(path.join(media, 'icon_background.png')),
