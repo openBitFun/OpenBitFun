@@ -399,7 +399,7 @@ mod macos {
         let n = candidates.len();
         let q_norm = normalize_for_match(text_query);
 
-        let mut chosen_candidate: Option<Retained<VNRecognizedText>> = None;
+        let mut chosen_candidate: Option<&VNRecognizedText> = None;
         let mut chosen_text: Option<String> = None;
         let mut chosen_confidence: f32 = 0.0;
         let mut exact_sub = false;
@@ -421,7 +421,7 @@ mod macos {
 
         // Fuzzy fallback: Vision may insert spaces in CJK, mis-read one character, or split labels.
         if chosen_text.is_none() {
-            let mut best: Option<(Retained<VNRecognizedText>, String, f32, usize)> = None;
+            let mut best: Option<(&VNRecognizedText, String, f32, usize)> = None;
             for i in 0..n {
                 let candidate = unsafe { candidates.objectAtIndex_unchecked(i) };
                 let text = candidate.string().to_string();
@@ -451,12 +451,12 @@ mod macos {
         // for the exact substring box (`boundingBoxForRange:error:`) so clicks
         // land on the target phrase rather than the center of the whole line.
         let sub_rect = if exact_sub {
-            chosen_candidate.as_ref().and_then(|cand| {
+            chosen_candidate.and_then(|cand| {
                 let (loc, len) =
                     super::super::ocr_context::find_utf16_substring_range(&text, text_query)?;
                 let range = NSRange::new(loc, len);
                 let rect_obs: Result<Retained<VNRectangleObservation>, Retained<NSError>> =
-                    unsafe { msg_send![&**cand, boundingBoxForRange: range, error: _] };
+                    unsafe { msg_send![cand, boundingBoxForRange: range, error: _] };
                 rect_obs.ok().map(|r| unsafe { r.boundingBox() })
             })
         } else {
@@ -481,7 +481,7 @@ mod macos {
 
     fn project_normalized_rect(
         shot: &ComputerScreenshot,
-        bounding: objc2_core_foundation::CGRect,
+        bounding: objc2_foundation::CGRect,
         text: String,
         confidence: f32,
     ) -> Option<OcrTextMatch> {
