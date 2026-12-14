@@ -2,7 +2,8 @@ use super::plan_artifact_diagnostics::{
     diagnose_plan_artifact, is_plan_artifact_path, PlanArtifactIssue,
 };
 use crate::agentic::inline_figure::{
-    canonical_figure_write_path, verify_written_figure, written_figure_uri,
+    canonical_figure_write_path, classify_written_figure, verify_written_figure,
+    FigureContractRejection, WrittenFigure,
 };
 use crate::agentic::tools::file_permissions::{
     file_permission_intents, file_permission_intents_allowing_managed_plan_edits,
@@ -204,6 +205,7 @@ impl FileWriteTool {
         path_format_warning: Option<&str>,
         ignored_parameter_names: &[String],
         plan_artifact_issues: Option<&[PlanArtifactIssue]>,
+        figure_rejection: Option<FigureContractRejection>,
     ) -> ToolResult {
         let mut assistant_message = if missing_path_fallback {
             format!(
@@ -237,6 +239,10 @@ impl FileWriteTool {
             assistant_message
                 .push_str("\nUse Edit on the written file to fix these issues before finishing.");
         }
+        if let Some(rejection) = figure_rejection {
+            assistant_message.push(' ');
+            assistant_message.push_str(&rejection.warning());
+        }
         let mut data = json!({
             "file_path": logical_path,
             "bytes_written": outcome.bytes_written,
@@ -250,6 +256,13 @@ impl FileWriteTool {
         });
         if let Some(uri) = figure_uri {
             data["visualization_uri"] = json!(uri);
+        }
+        if let Some(rejection) = figure_rejection {
+            data["figure_contract"] = json!({
+                "satisfied": false,
+                "code": rejection.code(),
+                "message": rejection.warning(),
+            });
         }
         if let Some(issues) = plan_artifact_issues {
             data["plan_format"] = json!({
@@ -362,7 +375,8 @@ impl Tool for FileWriteTool {
                 "success": {"type": "boolean"},
                 "status": {"type": "string"},
                 "message": {"type": "string"},
-                "plan_format": {"type": "object", "additionalProperties": true}
+                "plan_format": {"type": "object", "additionalProperties": true},
+                "figure_contract": {"type": "object", "additionalProperties": true}
             },
             "required": ["file_path", "bytes_written", "lines_written", "success", "status", "message"],
             "additionalProperties": false
@@ -561,18 +575,25 @@ impl Tool for FileWriteTool {
             .await?;
 
         let file_already_exists = Self::file_exists(context, &resolved).await?;
+        let figure = classify_written_figure(context, &resolved);
+        let (figure_uri, figure_rejection) = match &figure {
+            WrittenFigure::Figure(uri) => (Some(uri.as_str()), None),
+            WrittenFigure::Rejected(rejection) => (None, Some(*rejection)),
+            WrittenFigure::NotFigure => (None, None),
+        };
         if file_already_exists
             && Self::existing_file_matches_content(context, &resolved, bytes).await?
         {
             let mut result = Self::write_success_result(
                 &resolved.logical_path,
-                written_figure_uri(context, &resolved).as_deref(),
+                figure_uri,
                 write_same_content_outcome(&resolved.logical_path),
                 bytes.len(),
                 missing_path_fallback,
                 path_format_warning.as_deref(),
                 &ignored_parameter_names,
                 plan_artifact_issues.as_deref(),
+                figure_rejection,
             );
             Self::check_figure(context, &mut result, &content).await;
             return Ok(vec![result]);
@@ -624,13 +645,14 @@ impl Tool for FileWriteTool {
 
         let mut result = Self::write_success_result(
             &resolved.logical_path,
-            written_figure_uri(context, &resolved).as_deref(),
+            figure_uri,
             outcome,
             bytes.len(),
             missing_path_fallback,
             path_format_warning.as_deref(),
             &ignored_parameter_names,
             plan_artifact_issues.as_deref(),
+            figure_rejection,
         );
 
         Self::check_figure(context, &mut result, &content).await;
@@ -1179,6 +1201,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn figure_contract_violations_warn_instead_of_failing_silently() {
+        let root = tempfile::tempdir().expect("temporary runtime root");
+        let mut context = local_context(root.path().join("workspace"));
+        context.session_id = Some("contract".into());
+        context
+            .custom_data
+            .insert("__openbitfun_test_runtime_root".into(), json!(root.path()));
+
+        let wrong_namespace = "openbitfun://current-session/artifacts/visualizations/v3/chart.html";
+        let result = FileWriteTool::new()
+            .call_impl(
+                &json!({"payload": format!("+++ {wrong_namespace}\n<h1>Chart</h1>")}),
+                &context,
+            )
+            .await
+            .expect("a contract-violating write must still succeed as a file write");
+        let ToolResult::Result {
+            data,
+            result_for_assistant,
+            ..
+        } = &result[0]
+        else {
+            panic!("missing receipt")
+        };
+        assert_eq!(data["success"], true);
+        assert_eq!(data["figure_contract"]["satisfied"], false);
+        assert_eq!(data["figure_contract"]["code"], "wrong_namespace");
+        assert!(data.get("visualization_uri").is_none());
+        assert!(result_for_assistant
+            .as_deref()
+            .unwrap()
+            .contains("will not render as a figure"));
+        assert!(root
+            .path()
+            .join("sessions/contract/artifacts/visualizations/v3/chart.html")
+            .is_file());
+
+        let invalid_name = "openbitfun://current-session/artifacts/visualizations/v2/Chart.html";
+        let result = FileWriteTool::new()
+            .call_impl(
+                &json!({"payload": format!("+++ {invalid_name}\n<h1>Chart</h1>")}),
+                &context,
+            )
+            .await
+            .expect("an invalid slug write must still succeed as a file write");
+        let ToolResult::Result {
+            data,
+            result_for_assistant,
+            ..
+        } = &result[0]
+        else {
+            panic!("missing receipt")
+        };
+        assert_eq!(data["success"], true);
+        assert_eq!(data["figure_contract"]["code"], "invalid_file_name");
+        assert!(data.get("visualization_uri").is_none());
+        assert!(result_for_assistant
+            .as_deref()
+            .unwrap()
+            .contains("will not render as a figure"));
+
+        let conforming = "openbitfun://current-session/artifacts/visualizations/v2/chart.html";
+        let result = FileWriteTool::new()
+            .call_impl(
+                &json!({"payload": format!("+++ {conforming}\n<h1>Chart</h1>")}),
+                &context,
+            )
+            .await
+            .expect("conforming visualization write");
+        let ToolResult::Result { data, .. } = &result[0] else {
+            panic!("missing receipt")
+        };
+        assert_eq!(data["visualization_uri"], conforming);
+        assert!(data.get("figure_contract").is_none());
+    }
+
+    #[tokio::test]
+    async fn figure_contract_violation_surfaces_when_editing_a_visualization_path() {
+        let root = tempfile::tempdir().expect("temporary runtime root");
+        let mut context = local_context(root.path().join("workspace"));
+        context.session_id = Some("contract-edit".into());
+        context
+            .custom_data
+            .insert("__openbitfun_test_runtime_root".into(), json!(root.path()));
+        let uri = "openbitfun://current-session/artifacts/visualizations/v3/chart.html";
+        FileWriteTool::new()
+            .call_impl(
+                &json!({"payload": format!("+++ {uri}\n<h1>Chart</h1>")}),
+                &context,
+            )
+            .await
+            .expect("seed write");
+        let edits = super::super::file_edit_tool::FileEditTool::new()
+            .call_impl(
+                &json!({"file_path": uri, "old_string": "Chart", "new_string": "Chart v2"}),
+                &context,
+            )
+            .await
+            .expect("an edit of a contract-violating path must still succeed");
+        let ToolResult::Result {
+            data,
+            result_for_assistant,
+            ..
+        } = &edits[0]
+        else {
+            panic!("missing edit result")
+        };
+        assert_eq!(data["success"], true);
+        assert_eq!(data["figure_contract"]["code"], "wrong_namespace");
+        assert!(data.get("visualization_uri").is_none());
+        assert!(result_for_assistant
+            .as_deref()
+            .unwrap()
+            .contains("will not render as a figure"));
+    }
+
+    #[tokio::test]
     async fn remote_write_requires_its_workspace_filesystem() {
         let mut context = remote_context(Arc::new(RemoteWriteFs {
             expected_path: "/remote/workspace/result.txt".into(),
@@ -1445,6 +1584,7 @@ mod tests {
             None,
             &[],
             Some(&issues),
+            None,
         );
         let ToolResult::Result {
             data,
