@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import sharp from 'sharp';
 import { canonicalizeIcns } from './icns-container.mjs';
@@ -9,6 +12,26 @@ const GENERATED_ICNS_FILES = [
   'src/apps/desktop/icons/openbitfun-app-icon.icns',
 ];
 
+test('HarmonyOS launcher layers fill a 1024px square and leave masking to the launcher', async t => {
+  const media = mkdtempSync(path.join(tmpdir(), 'openbitfun-icon-'));
+  t.after(() => rmSync(media, { recursive: true, force: true }));
+  execFileSync(process.execPath, ['scripts/harmonyos-icon.mjs',
+    'design-system/packages/ui/src/brand/assets/openbitfun-app-mark.png', media], { windowsHide: true });
+  const layers = JSON.parse(readFileSync(path.join(media, 'layered_icon.json')))['layered-image'];
+  for (const role of ['background', 'foreground']) {
+    assert.match(layers[role], /^\$media:\w+$/);
+    const png = sharp(path.join(media, layers[role].slice('$media:'.length) + '.png'));
+    const { width, height } = await png.metadata();
+    assert.deepEqual([width, height], [1024, 1024]);
+    if (role === 'background') {
+      assert.equal((await png.stats()).isOpaque, true);
+    } else {
+      assert.equal((await png.stats()).isOpaque, false);
+      const { info } = await png.trim({ threshold: 0 }).raw().toBuffer({ resolveWithObject: true });
+      assert.deepEqual([info.width, info.height], [1024, 1024]);
+    }
+  }
+});
 
 test('design-system brand masters and packaged icons agree with native projections', () => {
   const componentAssets = 'design-system/packages/ui/src/brand/assets';
