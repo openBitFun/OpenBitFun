@@ -10,6 +10,7 @@ import {
   lifecycle,
   mount,
   PanResponder,
+  platform,
   safeArea,
   Scroll,
   signal,

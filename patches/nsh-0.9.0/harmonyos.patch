@@ -210,6 +210,8 @@
          let repeat = action == 1 && held_before;
          let kind = if action == 1 {
              nsh_core::EventKind::KeyDown
+--- a/arkts/src/main/ets/core/NshHost.ets
++++ b/arkts/src/main/ets/core/NshHost.ets
 @@ -1240,4 +1213,5 @@
          }
          if (command.kind === "video-fullscreen") {
