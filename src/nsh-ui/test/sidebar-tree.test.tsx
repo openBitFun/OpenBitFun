@@ -443,14 +443,19 @@ test("without Fleet a new running session stays reachable after switching worksp
 test("a late session creation refreshes its original workspace without taking focus back", async () => {
   const backend = localWorkspaceBackend();
   const invoke = backend.handlers["openbitfun.invoke"];
+  let markRequested!: () => void;
+  const requested = new Promise<void>(resolve => { markRequested = resolve; });
   let finish!: () => void;
   backend.handlers["openbitfun.invoke"] = data => {
     if ((data as { action: string }).action !== "create_session") return invoke(data);
-    return new Promise(resolve => { finish = () => resolve(invoke(data)); });
+    return new Promise(resolve => {
+      finish = () => resolve(invoke(data));
+      markRequested();
+    });
   };
   const app = await openLocalWorkspaces(backend);
   const creating = app.press("sidebar-new-session-a");
-  await app.waitUntil(() => Boolean(finish));
+  await requested;
   await app.press("id:sidebar-session-b1");
   await app.waitUntil(() => app.accessibility("id:sidebar-session-b1")?.selected === true);
   finish();

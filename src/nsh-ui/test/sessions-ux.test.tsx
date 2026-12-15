@@ -2583,12 +2583,18 @@ test("the model menu keeps reasoning selected until its device accepts the new p
   const backend = createBackend({ sessionReasoningPreset: "high" });
   const invoke = backend.handlers["openbitfun.invoke"];
   const requests: Array<Record<string, unknown> | undefined> = [];
-  let respond: ((reply: unknown) => void) | undefined;
+  let markRequested!: () => void;
+  const requested = new Promise<void>(resolve => { markRequested = resolve; });
+  let respond!: (reply: unknown) => void;
   backend.handlers["openbitfun.invoke"] = data => {
     const call = data as { action?: string; request?: Record<string, unknown> };
     if (call.action !== "update_session_model") return invoke(data);
     requests.push(call.request);
-    return new Promise(resolve => { respond = resolve; });
+    if (requests.length > 1) return invoke(data);
+    return new Promise(resolve => {
+      respond = resolve;
+      markRequested();
+    });
   };
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
   await openSession(app, "NSH skeleton");
@@ -2601,19 +2607,17 @@ test("the model menu keeps reasoning selected until its device accepts the new p
   expect(String(app.accessibility("reasoning-option-high")?.pressed)).toBe("true");
 
   const first = app.press("reasoning-option-low");
-  await app.waitUntil(() => requests.length === 1);
+  // A concurrent app.waitUntil can service the very host call it is waiting to release.
+  await requested;
   expect(app.enabled("reasoning-option-low")).toBe(false);
   expect(String(app.accessibility("reasoning-option-high")?.pressed)).toBe("true");
-  respond?.({ ok: false, error: "The model setting could not be saved" });
+  respond({ ok: false, error: "The model setting could not be saved" });
   await first;
   await app.waitFor("The model setting could not be saved");
   expect(app.enabled("reasoning-option-low")).toBe(true);
   expect(String(app.accessibility("reasoning-option-high")?.pressed)).toBe("true");
 
-  const retry = app.press("reasoning-option-low");
-  await app.waitUntil(() => requests.length === 2);
-  respond?.({ ok: true, value: null });
-  await retry;
+  await app.press("reasoning-option-low");
   await app.waitFor("label:bot-capsule-trigger >> text:Low");
   expect(requests).toMatchObject([
     { sessionId: "session-1", workspaceId: "workspace-1", reasoningPreset: "low" },
