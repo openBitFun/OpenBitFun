@@ -67,7 +67,7 @@ import {
   ElapsedDurationText,
   MOTION_DURATION,
   MorphSlot,
-  RollingCount,
+  ActivityFlowText,
   SmoothDisclosure,
   pressTransition,
   rotatingChevronStyle,
@@ -1957,49 +1957,50 @@ export function ToolCard(props: {
   />;
 }
 
-const COUNT_SPLIT_SENTINEL = "\u0000";
-
-function splitCountTemplate(count: number, one: MessageKey, other: MessageKey): { prefix: string; suffix: string } {
-  const rendered = tr(count === 1 ? one : other, { count: COUNT_SPLIT_SENTINEL });
-  const idx = rendered.indexOf(COUNT_SPLIT_SENTINEL);
-  if (idx < 0) return { prefix: "", suffix: rendered };
-  return { prefix: rendered.slice(0, idx), suffix: rendered.slice(idx + 1) };
+// Keep the collapsed line separate from toolTargetOf: a card's detail can be
+// shell output, a whole program, or a preview of arbitrary input.
+function activityLine(value: string): string {
+  const line = value.slice(0, 256).replace(/\s+/g, " ").trim();
+  return line.length > 120 ? line.slice(0, 120).replace(/[\uD800-\uDBFF]$/, "") + "…" : line;
 }
 
-function ExploreCountSegment(props: { count: () => number; one: MessageKey; other: MessageKey }) {
-  const parts = computed(() => splitCountTemplate(props.count(), props.one, props.other));
-  const textStyleObj = () => ({
-    color: palette().textMuted,
-    fontSize: textSize(13),
-    lineHeight: textLineHeight(13, 18 / 13),
-  });
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0 }}>
-      <If when={parts().prefix}>
-        <Text style={textStyleObj()}>{parts().prefix}</Text>
-      </If>
-      <RollingCount value={props.count} style={textStyleObj()} />
-      <If when={parts().suffix}>
-        <Text style={textStyleObj()}>{parts().suffix}</Text>
-      </If>
-    </View>
-  );
+function agentActivity(call: ToolCallView): string {
+  if (call.name.startsWith("mcp__")) return "";
+  const label = call.pendingActivityLabel ?? inputRecord(call).activity_label;
+  return typeof label === "string" ? activityLine(label) : "";
 }
 
-function ExploreCountComma() {
-  return (
-    <Text
-      style={{
-        flexShrink: 0,
-        marginRight: space.xs,
-        color: palette().textMuted,
-        fontSize: textSize(13),
-        lineHeight: textLineHeight(13, 18 / 13),
-      }}
-    >
-      ,
-    </Text>
-  );
+function toolActivity(call: ToolCallView): string {
+  const status = stateLabel("running", call);
+  if (status) return status;
+  const label = agentActivity(call);
+  if (label) return label;
+  if (call.streamingParams) return tr("chat.activity.preparing");
+
+  const kind = toolKindOf(call);
+  const input = inputRecord(call);
+  const verb = toolTitleOf(call, "running", kind);
+  switch (kind) {
+    case "exec":
+      return activityLine(firstStringOf(input, ["description"])) ||
+        tr(normalizeToolName(call.name) === "runcode" ? "chat.activity.code" : "chat.activity.command");
+    case "read":
+    case "write":
+    case "edit":
+    case "delete":
+    case "ls": {
+      const file = basename(pathOf(input) ?? "");
+      return file && file !== "." ? activityLine(verb + " " + file) : verb;
+    }
+    case "todo":
+      return activityLine(todosOf(input).find(item => item.state === "active")?.text ?? "") || verb;
+    case "mcp":
+    case "generic":
+    case "skill":
+      return tr("chat.tool.working");
+    default:
+      return verb;
+  }
 }
 
 /**
@@ -2015,7 +2016,7 @@ interface ExploreGroupProps {
   renderThinking?: (item: () => Extract<FoldedProcessItem, { kind: "thinking" }>) => JSX.Element;
   renderTool?: (item: () => Extract<FoldedProcessItem, { kind: "tool" }>, cardId: () => string) => JSX.Element;
   live?: boolean;
-  /** True on a live turn's trailing group while waiting for the next LLM round so it stays one calm row. */
+  /** Keep the live turn's trailing group active until the next model round. */
   awaitingNext?: boolean;
   /**
    * Draw the open group's steps inside this card (default). A virtualized
@@ -2055,27 +2056,47 @@ function FoldedActivityCard(props: ExploreGroupProps) {
     const first = resolvedItems()[0];
     return first?.kind === "tool" ? first.call.startedAt : first?.startedAt;
   });
-  const hasRunningTool = computed(() =>
-    resolvedItems().some(item => item.kind === "tool" && props.stateOf(item.call) === "running"),
-  );
+  const activeTool = computed(() => {
+    const items = resolvedItems();
+    let queued: ToolCallView | undefined;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i]!;
+      if (item.kind !== "tool" || props.stateOf(item.call) !== "running") continue;
+      if (item.call.status === "queued" || item.call.status === "waiting") {
+        queued ??= item.call;
+        continue;
+      }
+      return item.call;
+    }
+    return queued;
+  });
   const hasLiveThinking = computed(() =>
     resolvedItems().some(item => item.kind === "thinking" && Boolean(item.live)),
   );
   const waitingApproval = computed(() =>
-    !hasRunningTool() && resolvedItems().some(item => item.kind === "tool" && props.stateOf(item.call) === "confirmation"),
+    resolvedItems().some(item => item.kind === "tool" && props.stateOf(item.call) === "confirmation"),
   );
-  const awaitingNext = computed(() => Boolean(props.awaitingNext) && !hasRunningTool() && !waitingApproval());
-  const running = computed(() => hasRunningTool() || hasLiveThinking() || awaitingNext());
+  const running = computed(() =>
+    !waitingApproval() && Boolean(activeTool() || hasLiveThinking() || props.awaitingNext),
+  );
+  const activity = computed(() => {
+    const call = activeTool();
+    if (call) {
+      // RunCode's nested dispatches share the outer program's stated purpose.
+      const parent = call.ptcParentId && props.calls?.find(item => item.id === call.ptcParentId);
+      return (parent && agentActivity(parent)) || toolActivity(call);
+    }
+    // Keep the task the agent named while it works through the result. Never
+    // keep a fallback like "Reading foo.ts" once the read has actually ended.
+    const last = props.calls?.at(-1);
+    if (last && props.stateOf(last) === "completed") {
+      const goal = agentActivity(last);
+      if (goal) return goal;
+    }
+    return tr(hasLiveThinking() || !last ? "state.thinking" : "chat.activity.reviewing");
+  });
 
   const counts = computed(() => activityCounts(resolvedItems()));
-  const reads = computed(() => counts().reads);
-  const searches = computed(() => counts().searches);
-  const commands = computed(() => counts().commands);
-  const edits = computed(() => counts().edits);
-  const otherTools = computed(() => counts().otherTools);
-  const thinkings = computed(() => counts().thinkings);
-  const totalTools = computed(() => counts().totalTools);
-
   const groupKind = computed<"explore" | "exec" | "thinking" | "mixed">(() => {
     const c = counts();
     if (c.totalTools === 0) return "thinking";
@@ -2107,15 +2128,10 @@ function FoldedActivityCard(props: ExploreGroupProps) {
   });
 
   const headingLabel = computed(() => {
-    // Keep a single steady heading throughout an active process group so the
-    // label and its trailing step counts never jump horizontally as tools start
-    // and finish between model rounds.
+    if (waitingApproval()) return tr("chat.tool.awaitingApproval");
     const action = singleAction();
     if (action) return computerActionLabel(inputRecord(action).action);
     if (computerGroup()) return tr("computerUse.control");
-    if (running()) {
-      return tr("state.thinking");
-    }
     switch (groupKind()) {
       case "explore":
         return tr("chat.tool.explored");
@@ -2128,15 +2144,8 @@ function FoldedActivityCard(props: ExploreGroupProps) {
     }
   });
 
-  const groupStatus = computed<{ label: string; color: string } | null>(() => {
-    if (running()) return null;
-    if (waitingApproval()) {
-      return { label: tr("chat.tool.awaitingApproval"), color: stateColor("needs_you") };
-    }
-    return null;
-  });
-
   const settledSummaryText = computed(() => {
+    if (waitingApproval()) return "";
     const action = singleAction();
     if (action) {
       if (computerStopped(action)) return tr("state.stopped");
@@ -2157,6 +2166,34 @@ function FoldedActivityCard(props: ExploreGroupProps) {
   });
 
   const useRichInteractiveRow = computed(() => Boolean(props.live) || running() || props.inlineSteps !== false);
+  const settledLabels = () => (
+    <>
+      <Text
+        style={{
+          flexShrink: 0,
+          color: waitingApproval() ? stateColor("needs_you") : palette().text,
+          fontSize: textSize(13),
+          lineHeight: textLineHeight(13, 18 / 13),
+          fontWeight: "500",
+        }}
+      >
+        {headingLabel()}
+      </Text>
+      <Text
+        style={{
+          flex: 1,
+          minWidth: 0,
+          color: palette().textMuted,
+          fontSize: textSize(13),
+          lineHeight: textLineHeight(13, 18 / 13),
+          numberOfLines: 1,
+          textOverflow: "ellipsis",
+        }}
+      >
+        {settledSummaryText()}
+      </Text>
+    </>
+  );
 
   return (
     <If
@@ -2173,44 +2210,7 @@ function FoldedActivityCard(props: ExploreGroupProps) {
           <TranscriptRowIconSlot>
             <Icon name={settledIcon()} size={14} color={palette().textMuted} />
           </TranscriptRowIconSlot>
-          <Text
-            style={{
-              flexShrink: 0,
-              color: palette().text,
-              fontSize: textSize(13),
-              lineHeight: textLineHeight(13, 18 / 13),
-              fontWeight: "500",
-            }}
-          >
-            {headingLabel()}
-          </Text>
-          <Text
-            style={{
-              flex: 1,
-              minWidth: 0,
-              color: palette().textMuted,
-              fontSize: textSize(13),
-              lineHeight: textLineHeight(13, 18 / 13),
-              numberOfLines: 1,
-              textOverflow: "ellipsis",
-            }}
-          >
-            {settledSummaryText()}
-          </Text>
-          <If when={groupStatus()}>
-            {status => (
-              <Text
-                style={{
-                  flexShrink: 0,
-                  color: status().color,
-                  fontSize: textSize(12),
-                  lineHeight: textLineHeight(12, 1.35),
-                }}
-              >
-                {status().label}
-              </Text>
-            )}
-          </If>
+          {settledLabels()}
           <TranscriptRowChevron expanded={expanded} />
         </FlowDisclosureRow>
       }
@@ -2277,76 +2277,25 @@ function FoldedActivityCard(props: ExploreGroupProps) {
               </If>
             </TranscriptRowIconSlot>
           </MorphSlot>
-          <MorphSlot morphKey={headingLabel} mode="rise" duration={150} style={{ flexShrink: 0 }}>
-            <ActiveFlowText
-              active={running}
-              text={headingLabel}
-              mutedColor={() => palette().textMuted}
-              brightColor={() => palette().text}
-              staticColor={() => palette().text}
-              style={{
-                fontSize: textSize(13),
-                lineHeight: textLineHeight(13, 18 / 13),
-                fontWeight: "500",
-              }}
-            />
-          </MorphSlot>
-          <View
-            style={{
-              flex: 1,
-              minWidth: 0,
-              flexDirection: "row",
-              alignItems: "center",
-              overflow: "hidden",
-            }}
+          <MorphSlot
+            morphKey={() => running() ? "running" : waitingApproval() ? "approval" : "settled"}
+            duration={MOTION_DURATION.contentSwap}
+            style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.sm }}
           >
-            <If when={reads() > 0}>
-              <ExploreCountSegment count={reads} one="chat.tool.fileOne" other="chat.tool.fileOther" />
+            <If when={running()} else={settledLabels()}>
+              <ActivityFlowText
+                text={activity}
+                style={{
+                  fontSize: textSize(13),
+                  lineHeight: textLineHeight(13, 18 / 13),
+                  fontWeight: "500",
+                  numberOfLines: 1,
+                  textOverflow: "ellipsis",
+                }}
+              />
             </If>
-            <If when={reads() > 0 && searches() > 0}>
-              <ExploreCountComma />
-            </If>
-            <If when={searches() > 0}>
-              <ExploreCountSegment count={searches} one="chat.tool.searchOne" other="chat.tool.searchOther" />
-            </If>
-            <If when={reads() + searches() > 0 && commands() > 0}>
-              <ExploreCountComma />
-            </If>
-            <If when={commands() > 0}>
-              <ExploreCountSegment count={commands} one="chat.tool.commandOne" other="chat.tool.commandOther" />
-            </If>
-            <If when={reads() + searches() + commands() > 0 && edits() > 0}>
-              <ExploreCountComma />
-            </If>
-            <If when={edits() > 0}>
-              <ExploreCountSegment count={edits} one="chat.tool.editOne" other="chat.tool.editOther" />
-            </If>
-            <If when={reads() + searches() + commands() + edits() > 0 && otherTools() > 0}>
-              <ExploreCountComma />
-            </If>
-            <If when={otherTools() > 0}>
-              <ExploreCountSegment count={otherTools} one="chat.tool.stepOne" other="chat.tool.stepOther" />
-            </If>
-            <If when={totalTools() === 0 && thinkings() > 0}>
-              <ExploreCountSegment count={thinkings} one="chat.tool.stepOne" other="chat.tool.stepOther" />
-            </If>
-          </View>
-          <If when={groupStatus()}>
-            {status => (
-              <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: space.xs }}>
-                <Text
-                  style={{
-                    color: status().color,
-                    fontSize: textSize(12),
-                    lineHeight: textLineHeight(12, 1.35),
-                  }}
-                >
-                  {status().label}
-                </Text>
-              </View>
-            )}
-          </If>
-          <If when={Boolean(props.live) && running() && groupStartedAt() !== undefined}>
+          </MorphSlot>
+          <If when={expanded() && Boolean(props.live) && running() && groupStartedAt() !== undefined}>
             <ElapsedDurationText
               startedAt={groupStartedAt}
               active={running}

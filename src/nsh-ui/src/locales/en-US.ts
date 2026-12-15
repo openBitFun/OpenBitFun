@@ -2823,6 +2823,10 @@ export const enUSMessages = {
   "files.zoomFit": "Fit",
   // chat (round 4)
   "sessions.forkNoTurn": "This session has no loaded turn to fork from",
+  "chat.activity.command": "Running a command…",
+  "chat.activity.code": "Running code…",
+  "chat.activity.preparing": "Preparing the next step…",
+  "chat.activity.reviewing": "Reviewing the results…",
   "chat.tool.exec.done": "Ran",
   "chat.tool.exec.running": "Running",
   "chat.tool.read.done": "Read",

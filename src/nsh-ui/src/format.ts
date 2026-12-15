@@ -66,6 +66,8 @@ export interface ToolCallView {
   input?: unknown;
   /** True while tool parameters are still streaming before `Started`. */
   streamingParams?: boolean;
+  /** A complete model-authored caption received before the rest of the input. */
+  pendingActivityLabel?: string;
   /** Persisted execution status (e.g. `completed`, `error`, `running`, `cancelled`). */
   status?: string;
   interruptionReason?: string;
