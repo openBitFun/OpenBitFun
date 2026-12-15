@@ -4,7 +4,7 @@
 import { View } from "nsh";
 import { ScrollArea } from "../../../../design-system/packages/nsh-ui/src/content";
 import { tr } from "../i18n";
-import type { MessageKey } from "../locales/en-US";
+import { LIBRARY_TAB_ICONS } from "../sidebarNavigation";
 import { LIBRARY_TABS, libraryTab, type LibraryTab } from "../state";
 import { compactLayout, palette } from "../theme";
 import { CaptionDragStrip } from "../ui/titleBar";
@@ -17,13 +17,6 @@ import { DevicePageHeader, spaceDetailHeaderHidden } from "./LibraryChrome";
 import { SkillsScene } from "./SkillsScene";
 import { SpacesScene } from "./SpacesScene";
 
-const TAB_LABEL: Record<LibraryTab, MessageKey> = {
-  assistants: "library.assistants",
-  agents: "library.agents",
-  skills: "library.skills",
-  spaces: "library.spaces",
-};
-
 function LibraryTabs(props: { scrollable?: boolean } = {}) {
   return (
     <UnderlineTabs
@@ -31,7 +24,8 @@ function LibraryTabs(props: { scrollable?: boolean } = {}) {
       scrollable={props.scrollable}
       options={LIBRARY_TABS.map(tab => ({
         value: tab,
-        label: tr(TAB_LABEL[tab]),
+        label: tr(`library.${tab}`),
+        icon: props.scrollable ? undefined : LIBRARY_TAB_ICONS[tab],
         accessibilityLabel: `library-tab-${tab}`,
       }))}
       value={libraryTab()}

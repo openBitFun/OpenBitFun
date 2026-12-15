@@ -1,3 +1,4 @@
+import { ResourceList, ResourceRow, ResourceSkeleton } from "../ui/ResourceList";
 import { TabGroup } from "../ui/TabGroup";
 import { cleanup, computed, effect, lifecycle, List, openUrl, Scroll, signal, Text, untracked, View } from "nsh";
 import { fleetActive } from "../bridge";
@@ -73,7 +74,6 @@ import {
   textLineHeight,
   textSize,
   textStyle,
-  touchSlop,
 } from "../theme";
 import {
   LibraryActionButton,
@@ -81,7 +81,6 @@ import {
   LibraryInsetDivider,
   LibraryModalField,
   LibraryRefreshButton,
-  LibrarySectionCount,
   LibraryToolbar,
   libraryBodyStyle,
   libraryTouchStyle,
@@ -108,17 +107,15 @@ import {
   studioCompact,
   trackStudioWidth,
 } from "../ui/studio";
-import { MOTION_DURATION, paintTransition, pressTransition, Spinner, tactileActiveStyle } from "../ui/motion";
+import { MOTION_DURATION, paintTransition, Spinner } from "../ui/motion";
 import { FloatingNotice, ModalDialog, SelectDropdown, type SelectDropdownOption } from "../ui/overlays";
 import {
   Button,
-  focusRingStyle,
   InlineBanner,
   InputBox,
   SearchField,
   SegmentedTabs,
   ToggleSwitch,
-  configRowInset,
 } from "../ui/primitives";
 
 /** Removes a leading YAML frontmatter block (`--- ... ---`) so SKILL.md metadata isn't rendered as a giant heading. */
@@ -399,160 +396,78 @@ function FolderInstallModal() {
   );
 }
 
-/** One installed skill: the pressable text column opens SKILL.md; the switch and "…" sit beside it. */
-function InstalledSkillRow(props: { skill: SkillRecord; first: boolean }) {
-  const isInspected = () => inspectedSkillKey() === props.skill.key;
+function InstalledSkillRow(props: { skill: SkillRecord }) {
   const isEnabled = () => !isSkillDisabled(props.skill.key);
-  const distinctSource = () => distinctSkillSourceLabel(props.skill);
-
   return (
-    <View
-      style={{
-        position: "relative",
-        minHeight: compactLayout() ? layout.touchTarget : STUDIO_TOUCH_MIN,
-        flexDirection: "row",
-        alignItems: "center",
-        gap: space.sm,
-        paddingRight: configRowInset(compactLayout()),
-        minWidth: 0,
-        backgroundColor: isInspected() ? palette().panelHover : "transparent",
-        ...paintTransition(MOTION_DURATION.fast),
-      }}
-      hoverStyle={compactLayout() ? undefined : { backgroundColor: palette().panelHover }}
-    >
-      <If when={!props.first}>
-        <LibraryInsetDivider inset={layout.touchTarget} />
-      </If>
-      <View
-        role="button"
-        accessibilityLabel={`skill-inspect-${props.skill.key}`}
-        hitSlop={touchSlop(STUDIO_TOUCH_MIN)}
-        onPress={() => void inspectSkill(props.skill)}
-        style={{
-          flex: 1,
-          minWidth: 0,
-          minHeight: compactLayout() ? layout.touchTarget : STUDIO_TOUCH_MIN,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: space.md,
-          paddingLeft: space.lg,
-          paddingVertical: space.sm,
-          cursor: "pointer",
-          userSelect: "none",
-          ...pressTransition(MOTION_DURATION.fast),
-        }}
-        activeStyle={tactileActiveStyle(0.99)}
-        focusVisibleStyle={{ ...focusRingStyle(), outlineOffset: -2 }}
-      >
-        <View style={{ alignSelf: "flex-start", height: textLineHeight(14, 1.35), flexShrink: 0, justifyContent: "center" }}>
-          <Icon
-            name={semanticSkillIcon(`${props.skill.name} ${props.skill.description ?? ""}`, "bulb")}
-            size={16}
-            color={palette().textMuted}
+    <ResourceRow
+      title={props.skill.name}
+      testID={`skill-inspect-${props.skill.key}`}
+      description={props.skill.description}
+      selected={inspectedSkillKey() === props.skill.key}
+      muted={!isEnabled()}
+      leading={
+        <Icon name={semanticSkillIcon(`${props.skill.name} ${props.skill.description ?? ""}`, "bulb")}
+          size={space.lg} color={palette().textSecondary} />
+      }
+      metadata={
+        <If when={distinctSkillSourceLabel(props.skill)}>
+          {src => (
+            <Text style={{ ...textStyle("caption"), flexShrink: 2, minWidth: 0,
+              numberOfLines: 1, textOverflow: "ellipsis" }}>{src()}</Text>
+          )}
+        </If>
+      }
+      notice={
+        <If when={props.skill.isShadowed}>
+          <Text style={{ ...textStyle("caption", { color: stateColor("needs_you") }),
+            numberOfLines: 2, textOverflow: "ellipsis" }}>
+            {props.skill.shadowedByKey
+              ? tr("skills.shadowedBy", { key: props.skill.shadowedByKey })
+              : tr("skills.shadowedGeneric")}
+          </Text>
+        </If>
+      }
+      onOpen={() => void inspectSkill(props.skill)}
+      actions={
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <ToggleSwitch
+            value={isEnabled()}
+            disabled={!canToggleInstalledSkill(props.skill) || Boolean(togglingSkillKey())}
+            accessibilityLabel={`skill-toggle-${props.skill.key}`}
+            onChange={next => void toggleSkillGlobalDisabled(props.skill, next)}
+          />
+          <MoreMenu
+            accessibilityLabel={`skill-actions-${props.skill.key}`}
+            tooltip={tr("skills.skillActions")}
+            items={[
+              {
+                id: "inspect",
+                label: tr("skills.inspectSkillMd"),
+                icon: "eye",
+                accessibilityLabel: `skill-menu-inspect-${props.skill.key}`,
+                onSelect: () => void inspectSkill(props.skill),
+              },
+              ...(canDeleteInstalledSkill(props.skill)
+                ? [
+                    {
+                      id: "delete",
+                      label: tr("common.delete"),
+                      icon: "trash" as const,
+                      danger: true,
+                      separator: true,
+                      confirmDelete: true,
+                      confirmAccessibilityLabel: "skill-delete-confirm",
+                      cancelAccessibilityLabel: "skill-delete-cancel",
+                      accessibilityLabel: `skill-menu-delete-${props.skill.key}`,
+                      onSelect: () => void removeInstalledSkill(props.skill),
+                    },
+                  ]
+                : []),
+            ]}
           />
         </View>
-        <View style={{ flex: 1, minWidth: 0, gap: space.hair }}>
-          <View style={{ flexDirection: "row", alignItems: "baseline", gap: space.sm, minWidth: 0 }}>
-            <Text
-              style={{
-                flexShrink: 1,
-                minWidth: 0,
-                color: isEnabled() ? palette().text : palette().textSecondary,
-                fontSize: textSize(14),
-                fontWeight: "500",
-                lineHeight: textLineHeight(14, 1.35),
-                numberOfLines: 1,
-                textOverflow: "ellipsis",
-              }}
-            >
-              {props.skill.name}
-            </Text>
-            <If when={distinctSource()}>
-              {src => (
-                <Text
-                  style={{
-                    flexShrink: 2,
-                    minWidth: 0,
-                    color: palette().textMuted,
-                    fontSize: textSize(12),
-                    lineHeight: textLineHeight(12, 1.35),
-                    numberOfLines: 1,
-                    textOverflow: "ellipsis",
-                  }}
-                >
-                  {src()}
-                </Text>
-              )}
-            </If>
-          </View>
-          <Text
-            style={{
-              minWidth: 0,
-              color: palette().textSecondary,
-              fontSize: textSize(13),
-              lineHeight: textLineHeight(13, 1.45),
-              numberOfLines: 1,
-              textOverflow: "ellipsis",
-            }}
-          >
-            {props.skill.description || tr("common.noDescription")}
-          </Text>
-          <If when={props.skill.isShadowed}>
-            <Text
-              style={{
-                minWidth: 0,
-                color: stateColor("needs_you"),
-                fontSize: textSize(12),
-                lineHeight: textLineHeight(12, 1.4),
-                numberOfLines: 2,
-                textOverflow: "ellipsis",
-              }}
-            >
-              {props.skill.shadowedByKey
-                ? tr("skills.shadowedBy", { key: props.skill.shadowedByKey })
-                : tr("skills.shadowedGeneric")}
-            </Text>
-          </If>
-        </View>
-      </View>
-
-      <MoreMenu
-        size="xs"
-        accessibilityLabel={`skill-actions-${props.skill.key}`}
-        tooltip={tr("skills.skillActions")}
-        items={[
-          {
-            id: "inspect",
-            label: tr("skills.inspectSkillMd"),
-            icon: "eye",
-            accessibilityLabel: `skill-menu-inspect-${props.skill.key}`,
-            onSelect: () => void inspectSkill(props.skill),
-          },
-          ...(canDeleteInstalledSkill(props.skill)
-            ? [
-                {
-                  id: "delete",
-                  label: tr("common.delete"),
-                  icon: "trash" as const,
-                  danger: true,
-                  separator: true,
-                  confirmDelete: true,
-                  confirmAccessibilityLabel: "skill-delete-confirm",
-                  cancelAccessibilityLabel: "skill-delete-cancel",
-                  accessibilityLabel: `skill-menu-delete-${props.skill.key}`,
-                  onSelect: () => void removeInstalledSkill(props.skill),
-                },
-              ]
-            : []),
-        ]}
-      />
-      <ToggleSwitch
-        value={isEnabled()}
-        disabled={!canToggleInstalledSkill(props.skill) || Boolean(togglingSkillKey())}
-        accessibilityLabel={`skill-toggle-${props.skill.key}`}
-        onChange={next => void toggleSkillGlobalDisabled(props.skill, next)}
-      />
-    </View>
+      }
+    />
   );
 }
 
@@ -596,6 +511,9 @@ function SkillInspectModal() {
                   />
                 </If>
               </View>
+              <If when={skill().description}>
+                {description => <Text style={textStyle("smallBody")}>{description()}</Text>}
+              </If>
               <If when={skill().installationSource ?? ""}>
                 {src => (
                   <Text style={textStyle("caption")}>
@@ -649,15 +567,10 @@ function SkillInspectModal() {
 
               <If when={inspectedSkillError() ?? ""}>
                 {err => (
-                  <View style={{ gap: space.sm }}>
-                    <FloatingNotice
-                      tone="warning"
-                      message={tr("skills.readError", { error: localizeHostError(err()) })}
-                    />
-                    <Text style={textStyle("smallBody", { color: palette().textSecondary })}>
-                      {skill().description || tr("common.noDescription")}
-                    </Text>
-                  </View>
+                  <FloatingNotice
+                    tone="warning"
+                    message={tr("skills.readError", { error: localizeHostError(err()) })}
+                  />
                 )}
               </If>
 
@@ -941,8 +854,8 @@ export function SkillsScene(props: { embedded?: boolean }) {
       size="sm"
       items={[
         { value: "installed" as SkillTab, label: tr("skills.installed"), accessibilityLabel: "skills-tab-installed" },
-        { value: "groups" as SkillTab, label: tr(compactLayout() ? "skills.groups.titleShort" : "skills.groups.title"), accessibilityLabel: "skills-tab-groups" },
-        { value: "marketplace" as SkillTab, label: tr(compactLayout() ? "market.viewMarket" : "skills.marketplace"), accessibilityLabel: "skills-tab-marketplace" },
+        { value: "groups" as SkillTab, label: tr("skills.groups.titleShort"), accessibilityLabel: "skills-tab-groups" },
+        { value: "marketplace" as SkillTab, label: tr("market.viewMarket"), accessibilityLabel: "skills-tab-marketplace" },
       ]}
       value={skillsTab()}
       onChange={chooseTab}
@@ -1128,13 +1041,16 @@ export function SkillsScene(props: { embedded?: boolean }) {
 
           <If when={installedContext() === skillsCatalogContextKey()}>
             <View accessibilityElementsHidden={!installedActive()}
-              style={{ display: installedActive() ? "flex" : "none", alignItems: "stretch", gap: space.xxl }}>
+              style={{
+                display: installedActive() ? "flex" : "none", flexDirection: "column",
+                width: "100%", minWidth: 0, alignItems: "stretch", gap: compactLayout() ? space.sm : space.xxl,
+              }}>
               <If when={skillsError() ?? ""}>
                 {err => <FloatingNotice tone="danger" message={localizeHostError(err())} />}
               </If>
 
               <If when={skillsLoading() && installedSkills().length === 0}>
-                <GallerySkeleton count={3} height={60} minColumn={560} />
+                <ResourceSkeleton />
               </If>
 
               <If when={!skillsLoading() && !skillsError() && filteredInstalledSkills().length === 0}>
@@ -1163,14 +1079,12 @@ export function SkillsScene(props: { embedded?: boolean }) {
                   <StudioSection
                     title={skillGroupTitle(group().id)}
                     style={{ width: "100%" }}
-                    trailing={<LibrarySectionCount count={formatCount(group().skills.length)} />}
+                    count={formatCount(group().skills.length)}
                   >
-                    <InsetGroup>
-                      <List<SkillRecord> viewport="parent" each={group().skills} keyExtractor={skill => skill.key}
-                        estimatedItemSize={60}>
-                        {(skill, index) => <InstalledSkillRow skill={skill()} first={index() === 0} />}
-                      </List>
-                    </InsetGroup>
+                    <ResourceList items={group().skills} keyOf={skill => skill.key}
+                      accessibilityLabel={`skills-list-${group().id}`}>
+                      {skill => <InstalledSkillRow skill={skill()} />}
+                    </ResourceList>
                   </StudioSection>
                 )}
               </Each>

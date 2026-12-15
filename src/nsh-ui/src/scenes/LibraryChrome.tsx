@@ -168,6 +168,7 @@ export function libraryColumnStyle(_wide = false): ViewStyle {
   const gutter = libraryGutter();
   return {
     width: "100%",
+    minWidth: 0,
     maxWidth: layout.pageWidth + gutter * 2,
     alignSelf: "center",
     paddingHorizontal: gutter,
@@ -178,6 +179,7 @@ export function libraryColumnStyle(_wide = false): ViewStyle {
 export function libraryBodyStyle(wide = false): ViewStyle {
   return {
     ...libraryColumnStyle(wide),
+    flexDirection: "column",
     paddingBottom: space.x5l,
     gap: compactLayout() ? space.sm : space.xxl,
   };
@@ -189,12 +191,14 @@ const phoneToolbar = context(false);
 export function LibraryToolbar(props: {
   leading?: JSX.Element;
   primary?: JSX.Element;
+  /** Use the remaining width for a search field instead of scrolling tabs. */
+  fillLeading?: boolean;
   wide?: boolean;
   accessibilityLabel?: string;
 }) {
   // Read the slot once so measuring its presence never creates duplicate controls.
   const leading = computed(() => props.leading);
-  const scrollLeading = () => compactLayout() && leading() != null;
+  const scrollLeading = () => compactLayout() && !props.fillLeading && leading() != null;
   return (
     <View
       accessibilityLabel={props.accessibilityLabel}
@@ -202,10 +206,12 @@ export function LibraryToolbar(props: {
         ...libraryColumnStyle(props.wide),
         // The tabs and icon targets each include their own inner gutter.
         ...(scrollLeading() ? { paddingHorizontal: space.sm } : {}),
-        paddingVertical: compactLayout() ? 0 : space.lg,
+        paddingVertical: compactLayout() ? 0 : space.md,
         flexDirection: "row",
         alignItems: "center",
         flexWrap: compactLayout() ? "nowrap" : "wrap",
+        justifyContent: "space-between",
+        paddingBottom: compactLayout() && props.fillLeading ? space.sm : undefined,
         gap: compactLayout() ? space.xs : space.sm,
       }}
     >
@@ -220,13 +226,15 @@ export function LibraryToolbar(props: {
           style={{
             maxWidth: "100%",
             flexWrap: "wrap",
+            flexGrow: scrollLeading() || props.fillLeading ? 0 : 1,
+            justifyContent: "flex-end",
             flexDirection: "row",
             alignItems: "center",
             gap: compactLayout() ? 0 : space.sm,
             flexShrink: 0,
           }}
         >
-          <phoneToolbar.Provider value={scrollLeading()}>
+          <phoneToolbar.Provider value={compactLayout()}>
             {props.primary}
           </phoneToolbar.Provider>
         </View>
@@ -323,54 +331,11 @@ export function LibraryActionButton(props: {
   </If>;
 }
 
-/** Uniform quiet right-aligned tabular count (and optional brief status) on section headers. */
-export function LibrarySectionCount(props: { count: string | number; suffix?: string }) {
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexShrink: 0 }}>
-      <If when={props.suffix ?? ""}>
-        {extra => (
-          <Text
-            style={{
-              color: palette().textMuted,
-              fontSize: textSize(12),
-              fontVariant: ["tabular-nums"],
-              lineHeight: textLineHeight(12, 1.35),
-            }}
-          >
-            {extra()}
-          </Text>
-        )}
-      </If>
-      <Text
-        style={{
-          color: palette().textMuted,
-          fontSize: textSize(12),
-          fontVariant: ["tabular-nums"],
-          lineHeight: textLineHeight(12, 1.35),
-        }}
-      >
-        {String(props.count)}
-      </Text>
-    </View>
-  );
+export function LibrarySectionCount(props: { count: string | number }) {
+  return <Text style={textStyle("caption", { tabular: true })}>{String(props.count)}</Text>;
 }
 
-/** Inset hairline divider aligned to the text column inside `InsetGroup` rows. */
-export function LibraryInsetDivider(props: { inset?: number }) {
-  return (
-    <View
-      style={{
-        position: "absolute",
-        top: 0,
-        left: props.inset ?? space.lg,
-        right: 0,
-        height: 1,
-        backgroundColor: palette().borderSubtle,
-        pointerEvents: "none",
-      }}
-    />
-  );
-}
+export { InsetDivider as LibraryInsetDivider } from "../ui/studio";
 
 /**
  * Unified architectural card used across all Library grid surfaces (Agents,

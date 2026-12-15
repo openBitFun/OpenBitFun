@@ -60,14 +60,23 @@ test("the Library header draws the title, the scope chip, and four resource tabs
   expect(Number(app.spanStyle("Library").fontSize)).toBe(designTokens.typography.pageTitle.size);
   expect(String(app.spanStyle("Library").fontWeight)).toBe(designTokens.typography.pageTitle.weight);
 
+  const scope = app.layout("library-scope-chip")!;
+  const checkAction = (id: string) => {
+    const action = app.layout(id)!;
+    expect(Math.abs(action.x + action.width - scope.x - scope.width)).toBeLessThanOrEqual(1);
+  };
+  checkAction("assistants-new");
+
   await app.press("library-tab-agents");
   // The hosted scene keeps its toolbar and its one primary button, and drops its own title.
   await app.waitFor("New agent");
+  checkAction("agents-create-bot");
   expect(app.shows("label:agents-search-input")).toBe(true);
   expect(app.texts()).not.toContain("Agents & Subagents");
 
   await app.press("library-tab-skills");
   await app.waitFor("label:skills-search-input");
+  checkAction("skills-install-folder-toggle");
 
   await app.press("library-tab-spaces");
   await app.waitFor("label:spaces-view-library");
@@ -75,7 +84,7 @@ test("the Library header draws the title, the scope chip, and four resource tabs
   const refresh = app.layout("spaces-refresh")!;
   const gap = refresh.x - (lastTab.x + lastTab.width);
   expect(gap).toBeGreaterThanOrEqual(0);
-  expect(gap).toBeLessThanOrEqual(designTokens.metrics.space.md);
+  checkAction("spaces-import-package");
   expect(refresh.y).toBeLessThan(lastTab.y + lastTab.height);
   expect(app.viewStyle("spaces-import-package")!.backgroundColor).toBeTruthy();
   expect(app.shows("library-tab-routines")).toBe(false);

@@ -12,6 +12,14 @@ import { closeSpacePage } from "./spaceViewStore";
 import { navigateScene, openLibrary, type LibraryTab, type SceneId } from "./state";
 import type { IconName } from "./ui/icons";
 
+/** Keep the same category icon in shortcuts, workbench tabs and the Library itself. */
+export const LIBRARY_TAB_ICONS: Record<LibraryTab, IconName> = {
+  assistants: "agent",
+  agents: "cpu",
+  skills: "sparkles",
+  spaces: "layout-grid",
+};
+
 export interface SidebarNavActiveContext {
   scene: SceneId;
   libraryTab: LibraryTab;
@@ -72,7 +80,7 @@ export const SIDEBAR_NAV_ENTRIES: readonly SidebarNavEntry[] = Object.freeze([
   {
     id: "builtin.assistants",
     labelKey: "nav.assistants",
-    icon: "agent",
+    icon: LIBRARY_TAB_ICONS.assistants,
     accessibilityLabel: "nav-assistants",
     specificity: 2,
     isActive: ctx => ctx.scene === "library" && ctx.libraryTab === "assistants",
@@ -81,7 +89,7 @@ export const SIDEBAR_NAV_ENTRIES: readonly SidebarNavEntry[] = Object.freeze([
   {
     id: "builtin.agents",
     labelKey: "nav.agents",
-    icon: "cpu",
+    icon: LIBRARY_TAB_ICONS.agents,
     accessibilityLabel: "nav-agents",
     specificity: 2,
     isActive: ctx => ctx.scene === "library" && ctx.libraryTab === "agents",
@@ -90,7 +98,7 @@ export const SIDEBAR_NAV_ENTRIES: readonly SidebarNavEntry[] = Object.freeze([
   {
     id: "builtin.skills",
     labelKey: "nav.skills",
-    icon: "sparkles",
+    icon: LIBRARY_TAB_ICONS.skills,
     accessibilityLabel: "nav-skills",
     specificity: 2,
     isActive: ctx => ctx.scene === "library" && ctx.libraryTab === "skills",
@@ -99,7 +107,7 @@ export const SIDEBAR_NAV_ENTRIES: readonly SidebarNavEntry[] = Object.freeze([
   {
     id: "builtin.spaces",
     labelKey: "nav.spaces",
-    icon: "layout-grid",
+    icon: LIBRARY_TAB_ICONS.spaces,
     accessibilityLabel: "nav-spaces",
     specificity: 2,
     isActive: ctx => ctx.scene === "library" && ctx.libraryTab === "spaces" && !ctx.spaceShortcutActive,

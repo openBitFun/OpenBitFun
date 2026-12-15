@@ -58,7 +58,6 @@ import {
   LibraryModalDivider,
   LibraryModalField,
   LibraryRefreshButton,
-  LibrarySectionCount,
   LibraryToolbar,
   libraryBodyStyle,
   libraryTouchStyle,
@@ -366,7 +365,7 @@ function InstalledSpaceRow(props: {
       leading={<SpaceIcon icon={app().icon} color={palette().textSecondary} size={space.lg} />}
       testID={`space-details-${app().id}`}
       label={tr("spaces.detail.open", { name: copy().name })}
-      description={copy().description || tr("common.noDescription")}
+      description={copy().description}
       viewRef={props.onRef}
       onOpen={props.onDetails}
       metadata={
@@ -1144,7 +1143,9 @@ export function SpacesScene(props: { embedded?: boolean }) {
             >
               <LibraryToolbar accessibilityLabel="spaces-toolbar" leading={spaceViewTabs()} primary={toolbarActions()} />
             </If>
-            <StudioBody style={props.embedded ? libraryBodyStyle() : undefined}>
+            <StudioBody style={props.embedded
+              ? { ...libraryBodyStyle(), gap: compactLayout() ? space.xs : space.lg }
+              : undefined}>
               <If when={spacesView() === "market"}>
                 <MiniAppMarketView onCardRef={(slug, node) => restoreCardFocus("market", slug, node)} />
               </If>
@@ -1181,15 +1182,13 @@ export function SpacesScene(props: { embedded?: boolean }) {
                 <StudioSection
                   title={tr("spaces.polish.installedSection")}
                   accessibilityLabel="spaces-installed-section"
+                  count={formatCount(spaces().length)}
                   trailing={
-                    <LibrarySectionCount
-                      count={formatCount(spaces().length)}
-                      suffix={
-                        runningSpaceWorkers().length > 0
-                          ? formatPlural(runningSpaceWorkers().length, "spaces.activeWorkersOne", "spaces.activeWorkers")
-                          : undefined
-                      }
-                    />
+                    <If when={runningSpaceWorkers().length > 0}>
+                      <Text style={textStyle("caption", { tabular: true })}>
+                        {formatPlural(runningSpaceWorkers().length, "spaces.activeWorkersOne", "spaces.activeWorkers")}
+                      </Text>
+                    </If>
                   }
                 >
                   <If when={spaces().length === 0 && spacesBusy() && spacesInitialLoad()}>
