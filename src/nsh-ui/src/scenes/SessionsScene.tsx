@@ -6175,7 +6175,7 @@ function createComposerSlash(pane: ComposerSlashPane) {
   const handoff = () => !pane.isBtw && (pane.index === 1 ? secondaryComposerDraft : primaryComposerDraft).acpHandoff();
   const placement = signal<Placement>("top");
   const selectedIndex = signal(0);
-  const dismissedDraft = signal<string | null>(null);
+  const dismissed = signal(false);
   const picked = signal<{ key: string; name: string; id: string; version?: string } | null>(null);
   const tokenOpen = computed(() => /^\/\S*$/.test(pane.draft()));
   const caret = signal<{ text: string; end: number } | null>(null);
@@ -6234,11 +6234,8 @@ function createComposerSlash(pane: ComposerSlashPane) {
   });
   const rows = computed(() => sections().flatMap(section => section.rows));
   const visible = () => Boolean(pane.sessionKey()) && focusedPane() === pane.index && !searchOpen()
-    && (tokenOpen() || Boolean(inlineToken())) && !mentionOpen() && dismissedDraft() !== pane.draft();
-  const dismiss = () => {
-    const draft = pane.draft();
-    if (draft) dismissedDraft.set(draft);
-  };
+    && (tokenOpen() || Boolean(inlineToken())) && !mentionOpen() && !dismissed();
+  const dismiss = () => dismissed.set(true);
   const cancel = () => {
     if (inlineToken()) dismiss();
     else pane.draft.set("");
@@ -6628,7 +6625,10 @@ function createComposerSlash(pane: ComposerSlashPane) {
       cleanup(() => clearInterval(poll));
     });
     effect(() => {
+      // Dismiss only until the next edit or session change, even if the same text returns.
+      pane.sessionKey();
       pane.draft();
+      dismissed.set(false);
       selectedIndex.set(0);
     });
     effect(() => {
@@ -6814,7 +6814,6 @@ function SlashCommandRow(props: {
       }}
       hoverStyle={popoverRowHoverStyle()}
       activeStyle={popoverRowActiveStyle()}
-      focusVisibleStyle={focusRingStyle(-1)}
     >
       {props.children}
     </View>
