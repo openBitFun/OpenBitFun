@@ -292,6 +292,7 @@ function PetSessionBubbleCard(props: {
       >
         <Text
           testID={`pet-bubble-title-${targetId()}`}
+          maxFontSizeMultiplier={(PET_BUBBLE_HEIGHT - 2 * (space.chip + 1)) / titleLineHeight()}
           style={{
             ...textStyle("caption", { color: palette().text }),
             fontSize: textSize(12),

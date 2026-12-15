@@ -998,10 +998,16 @@ export function markdownPreviewSlice(text: string, cut: number): string {
   return openFence ? `${slice}\n${openFence}` : slice;
 }
 
-/** How many lines a text has, for "Show N more lines" labels. */
-export function lineCountOf(text: string): number {
+/** Count line feeds without allocating substrings. Clamped previews can stop early. */
+export function lineCountOf(text: string, limit = Infinity): number {
   if (!text) return 0;
   let count = 1;
-  for (let i = 0; i < text.length; i += 1) if (text.charCodeAt(i) === 10) count += 1;
+  let start = 0;
+  while (count < limit) {
+    const end = text.indexOf("\n", start);
+    if (end < 0) break;
+    start = end + 1;
+    count++;
+  }
   return count;
 }

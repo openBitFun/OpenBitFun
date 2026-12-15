@@ -50,8 +50,8 @@ export const SIDEBAR_NAV_ENTRIES: readonly SidebarNavEntry[] = Object.freeze([
   },
   {
     id: "builtin.task-board",
-    labelKey: "nav.taskBoard",
-    icon: "clock",
+    labelKey: "nav.routines",
+    icon: "calendar",
     accessibilityLabel: "nav-task-board",
     specificity: 2,
     isActive: ctx => ctx.scene === "task-board",
@@ -104,15 +104,6 @@ export const SIDEBAR_NAV_ENTRIES: readonly SidebarNavEntry[] = Object.freeze([
     specificity: 2,
     isActive: ctx => ctx.scene === "library" && ctx.libraryTab === "spaces" && !ctx.spaceShortcutActive,
     open: ctx => openLibrarySection("spaces", ctx.spaceShortcutActive, () => spacesView.set("library")),
-  },
-  {
-    id: "builtin.routines",
-    labelKey: "nav.routines",
-    icon: "calendar",
-    accessibilityLabel: "nav-routines",
-    specificity: 2,
-    isActive: ctx => ctx.scene === "library" && ctx.libraryTab === "routines",
-    open: ctx => openLibrarySection("routines", ctx.spaceShortcutActive),
   },
 ]);
 

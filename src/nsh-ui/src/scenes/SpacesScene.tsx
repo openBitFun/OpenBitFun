@@ -3,7 +3,7 @@ import { cleanup, computed, effect, Image, Scroll, signal, Text, untracked, View
 import { backendConnection } from "../bridge";
 import { rendererAssets } from "../documentRenderers";
 import { Editor } from "nsh/base";
-import { formatCount, formatPlural } from "../format";
+import { formatCount, formatPlural, lineCountOf } from "../format";
 import { localizeHostError, tr } from "../i18n";
 import { installedSpaceRows } from "../installedSpaceCatalog";
 import {
@@ -164,11 +164,6 @@ function sourceTabFilename(tab: SpaceSourceTab): string {
   if (tab === "css") return "styles.css";
   if (tab === "ui_js") return "ui.js";
   return "worker.js";
-}
-
-function sourceLineCount(code: string): number {
-  if (!code) return 0;
-  return code.split(/\r?\n/).length;
 }
 
 export { spaceIconName };
@@ -577,7 +572,7 @@ function InstalledSpaceDetails(props: {
 }
 
 function SpaceInspectorModal() {
-  const lineCount = () => sourceLineCount(selectedSpaceSourceCode());
+  const lineCount = computed(() => lineCountOf(selectedSpaceSourceCode()));
   const copy = () => {
     const detail = selectedSpaceDetail();
     return detail ? localizedSpace(detail) : undefined;

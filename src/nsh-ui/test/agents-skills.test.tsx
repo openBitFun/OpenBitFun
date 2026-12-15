@@ -1380,6 +1380,31 @@ test("Skill Groups copy, edit, reorder and delete while preserving unavailable m
   expect(groupWrites).toHaveLength(5);
 });
 
+test("SkillsScene recycles a large catalog and toggles the filtered skill", async () => {
+  const mock = createAgentsSkillsBackend();
+  const invoke = mock.handlers["openbitfun.invoke"];
+  mock.handlers["openbitfun.invoke"] = data => {
+    if ((data as { action: string }).action !== "get_skill_configs") return invoke(data);
+    const skills = Array.from({ length: 300 }, (_, i) => ({
+      key: `user::openbitfun::pack-${1000 + i}`,
+      name: `Pack ${1000 + i}`,
+      path: `/skills/pack-${1000 + i}`,
+      level: "user", sourceSlot: "openbitfun", sourceId: "openbitfun", canToggle: true,
+    }));
+    return { ok: true, value: { skills, diagnostics: [], importOperationsVersion: 3 }, transport: "dev" };
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: mock.handlers } });
+  await openLibraryTab(app, "skills");
+  await app.waitFor("label:skill-inspect-user::openbitfun::pack-1000");
+  expect(app.shows("label:skill-inspect-user::openbitfun::pack-1299")).toBe(false);
+  await app.type("skills-search-input", "pack 1299");
+  await app.waitFor("label:skill-toggle-user::openbitfun::pack-1299");
+  await app.press("label:skill-toggle-user::openbitfun::pack-1299");
+  expect(mock.callFor("set_global_skill_disabled")[0]?.request).toMatchObject({
+    skillKey: "user::openbitfun::pack-1299", disabled: true,
+  });
+}, 30_000);
+
 test("SkillsScene hides inactive installed controls and restores their filtered rows", async () => {
   const mock = createAgentsSkillsBackend();
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: mock.handlers } });

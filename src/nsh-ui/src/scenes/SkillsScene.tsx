@@ -1,5 +1,5 @@
 import { TabGroup } from "../ui/TabGroup";
-import { cleanup, computed, effect, lifecycle, openUrl, Scroll, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, effect, lifecycle, List, openUrl, Scroll, signal, Text, untracked, View } from "nsh";
 import { fleetActive } from "../bridge";
 import { revealPath } from "../fileStore";
 import { fleetDeviceById } from "../fleetStore";
@@ -56,6 +56,7 @@ import {
   togglingSkillKey,
   validateFolderSkillPath,
   validatingFolder,
+  type SkillDiagnostic,
   type SkillMarketRecord,
   type SkillRecord,
   type SkillScopeFilter,
@@ -1127,7 +1128,7 @@ export function SkillsScene(props: { embedded?: boolean }) {
 
           <If when={installedContext() === skillsCatalogContextKey()}>
             <View accessibilityElementsHidden={!installedActive()}
-              style={{ display: installedActive() ? "flex" : "none", gap: space.xxl }}>
+              style={{ display: installedActive() ? "flex" : "none", alignItems: "stretch", gap: space.xxl }}>
               <If when={skillsError() ?? ""}>
                 {err => <FloatingNotice tone="danger" message={localizeHostError(err())} />}
               </If>
@@ -1161,12 +1162,14 @@ export function SkillsScene(props: { embedded?: boolean }) {
                 {group => (
                   <StudioSection
                     title={skillGroupTitle(group().id)}
+                    style={{ width: "100%" }}
                     trailing={<LibrarySectionCount count={formatCount(group().skills.length)} />}
                   >
                     <InsetGroup>
-                      <Each of={group().skills} key={skill => skill.key}>
+                      <List<SkillRecord> viewport="parent" each={group().skills} keyExtractor={skill => skill.key}
+                        estimatedItemSize={60}>
                         {(skill, index) => <InstalledSkillRow skill={skill()} first={index() === 0} />}
-                      </Each>
+                      </List>
                     </InsetGroup>
                   </StudioSection>
                 )}
@@ -1175,10 +1178,12 @@ export function SkillsScene(props: { embedded?: boolean }) {
               <If when={skillDiagnostics().length > 0}>
                 <StudioSection
                   title={tr("skills.diagnostics")}
+                  style={{ width: "100%" }}
                   footnote={formatPlural(skillDiagnostics().length, "skills.scanNoticeOne", "skills.scanNoticeOther")}
                 >
                   <InsetGroup>
-                    <Each of={skillDiagnostics()} key={(diag, index) => `${diag.path}:${index}`}>
+                    <List<SkillDiagnostic> viewport="parent" each={skillDiagnostics()} keyExtractor={(diag, index) => `${diag.path}:${index}`}
+                      estimatedItemSize={60}>
                       {(diag, idx) => (
                         <View
                           style={{
@@ -1214,7 +1219,7 @@ export function SkillsScene(props: { embedded?: boolean }) {
                           </View>
                         </View>
                       )}
-                    </Each>
+                    </List>
                   </InsetGroup>
                 </StudioSection>
               </If>
@@ -1222,7 +1227,7 @@ export function SkillsScene(props: { embedded?: boolean }) {
           </If>
 
           <If when={skillsTab() === "marketplace"}>
-            <View style={{ gap: space.lg }}>
+            <View style={{ gap: space.lg, width: "100%" }}>
               <If when={marketError() ?? ""}>
                 {err => <FloatingNotice tone="danger" message={localizeHostError(err())} />}
               </If>
@@ -1290,9 +1295,10 @@ export function SkillsScene(props: { embedded?: boolean }) {
 
               <If when={marketSkills().length > 0}>
                 <InsetGroup>
-                  <Each of={marketSkills()} key={item => item.installId || item.id}>
+                  <List<SkillMarketRecord> viewport="parent" each={marketSkills()} keyExtractor={item => item.installId || item.id}
+                    estimatedItemSize={compactLayout() ? 144 : 84}>
                     {(item, index) => <MarketSkillRow item={item()} first={index() === 0} />}
-                  </Each>
+                  </List>
                 </InsetGroup>
               </If>
             </View>

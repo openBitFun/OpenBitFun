@@ -1,8 +1,8 @@
-// Shared Library UI grammar (Assistants, Agents, Skills, Spaces, Routines).
+// Shared controls for the Library and Routines.
 // Every Library tab, sub-view, card, inset row, detail page, and modal form
 // composes these primitives so heights (32 px toolbar / 40 px modal fields),
 // corner radii (8 px controls / 12 px cards & groups), section counts, and
-// interaction feedback stay 100% unified across all 5 tabs.
+// interaction feedback stay 100% unified across tabs.
 
 import { computed, context, signal, Text, View, type JSX, type StyleProp, type ViewRef, type ViewStyle } from "nsh";
 import { ScrollArea } from "../../../../design-system/packages/nsh-ui/src/content";
@@ -12,6 +12,7 @@ import { SelectTrigger } from "../../../../design-system/packages/nsh-ui/src/con
 import { fleetActive } from "../bridge";
 import { fleetDeviceById, fleetDevices } from "../fleetStore";
 import type { FleetDevice } from "../fleetTypes";
+import { formatRelativeTime } from "../format";
 import { tr } from "../i18n";
 import { deviceContext, selectDeviceContext } from "../state";
 import {
@@ -24,12 +25,13 @@ import {
   space,
   textLineHeight,
   textSize,
+  textStyle,
   touchSlop,
 } from "../theme";
-import { deviceGlyphIcon } from "../ui/fleet";
+import { deviceException, deviceGlyphIcon } from "../ui/fleet";
 import type { IconName } from "../ui/icons";
 import { MOTION_DURATION, pressTransition, tactileActiveStyle } from "../ui/motion";
-import { DropdownMenu, type DropdownMenuItem } from "../ui/overlays";
+import { DropdownMenu, FloatingNotice, type DropdownMenuItem } from "../ui/overlays";
 import { Button, IconButton, ToggleSwitch, focusRingStyle, type ButtonVariant } from "../ui/primitives";
 import { SceneCaptionInset } from "../ui/titleBar";
 import { studioCompact, studioGutter } from "../ui/studio";
@@ -100,6 +102,40 @@ export function LibraryScopeChip() {
   );
 }
 
+function scopeOfflineNotice(): string {
+  if (!fleetActive()) return "";
+  const current = fleetDeviceById(deviceContext());
+  if (!current || deviceException(current.state) !== "offline") return "";
+  if (current.state === "unreachable") return tr("device.unreachable");
+  return tr("device.offline", { ago: formatRelativeTime(current.asOfMs) });
+}
+
+/** The phone shell already shows the title and device above the scene. */
+export function DevicePageHeader(props: { title: string; children?: JSX.Element }) {
+  const captionInset = SceneCaptionInset();
+  return (
+    <View style={{
+      ...libraryColumnStyle(),
+      paddingTop: compactLayout() ? 0 : captionInset() > 0 ? space.sm : studioCompact() ? layout.phonePagePaddingTop : space.xxl,
+      gap: space.lg,
+      flexShrink: 0,
+    }}>
+      <If when={!compactLayout()}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.md, minWidth: 0 }}>
+          <Text role="header" style={{ ...textStyle("pageTitle"), flex: 1, minWidth: 0, numberOfLines: 1 }}>
+            {props.title}
+          </Text>
+          <LibraryScopeChip />
+        </View>
+      </If>
+      {props.children}
+      <If when={scopeOfflineNotice()}>
+        {notice => <FloatingNotice tone="warning" message={notice()} />}
+      </If>
+    </View>
+  );
+}
+
 /** True while Spaces is presenting a full-page detail/listing/app view (hides the Library tab header). */
 export const spaceDetailHeaderHidden = signal(false);
 
@@ -127,7 +163,7 @@ export function libraryTouchStyle(square = false): ViewStyle | undefined {
       };
 }
 
-/** The centred 720 px page column plus its gutters (kept uniform across all 5 Library tabs). */
+/** The centred 720 px page column plus its gutters (kept uniform across all Library tabs). */
 export function libraryColumnStyle(_wide = false): ViewStyle {
   const gutter = libraryGutter();
   return {
@@ -601,7 +637,7 @@ export function LibraryPresetChip(props: {
       }}
       style={{
         boxSizing: "border-box",
-        height: compactLayout() ? layout.touchTarget : 28,
+        minHeight: compactLayout() ? layout.touchTarget : 28,
         paddingHorizontal: space.md,
         borderRadius: radii.sm,
         borderCurve: "continuous",

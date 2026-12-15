@@ -1,4 +1,5 @@
-import { cleanup, computed, effect, openUrl, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
+import { cleanup, computed, effect, List, openUrl, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
+import type { SessionSummary } from "../api";
 import { revealPath } from "../fileStore";
 import { bindShortcutById } from "../shortcutsStore";
 import { isRemoteWorkspace, resolveWorkspaceMarkdownLink } from "../shared/workspaceUtils";
@@ -87,6 +88,7 @@ import {
   palette,
   radii,
   space,
+  lineBoxHeight,
   textLineHeight,
   textSize,
   textStyle,
@@ -624,9 +626,10 @@ function CompanionsRail() {
                   : { gap: 2 }
               }
             >
-              <Each of={galleryAssistants()} key={item => item.id}>
+              <List<AssistantWorkspaceView> viewport="parent" each={galleryAssistants()} keyExtractor={item => item.id}
+                estimatedItemSize={STUDIO_TOUCH_MIN + space.sm} contentStyle={{ gap: listDetailFlow() ? 0 : 2 }}>
                 {(item, idx) => <CompanionGalleryRow item={item()} first={idx() === 0} />}
-              </Each>
+              </List>
               <If when={assistants().length < 3}>
                 <CreateAssistantRow />
               </If>
@@ -736,9 +739,10 @@ function AssistantLibraryList() {
         </If>
         <If when={visibleGalleryAssistants().length > 0}>
           <InsetGroup accessibilityLabel="assistants-list">
-            <Each of={visibleGalleryAssistants()} key={item => item.id}>
+            <List<AssistantWorkspaceView> viewport="parent" each={visibleGalleryAssistants()} keyExtractor={item => item.id}
+              estimatedItemSize={60}>
               {(item, idx) => <CompanionGalleryRow item={item()} first={idx() === 0} />}
-            </Each>
+            </List>
           </InsetGroup>
         </If>
       </View>
@@ -1033,7 +1037,8 @@ function AssistantNameEditor(props: { assistant: AssistantWorkspaceView }) {
         style={{
           flex: 1,
           minWidth: 0,
-          height: textLineHeight(22, 1.25),
+          height: lineBoxHeight(textLineHeight(22, 1.25)) + space.hair,
+          lineHeight: textLineHeight(studioCompact() ? 17 : 22, 1.25),
           marginHorizontal: -space.xs,
           paddingHorizontal: space.xs,
           borderRadius: radii.sm,
@@ -1129,7 +1134,8 @@ function AssistantSessionsPane(props: { assistant: AssistantWorkspaceView }) {
             }
           >
             <InsetGroup>
-              <Each of={assistantSessions()} key={item => item.sessionId}>
+              <List<SessionSummary> viewport="parent" each={assistantSessions()} keyExtractor={item => item.sessionId}
+                estimatedItemSize={STUDIO_TOUCH_MIN}>
                 {(session, index) => (
                   <InsetRow
                     first={index() === 0}
@@ -1140,7 +1146,7 @@ function AssistantSessionsPane(props: { assistant: AssistantWorkspaceView }) {
                     onPress={() => void openAssistantSession(props.assistant, session().sessionId)}
                   />
                 )}
-              </Each>
+              </List>
             </InsetGroup>
           </If>
         </View>

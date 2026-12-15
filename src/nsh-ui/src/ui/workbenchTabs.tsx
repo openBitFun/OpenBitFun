@@ -22,7 +22,7 @@ import {
 
 const sceneLabels: Partial<Record<SceneId, MessageKey>> = {
   overview: "nav.overview",
-  "task-board": "nav.taskBoard",
+  "task-board": "nav.routines",
   openbitfun: "nav.superAgent",
   settings: "nav.settings",
   files: "tools.files",
@@ -33,7 +33,7 @@ const sceneLabels: Partial<Record<SceneId, MessageKey>> = {
 
 const sceneIcons: Partial<Record<SceneId, IconName>> = {
   overview: "home",
-  "task-board": "clock",
+  "task-board": "calendar",
   openbitfun: "sparkles",
   settings: "settings",
   files: "folder",
@@ -49,7 +49,6 @@ const libraryIcons: Record<LibraryTab, IconName> = {
   agents: "cpu",
   skills: "sparkles",
   spaces: "layout-grid",
-  routines: "clock",
 };
 
 export const workbenchTabCount = computed(() => tabs().length);
