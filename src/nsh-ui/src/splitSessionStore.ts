@@ -940,16 +940,13 @@ export async function createSecondarySession(
       device ? { target: device } : undefined,
     );
     refreshCreatedSessionRow(targetWs, device, created?.sessionId);
-    if (created?.sessionId) {
-      if (secondarySessionKey() !== originalSession || splitPaneOpen() !== wasOpen) return;
-      if (created.reused) {
-        selectSecondarySession(created.sessionId, device, targetWs);
-        return;
-      }
+    if (!created?.sessionId) return;
+    if (!created.reused) {
       const createdModel = (created.modelId ?? created.modelName ?? "").trim() || undefined;
-      notifySessionCreated({ sessionId: created.sessionId, deviceId: device, modelId: createdModel });
-      selectSecondarySession(created.sessionId, device, targetWs, { freshlyCreated: true });
+      notifySessionCreated({ sessionId: created.sessionId, deviceId: device, workspaceId: targetWs, modelId: createdModel });
     }
+    if (secondarySessionKey() !== originalSession || splitPaneOpen() !== wasOpen) return;
+    selectSecondarySession(created.sessionId, device, targetWs, { freshlyCreated: !created.reused });
   });
 }
 
