@@ -325,7 +325,11 @@ jobs:
         env:
           CARGO_BUILD_TARGET: ${{ matrix.platform.target }}
           OPENBITFUN_CLI_SKIP_BUILD: "1"
-        run: bash scripts/cli/test-install-unix.sh "${{ matrix.platform.target }}"
+        run: |
+          # Use the workflow's test harness against the tagged installer and binary.
+          git fetch --no-tags --depth=1 origin "${{ github.workflow_sha }}"
+          git restore --source="${{ github.workflow_sha }}" -- scripts/cli/test-install-unix.sh
+          bash scripts/cli/test-install-unix.sh "${{ matrix.platform.target }}"
 
       - name: Test installer (Windows)
         if: runner.os == 'Windows'
