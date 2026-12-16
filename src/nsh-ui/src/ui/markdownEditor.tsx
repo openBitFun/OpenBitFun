@@ -89,6 +89,7 @@ import {
   typeScale,
   uiFontBasePx,
   type Palette,
+  uiFontWeight,
 } from "../theme";
 import {
   MARKDOWN_MEDIA_EXTENSION,
@@ -107,7 +108,7 @@ import {
   resolveWorkspaceMarkdownLink,
   STATIC_MARKDOWN_OPTIONS,
 } from "./markdown";
-import { MOTION_DURATION, paintTransition, createPopupFade, pressTransition, rotatingChevronStyle, Spinner, tactileActiveStyle } from "./motion";
+import { MOTION_DURATION, paintTransition, createPopupFade, pressTransition, rotatingChevronStyle, Spinner, tactileActiveStyle, desktopWheelLineHeight } from "./motion";
 import { menuSurfaceStyle, ModalDialog, pushToast, registerEscapeDismiss } from "./overlays";
 import { Button, focusRingStyle, IconButton, InputBox, SegmentedTabs, type SegmentedTabOption } from "./primitives";
 import { Toolbar } from "./Toolbar";
@@ -1276,14 +1277,14 @@ function editorStyles(compact: boolean, inset?: number): RichEditorStyles {
     taskCheckbox: { borderColor: p.borderStrong, borderRadius: radii.xs },
     nodes: {
       paragraph: { marginBottom: compact ? space.sm : space.md },
-      heading: { color: p.text, fontWeight: "600" as const, marginTop: compact ? space.md : space.lg, marginBottom: space.xs },
+      heading: { color: p.text, fontWeight: uiFontWeight("600"), marginTop: compact ? space.md : space.lg, marginBottom: space.xs },
       bulletList: { marginBottom: compact ? space.sm : space.md },
       orderedList: { marginBottom: compact ? space.sm : space.md },
       taskList: { marginBottom: compact ? space.sm : space.md },
       table: { marginBottom: compact ? space.sm : space.md },
       "heading[level=1]": {
         fontSize: textSize(h1Size),
-        fontWeight: "600" as const,
+        fontWeight: uiFontWeight("600"),
         lineHeight: textLineHeight(h1Size, 1.28),
         letterSpacing: textTracking(h1Size),
         marginTop: compact ? space.md : space.lg,
@@ -1291,7 +1292,7 @@ function editorStyles(compact: boolean, inset?: number): RichEditorStyles {
       },
       "heading[level=2]": {
         fontSize: textSize(h2Size),
-        fontWeight: "600" as const,
+        fontWeight: uiFontWeight("600"),
         lineHeight: textLineHeight(h2Size, 1.34),
         letterSpacing: textTracking(h2Size),
         marginTop: compact ? space.md : space.lg,
@@ -1299,7 +1300,7 @@ function editorStyles(compact: boolean, inset?: number): RichEditorStyles {
       },
       "heading[level=3]": {
         fontSize: textSize(h3Size),
-        fontWeight: "600" as const,
+        fontWeight: uiFontWeight("600"),
         lineHeight: textLineHeight(h3Size, 1.38),
         letterSpacing: textTracking(h3Size),
         marginTop: space.sm,
@@ -1307,19 +1308,19 @@ function editorStyles(compact: boolean, inset?: number): RichEditorStyles {
       },
       "heading[level=4]": {
         fontSize: textSize(base),
-        fontWeight: "600" as const,
+        fontWeight: uiFontWeight("600"),
         lineHeight: textLineHeight(base, 1.42),
         letterSpacing: textTracking(base),
       },
       "heading[level=5]": {
         fontSize: textSize(h5Size),
-        fontWeight: "600" as const,
+        fontWeight: uiFontWeight("600"),
         lineHeight: textLineHeight(h5Size, 1.42),
         color: p.textSecondary,
       },
       "heading[level=6]": {
         fontSize: textSize(h6Size),
-        fontWeight: "600" as const,
+        fontWeight: uiFontWeight("600"),
         lineHeight: textLineHeight(h6Size, 1.42),
         color: p.textMuted,
       },
@@ -1346,7 +1347,7 @@ function editorStyles(compact: boolean, inset?: number): RichEditorStyles {
       },
       horizontalRule: { backgroundColor: p.borderSubtle, height: 1, marginVertical: space.md },
       tableHeader: {
-        fontWeight: "600" as const,
+        fontWeight: uiFontWeight("600"),
         fontSize: textSize(tableBase),
         lineHeight: textLineHeight(tableBase, 1.48),
         color: p.text,
@@ -1367,7 +1368,7 @@ function editorStyles(compact: boolean, inset?: number): RichEditorStyles {
       },
     },
     marks: {
-      bold: { fontWeight: "600" as const, color: p.text },
+      bold: { fontWeight: uiFontWeight("600"), color: p.text },
       italic: { fontStyle: "italic" as const },
       strike: { color: p.textMuted },
       code: {
@@ -1736,7 +1737,12 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
   effect(() => {
     const text = owner.text;
     untracked(() => {
-      if (text === lastEmitted) return;
+      // A caller such as plan.withBody may restore CRLF line endings when
+      // echoing our edit back; avoid resetting RichEditor content and caret.
+      if (text === lastEmitted || text.replace(/\r\n/g, "\n") === lastEmitted.replace(/\r\n/g, "\n")) {
+        lastEmitted = text;
+        return;
+      }
       baseline = text;
       baselineSplit = splitFrontmatter(text);
       normalizedBaselineBody = null;
@@ -1871,9 +1877,11 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
 
   const showBubble = () => hasSelection() || Boolean(activeLinkHref());
   const bubbleFade = createPopupFade(showBubble, MOTION_DURATION.popover);
-  const bubbleContent = computed<{ selection: boolean; link: boolean; ask: boolean }>(previous => showBubble()
-    ? { selection: hasSelection(), link: Boolean(activeLinkHref()), ask: Boolean(aiKey && hasSelection() && !aiOpen()) }
-    : previous ?? { selection: false, link: false, ask: false });
+  const bubbleContent = computed<{ selection: boolean; link: boolean; ask: boolean }>(
+    (previous: { selection: boolean; link: boolean; ask: boolean } | undefined) => showBubble()
+      ? { selection: hasSelection(), link: Boolean(activeLinkHref()), ask: Boolean(aiKey && hasSelection() && !aiOpen()) }
+      : previous ?? { selection: false, link: false, ask: false },
+  );
 
   return (
     <View onLayout={event => width.set(event.bounds.size.width)} style={{ flex: 1, minHeight: 0, minWidth: 0, flexDirection: "column" }}>
@@ -1922,7 +1930,7 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
               <View style={rotatingChevronStyle(frontmatterExpanded())}>
                 <Icon name="chevron-right" size={12} color={palette().textMuted} />
               </View>
-              <Text style={{ ...textStyle("caption", { color: palette().textSecondary }), fontWeight: "600", flexShrink: 0 }}>
+              <Text style={{ ...textStyle("caption", { color: palette().textSecondary }), fontWeight: uiFontWeight("600"), flexShrink: 0 }}>
                 {tr("doc.frontmatter")}
               </Text>
               <If when={!frontmatterExpanded() ? frontmatterSummary(frontmatterYaml()) : ""}>
@@ -2126,7 +2134,7 @@ function InlineAiPanel(props: {
       accessibilityLabel="doc-ai-panel"
       style={{ ...menuSurfaceStyle(), width: props.width, maxHeight: props.maxHeight, flexDirection: "column" }}
     >
-      <Scroll smoothWheel accessibilityLabel="doc-ai-body"
+      <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel accessibilityLabel="doc-ai-body"
         style={{ flexShrink: 1, minHeight: 0 }} contentStyle={{ gap: space.sm, padding: space.sm }}>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
           <View style={{ flex: 1, minWidth: 160, flexDirection: "row", alignItems: "center", gap: space.sm }}>

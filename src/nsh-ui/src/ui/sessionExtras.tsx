@@ -91,8 +91,9 @@ import {
   textLineHeight,
   textSize,
   textStyle,
+  uiFontWeight,
 } from "../theme";
-import { BrandSpinner, MOTION_DURATION, paintTransition, pressTransition, tactileActiveStyle } from "./motion";
+import { BrandSpinner, MOTION_DURATION, paintTransition, pressTransition, tactileActiveStyle, desktopWheelLineHeight } from "./motion";
 import {
   FloatingNotice,
   DropdownMenu,
@@ -349,7 +350,7 @@ export function GoalStrip(props: { target?: () => GoalTarget | null; prefix?: st
                   color: visual().fg,
                   fontSize: textSize(11),
                   lineHeight: textLineHeight(11, 1.3),
-                  fontWeight: "600",
+                  fontWeight: uiFontWeight("600"),
                   flexShrink: 0,
                 }}
               >
@@ -358,7 +359,7 @@ export function GoalStrip(props: { target?: () => GoalTarget | null; prefix?: st
               <Text
                 style={{
                   ...textStyle("caption", { color: palette().text }),
-                  fontWeight: "500",
+                  fontWeight: uiFontWeight("500"),
                   flex: 1,
                   minWidth: 0,
                   numberOfLines: 1,
@@ -374,7 +375,7 @@ export function GoalStrip(props: { target?: () => GoalTarget | null; prefix?: st
                   color: visual().fg,
                   fontSize: textSize(11),
                   lineHeight: textLineHeight(11, 1.3),
-                  fontWeight: "500",
+                  fontWeight: uiFontWeight("500"),
                   flexShrink: 0,
                 }}
               >
@@ -710,6 +711,7 @@ function BackgroundCommandsDialog(): JSX.Element {
               <Text style={textStyle("caption", { color: palette().textMuted })}>{backgroundStatusWord(command())}</Text>
             </View>
             <Scroll
+              wheelLineHeight={desktopWheelLineHeight()}
               smoothWheel
               style={{
                 flex: 1,

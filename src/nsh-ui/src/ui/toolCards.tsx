@@ -42,7 +42,7 @@ import { addReviewNote, editingReviewNote, patchLineNumber, removeReviewNote, re
 import { openSessionFileLink } from "../fileOpenAction";
 import { activeSessionId, activeSessionKey, activeWorkspace, deviceContext, selectSession } from "../state";
 import { FlowDisclosureRow, FlowRowIconSlot, flowTranscriptRowStyle } from "../../../../design-system/packages/nsh-ui/src/conversation";
-import { compactLayout, controlHeight, designControlColors, fontMono, layout, palette, radii, space, textLineHeight, textSize } from "../theme";
+import { compactLayout, controlHeight, designControlColors, fontMono, layout, palette, radii, space, textLineHeight, textSize, uiFontWeight } from "../theme";
 import { normalizeToolName, toolAwaitsApproval, toolInputRecord } from "../toolPresentation";
 import { ToolCardFrame, toolCardHeaderHeight, toolCardMetrics } from "./ToolCardFrame";
 import { CodeReviewReport } from "./CodeReviewReport";
@@ -73,6 +73,7 @@ import {
   pressTransition,
   rotatingChevronStyle,
   tactileActiveStyle,
+  desktopWheelLineHeight,
 } from "./motion";
 import { resolveTooltip, Button, IconButton, InlineBanner, InputBox, StatusDot, focusRingStyle } from "./primitives";
 
@@ -587,7 +588,7 @@ function SectionLabel(props: { label: string; children?: JSX.Element }) {
           color: palette().textMuted,
           fontSize: textSize(12),
           lineHeight: textLineHeight(12, 1.3),
-          fontWeight: "600",
+          fontWeight: uiFontWeight("600"),
         }}
       >
         {props.label}
@@ -613,6 +614,7 @@ function MonoBlock(props: { copyKey: string; label: string; text: string; displa
         }}
       >
         <Scroll
+          wheelLineHeight={desktopWheelLineHeight()}
           smoothWheel
           style={{ maxHeight: Math.min(props.maxHeight ?? 240, 240), minHeight: 0 }}
           scrollbar={true}
@@ -682,7 +684,7 @@ function ChecklistBody(props: { call: ToolCallView }) {
             color: palette().textMuted,
             fontSize: textSize(11),
             lineHeight: textLineHeight(11, 1.25),
-            fontWeight: "600",
+            fontWeight: uiFontWeight("600"),
             fontVariant: ["tabular-nums"],
           }}
         >
@@ -942,7 +944,7 @@ function ListBody(props: { call: ToolCallView; cardId: string; openFile?: OpenTo
       <SectionLabel label={tr("chat.tool.matches", { count: rows().length })}>
         <SmallCopyButton copyKey={`${props.cardId}-list`} text={rows().join("\n")} />
       </SectionLabel>
-      <Scroll smoothWheel style={{ maxHeight: 240, minHeight: 0 }} scrollbar={true}>
+      <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ maxHeight: 240, minHeight: 0 }} scrollbar={true}>
         <List<string> viewport="parent" each={visible()} keyExtractor={(_, index) => String(index)}
           estimatedItemSize={props.openFile && compactLayout() ? layout.touchTarget : textLineHeight(12, 1.5) + 2 * space.hair}
           contentStyle={{ gap: space.hair }}>
@@ -1042,7 +1044,7 @@ function WebLinkRow(props: { row: WebResultRow }) {
           color: palette().accent,
           fontSize: textSize(13),
           lineHeight: textLineHeight(13, 1.35),
-          fontWeight: "500",
+          fontWeight: uiFontWeight("500"),
           numberOfLines: 1,
           textOverflow: hasTitle() ? "ellipsis" : "ellipsis-middle",
         }}
@@ -1166,7 +1168,7 @@ export function SubagentSteps(props: { call: ToolCallView; cardId: string }) {
           activeStyle={tactileActiveStyle(0.98)}
           focusVisibleStyle={focusRingStyle()}
         >
-          <Text style={{ color: palette().accent, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.3), fontWeight: "500" }}>
+          <Text style={{ color: palette().accent, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.3), fontWeight: uiFontWeight("500") }}>
             {tr("chat.tool.task.showEarlier", { count: hidden() })}
           </Text>
         </View>
@@ -1197,7 +1199,7 @@ export function SubagentSteps(props: { call: ToolCallView; cardId: string }) {
                 color: palette().textSecondary,
                 fontSize: textSize(12),
                 lineHeight: textLineHeight(12, 1.35),
-                fontWeight: "500",
+                fontWeight: uiFontWeight("500"),
                 numberOfLines: 1,
                 textOverflow: "ellipsis",
               }}
@@ -1520,7 +1522,7 @@ function ToolBody(props: { subagentHeaderAction?: boolean; call: ToolCallView; c
               >
                 <Icon name="sparkles" size={14} color={palette().accent} />
                 <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <Text style={{ color: palette().text, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.35), fontWeight: "500" }}>
+                  <Text style={{ color: palette().text, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.35), fontWeight: uiFontWeight("500") }}>
                     {fig().title || fig().slug}
                   </Text>
                   <Text
@@ -1866,7 +1868,7 @@ export function ToolCard(props: {
                 flexShrink: 0,
                 maxWidth: "50%",
                 color: muted() || !engaged() ? palette().textMuted : palette().text,
-                fontWeight: toolCardMetrics.titleWeight,
+                fontWeight: uiFontWeight(toolCardMetrics.titleWeight),
               }}
             >
               {titleLabel()}
@@ -1898,7 +1900,7 @@ export function ToolCard(props: {
             mutedColor={() => palette().textMuted}
             brightColor={() => palette().text}
             staticColor={() => (muted() || !engaged() ? palette().textMuted : palette().text)}
-            style={{ ...textStyle(), fontWeight: toolCardMetrics.titleWeight }}
+            style={{ ...textStyle(), fontWeight: uiFontWeight(toolCardMetrics.titleWeight) }}
           />
         </MorphSlot>
         <MorphSlot
@@ -2066,7 +2068,7 @@ function FoldedActivityCard(props: ExploreGroupProps) {
     const parent = call.ptcParentId && props.calls?.find(item => item.id === call.ptcParentId);
     return (parent && agentActivity(parent)) || agentActivity(call);
   }
-  const activity = computed<ActivityCaption>(() => {
+  const activity = computed<ActivityCaption>((): ActivityCaption => {
     const items = resolvedItems();
     let pending: ToolCallView | undefined;
     let finished: ToolCallView | undefined;
@@ -2179,7 +2181,7 @@ function FoldedActivityCard(props: ExploreGroupProps) {
           color: waitingApproval() ? stateColor("needs_you") : palette().text,
           fontSize: textSize(13),
           lineHeight: textLineHeight(13, 18 / 13),
-          fontWeight: "500",
+          fontWeight: uiFontWeight("500"),
         }}
       >
         {headingLabel()}
@@ -2293,7 +2295,7 @@ function FoldedActivityCard(props: ExploreGroupProps) {
                 style={{
                   fontSize: textSize(13),
                   lineHeight: textLineHeight(13, 18 / 13),
-                  fontWeight: "500",
+                  fontWeight: uiFontWeight("500"),
                   numberOfLines: 1,
                   textOverflow: "ellipsis",
                 }}

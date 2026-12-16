@@ -31,13 +31,13 @@ import { fleetDeviceById } from "../fleetStore";
 import { formatDate, formatRelativeTime, formatTime } from "../format";
 import { localizeHostError, tr } from "../i18n";
 import { navigateScene, showDevice, selectSession } from "../state";
-import { compactLayout, layout, palette, radii, space, textStyle, touchSlop, type Palette } from "../theme";
+import { compactLayout, layout, palette, radii, space, textStyle, touchSlop, type Palette, uiFontWeight } from "../theme";
 import { DeviceBadge, deviceException, stateColor } from "./fleet";
 import { Icon, type IconName } from "./icons";
 import { ChoiceIndicator } from "./ChoiceIndicator";
 import { DesktopCardChart } from "./DesktopCardChart";
 import { documentWebViewsAvailable } from "./markdownEditor";
-import { pressTransition, Spinner, tactileActiveStyle } from "./motion";
+import { pressTransition, Spinner, tactileActiveStyle, desktopWheelLineHeight } from "./motion";
 import { Button, focusRingStyle, IconButton, InlineConfirmBar, SkeletonBlock } from "./primitives";
 import { ProgressBar } from "./ProgressBar";
 import { GalleryGrid, galleryCardStyle, MoreMenu, StudioEmpty, StudioSection } from "./studio";
@@ -374,7 +374,7 @@ function CardBody(props: { deviceId: string; card: DesktopCard; placement: "wind
         </View>
       }
     >
-      <Scroll smoothWheel style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: space.sm }}>
+      <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: space.sm }}>
         <CardBodyContent deviceId={props.deviceId} card={props.card} />
       </Scroll>
     </If>
@@ -536,7 +536,7 @@ export function CardView(props: CardViewProps) {
           {icon => <Icon name={icon()} size={16} color={palette().textSecondary} />}
         </If>
         <View style={{ flex: 1, minWidth: 0, paddingRight: space.xs }}>
-          <Text style={{ ...textStyle("body"), fontWeight: "500", numberOfLines: 1, textOverflow: "ellipsis" }}>
+          <Text style={{ ...textStyle("body"), fontWeight: uiFontWeight("500"), numberOfLines: 1, textOverflow: "ellipsis" }}>
             {props.card.title}
           </Text>
           <If when={props.card.subtitle ?? ""}>

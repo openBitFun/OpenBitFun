@@ -10,7 +10,7 @@ import { localBinaryFileExport } from "../bridge";
 import { formatBytes, formatCount } from "../format";
 import { localizeHostError, tr } from "../i18n";
 import { errorMessageOf } from "../shared/errorUtils";
-import { elevationShadow, palette, radii, space, textLineHeight, textSize, textStyle } from "../theme";
+import { elevationShadow, palette, radii, space, textLineHeight, textSize, textStyle, uiFontWeight } from "../theme";
 import { Icon } from "./icons";
 import {
   MOTION_DURATION,
@@ -23,6 +23,7 @@ import {
   pressTransition,
   tactileActiveStyle,
   type MeasuredRect,
+  desktopWheelLineHeight,
 } from "./motion";
 import { pushToast, ToastHost, registerEscapeDismiss } from "./overlays";
 import { IconButton, TooltipBubble, focusRingStyle } from "./primitives";
@@ -228,7 +229,7 @@ function ImageViewerToolbar(props: ImageViewerToolbarProps) {
         <Text
           style={{
             ...textStyle("caption", { color: palette().text, tabular: true }),
-            fontWeight: "500",
+            fontWeight: uiFontWeight("500"),
           }}
         >
           {pct()}
@@ -268,7 +269,7 @@ function ImageViewerToolbar(props: ImageViewerToolbarProps) {
         <Text
           style={{
             ...textStyle("caption", { color: palette().textSecondary, tabular: true }),
-            fontWeight: "500",
+            fontWeight: uiFontWeight("500"),
           }}
         >
           {props.zoom() === "fit" ? "1:1" : tr("files.zoomFit")}
@@ -439,7 +440,7 @@ export function ImageViewerSurface(props: ImageViewerSurfaceProps) {
           <Toolbar size="sm" leading={<View style={{ flex: 1, minWidth: 0, flexDirection: "row",
             alignItems: "center", gap: space.sm }}>
             <Text style={{ ...textStyle("caption", { color: palette().text }),
-              fontWeight: "600", flexShrink: 1, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{props.fileName}</Text>
+              fontWeight: uiFontWeight("600"), flexShrink: 1, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{props.fileName}</Text>
             <If when={(stageSize()?.width ?? 0) >= 560 ? naturalSize() : null}>{size =>
               <Text style={{ ...textStyle("caption", { color: palette().textMuted, tabular: true }), flexShrink: 0 }}>
                 {`${formatCount(size().width)} × ${formatCount(size().height)}`}
@@ -515,6 +516,7 @@ export function ImageViewerSurface(props: ImageViewerSurfaceProps) {
           }
         >
           <Scroll
+            wheelLineHeight={desktopWheelLineHeight()}
             smoothWheel
             horizontal={false}
             scrollable={props.view.zoom() !== "fit"}
@@ -523,6 +525,7 @@ export function ImageViewerSurface(props: ImageViewerSurfaceProps) {
             contentStyle={{ flexGrow: 1, alignItems: "center", justifyContent: "center" }}
           >
             <Scroll
+              wheelLineHeight={desktopWheelLineHeight()}
               smoothWheel
               horizontal
               scrollable={props.view.zoom() !== "fit"}

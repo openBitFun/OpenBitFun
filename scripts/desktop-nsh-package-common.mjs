@@ -52,7 +52,7 @@ import {
   readNshVersion,
   resolveNshEnvironment,
 } from "./build-desktop-web-ui.mjs";
-import { baseSource, coreSource, platformSource } from "./nsh-motion-runtime.mjs";
+import { baseSource, platformSource } from "./nsh-motion-runtime.mjs";
 import { buildWithCargoInventory, isManagedBuildDirCargo } from "./cargo-build-inventory.mjs";
 import { runGcBestEffort } from "./cargo-target-gc.mjs";
 import { prepareWhiteboardRendererAsset, syncVendorAssets } from "./sync-nsh-vendor-assets.mjs";
@@ -72,7 +72,7 @@ export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DSH_PROFILE_DIR = join(root, "packages/dsh-acp/dist-profile");
 const DSH_PROFILE_STAMP = ".openbitfun-bridge.json";
 // Prebuilt UI skips source hashing. Invalidate bundles from before the font asset change.
-const NATIVE_UI_STAMP_SCHEMA = 2;
+const NATIVE_UI_STAMP_SCHEMA = 4;
 const CODE_FONT_LICENSE = "fonts/fira-code/LICENSE.txt";
 const DESKTOP_NSH_SKIP_DIRS = new Set([".nsh", "native", "target", "node_modules", "test", "vendor"]);
 const PARALLEL_RELEASE_MIN_RAM_BYTES = 24 * 1024 * 1024 * 1024;
@@ -466,7 +466,7 @@ export function buildDesktopCargo({ runner = false, profile, target, devServer =
   if (runner) {
     const os = target || process.platform;
     const platform = os.includes("darwin") ? "macos" : os.includes("win") ? "windows" : "linux";
-    args.push("--config", `paths = ${JSON.stringify([coreSource(env), baseSource(env), platformSource(platform, env)])}`);
+    args.push("--config", `paths = ${JSON.stringify([baseSource(env), platformSource(platform, env)])}`);
   }
   return buildWithCargoInventory(args, {
     cwd: root, env, profileDir: cargoOutDir({ profileDir, target }, outEnv),

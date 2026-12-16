@@ -216,6 +216,7 @@ import {
   textStyle,
   textTracking,
   touchSlop,
+  uiFontWeight,
 } from "../theme";
 import { StateMark, stateColor, stateWord } from "./fleet";
 import { Icon, type IconName } from "./icons";
@@ -225,6 +226,7 @@ import {
   paintTransition,
   pressTransition,
   tactileActiveStyle,
+  desktopWheelLineHeight,
 } from "./motion";
 import {
   FloatingNotice,
@@ -294,7 +296,7 @@ function FieldSection(props: {
             minWidth: 0,
             color: palette().textSecondary,
             fontSize: textSize(12),
-            fontWeight: "500",
+            fontWeight: uiFontWeight("500"),
             lineHeight: textLineHeight(12, 1.35),
           }}
         >
@@ -1217,7 +1219,7 @@ function SshConnectionModal() {
 
       {/* Target type selector — clean underline tabs, zero heavy box */}
       <If when={!sshFixedSource() && !sshEditOnly()}>
-        <Scroll smoothWheel horizontal scrollbar={false} style={{ width: "100%", minWidth: 0 }}>
+        <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel horizontal scrollbar={false} style={{ width: "100%", minWidth: 0 }}>
           <UnderlineTabs
             size="sm"
             scrollable={compactLayout()}
@@ -1381,7 +1383,7 @@ function SshConnectionModal() {
                             color: palette().text,
                             fontSize: textSize(13),
                             lineHeight: textLineHeight(13, 1.35),
-                            fontWeight: "500",
+                            fontWeight: uiFontWeight("500"),
                             numberOfLines: 1,
                             textOverflow: "ellipsis",
                           }}
@@ -1504,7 +1506,7 @@ function SshConnectionModal() {
                     color: palette().textSecondary,
                     fontSize: textSize(13),
                     lineHeight: textLineHeight(13, 1.35),
-                    fontWeight: "500",
+                    fontWeight: uiFontWeight("500"),
                   }}
                 >
                   {tr("ssh.newConnection")}
@@ -2083,7 +2085,7 @@ function SshConnectionModal() {
                       style={{
                         color: report().success ? palette().text : stateColor("failed"),
                         fontSize: textSize(13),
-                        fontWeight: "600",
+                        fontWeight: uiFontWeight("600"),
                         lineHeight: textLineHeight(13, 1.35),
                       }}
                     >
@@ -2306,7 +2308,7 @@ function SshAuthPromptModal() {
                   color: palette().text,
                   fontSize: textSize(13),
                   lineHeight: textLineHeight(13, 1.3),
-                  fontWeight: "600",
+                  fontWeight: uiFontWeight("600"),
                   numberOfLines: 1,
                   textOverflow: "ellipsis",
                 }}
@@ -2798,7 +2800,7 @@ function RemoteFileBrowserModal() {
                 color: palette().textSecondary,
                 fontSize: textSize(12),
                 lineHeight: textLineHeight(12, 1.35),
-                fontWeight: "500",
+                fontWeight: uiFontWeight("500"),
                 numberOfLines: 1,
                 textOverflow: "ellipsis-middle",
               }}
@@ -2853,6 +2855,7 @@ function RemoteFileBrowserModal() {
           when={browserLoading()}
           else={
             <Scroll
+              wheelLineHeight={desktopWheelLineHeight()}
               smoothWheel
               style={{ flex: 1, minHeight: 0 }}
               scrollbar={true}
@@ -3121,7 +3124,7 @@ function PortForwardModal() {
           </If>
 
           <If when={listeningPorts().length > 0}>
-            <Scroll smoothWheel style={{ maxHeight: 164, minHeight: 0 }} scrollbar={true}>
+            <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ maxHeight: 164, minHeight: 0 }} scrollbar={true}>
               <View>
                 <Each of={listeningPorts()} key={p => `${p.port}-${p.bindAddress}`}>
                   {(port, idx) => {

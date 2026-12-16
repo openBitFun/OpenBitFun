@@ -74,6 +74,7 @@ import {
   textLineHeight,
   textSize,
   textStyle,
+  uiFontWeight,
 } from "../theme";
 import {
   LibraryActionButton,
@@ -107,7 +108,7 @@ import {
   studioCompact,
   trackStudioWidth,
 } from "../ui/studio";
-import { MOTION_DURATION, paintTransition, Spinner } from "../ui/motion";
+import { MOTION_DURATION, paintTransition, Spinner, desktopWheelLineHeight } from "../ui/motion";
 import { FloatingNotice, ModalDialog, SelectDropdown, type SelectDropdownOption } from "../ui/overlays";
 import {
   Button,
@@ -349,7 +350,7 @@ function FolderInstallModal() {
                     flexShrink: 0,
                     color: validation().valid ? palette().text : stateColor("failed"),
                     fontSize: textSize(13),
-                    fontWeight: "600",
+                    fontWeight: uiFontWeight("600"),
                     lineHeight: textLineHeight(13, 1.35),
                   }}
                 >
@@ -535,7 +536,7 @@ function SkillInspectModal() {
               <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
                   <Icon name="file-text" size={14} color={palette().textMuted} />
-                  <Text style={{ ...textStyle("label"), fontWeight: "600" }}>SKILL.md</Text>
+                  <Text style={{ ...textStyle("label"), fontWeight: uiFontWeight("600") }}>SKILL.md</Text>
                 </View>
                 <If when={skill().entryFile && skill().entryFile !== "SKILL.md" ? skill().entryFile! : ""}>
                   {entry => (
@@ -672,7 +673,7 @@ function MarketSkillRow(props: { item: SkillMarketRecord; first: boolean }) {
                 minWidth: 0,
                 color: palette().text,
                 fontSize: textSize(14),
-                fontWeight: "500",
+                fontWeight: uiFontWeight("500"),
                 lineHeight: textLineHeight(14, 1.35),
                 numberOfLines: 1,
                 textOverflow: "ellipsis",
@@ -983,7 +984,7 @@ export function SkillsScene(props: { embedded?: boolean }) {
       onLayout={trackStudioWidth}
       style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", backgroundColor: palette().canvas }}
     >
-      <Scroll smoothWheel style={{ flex: 1, minHeight: 0 }}>
+      <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }}>
         <If
           when={props.embedded}
           else={
@@ -1152,7 +1153,7 @@ export function SkillsScene(props: { embedded?: boolean }) {
                     <Icon name="warning" size={16} color={stateColor("needs_you")} />
                   </View>
                   <View style={{ flex: 1, minWidth: 0, gap: space.xs }}>
-                    <Text style={{ ...textStyle("label"), fontWeight: "600" }}>
+                    <Text style={{ ...textStyle("label"), fontWeight: uiFontWeight("600") }}>
                       {tr("skills.marketWarnings")}
                     </Text>
                     <Each of={marketSourceErrors()} key="index">

@@ -2,10 +2,11 @@ import { computed, List, Scroll, Text, View } from "nsh";
 import { numberFormatterAtLocale } from "../../../shared/i18n/formatNumber";
 import { createFigureWidgetReader } from "../figureReaderStore";
 import { currentLocale, tr } from "../i18n";
-import { layout, palette, radii, space, textStyle } from "../theme";
+import { layout, palette, radii, space, textStyle, uiFontWeight } from "../theme";
 import { figurePaint } from "./figurePaint";
 import type { FigureWidget } from "./figurePreviewDocument";
 import { focusRingStyle } from "./primitives";
+import { desktopWheelLineHeight } from "./motion";
 
 type TraceData = FigureWidget<"stack-trace">["data"];
 type TraceFrame = TraceData["frames"][number];
@@ -51,7 +52,7 @@ function visibleTraceRows(data: TraceData, state: Record<string, string>): Trace
 function TraceSource(props: { source: NonNullable<TraceFrame["source"]>; activeLine?: number }) {
   const number = computed(() => numberFormatterAtLocale(currentLocale()));
   return (
-    <Scroll horizontal scrollbar={true} style={{ alignSelf: "stretch" }}
+    <Scroll wheelLineHeight={desktopWheelLineHeight()} horizontal scrollbar={true} style={{ alignSelf: "stretch" }}
       contentStyle={{ paddingVertical: space.xs }}>
       <View style={{ minWidth: 0, flexShrink: 0 }}>
         <Each of={props.source.lines} key={(_, index) => index}>
@@ -81,7 +82,7 @@ export function FigureTrace(props: { figure: FigureWidget<"stack-trace">; showCa
   });
 
   return (
-    <List<TraceRow> testID="native-figure-trace" each={rows()} keyExtractor={row => row.key}
+    <List<TraceRow> wheelLineHeight={desktopWheelLineHeight()} testID="native-figure-trace" each={rows()} keyExtractor={row => row.key}
       estimatedItemSize={layout.touchTarget}
       style={{
         height: Math.min(layout.touchTarget * 12, layout.touchTarget * (rows().length + 3)),
@@ -89,7 +90,7 @@ export function FigureTrace(props: { figure: FigureWidget<"stack-trace">; showCa
       }}
       contentStyle={{ padding: space.sm }} header={
         <View style={{ gap: space.sm }}>
-          <If when={props.showCaption}><Text style={{ ...textStyle("body"), fontWeight: "600" }}>{props.figure.title}</Text></If>
+          <If when={props.showCaption}><Text style={{ ...textStyle("body"), fontWeight: uiFontWeight("600") }}>{props.figure.title}</Text></If>
           <If when={props.figure.data.description}>
             {description => <Text style={textStyle("body")}>{description()}</Text>}
           </If>
@@ -108,7 +109,7 @@ export function FigureTrace(props: { figure: FigureWidget<"stack-trace">; showCa
             <If when={error()}>
               {item => (
                 <View style={{ gap: space.xs }}>
-                  <Text style={{ ...textStyle("body"), fontWeight: "600", userSelect: "text" }}>{item().name} · {item().message}</Text>
+                  <Text style={{ ...textStyle("body"), fontWeight: uiFontWeight("600"), userSelect: "text" }}>{item().name} · {item().message}</Text>
                   <If when={item().original}>
                     {raw => <Text style={{ ...textStyle("mono"), userSelect: "text" }}>{raw()}</Text>}
                   </If>

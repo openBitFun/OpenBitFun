@@ -17,15 +17,17 @@ import {
   motionTiming,
   radii,
   roleSize,
+  selectedRowFontWeight,
   space,
   textLineHeight,
   textStyle,
   textTracking,
   typeScale,
+  uiFontWeight,
   type Palette,
   type TextRole,
 } from "../src/theme";
-import { paintTransition, pressTransition, wheelDeltaPoints } from "../src/ui/motion";
+import { desktopWheelLineHeight, paintTransition, pressTransition, wheelDeltaPoints } from "../src/ui/motion";
 import { DEFAULT_TOAST_DURATION_MS } from "../src/ui/overlays";
 
 function channel(value: number): number {
@@ -152,10 +154,13 @@ test("spacing, radii and control heights are on their scales", () => {
 });
 
 test("forwarded wheel input preserves fractional points and reversals", () => {
+  expect(desktopWheelLineHeight("macos")).toBe(40);
+  expect(desktopWheelLineHeight("windows")).toBe(33);
+  expect(desktopWheelLineHeight("linux")).toBe(53);
   const delta = { x: 0, y: -2.25 };
   expect(wheelDeltaPoints({ delta, deltaMode: "points" })).toBe(-2.25);
   const line = wheelDeltaPoints({ delta: { x: 0, y: 1 }, deltaMode: "lines" });
-  expect(line).toBeGreaterThan(0);
+  expect(line).toBe(desktopWheelLineHeight());
   expect(wheelDeltaPoints({ delta, deltaMode: "lines" })).toBe(-2.25 * line);
 });
 
@@ -301,5 +306,25 @@ test("cross-platform font stacks guarantee sans-serif CJK fallbacks and keep Win
     expect(DEFAULT_TOAST_DURATION_MS).toBe(10_000);
   } finally {
     currentLocale.set(before);
+  }
+});
+
+test("Windows sans-serif UI weights align Latin with Microsoft YaHei UI's 400 and 700 faces", () => {
+  expect(uiFontWeight("400", "windows")).toBe("400");
+  expect(uiFontWeight("500", "windows")).toBe("400");
+  expect(uiFontWeight("600", "windows")).toBe("700");
+  expect(uiFontWeight("700", "windows")).toBe("700");
+  expect(uiFontWeight(500, "windows")).toBe("400");
+  expect(uiFontWeight(600, "windows")).toBe("700");
+  expect(uiFontWeight("normal", "windows")).toBe("400");
+  expect(uiFontWeight("bold", "windows")).toBe("700");
+  expect(selectedRowFontWeight("windows")).toBe("700");
+
+  for (const targetOs of ["macos", "linux", "ios", "android", "web"]) {
+    expect(uiFontWeight("400", targetOs)).toBe("400");
+    expect(uiFontWeight("500", targetOs)).toBe("500");
+    expect(uiFontWeight("600", targetOs)).toBe("600");
+    expect(uiFontWeight("700", targetOs)).toBe("700");
+    expect(selectedRowFontWeight(targetOs)).toBe("500");
   }
 });

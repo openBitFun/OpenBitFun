@@ -130,6 +130,7 @@ import {
   textTracking,
   touchSlop,
   inputFontSans,
+  uiFontWeight,
 } from "../theme";
 import { deviceException, stateColor } from "../ui/fleet";
 import { Icon } from "../ui/icons";
@@ -142,6 +143,7 @@ import {
   rotatingChevronStyle,
   Spinner,
   tactileActiveStyle,
+  desktopWheelLineHeight,
 } from "../ui/motion";
 import {
   FloatingNotice,
@@ -212,7 +214,7 @@ function clampHistorySplitRatio(ratio: number, containerWidth: number): number {
   return Math.max(HISTORY_SPLIT_MIN_RATIO, Math.min(HISTORY_SPLIT_MAX_RATIO, ratio));
 }
 
-const gitTabs = computed<ReadonlyArray<SegmentedTabOption<GitTab>>>(() => [
+const gitTabs = computed<ReadonlyArray<SegmentedTabOption<GitTab>>>((): ReadonlyArray<SegmentedTabOption<GitTab>> => [
   { value: "working", label: tr("git.tabWorkingCopy"), badge: totalWorkingChanges() },
   { value: "branches", label: tr("git.tabBranches"), badge: gitBranches().length },
   { value: "history", label: tr("git.tabHistory"), badge: gitCommits().length },
@@ -220,7 +222,7 @@ const gitTabs = computed<ReadonlyArray<SegmentedTabOption<GitTab>>>(() => [
   { value: "pull-requests", label: tr("pullRequests.title"), accessibilityLabel: "git-tab-pull-requests" },
 ]);
 
-const compactGitTabs = computed<ReadonlyArray<SegmentedTabOption<GitTab>>>(() => [
+const compactGitTabs = computed<ReadonlyArray<SegmentedTabOption<GitTab>>>((): ReadonlyArray<SegmentedTabOption<GitTab>> => [
   { value: "working", label: tr("git.tabChanges"), badge: compactLayout() ? undefined : totalWorkingChanges() },
   { value: "branches", label: tr("git.tabBranches") },
   { value: "history", label: tr("git.tabHistory") },
@@ -361,7 +363,7 @@ function QuietStatusText(props: {
 
 function GitViewTabs(props: { options: ReadonlyArray<SegmentedTabOption<GitTab>> }) {
   return (
-    <Scroll smoothWheel horizontal scrollbar={false} style={{ width: "100%", minWidth: 0 }}>
+    <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel horizontal scrollbar={false} style={{ width: "100%", minWidth: 0 }}>
       <TabGroup<GitTab>
         size="sm"
         items={props.options.map(({ value, label, badge, accessibilityLabel }) =>
@@ -412,7 +414,7 @@ function GroupHeader(props: {
           flex: 1,
           minWidth: 0,
           ...textStyle("caption", { color: palette().textSecondary }),
-          fontWeight: "600",
+          fontWeight: uiFontWeight("600"),
           numberOfLines: 1,
           textOverflow: "ellipsis",
         }}
@@ -573,7 +575,7 @@ function GitFileRow(props: GitFileRowProps) {
               ...textStyle("label", {
                 color: palette().text,
               }),
-              fontWeight: props.selected ? "600" : "500",
+              fontWeight: uiFontWeight(props.selected ? "600" : "500"),
               flexShrink: 1,
               minWidth: 0,
               numberOfLines: 1,
@@ -735,7 +737,7 @@ function WorkingCopyView(props: { compact?: boolean; stacked?: boolean; aux?: bo
                 flex: 1,
                 minWidth: 72,
                 ...textStyle("caption", { color: palette().text, tabular: true }),
-                fontWeight: "600",
+                fontWeight: uiFontWeight("600"),
               }}
             >
               {tr("git.selectedCount", { count: formatCount(checkedGitPaths().length) })}
@@ -807,6 +809,7 @@ function WorkingCopyView(props: { compact?: boolean; stacked?: boolean; aux?: bo
         </If>
 
         <Scroll
+          wheelLineHeight={desktopWheelLineHeight()}
           smoothWheel
           style={{ flex: 1, minHeight: 0 }}
           contentStyle={{
@@ -1245,7 +1248,7 @@ function WorkingCopyView(props: { compact?: boolean; stacked?: boolean; aux?: bo
                       flex: 1,
                       minWidth: 0,
                       ...textStyle("caption", { color: palette().text }),
-                      fontWeight: "600",
+                      fontWeight: uiFontWeight("600"),
                       numberOfLines: 1,
                       textOverflow: "ellipsis-middle",
                     }}
@@ -1433,12 +1436,12 @@ function BranchesView(props: { compact?: boolean }) {
           )}
         </If>
 
-        <Scroll smoothWheel style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: space.lg, paddingBottom: space.xl }}>
+        <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: space.lg, paddingBottom: space.xl }}>
           <View style={{ gap: space.sm }}>
             <Text
               style={{
                 ...textStyle("caption", { color: palette().textMuted, tabular: true }),
-                    fontWeight: "600",
+                    fontWeight: uiFontWeight("600"),
                 paddingHorizontal: space.xs,
               }}
             >
@@ -1501,7 +1504,7 @@ function BranchesView(props: { compact?: boolean }) {
                             flexShrink: 1,
                             minWidth: 0,
                             ...textStyle("body", { color: palette().text }),
-                            fontWeight: "600",
+                            fontWeight: uiFontWeight("600"),
                             numberOfLines: 1,
                             textOverflow: "ellipsis-middle",
                           }}
@@ -1567,7 +1570,7 @@ function BranchesView(props: { compact?: boolean }) {
               <Text
                 style={{
                   ...textStyle("caption", { color: palette().textMuted, tabular: true }),
-                    fontWeight: "600",
+                    fontWeight: uiFontWeight("600"),
                   paddingHorizontal: space.xs,
                 }}
               >
@@ -1859,7 +1862,7 @@ function HistoryRow(props: {
             ...textStyle("label", {
               color: palette().text,
             }),
-            fontWeight: selected() ? "600" : "500",
+            fontWeight: uiFontWeight(selected() ? "600" : "500"),
             numberOfLines: 1,
             textOverflow: "ellipsis",
           }}
@@ -1971,7 +1974,7 @@ function CommitDetailsPane(props: { compact?: boolean; stacked?: boolean; flexGr
                   flex: 1,
                   minWidth: 0,
                   ...textStyle("body", { color: palette().text }),
-                            fontWeight: "600",
+                            fontWeight: uiFontWeight("600"),
                   userSelect: "text",
                 }}
               >
@@ -2081,7 +2084,7 @@ function CommitDetailsPane(props: { compact?: boolean; stacked?: boolean; flexGr
             </If>
           </View>
           <View style={{ flex: 1, minHeight: 0, flexDirection: "column" }}>
-            <Scroll smoothWheel style={{ maxHeight: props.compact ? 140 : 200, minHeight: 0, flexShrink: 0 }}>
+            <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ maxHeight: props.compact ? 140 : 200, minHeight: 0, flexShrink: 0 }}>
               <View style={{ padding: space.xs, gap: 2 }}>
                 <If when={commitFilesLoading()}>
                   <View style={{ flexDirection: "row", gap: space.xs, alignItems: "center", padding: space.xs }}>
@@ -2256,7 +2259,7 @@ function HistoryView(props: { compact?: boolean; stacked?: boolean }) {
           <Text
             style={{
               ...textStyle("label", { color: palette().text }),
-              fontWeight: "600",
+              fontWeight: uiFontWeight("600"),
               flexShrink: 0,
             }}
           >
@@ -2326,6 +2329,7 @@ function HistoryView(props: { compact?: boolean; stacked?: boolean }) {
           }
         >
           <List<GitCommitRow>
+            wheelLineHeight={desktopWheelLineHeight()}
             smoothWheel
             style={{ flex: 1, minHeight: 0 }}
             contentStyle={{ paddingVertical: space.xs, paddingBottom: space.lg }}
@@ -2449,7 +2453,7 @@ function WorktreesView(props: { compact?: boolean }) {
           />
         </If>
 
-        <Scroll smoothWheel style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingBottom: space.lg }}>
+        <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingBottom: space.lg }}>
           <If when={gitWorktrees().length === 0 && !gitWorktreeRemoteUnsupported() && !gitWorktreeNote()}>
             <EmptyStateCard
               icon="folder-plus"
@@ -2506,7 +2510,7 @@ function WorktreesView(props: { compact?: boolean }) {
                             flexShrink: 1,
                             minWidth: 0,
                             ...textStyle("body", { color: palette().text }),
-                            fontWeight: "600",
+                            fontWeight: uiFontWeight("600"),
                             numberOfLines: 1,
                             textOverflow: "ellipsis-middle",
                           }}
@@ -2594,7 +2598,7 @@ function GitBranchControls(props: { compact?: boolean }) {
               fontSize: textSize(13),
               lineHeight: textLineHeight(13, 1.3),
               letterSpacing: textTracking(13),
-              fontWeight: "600",
+              fontWeight: uiFontWeight("600"),
               numberOfLines: 1,
               textOverflow: "ellipsis",
             }}
@@ -2837,6 +2841,7 @@ export function GitScene(props: GitSceneProps = {}) {
 
       <If when={Boolean(activeWorkspace()) && gitRepoState() === "error"}>
         <Scroll
+          wheelLineHeight={desktopWheelLineHeight()}
           smoothWheel
           style={{ flex: 1, minHeight: 0 }}
           contentStyle={{
@@ -2860,6 +2865,7 @@ export function GitScene(props: GitSceneProps = {}) {
 
       <If when={Boolean(activeWorkspace()) && gitRepoState() === "trust_required"}>
         <Scroll
+          wheelLineHeight={desktopWheelLineHeight()}
           smoothWheel
           style={{ flex: 1, minHeight: 0 }}
           contentStyle={{
@@ -2946,6 +2952,7 @@ export function GitScene(props: GitSceneProps = {}) {
 
       <If when={Boolean(activeWorkspace()) && gitRepoState() === "not_a_repository"}>
         <Scroll
+          wheelLineHeight={desktopWheelLineHeight()}
           smoothWheel
           style={{ flex: 1, minHeight: 0 }}
           contentStyle={{

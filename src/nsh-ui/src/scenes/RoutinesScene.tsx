@@ -68,6 +68,7 @@ import {
   textSize,
   textStyle,
   touchSlop,
+  uiFontWeight,
 } from "../theme";
 import { DesignSystemProvider } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import { CalendarCell, CalendarGrid as LibraryCalendarGrid } from "../../../../design-system/packages/nsh-ui/src/calendar";
@@ -105,6 +106,7 @@ import {
   pressTransition,
   Spinner,
   tactileActiveStyle,
+  desktopWheelLineHeight,
 } from "../ui/motion";
 import {
   GallerySkeleton,
@@ -178,7 +180,7 @@ function cronPresets(): ReadonlyArray<{ label: string; expr: string }> {
   ];
 }
 
-const filterTabOptions = computed<ReadonlyArray<SegmentedTabOption<RoutineFilter>>>(() => [
+const filterTabOptions = computed<ReadonlyArray<SegmentedTabOption<RoutineFilter>>>((): ReadonlyArray<SegmentedTabOption<RoutineFilter>> => [
   { value: "all", label: tr("common.all"), accessibilityLabel: "routines-filter-all" },
   { value: "active", label: tr("common.enabled"), accessibilityLabel: "routines-filter-active" },
   { value: "paused", label: tr("common.paused"), accessibilityLabel: "routines-filter-paused" },
@@ -424,7 +426,7 @@ function RoutineRow(props: {
             style={{
               color: props.job().enabled ? palette().text : palette().textSecondary,
               fontSize: textSize(14),
-              fontWeight: "500",
+              fontWeight: uiFontWeight("500"),
               lineHeight: textLineHeight(14, 1.35),
               numberOfLines: 1,
               textOverflow: "ellipsis",
@@ -672,7 +674,7 @@ function CalendarGrid() {
                   color: weekend() ? palette().textMuted : palette().textSecondary,
                   opacity: weekend() ? 0.75 : 1,
                   fontSize: textSize(11),
-                  fontWeight: "600",
+                  fontWeight: uiFontWeight("600"),
                   lineHeight: textLineHeight(11, 1.3),
                 }}
               >
@@ -754,7 +756,7 @@ function CalendarGrid() {
                           : palette().textMuted,
                     opacity: cell().inCurrentMonth || selected() || cell().isToday ? 1 : 0.4,
                     fontSize: textSize(12),
-                    fontWeight: cell().isToday || selected() ? "600" : "500",
+                    fontWeight: uiFontWeight(cell().isToday || selected() ? "600" : "500"),
                     fontVariant: ["tabular-nums"],
                     lineHeight: textLineHeight(12, 1.2),
                     numberOfLines: 1,
@@ -835,7 +837,7 @@ function CalendarBlock(props: { stacked?: boolean } = {}) {
               minWidth: 0,
               color: palette().text,
               fontSize: textSize(13),
-              fontWeight: "600",
+              fontWeight: uiFontWeight("600"),
               fontVariant: ["tabular-nums"],
               lineHeight: textLineHeight(13, 1.3),
               numberOfLines: 1,
@@ -930,7 +932,7 @@ function CalendarAgenda(props: { split: boolean }) {
         borderColor: palette().borderSubtle,
         backgroundColor: palette().canvasSubtle,
       }}>
-        <Text role="header" style={{ ...textStyle("label", { tabular: true }), flex: 1, minWidth: 0, fontWeight: "600" }}>
+        <Text role="header" style={{ ...textStyle("label", { tabular: true }), flex: 1, minWidth: 0, fontWeight: uiFontWeight("600") }}>
           {day() ? formatDate(calendarDate(day())) : tr("routines.polish.dueSection")}
         </Text>
         <If when={items().length > 0 && agendaStatus() !== "partial"}>
@@ -1471,7 +1473,7 @@ export function RoutinesScene() {
         }}
         style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "row" }}
       >
-        <Scroll smoothWheel style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+        <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
           <DevicePageHeader title={tr("nav.routines")} />
           <RoutinesToolbar />
           <StudioBody style={libraryBodyStyle()}>
@@ -1489,6 +1491,7 @@ export function RoutinesScene() {
         </Scroll>
         <If when={showCalendar() && sideCalendar()}>
           <Scroll
+            wheelLineHeight={desktopWheelLineHeight()}
             smoothWheel
             accessibilityLabel="routines-calendar-panel"
             style={{

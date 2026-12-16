@@ -12384,6 +12384,10 @@
         "type": "boolean | undefined"
       },
       {
+        "name": "wheelLineHeight",
+        "type": "number | undefined"
+      },
+      {
         "name": "pagingEnabled",
         "type": "boolean | undefined"
       },
@@ -22788,7 +22792,7 @@
       },
       {
         "name": "titleWeight",
-        "type": "\"400\" | \"500\" | \"600\" | undefined"
+        "type": "\"400\" | \"500\" | \"600\" | \"700\" | undefined"
       },
       {
         "name": "titleOverflow",
@@ -23778,7 +23782,8 @@
       "color.surface.chrome",
       "color.action.neutral.surface",
       "control.tabGroup.itemGap",
-      "type.label.md.fontSize",
+      "control.icon.sizeXs",
+      "type.label.sm.fontSize",
       "space.1",
       "space.4"
     ]

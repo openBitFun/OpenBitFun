@@ -213,6 +213,7 @@ import {
   textStyle,
   touchSlop,
   uiFontScale,
+  uiFontWeight,
 } from "./src/theme";
 import { applyAppearance, loadAppearance, syncAppearanceFromHost } from "./src/themeStore";
 import { loadFontPreference, loadLocalFontPreference } from "./src/fontPreferenceStore";
@@ -292,6 +293,7 @@ import {
   pressTransition,
   tactileActiveStyle,
   type CapsuleFrame,
+  desktopWheelLineHeight,
 } from "./src/ui/motion";
 import {
   FloatingNotice,
@@ -2244,7 +2246,7 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
             <Text
               style={{
                 ...textStyle("caption", { color: palette().textSecondary }),
-                fontWeight: "500",
+                fontWeight: uiFontWeight("500"),
                 minWidth: 0,
                 flexShrink: 1,
                 numberOfLines: 1,
@@ -3329,7 +3331,7 @@ function CompactDrawer(props: { open: () => boolean }) {
           gap: space.xs,
         }}
       >
-        <Text style={{ ...textStyle("prose", { color: palette().chromeText }), fontWeight: "600", flex: 1 }}>
+        <Text style={{ ...textStyle("prose", { color: palette().chromeText }), fontWeight: uiFontWeight("600"), flex: 1 }}>
           {tr("nav.history")}
         </Text>
         <IconButton
@@ -3357,7 +3359,7 @@ function CompactDrawer(props: { open: () => boolean }) {
           style={{ width: layout.touchTarget, height: layout.touchTarget }}
         />
       </View>
-      <Scroll smoothWheel style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingHorizontal: space.sm, paddingBottom: space.lg }}>
+      <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingHorizontal: space.sm, paddingBottom: space.lg }}>
         <If when={showCloudHistory()}>
           <ConversationHistory onOpen={() => drawerOpen.set(false)} />
         </If>
