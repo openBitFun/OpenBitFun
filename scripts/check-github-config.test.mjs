@@ -1664,12 +1664,14 @@ test('stable and beta publication require every producer, while artifact-only ru
   // expressions and JavaScript. Exercise the actual conditions, not a copy.
   const condition = (job, needs) => {
     const expression = job.if.replace(/^\$\{\{(.*)\}\}$/, '$1').replace(/needs\.([\w-]+)/g, 'needs["$1"]');
-    return Function('needs', 'always', 'inputs', `return Boolean(${expression});`)(needs, () => true, { artifact_run_ids: '' });
+    return Function('needs', 'always', 'inputs', 'startsWith', `return Boolean(${expression});`)(
+      needs, () => true, { artifact_run_ids: '' }, (value, prefix) => value.startsWith(prefix),
+    );
   };
   const results = ['success', 'failure', 'cancelled', 'skipped'];
   for (const channel of ['stable', 'beta']) {
     for (const upload of ['true', 'false']) {
-      for (const target of ['all', 'macos-arm64', 'macos-x64']) {
+      for (const target of ['all', 'macos-arm64', 'macos-x64', 'cli-macos-x64', 'cli-macos-arm64', 'cli-windows-x64']) {
         for (const desktop of results) for (const linux of results) for (const cli of results) {
           const needs = {
             prepare: { result: 'success', outputs: { release_channel: channel, upload_to_release: upload, target_platform: target } },
@@ -1678,7 +1680,8 @@ test('stable and beta publication require every producer, while artifact-only ru
             'cli-binaries': { result: cli },
           };
           assert.equal(condition(jobs['linux-binaries'], needs), target === 'all');
-          assert.equal(condition(jobs['cli-binaries'], needs), target === 'all');
+          assert.equal(condition(jobs.package, needs), !target.startsWith('cli-'));
+          assert.equal(condition(jobs['cli-binaries'], needs), target === 'all' || target.startsWith('cli-'));
           assert.equal(condition(jobs['upload-release-assets'], needs),
             target === 'all' && upload === 'true' && [desktop, linux, cli].every((result) => result === 'success'),
             JSON.stringify(needs));
@@ -1736,7 +1739,7 @@ test('Desktop recovery selects one platform and cannot publish an incomplete rel
   const step = workflow.jobs.prepare.steps.find((entry) => entry.name === 'Select Desktop package platforms');
   const root = mkdtempSync(path.join(tmpdir(), 'openbitfun-platform-recovery-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const target of ['all', 'macos-arm64', 'macos-x64', 'windows-x64', 'unknown']) {
+  for (const target of ['all', 'macos-arm64', 'macos-x64', 'windows-x64', 'cli-macos-x64', 'cli-macos-arm64', 'cli-windows-x64', 'unknown']) {
     const output = path.join(root, target);
     const result = spawnSync('bash', ['-c', step.run], {
       cwd: repoRoot, encoding: 'utf8', windowsHide: true,
@@ -1749,7 +1752,7 @@ test('Desktop recovery selects one platform and cannot publish an incomplete rel
     assert.equal(result.status, 0, result.stderr);
     const matrix = JSON.parse(readFileSync(output, 'utf8').trim().slice('matrix='.length));
     assert.deepEqual(matrix.map((platform) => platform.name), target === 'all'
-      ? ['linux-x64', 'linux-arm64', 'macos-arm64', 'macos-x64', 'windows-x64'] : [target]);
+      ? ['linux-x64', 'linux-arm64', 'macos-arm64', 'macos-x64', 'windows-x64'] : [target.replace(/^cli-/, '')]);
     for (const platform of matrix) {
       assert.ok(platform.os && platform.target && platform.build_command);
     }
@@ -2241,6 +2244,22 @@ test('CLI builds the requested beta version and only a standalone upload publish
   assert.equal(on.workflow_call.inputs.checkout_ref.required, true);
   const root = mkdtempSync(path.join(tmpdir(), 'openbitfun-cli-release-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  const select = jobs.prepare.steps.find((step) => step.id === 'platforms');
+  for (const target of ['all', 'cli-macos-x64', 'cli-macos-arm64', 'cli-windows-x64', 'cli-linux-x64']) {
+    const output = path.join(root, target);
+    const result = spawnSync('bash', ['-c', select.run], {
+      cwd: repoRoot, encoding: 'utf8', windowsHide: true,
+      env: { ...process.env, TARGET_PLATFORM: target, GITHUB_OUTPUT: output },
+    });
+    if (target === 'cli-linux-x64') {
+      assert.notEqual(result.status, 0);
+      continue;
+    }
+    assert.equal(result.status, 0, result.stderr);
+    const platforms = JSON.parse(readFileSync(output, 'utf8').slice('platforms='.length));
+    assert.deepEqual(platforms.map((p) => p.name), target === 'all'
+      ? ['macos-arm64', 'macos-x64', 'windows-x64'] : [target.slice(4)]);
+  }
   const tag = 'v2.0.0-beta.6';
   const resolve = jobs.prepare.steps.find((step) => step.id === 'meta');
   for (const [ref, request, expected] of [['abc123', 'true', false], ['', 'false', false], ['', 'true', true]]) {

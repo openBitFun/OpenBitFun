@@ -169,6 +169,11 @@ uploads Actions artifacts for the selected platform; it never publishes a
 GitHub Release, rebuilds standalone CLI binaries, or changes an
 update feed. `all`, the default, retains the complete release gate.
 
+To recover a standalone CLI artifact from the same tag, select
+`cli-macos-arm64`, `cli-macos-x64`, or `cli-windows-x64`. This runs the CLI
+installer tests and produces only the requested CLI package. The original
+Desktop and other CLI artifacts remain available for finalization.
+
 Recovery runs have a separate concurrency group per target, so they can
 finish alongside an existing full matrix without cancelling it. Build source
 still resolves to the original tag SHA. macOS signature verification uses the

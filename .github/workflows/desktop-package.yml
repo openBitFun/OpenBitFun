@@ -40,7 +40,7 @@ on:
         required: false
         type: string
       target_platform:
-        description: "Build one Desktop platform or all Linux assets separately, or build and publish all assets."
+        description: "Build one Desktop or CLI platform or all Linux assets separately, or build and publish all assets."
         required: false
         default: all
         type: choice
@@ -50,6 +50,9 @@ on:
           - macos-x64
           - windows-x64
           - linux-release-assets
+          - cli-macos-arm64
+          - cli-macos-x64
+          - cli-windows-x64
 
 permissions:
   actions: write
@@ -204,7 +207,8 @@ jobs:
               !process.env.ARTIFACT_RUN_IDS?.split(',').includes(process.env.LINUX_ARTIFACT_RUN_ID)) {
             throw new Error('The Linux artifact run must appear in artifact_run_ids');
           }
-          if (!['all', 'macos-arm64', 'macos-x64', 'windows-x64', 'linux-release-assets'].includes(target)) {
+          if (!['all', 'macos-arm64', 'macos-x64', 'windows-x64', 'linux-release-assets',
+                'cli-macos-arm64', 'cli-macos-x64', 'cli-windows-x64'].includes(target)) {
             throw new Error(`Unsupported Desktop recovery target: ${target}`);
           }
           if (process.env.VERIFICATION_RECOVERY_RUN_ID &&
@@ -214,7 +218,7 @@ jobs:
             throw new Error('Verification recovery requires one Mac target, signing, and no other recovery mode');
           }
           const selected = target === 'all' ? all : all.filter(({ name }) =>
-            target === 'linux-release-assets' ? name.startsWith('linux-') : name === target);
+            target === 'linux-release-assets' ? name.startsWith('linux-') : name === target.replace(/^cli-/, ''));
           if (selected.length === 0) throw new Error('No Desktop package platforms selected');
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify(selected)}\n`);
           NODE
@@ -416,7 +420,7 @@ jobs:
     name: Package (${{ matrix.platform.name }})
     runs-on: ${{ matrix.platform.os }}
     needs: [prepare, build-ui]
-    if: ${{ !inputs.artifact_run_ids && !inputs.verification_recovery_run_id }}
+    if: ${{ !inputs.artifact_run_ids && !inputs.verification_recovery_run_id && !startsWith(needs.prepare.outputs.target_platform, 'cli-') }}
     env:
       NODE_OPTIONS: --max-old-space-size=6144
       OPENBITFUN_ENABLE_UPDATER_ARTIFACTS: ${{ needs.prepare.outputs.upload_to_release }}
@@ -1098,7 +1102,7 @@ jobs:
     name: macOS and Windows CLI
     needs: [prepare, build-ui]
     if: >-
-      needs.prepare.outputs.target_platform == 'all' &&
+      (needs.prepare.outputs.target_platform == 'all' || startsWith(needs.prepare.outputs.target_platform, 'cli-')) &&
       !inputs.artifact_run_ids
     uses: ./.github/workflows/cli-package.yml
     secrets:
@@ -1107,6 +1111,7 @@ jobs:
       TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
     with:
       checkout_ref: ${{ needs.prepare.outputs.checkout_ref }}
+      target_platform: ${{ needs.prepare.outputs.target_platform }}
       tag_name: ${{ needs.prepare.outputs.release_tag }}
       prebuilt_web_ui_artifact: ${{ needs.build-ui.outputs.prebuilt_ui == 'true' && format('openbitfun-shared-ui-{0}-common', needs.prepare.outputs.release_tag) || '' }}
 
