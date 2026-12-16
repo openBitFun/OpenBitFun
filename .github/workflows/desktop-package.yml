@@ -902,7 +902,12 @@ jobs:
           OPENBITFUN_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           OPENBITFUN_SIGNING_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           OPENBITFUN_SIGNING_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
-        run: bash scripts/ci/package-native-macos-release.sh "${{ matrix.platform.target }}" "${{ needs.prepare.outputs.version }}"
+        run: |
+          # Use the same notarization policy for the app and DMG on tag rebuilds.
+          git fetch --no-tags --depth=1 origin "${{ github.workflow_sha }}"
+          git restore --source="${{ github.workflow_sha }}" -- \
+            scripts/ci/package-native-macos-release.sh scripts/ci/macos-ticket-network.sh
+          bash scripts/ci/package-native-macos-release.sh "${{ matrix.platform.target }}" "${{ needs.prepare.outputs.version }}"
 
       # Launches the signed app on a scratch profile and drives its loopback
       # OBP owner connection, then quits it and requires a clean exit.
