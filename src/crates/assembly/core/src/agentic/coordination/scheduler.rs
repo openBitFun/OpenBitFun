@@ -3378,6 +3378,25 @@ impl AgentDialogTurnPort for DialogScheduler {
             let mut retired = Box::pin(self.execution.active_turn_retired.notified());
             retired.as_mut().enable();
             let operation_guard = self.lock_session_operation(&request.session_id).await;
+            if self
+                .session_manager
+                .get_session(&request.session_id)
+                .is_none()
+            {
+                // Idle eviction may have released this session from memory after
+                // the turn was interrupted (#4209). Restore it from persistence
+                // exactly like the turn-start and user-message paths so that
+                // Continue keeps working after idle eviction instead of failing
+                // with NotFound.
+                debug!(
+                    "Session not found in memory, attempting restore before recovering interrupted dialog turn: session_id={}",
+                    request.session_id
+                );
+                self.coordinator
+                    .restore_unloaded_session_for_admission(&request.session_id)
+                    .await
+                    .map_err(|error| SchedulerSubmitError::Core(error).into_port_error())?;
+            }
             let session = self
                 .session_manager
                 .get_session(&request.session_id)
@@ -3408,7 +3427,7 @@ impl AgentDialogTurnPort for DialogScheduler {
                     .admit_recovery(&request.session_id, active_turn);
                 let coordinator = self.coordinator.clone();
                 let (recovery_tx, recovery_rx) = oneshot::channel();
-                tokio::spawn(async move {
+                let recovery_task = async move {
                     let mut active_admission = active_admission;
                     let outcome = coordinator.recover_interrupted_dialog_turn(&request).await;
                     if outcome.is_ok() {
@@ -3416,7 +3435,10 @@ impl AgentDialogTurnPort for DialogScheduler {
                     }
                     let _ = recovery_tx.send(outcome);
                     drop(operation_guard);
-                });
+                };
+                #[cfg(test)]
+                let recovery_task = tests::inherit_model_config(recovery_task);
+                tokio::spawn(recovery_task);
                 let outcome = recovery_rx
                     .await
                     .map_err(|_| {
@@ -4131,6 +4153,138 @@ mod tests {
             .latest_dialog_turn_holds_dispatch(session_id)
             .await
             .expect("hold should remain durable"));
+    }
+
+    // Tokio does not propagate task locals across the recovery spawn.
+    pub(super) fn inherit_model_config(
+        task: impl std::future::Future<Output = ()>,
+    ) -> impl std::future::Future<Output = ()> {
+        let config = TEST_MODEL_RESOLUTION_AI_CONFIG.try_with(Clone::clone);
+        async move {
+            match config {
+                Ok(config) => TEST_MODEL_RESOLUTION_AI_CONFIG.scope(config, task).await,
+                Err(_) => task.await,
+            }
+        }
+    }
+
+    async fn evicted_recovery_fixture() -> (
+        Arc<DialogScheduler>,
+        openbitfun_runtime_ports::AgentDialogTurnRecoveryRequest,
+        AIConfig,
+        tempfile::TempDir,
+    ) {
+        let (scheduler, session_manager, _, root) = test_scheduler_with_persistence(true);
+        let session_id = "evicted-recovery-session";
+        let turn_id = "evicted-recovery-turn";
+        let workspace = fixture_workspace_dir(root.path().join("workspace"));
+        // Persistence records the canonicalized workspace root; the request
+        // locator must restate that exact identity (#4209 recovery check).
+        let workspace = dunce::canonicalize(&workspace).unwrap_or(workspace);
+        let model = AIModelConfig {
+            id: "model-original".to_string(),
+            name: "model-original".to_string(),
+            model_name: "model-original".to_string(),
+            enabled: true,
+            ..Default::default()
+        };
+        session_manager
+            .create_session_with_id(
+                Some(session_id.to_string()),
+                "Evicted recovery".to_string(),
+                "Standard".to_string(),
+                SessionConfig {
+                    tool_presentation_mode: Default::default(),
+                    workspace_path: Some(workspace.to_string_lossy().into_owned()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("create session");
+        session_manager
+            .start_dialog_turn(
+                session_id,
+                "Standard".to_string(),
+                "finish this".to_string(),
+                Some(turn_id.to_string()),
+                None,
+                Some(serde_json::json!({
+                    "resolved_permission_mode": "ask",
+                    "runtime_resolved_model_id": model.id,
+                    "runtime_model_binding_fingerprint": model_runtime_binding_fingerprint(&model),
+                    "runtime_reasoning_preset": null,
+                    "runtime_reasoning_selection": null,
+                    "runtime_reasoning_fingerprint": reasoning_preset_runtime_fingerprint(None)
+                })),
+            )
+            .await
+            .expect("start turn");
+        let recovery = session_manager
+            .mark_dialog_turn_interrupted(session_id, turn_id)
+            .await
+            .expect("interrupt turn");
+        session_manager
+            .update_session_state_for_turn_if_processing(session_id, turn_id, SessionState::Idle)
+            .await
+            .expect("settle session idle");
+        session_manager.evict_loaded_session_for_test(session_id);
+        assert!(session_manager.get_session(session_id).is_none());
+
+        let request = openbitfun_runtime_ports::AgentDialogTurnRecoveryRequest {
+            session_id: session_id.to_string(),
+            turn_id: turn_id.to_string(),
+            execution_generation: recovery.execution_generation,
+            workspace_path: Some(workspace.to_string_lossy().into_owned()),
+            workspace_id: None,
+            remote_connection_id: None,
+            remote_ssh_host: None,
+        };
+        let config = AIConfig {
+            models: vec![model],
+            ..Default::default()
+        };
+        (scheduler, request, config, root)
+    }
+
+    #[tokio::test]
+    async fn recover_interrupted_turn_preserves_writer_conflict_after_eviction() {
+        let (scheduler, request, _, _root) = evicted_recovery_fixture().await;
+        let manager = &scheduler.session_manager;
+        let storage = manager
+            .committed_session_storage_path_for(&request.session_id)
+            .expect("eviction retains the committed storage binding");
+        let _writer = manager
+            .persistence_manager()
+            .lock_session_writes(&storage, &request.session_id)
+            .expect("another writer can open the evicted session");
+
+        let error = scheduler
+            .recover_interrupted_turn(request.clone())
+            .await
+            .expect_err("recovery must respect the current writer");
+        assert_eq!(error.kind, PortErrorKind::SessionInUse);
+        assert!(manager.get_session(&request.session_id).is_none());
+    }
+
+    /// #4209: Continue must resume the same interrupted turn after idle eviction.
+    #[tokio::test]
+    async fn recover_interrupted_turn_restores_idle_evicted_session() {
+        let (scheduler, request, config, _root) = evicted_recovery_fixture().await;
+        let outcome = TEST_MODEL_RESOLUTION_AI_CONFIG
+            .scope(config, scheduler.recover_interrupted_turn(request.clone()))
+            .await
+            .expect("recover the evicted turn with its frozen model");
+
+        assert_eq!(outcome.session_id, request.session_id);
+        assert_eq!(outcome.turn_id, request.turn_id);
+        assert_eq!(
+            outcome.execution_generation,
+            request.execution_generation + 1
+        );
+        assert!(scheduler
+            .session_manager
+            .get_session(&request.session_id)
+            .is_some());
     }
 
     #[tokio::test]

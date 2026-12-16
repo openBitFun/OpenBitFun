@@ -32,7 +32,9 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -50,7 +52,7 @@ import {
   readNshVersion,
   resolveNshEnvironment,
 } from "./build-desktop-web-ui.mjs";
-import { baseSource, coreSource, platformSource } from "./nsh-motion-runtime.mjs";
+import { baseSource, platformSource } from "./nsh-motion-runtime.mjs";
 import { buildWithCargoInventory, isManagedBuildDirCargo } from "./cargo-build-inventory.mjs";
 import { runGcBestEffort } from "./cargo-target-gc.mjs";
 import { prepareWhiteboardRendererAsset, syncVendorAssets } from "./sync-nsh-vendor-assets.mjs";
@@ -62,6 +64,7 @@ import {
 } from "./product-customization/projections.mjs";
 import { resolveProductDefinition } from "./product-customization/resolver.mjs";
 import { writeUiBundleManifest } from "./write-ui-bundle-manifest.mjs";
+import { desktopArchitecture } from "./release-assets.mjs";
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -69,7 +72,7 @@ export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DSH_PROFILE_DIR = join(root, "packages/dsh-acp/dist-profile");
 const DSH_PROFILE_STAMP = ".openbitfun-bridge.json";
 // Prebuilt UI skips source hashing. Invalidate bundles from before the font asset change.
-const NATIVE_UI_STAMP_SCHEMA = 2;
+const NATIVE_UI_STAMP_SCHEMA = 4;
 const CODE_FONT_LICENSE = "fonts/fira-code/LICENSE.txt";
 const DESKTOP_NSH_SKIP_DIRS = new Set([".nsh", "native", "target", "node_modules", "test", "vendor"]);
 const PARALLEL_RELEASE_MIN_RAM_BYTES = 24 * 1024 * 1024 * 1024;
@@ -463,7 +466,7 @@ export function buildDesktopCargo({ runner = false, profile, target, devServer =
   if (runner) {
     const os = target || process.platform;
     const platform = os.includes("darwin") ? "macos" : os.includes("win") ? "windows" : "linux";
-    args.push("--config", `paths = ${JSON.stringify([coreSource(env), baseSource(env), platformSource(platform, env)])}`);
+    args.push("--config", `paths = ${JSON.stringify([baseSource(env), platformSource(platform, env)])}`);
   }
   return buildWithCargoInventory(args, {
     cwd: root, env, profileDir: cargoOutDir({ profileDir, target }, outEnv),
@@ -522,6 +525,32 @@ export function packageTargetTriple(target) {
   const host = String(result.stdout ?? "").match(/^host:\s*(\S+)$/m)?.[1];
   if (!host) throw new Error(`rustc -vV did not report the host target triple: ${result.stderr ?? result.error}`);
   return host;
+}
+
+// After a successful build, keep same-version, same-target packages from the
+// old naming scheme out of the output list. Never delete or overwrite them.
+export function preserveLegacyPackages(outDir, { appName, version, os, arch }, kind = "installer") {
+  const cpu = desktopArchitecture(arch);
+  const rustArch = cpu === "arm64" ? "aarch64" : "x86_64";
+  const oldStem = `${appName}-nsh_${version}_`;
+  const names = {
+    windows: ["-windows-installer.exe", "-windows.zip", "-windows-installer.zip"]
+      .map(suffix => oldStem + cpu + suffix),
+    linux: [`${oldStem}${rustArch}-linux.tar.gz`],
+    macos: kind === "updater"
+      ? [`${oldStem}${rustArch}.app.tar.gz`]
+      : [`${appName}_${version}_${cpu === "arm64" ? "aarch64" : "x64"}.dmg`],
+  }[os];
+  let backup;
+  for (const name of names) {
+    for (const suffix of ["", ".sig", ".sha256", ".sha256.sig"]) {
+      const file = join(outDir, name + suffix);
+      if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+      backup ??= mkdtempSync(join(outDir, "previous-packages-"));
+      renameSync(file, join(backup, name + suffix));
+    }
+  }
+  if (backup) console.log(`Previous packages saved in ${backup}`);
 }
 
 /**

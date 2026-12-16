@@ -70,6 +70,7 @@ import {
   textSize,
   terminalFontFamily,
   textStyle,
+  uiFontWeight,
 } from "../theme";
 import { deviceException, stateColor, StateMark, type MarkState } from "../ui/fleet";
 import { Icon } from "../ui/icons";
@@ -80,6 +81,7 @@ import {
   pressTransition,
   Spinner,
   tactileActiveStyle,
+  desktopWheelLineHeight,
 } from "../ui/motion";
 import {
   FloatingNotice,
@@ -264,7 +266,7 @@ function TabChip(props: {
                 color: props.active ? palette().text : palette().textSecondary,
                 fontSize: textSize(12),
                 lineHeight: textLineHeight(12, 16 / 12),
-                fontWeight: props.active ? "600" : "500",
+                fontWeight: uiFontWeight(props.active ? "600" : "500"),
               }}
             >
               {displayTitle()}
@@ -895,7 +897,7 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
       {/* Full workbench toolbar: tabs, profile controls, and the new terminal split button. */}
       <If when={!narrow()}>
         <View style={{ ...toolBarStyle(), flexWrap: "wrap" }}>
-          <Scroll smoothWheel horizontal scrollbar={false} onLayout={tabStrip.onLayout} style={{ flex: 1, minWidth: 140, overflow: "hidden" }}>
+          <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel horizontal scrollbar={false} onLayout={tabStrip.onLayout} style={{ flex: 1, minWidth: 140, overflow: "hidden" }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space.hair }}>
               <Each of={visibleTerminalTabs()} key={tab => tab.id}>
                 {(tab, index) => (
@@ -964,7 +966,7 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
       {/* Narrow strip (< 680 pt or phone): tabs, a quiet '+', and one "…" menu. */}
       <If when={narrow()}>
         <View style={toolBarStyle()}>
-          <Scroll smoothWheel horizontal scrollbar={false} onLayout={tabStrip.onLayout} style={{ flex: 1, minWidth: 0 }}>
+          <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel horizontal scrollbar={false} onLayout={tabStrip.onLayout} style={{ flex: 1, minWidth: 0 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space.hair }}>
               <Each of={visibleTerminalTabs()} key={tab => tab.id}>
                 {(tab, index) => (
@@ -1156,7 +1158,7 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
               <Text
                 style={{
                   ...textStyle("label", { color: palette().textSecondary }),
-                  fontWeight: "600",
+                  fontWeight: uiFontWeight("600"),
                 }}
               >
                 {tr("terminal.createProfile")}
@@ -1201,7 +1203,7 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
                 <Text
                   style={{
                     ...textStyle("caption", { color: palette().textSecondary }),
-                    fontWeight: "500",
+                    fontWeight: uiFontWeight("500"),
                   }}
                 >
                   {tr("terminal.profileShell")}
@@ -1374,7 +1376,7 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
                 }}>
                   <Text style={{
                     ...textStyle(item().id === "paste" ? "caption" : "mono", { color: palette().text }),
-                    fontWeight: "500", numberOfLines: 1, textOverflow: "ellipsis", maxWidth: "100%",
+                    fontWeight: uiFontWeight("500"), numberOfLines: 1, textOverflow: "ellipsis", maxWidth: "100%",
                   }}>{item().label}</Text>
                 </View>
               </View>

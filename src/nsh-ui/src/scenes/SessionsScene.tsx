@@ -122,7 +122,6 @@ import { transcriptPlanArtifact } from "../planToolArtifact";
 import { TurnJumpRail, type TurnJumpPreviewData } from "../ui/TurnJumpRail";
 import { PlanArtifactCard, type PlanArtifactOwner } from "../ui/PlanArtifactCard";
 import {
-  CONVERSATION_WHEEL_LINE_HEIGHT,
   createTranscriptScrollController,
   type TranscriptScrollController,
   type TranscriptScrollSnapshot,
@@ -273,6 +272,7 @@ import {
   chooseModel,
   chooseReasoning,
   contextLengthForSession,
+  contextOverrideForModelPick,
   defaultReasoningPresetFor,
   ensureModelsLoaded,
   ensureReasoningChoicesForModel,
@@ -435,6 +435,7 @@ import {
   renameSession,
   resumePrimaryAutoBackfill,
   runningTurnId,
+  runningTurns,
   secondarySessionDevice,
   secondarySessionId,
   secondarySessionKey,
@@ -516,8 +517,10 @@ import {
   textSize,
   textStyle,
   textTracking,
+  selectedRowFontWeight,
   touchSlop,
   uiFontScale,
+  uiFontWeight,
 } from "../theme";
 import { UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import { FlowDisclosureRow } from "../../../../design-system/packages/nsh-ui/src/conversation";
@@ -565,8 +568,7 @@ import {
   BrandSpinner,
   ElapsedDurationText,
   MOTION_DURATION,
-  MOTION_EASE_DRAWER_BEZIER,
-  MOTION_EASE_STANDARD_BEZIER,
+  MOTION_LINEAR,
   MorphSlot,
   REDUCED_MOTION_FADE_MS,
   SlidingRowHighlight,
@@ -585,6 +587,7 @@ import {
   pressTransition,
   subtleCrossfadeMotion,
   tactileActiveStyle,
+  desktopWheelLineHeight,
 } from "../ui/motion";
 import {
   FloatingNotice,
@@ -619,6 +622,7 @@ import {
   removeSideQuestionSessionReference,
   requestSideQuestionClose,
   saveSideQuestionAsSession,
+  setSideQuestionContextLength,
   sideQuestion,
   sideQuestionChildId,
   sideQuestionCloseRequest,
@@ -1154,7 +1158,7 @@ function PopoverSectionHeader(props: { label: string; count?: number; first?: bo
           color: palette().textMuted,
           opacity: props.compact ? 0.78 : 1,
           fontSize: textSize(labelSize),
-          fontWeight: "500",
+          fontWeight: uiFontWeight("500"),
           lineHeight: textLineHeight(labelSize, 1.3),
           letterSpacing: props.compact ? 0.2 : undefined,
           numberOfLines: 1,
@@ -1277,7 +1281,7 @@ function TranscriptSearchBar() {
                   color: transcriptMatchCount() > 0 ? palette().accent : palette().textMuted,
                   fontSize: textSize(11),
                   lineHeight: textLineHeight(11, 1.25),
-                  fontWeight: "500",
+                  fontWeight: uiFontWeight("500"),
                   fontVariant: ["tabular-nums"],
                 }}
               >
@@ -1790,7 +1794,7 @@ function SessionBreadcrumb(props: {
                   ...textStyle(isCompact() ? "micro" : "label", {
                     color: isCompact() ? palette().textMuted : palette().textSecondary,
                   }),
-                  fontWeight: isCompact() ? "400" : "500",
+                  fontWeight: uiFontWeight(isCompact() ? "400" : "500"),
                   ...(isCompact() ? { lineHeight: textLineHeight(11, 1.15), opacity: 0.85 } : {}),
                   minWidth: 0,
                   numberOfLines: 1,
@@ -1976,7 +1980,7 @@ function SessionHeaderBar(props: {
                   testID={props.titleTestID}
                   style={{
                     ...textStyle(isStacked() ? "caption" : "label", { color: titleColor() }),
-                    fontWeight: "500",
+                    fontWeight: uiFontWeight("500"),
                     ...(isStacked() ? { lineHeight: textLineHeight(12, 1.25) } : {}),
                     minWidth: 0,
                     numberOfLines: 1,
@@ -2700,11 +2704,10 @@ function UserBubble(props: {
     () => displayText().length > 900 || lineCountOf(displayText(), USER_MESSAGE_CLAMP_LINES + 1) > USER_MESSAGE_CLAMP_LINES,
   );
   const expanded = userMessageExpandedSignal(props.partKey);
-  // Keep the hover targets next to a short prompt without reserving a
-  // blank line beneath it. Let flex wrap them below a wide message. Touch,
-  // attachments and the in-place editor keep their dedicated action row.
-  const inlineActions = () => !compactLayout() && !edit() && !props.images?.length &&
-    !parsed().files.length && !props.referenceDraft?.references.length;
+  // The action row sits beneath the bubble: the timestamp and copy stay under the
+  // message they belong to instead of beside it. Touch, attachments and the
+  // in-place editor keep their dedicated action row.
+  const inlineActions = () => false;
   const revealActions = computed(
     () =>
       compactLayout() ||
@@ -2777,7 +2780,7 @@ function UserBubble(props: {
                     color: palette().text,
                     fontSize: textSize(12),
                     lineHeight: textLineHeight(12, 1.3),
-                    fontWeight: "500",
+                    fontWeight: uiFontWeight("500"),
                     numberOfLines: 1,
                     textOverflow: "ellipsis-middle",
                   }}
@@ -2847,7 +2850,7 @@ function UserBubble(props: {
             activeStyle={tactileActiveStyle(0.98)}
             focusVisibleStyle={focusRingStyle()}
           >
-            <Text style={{ ...textStyle("caption", { color: palette().textSecondary }), fontWeight: "500" }}>
+            <Text style={{ ...textStyle("caption", { color: palette().textSecondary }), fontWeight: uiFontWeight("500") }}>
               {expanded() ? tr("chat.showLess") : tr("chat.showMore")}
             </Text>
           </View>
@@ -3253,6 +3256,7 @@ function ThinkingBlock(props: {
       contentGap={space.xs}
       content={() => (
         <Scroll
+          wheelLineHeight={desktopWheelLineHeight()}
           smoothWheel
           scrollEventThrottle={32}
           ref={el => { tailRef = el ?? undefined; }}
@@ -3829,6 +3833,7 @@ function TranscriptItemView(props: {
         {item => (
           <SubagentCardGrid
             calls={item().calls}
+            turnId={props.turnId ?? props.turn?.turnId}
             groupKey={`${prefix()}${item().key}`}
             sessionKey={props.sessionKey ?? null}
             pane={pane}
@@ -4480,8 +4485,8 @@ function ConversationWelcome(props: {
 }) {
   const width = signal(0);
   return <Scroll
+    wheelLineHeight={desktopWheelLineHeight()}
     smoothWheel
-    wheelLineHeight={CONVERSATION_WHEEL_LINE_HEIGHT}
     onLayout={event => width.set(event.bounds.size.width)}
     style={{ flex: 1, minHeight: 0 }}
     contentStyle={{ flexGrow: 1, paddingTop: space.xl, paddingBottom: space.x3l }}
@@ -4515,7 +4520,7 @@ function DesktopWelcome() {
   </View>;
 }
 
-/** Subtle elevated floating circular scroll-to-bottom control with symmetrical spring presence. */
+/** Subtle elevated floating circular scroll-to-bottom control with a linear fade. */
 function LatestPill(props: { visible: () => boolean; onPress?: () => void; accessibilityLabel?: string }) {
   const initialVisible = untracked(props.visible);
   const mounted = signal(initialVisible);
@@ -4536,26 +4541,18 @@ function LatestPill(props: { visible: () => boolean; onPress?: () => void; acces
       return;
     }
 
-    if (show) {
-      mounted.set(true);
-      activeAnim = motionReduced()
-        ? Animated.timing(progress, { toValue: 1, duration: REDUCED_MOTION_FADE_MS, easing: MOTION_EASE_STANDARD_BEZIER })
-        : Animated.spring(progress, { toValue: 1, stiffness: 860, damping: 56, mass: 1 });
-      void activeAnim.start(() => {
-        if (seq === ticket) activeAnim = null;
-      });
-    } else if (untracked(mounted)) {
-      activeAnim = Animated.timing(progress, {
-        toValue: 0,
-        duration: motionReduced() ? REDUCED_MOTION_FADE_MS : MOTION_DURATION.fast,
-        easing: MOTION_EASE_STANDARD_BEZIER,
-      });
-      void activeAnim.start(({ finished }) => {
-        if (seq !== ticket) return;
-        activeAnim = null;
-        if (finished && !untracked(props.visible)) mounted.set(false);
-      });
-    }
+    if (show) mounted.set(true);
+    else if (!untracked(mounted)) return;
+    activeAnim = Animated.timing(progress, {
+      toValue: show ? 1 : 0,
+      duration: motionReduced() ? REDUCED_MOTION_FADE_MS : MOTION_DURATION.fast,
+      easing: MOTION_LINEAR,
+    });
+    void activeAnim.start(({ finished }) => {
+      if (seq !== ticket) return;
+      activeAnim = null;
+      if (finished && !show && !untracked(props.visible)) mounted.set(false);
+    });
   });
   cleanup(() => {
     seq += 1;
@@ -5210,7 +5207,7 @@ interface SessionTranscriptListProps {
   onDismissSendNotice: () => void;
 }
 
-type TranscriptStage = "settled" | "fading-out" | "waiting-load" | "loading-shown";
+type TranscriptStage = "settled" | "waiting-load" | "loading-shown";
 
 interface TranscriptSnapshot {
   key: string;
@@ -5228,9 +5225,8 @@ const FOLDED_STEP_REVEAL_ROOM = 96;
 /**
  * Single virtualized transcript list shared by Primary, Secondary Split, and BTW panes.
  * Guarantees identical scroll geometry, unified live/settled cells, non-text
- * folding, jump rail, latest pill, notice/error banners, and a calm two-phase
- * cross-dissolve (outgoing fades out -> incoming fades in, with a short grace
- * window that prevents flashing a loading placeholder on fast/cached switches).
+ * folding, jump rail, latest pill and notices. Delay the loading placeholder
+ * only, so a cached session can replace the current one in the same commit.
  */
 function SessionTranscriptList(props: SessionTranscriptListProps) {
   const composer = props.isBtw ? btwSlash.pane : (props.pane === 1 ? secondarySlash : primarySlash).pane;
@@ -5259,205 +5255,70 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
   const initialKey = untracked(props.sessionKey);
   const initialLoading = untracked(props.isLoadingEmpty);
   const displayedKey = signal(initialKey);
-  const frozenSnapshot = signal<TranscriptSnapshot | null>(null);
   const stage = signal<TranscriptStage>(
     initialLoading ? (isHeadlessMotionSync() ? "loading-shown" : "waiting-load") : "settled",
   );
   const stageOpacity = createAnimatedValue(initialLoading && !isHeadlessMotionSync() ? 0 : 1);
 
   let lastLive: TranscriptSnapshot | null = null;
-  let mountedListEl: ListRef | undefined;
   let stageViewEl: ViewRef | undefined;
   let stageHeight = 0;
-  let activeFade: CompositeAnimation | null = null;
-  let fadeSeq = 0;
-  let fadeInRaf: number | null = null;
   let graceTimer: ReturnType<typeof setTimeout> | null = null;
-  let switchStartedAt = Date.now();
-
-  const fadeOutMs = () =>
-    motionReduced()
-      ? 75
-      : motionDuration(MOTION_DURATION.sessionFadeOutMobile, {
-          desktopMs: MOTION_DURATION.sessionFadeOutDesktop,
-        });
-  const fadeInMs = () =>
-    motionReduced()
-      ? 100
-      : motionDuration(MOTION_DURATION.sessionFadeInMobile, {
-          desktopMs: MOTION_DURATION.sessionFadeInDesktop,
-        });
-  const loadingFadeOutMs = () => (motionReduced() ? 70 : 95);
 
   const cancelGrace = () => {
-    if (graceTimer !== null) {
-      clearTimeout(graceTimer);
-      graceTimer = null;
+    if (graceTimer !== null) clearTimeout(graceTimer);
+    graceTimer = null;
+  };
+  const showStage = (next: "settled" | "loading-shown") => {
+    stage.set(next);
+    if (isHeadlessMotionSync() || motionReduced()) {
+      stageOpacity.set(1);
+      return;
     }
-  };
-  const cancelFadeInRaf = () => {
-    if (fadeInRaf !== null) {
-      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(fadeInRaf);
-      fadeInRaf = null;
-    }
-  };
-  const stopFade = () => {
-    fadeSeq += 1;
-    cancelFadeInRaf();
-    activeFade?.stop();
-    activeFade = null;
-  };
-  const fadeTo = (
-    toValue: number,
-    duration: number,
-    easing: [number, number, number, number],
-    onDone?: () => void,
-  ) => {
-    stopFade();
-    const mySeq = fadeSeq;
-    activeFade = Animated.timing(stageOpacity, { toValue, duration, easing });
-    void activeFade.start(({ finished }) => {
-      if (fadeSeq !== mySeq) return;
-      activeFade = null;
-      if (finished) onDone?.();
+    // One short fade for both cached and newly loaded transcripts.
+    stageOpacity.set(0.85);
+    void stageOpacity.timing(1, {
+      duration: motionDuration(MOTION_DURATION.sessionFadeInMobile, {
+        desktopMs: MOTION_DURATION.sessionFadeInDesktop,
+      }),
+      easing: MOTION_LINEAR,
     });
   };
-  const startFadeIn = () => {
-    stopFade();
-    const mySeq = fadeSeq;
-    const run = () => {
-      fadeInRaf = null;
-      if (fadeSeq !== mySeq) return;
-      fadeTo(1, fadeInMs(), MOTION_EASE_DRAWER_BEZIER);
-    };
-    if (typeof requestAnimationFrame === "function") {
-      fadeInRaf = requestAnimationFrame(run);
-    } else {
-      run();
+
+  effect(() => {
+    const key = props.sessionKey();
+    const switched = key !== untracked(displayedKey);
+    if (switched) {
+      cancelGrace();
+      props.onCommitSession?.(key);
+      lastLive = null;
+      displayedKey.set(key);
     }
-  };
-  const scheduleGrace = (targetKey: string) => {
-    cancelGrace();
-    const remaining = Math.max(0, MOTION_DURATION.sessionLoadingGrace - (Date.now() - switchStartedAt));
+    const loading = props.isLoadingEmpty();
+    const current = untracked(stage);
+    if (isHeadlessMotionSync()) {
+      stage.set(loading ? "loading-shown" : "settled");
+      return;
+    }
+    if (!loading) {
+      cancelGrace();
+      if (switched || current !== "settled") showStage("settled");
+      return;
+    }
+    if (!switched && (graceTimer !== null || current === "loading-shown")) return;
+    stage.set("waiting-load");
     graceTimer = setTimeout(() => {
       graceTimer = null;
-      if (
-        untracked(displayedKey) === targetKey &&
-        untracked(stage) === "waiting-load" &&
-        untracked(props.isLoadingEmpty)
-      ) {
-        stage.set("loading-shown");
-        stageOpacity.set(0);
-        startFadeIn();
-      }
-    }, remaining);
-  };
-  const commitTarget = (targetKey: string) => {
-    cancelGrace();
-    stopFade();
-    props.onCommitSession?.(targetKey);
-    lastLive = null;
-    const loading = untracked(props.isLoadingEmpty);
-    batch(() => {
-      frozenSnapshot.set(null);
-      displayedKey.set(targetKey);
-      if (isHeadlessMotionSync()) {
-        stage.set(loading ? "loading-shown" : "settled");
-      } else {
-        stage.set(loading ? "waiting-load" : "settled");
-      }
-    });
-    if (isHeadlessMotionSync()) {
-      stageOpacity.set(1);
-      return;
-    }
-    if (loading) {
-      stageOpacity.set(0);
-      scheduleGrace(targetKey);
-    } else if (motionReduced()) {
-      stageOpacity.set(1);
-    } else {
-      // Immediately readable & interactive at t = 0 with a crisp micro-settle,
-      // eliminating the 285-360ms fade-to-blank dead latency on cached session switches.
-      stageOpacity.set(0.9);
-      fadeTo(1, 85, MOTION_EASE_DRAWER_BEZIER);
-    }
-  };
-
-  if (initialLoading && !isHeadlessMotionSync()) {
-    scheduleGrace(initialKey);
-  }
-
-  // Track session switches: commit immediately with zero dead lockout so cached
-  // sessions respond on the very next display frame.
-  effect(() => {
-    const nextKey = props.sessionKey();
-    const shownKey = untracked(displayedKey);
-    if (nextKey === shownKey) return;
-
-    switchStartedAt = Date.now();
-    cancelGrace();
-    commitTarget(nextKey);
-  });
-
-  // Track loading completion for the currently displayed session.
-  effect(() => {
-    const loading = props.isLoadingEmpty();
-    const nextKey = props.sessionKey();
-    const shownKey = untracked(displayedKey);
-    const currentStage = untracked(stage);
-    if (nextKey !== shownKey) return;
-
-    if (isHeadlessMotionSync()) {
-      if (loading && currentStage !== "loading-shown") stage.set("loading-shown");
-      else if (!loading && currentStage !== "settled") stage.set("settled");
-      return;
-    }
-
-    if (!loading) {
-      if (currentStage === "waiting-load") {
-        cancelGrace();
-        stage.set("settled");
-        stageOpacity.set(0);
-        startFadeIn();
-      } else if (currentStage === "loading-shown") {
-        const staysWelcome = Boolean(untracked(() => props.empty?.())) && Boolean(props.emptyView);
-        if (staysWelcome) {
-          stage.set("settled");
-        } else {
-          stopFade();
-          batch(() => {
-            frozenSnapshot.set(null);
-            stage.set("settled");
-          });
-          if (motionReduced()) {
-            stageOpacity.set(1);
-          } else {
-            stageOpacity.set(0.85);
-            fadeTo(1, 120, MOTION_EASE_DRAWER_BEZIER);
-          }
-        }
-      }
-      return;
-    }
-
-    // Re-entered loading on the same session while settled & empty.
-    if (currentStage === "settled") {
-      switchStartedAt = Date.now();
-      stage.set("waiting-load");
-      stageOpacity.set(0);
-      scheduleGrace(shownKey);
-    }
+      if (untracked(displayedKey) === key && untracked(props.isLoadingEmpty)) showStage("loading-shown");
+    }, MOTION_DURATION.sessionLoadingGrace);
   });
 
   // The list, rail, header and empty state share the same snapshot during a flush.
   const activeSnapshot = computed<TranscriptSnapshot>(() => {
-    const frozen = frozenSnapshot();
-    if (frozen) return frozen;
     const currentKey = props.sessionKey();
     const shownKey = displayedKey();
     // During the synchronous flush right after selectSession(B), hold A's last live
-    // snapshot until the switch effect freezes it so `<List>` never empties for 1 frame.
+    // snapshot until the new key is committed.
     if (!isHeadlessMotionSync() && currentKey !== shownKey && lastLive && lastLive.key === shownKey) {
       return lastLive;
     }
@@ -5486,7 +5347,7 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
     for (const row of railRows()) map.set(row.key, row);
     return map;
   });
-  const isTransitioning = () => stage() === "fading-out" || stage() === "waiting-load";
+  const isTransitioning = () => stage() === "waiting-load";
   props.scrollController.setStartReachHandler(() => {
     if (isTransitioning() || !props.hasEarlier() || props.loadingEarlier()) return;
     props.onLoadEarlier();
@@ -5494,7 +5355,7 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
   cleanup(() => {
     props.scrollController.setStartReachHandler(null);
     cancelGrace();
-    stopFade();
+    void stageOpacity.stop();
   });
   // The list inserts a folded group's steps where the group sits and keeps the rows under the
   // click where they were, so opening a group near the bottom edge puts its steps below the
@@ -5549,8 +5410,8 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
         return (
           <View style={{ flex: 1, minHeight: 0 }}>
             <List<TranscriptBlockRow>
+              wheelLineHeight={desktopWheelLineHeight()}
               ref={el => {
-                mountedListEl = el;
                 if (!untracked(isTransitioning)) {
                   props.scrollController.attach(el);
                   props.onListRef(el);
@@ -5558,8 +5419,7 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
               }}
               smoothWheel
               keyboardDismissMode={compactLayout() ? "on-drag" : undefined}
-              wheelLineHeight={CONVERSATION_WHEEL_LINE_HEIGHT}
-              scrollEventThrottle={8}
+              scrollEventThrottle={0}
               viewabilityConfig={{ minimumViewTime: 80 }}
               style={{ flex: 1, minHeight: 0 }}
               each={activeSnapshot().rows}
@@ -6697,8 +6557,8 @@ function submitSideQuestionPrompt(rawText?: string): void {
     return;
   }
   const hasReasoningOverride = sideQuestionReasoningOverride() !== undefined;
-  const contextOverride = sideQuestionContextLengthOverride();
   const explicitModel = sideQuestionModelOverride();
+  const contextOverride = sideQuestionContextLengthOverride(btwEffectiveModelId());
   const modelId = explicitModel ?? (hasReasoningOverride || contextOverride !== null ? btwEffectiveModelId() : null);
   void askSideQuestion(
     {
@@ -6706,7 +6566,9 @@ function submitSideQuestionPrompt(rawText?: string): void {
       modelId,
       hasExplicitReasoning: hasReasoningOverride,
       reasoningPreset: sideQuestionReasoningOverride() ?? null,
-      contextWindowOverride: contextOverride,
+      contextWindowOverride: contextOverride ?? (explicitModel
+        ? contextOverrideForModelPick(parent.sessionId, parent.deviceId, explicitModel)
+        : undefined),
     },
     text,
   );
@@ -6843,7 +6705,7 @@ function SlashCommandSurface(props: { placement: Placement; slash: ComposerSlash
         motion.style,
       ]}
     >
-      <Scroll testID={`${prefix}slash-command-list`} smoothWheel style={{ maxHeight: 312, minHeight: 0 }} contentStyle={{ paddingBottom: space.xs }} scrollbar={true}>
+      <Scroll wheelLineHeight={desktopWheelLineHeight()} testID={`${prefix}slash-command-list`} smoothWheel style={{ maxHeight: 312, minHeight: 0 }} contentStyle={{ paddingBottom: space.xs }} scrollbar={true}>
         <View style={{ gap: space.hair }}>
           <Each of={props.sections} key={section => section.label}>
             {section => (
@@ -6869,7 +6731,7 @@ function SlashCommandSurface(props: { placement: Placement; slash: ComposerSlash
                             color: palette().text,
                             fontSize: textSize(13),
                             lineHeight: textLineHeight(13, 1.3),
-                            fontWeight: "500",
+                            fontWeight: uiFontWeight("500"),
                             numberOfLines: 1,
                           }}
                         >
@@ -7334,7 +7196,7 @@ function PermissionModeSurface(props: { placement: Placement; align: "start" | "
                       ? tr("chat.permissionMode.defaultWith", { mode: permissionModeLabel(permissionMode() ?? "ask") })
                       : tr(row().labelKey)
                   }
-                  titleWeight={permissionRowCurrent(row().mode) ? "500" : "400"}
+                  titleWeight={permissionRowCurrent(row().mode) ? selectedRowFontWeight() : "400"}
                   trailing={permissionRowCurrent(row().mode) ? <PopoverCheck /> : undefined}
                 />
               </View>
@@ -7495,7 +7357,7 @@ function ContextUsageRing(props: {
   const boxSize = () => props.embedded ? COMPOSER_INNER_CONTROL_SIZE : COMPOSER_CONTROL_HEIGHT;
   const animatePillMorph = () => {
     if (!props.embedded || isHeadlessMotionSync() || motionReduced()) return;
-    buttonRef?.animateLayout({ type: "spring", stiffness: 520, damping: 44 });
+    buttonRef?.animateLayout({ type: "linear", duration: MOTION_DURATION.fast });
   };
   return (
     <If when={usageForPane()}>
@@ -7797,7 +7659,7 @@ function ContextUsageSurface(props: { usage: NonNullable<ReturnType<typeof popov
     >
       <View style={{ gap: space.xs }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm }}>
-          <Text style={{ color: palette().text, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.3), fontWeight: "600" }}>
+          <Text style={{ color: palette().text, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.3), fontWeight: uiFontWeight("600") }}>
             {tr("chat.context.title")}
           </Text>
           <If when={ratio() !== null}>
@@ -7944,7 +7806,7 @@ function ContextUsageSurface(props: { usage: NonNullable<ReturnType<typeof popov
                         color: focused() ? palette().text : palette().textMuted,
                         fontSize: textSize(12),
                         lineHeight: textLineHeight(12, 1.35),
-                        fontWeight: focused() ? "500" : "400",
+                        fontWeight: focused() ? selectedRowFontWeight() : "400",
                         numberOfLines: 1,
                         textOverflow: "ellipsis",
                       }}
@@ -8018,7 +7880,7 @@ function ContextUsageSurface(props: { usage: NonNullable<ReturnType<typeof popov
               const tokens = Number(value);
               if (!Number.isFinite(tokens) || tokens <= 0) return;
               if (target().isBtw) {
-                sideQuestionContextLengthOverride.set(tokens);
+                setSideQuestionContextLength(btwEffectiveModelId(), tokens);
                 return;
               }
               void chooseContextLength(tokens, sessionModelTarget(), { keepOpen: true });
@@ -8066,7 +7928,7 @@ function ContextUsageSurface(props: { usage: NonNullable<ReturnType<typeof popov
               color: compactDisabled() ? palette().textMuted : palette().text,
               fontSize: textSize(12),
               lineHeight: textLineHeight(12, 1.3),
-              fontWeight: "500",
+              fontWeight: uiFontWeight("500"),
               numberOfLines: 1,
               textOverflow: "ellipsis",
             }}
@@ -8086,7 +7948,7 @@ function ContextUsageSurface(props: { usage: NonNullable<ReturnType<typeof popov
 function ContextUsageDetails(props: { usage: NonNullable<ReturnType<typeof popoverContextUsage>> }) {
   return (
     <View style={{ gap: space.xs }}>
-      <Text style={{ color: palette().text, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.35), fontWeight: "600" }}>
+      <Text style={{ color: palette().text, fontSize: textSize(13), lineHeight: textLineHeight(13, 1.35), fontWeight: uiFontWeight("600") }}>
         {tr("chat.context.title")}
       </Text>
       <Text style={{ color: palette().textSecondary, fontSize: textSize(12), lineHeight: textLineHeight(12, 1.45), fontVariant: ["tabular-nums"] }}>
@@ -8774,6 +8636,7 @@ interface SessionComposerProps {
   references?: () => readonly SessionReferenceCandidate[];
   onRemoveReference?: (key: string) => void;
   onSubmit: () => void;
+  onSteer?: () => void;
   onStop: () => void;
   onFocusPane?: () => void;
   onFocusChange?: (focused: boolean) => void;
@@ -8824,6 +8687,11 @@ function SessionComposer(props: SessionComposerProps) {
   const handoff = (props.pane === 1 ? secondaryComposerDraft : primaryComposerDraft).acpHandoff;
   const handoffBusy = () => props.pane !== "btw" && messagePaneHasWork(props.pane);
   const showInlineAgent = () => props.pane !== "btw" && isAcpAgentType(agentTypeOf(props.sessionId(), props.deviceId?.()));
+  const acpRunning = () => showInlineAgent() && props.running() && Boolean(props.onSteer);
+  const submit = () => {
+    if (acpRunning()) props.onSteer?.();
+    else props.onSubmit();
+  };
   const paneWidth = signal(0);
   const localDrag = props.dragActive ?? signal(false);
   const localComposing = signal(false);
@@ -8844,6 +8712,7 @@ function SessionComposer(props: SessionComposerProps) {
   const policyDevice = () => props.deviceId?.() || fleetDeviceContext();
   const placeholder = () => {
     if (props.pane === "btw" || !props.running() || isDisabled()) return props.placeholder();
+    if (acpRunning()) return tr("session.placeholderRunning");
     const policy = midTurnSendPolicy(policyDevice());
     if (props.references?.().length || policy === "queue") return tr("sessions.composerQueuePlaceholder");
     return tr(policy === "immediate" ? "session.placeholderRunning" : "session.placeholder");
@@ -8944,6 +8813,16 @@ function SessionComposer(props: SessionComposerProps) {
   const showAgentTrigger = () => (!collapseInline() || showInlineAgent()) && props.showAgentPicker !== false;
   const canSend = () => props.canSend() && (props.pane === "btw" || !handoff()
     || (handoff()?.status === "ready" && !handoffBusy()));
+  // ACP follow-ups are explicit live steering. Keep Stop independently
+  // reachable while the user is typing, including in a narrow split pane.
+  const canSubmit = () => !acpRunning() && canSend();
+  const steerAction = () => (
+    <If when={acpRunning() && canSend()}>
+      <Button label={tr("sessions.steer")} size="sm" variant="secondary"
+        testID={props.pane === 1 ? "secondary-acp-steer" : "acp-steer"}
+        disabled={isDisabled()} onPress={submit} />
+    </If>
+  );
   const showModelTrigger = () => props.showModelPicker !== false;
   const showPermissionTrigger = () =>
     Boolean(props.showPermissionShield) &&
@@ -9088,7 +8967,7 @@ function SessionComposer(props: SessionComposerProps) {
                           props.inputRef?.(undefined);
                         }
                       }}
-                      onSubmit={props.onSubmit}
+                      onSubmit={submit}
                       onPickerKey={props.onKeyPress}
                       onPaste={event => {
                         if (!isDisabled()) props.onPaste?.(event, insertTextAtSelection);
@@ -9285,7 +9164,7 @@ function SessionComposer(props: SessionComposerProps) {
                       testID="composer-action-capsule"
                       style={{
                         minHeight: COMPOSER_CAPSULE_HEIGHT,
-                        width: showPermissionTrigger() ? undefined : COMPOSER_CAPSULE_HEIGHT,
+                        width: showPermissionTrigger() || (acpRunning() && canSend()) ? undefined : COMPOSER_CAPSULE_HEIGHT,
                         paddingHorizontal: showPermissionTrigger() ? space.xs : 0,
                         borderRadius: radii.pill,
                         backgroundColor: "transparent",
@@ -9297,9 +9176,10 @@ function SessionComposer(props: SessionComposerProps) {
                       }}
                     >
                       {permissionTrigger(true)}
+                      {steerAction()}
                       <ComposerSubmitAction
                         running={props.running}
-                        canSend={canSend}
+                        canSend={canSubmit}
                         willQueue={() => props.pane !== "btw" && props.running()
                           && (Boolean(props.references?.().length) || midTurnSendPolicy(policyDevice()) === "queue")}
                         disabled={props.disabled}
@@ -9330,9 +9210,10 @@ function SessionComposer(props: SessionComposerProps) {
                 </If>
                 {contextTrigger(false)}
                 {permissionTrigger(false)}
+                {steerAction()}
                 <ComposerSubmitAction
                   running={props.running}
-                  canSend={canSend}
+                  canSend={canSubmit}
                   willQueue={() => props.pane !== "btw" && props.running()
                     && (Boolean(props.references?.().length) || midTurnSendPolicy(policyDevice()) === "queue")}
                   disabled={props.disabled}
@@ -9660,7 +9541,7 @@ function ComposerDock() {
               || tr(!compactLayout() && showTranscriptWelcome() ? "welcome.assistant.placeholder" : "session.placeholder")
       }
       disabled={() => composerDisabled() || creating()}
-      running={() => Boolean(runningTurnId())}
+      running={() => Boolean(runningTurnId() || runningTurns()[activeSessionKey() ?? ""])}
       canSend={hasPayload}
       compact={sessionsCompact}
       images={imageAttachments}
@@ -9671,6 +9552,7 @@ function ComposerDock() {
       onRemoveImage={id => removeAttachment(id)}
       onRemoveFile={id => removeFileAttachment(id)}
       onSubmit={() => void (followed() ? sendComposerTurn(composerText()) : primarySlash.submit())}
+      onSteer={() => void primarySlash.submit("immediate")}
       onStop={() => void stopRunningTurn()}
       onFocusPane={() => {
         if (anyRightSplitOpen()) focusPane(0);
@@ -9818,7 +9700,7 @@ function ComposerDock() {
                   <Icon name="warning" size={14} color={stateColor("needs_you")} />
                 </View>
                 <View style={{ flex: 1, minWidth: 0, gap: space.hair }}>
-                  <Text style={{ ...textStyle("caption", { color: palette().text }), fontWeight: "500" }}>
+                  <Text style={{ ...textStyle("caption", { color: palette().text }), fontWeight: uiFontWeight("500") }}>
                     {tr("sessions.acpResumeDegradedTitle")}
                   </Text>
                   <Text style={textStyle("caption", { color: palette().textMuted })}>
@@ -10110,18 +9992,17 @@ function btwEffectiveReasoningLabel(): string {
   return match ? reasoningPresetLabel(match) : id;
 }
 
-function btwEffectiveContextLength(): number {
-  const override = sideQuestionContextLengthOverride();
-  if (override !== null && override > 0) return override;
+function btwEffectiveContextLength(modelId = btwEffectiveModelId()): number {
   const parent = btwParentSession();
-  return contextLengthForSession(parent.sessionId, parent.deviceId);
+  return sideQuestionContextLengthOverride(modelId)
+    ?? contextLengthForSession(parent.sessionId, parent.deviceId, modelId);
 }
 
 function btwExplicitContextLength(): number | null {
-  const override = sideQuestionContextLengthOverride();
-  if (override !== null && override > 0) return override;
+  const modelId = btwEffectiveModelId();
   const parent = btwParentSession();
-  return explicitContextLengthForSession(parent.sessionId, parent.deviceId);
+  return sideQuestionContextLengthOverride(modelId)
+    ?? explicitContextLengthForSession(parent.sessionId, parent.deviceId, modelId);
 }
 
 function pickerTargetModelId(): string | null {
@@ -10151,13 +10032,13 @@ function pickerTargetReasoningLabel(): string {
   return activeReasoningLabel();
 }
 
-function pickerTargetContextLength(): number {
+function pickerTargetContextLength(modelId: string): number {
   const target = modelPickerTarget();
-  if (target?.kind === "btw") return btwEffectiveContextLength();
+  if (target?.kind === "btw") return btwEffectiveContextLength(modelId);
   if (target?.kind === "session") {
-    return contextLengthForSession(target.sessionId, target.deviceId);
+    return contextLengthForSession(target.sessionId, target.deviceId, modelId);
   }
-  return contextLengthForSession(activeSessionId(), activeSessionDevice());
+  return contextLengthForSession(activeSessionId(), activeSessionDevice(), modelId);
 }
 
 function selectModelForPickerTarget(
@@ -10193,7 +10074,7 @@ function selectModelForPickerTarget(
       }
     }
     if (options && "contextWindowOverride" in options) {
-      sideQuestionContextLengthOverride.set(options.contextWindowOverride ?? DEFAULT_SESSION_CONTEXT_TOKENS);
+      setSideQuestionContextLength(modelId, options.contextWindowOverride ?? DEFAULT_SESSION_CONTEXT_TOKENS);
     }
     if (!options?.keepOpen) {
       modelPickerOpen.set(false);
@@ -10214,11 +10095,7 @@ function selectContextForPickerTarget(modelId: string, tokens: number): void {
   modelConfigPinnedId.set(modelId);
   modelCustomContextError.set("");
   if (pickerTargetIsBtw()) {
-    const switching = modelId !== btwEffectiveModelId();
-    sideQuestionContextLengthOverride.set(tokens);
-    if (switching) {
-      selectModelForPickerTarget(modelId, { contextWindowOverride: tokens, keepOpen: true });
-    }
+    selectModelForPickerTarget(modelId, { contextWindowOverride: tokens, keepOpen: true });
     return;
   }
   const sessionTarget = pickerTargetSession();
@@ -10572,7 +10449,7 @@ function MentionHitRow(props: {
             color: palette().text,
             fontSize: textSize(13),
             lineHeight: textLineHeight(13, 1.3),
-            fontWeight: "500",
+            fontWeight: uiFontWeight("500"),
             numberOfLines: 1,
             textOverflow: "ellipsis",
           }}
@@ -10626,7 +10503,7 @@ function MentionPopoverSurface(props: { placement: Placement }) {
   // Closing clears the store immediately. Keep the outgoing result view
   // intact until its fade ends, instead of flashing the narrower source menu.
   function whileOpen<T>(read: () => T) {
-    return computed<T>(previous => open() || previous === undefined ? read() : previous);
+    return computed<T>((previous: T | undefined) => open() || previous === undefined ? read() : previous);
   }
   const inline = whileOpen(mentionInline);
   const source = whileOpen(mentionResultSource);
@@ -10750,7 +10627,7 @@ function MentionPopoverSurface(props: { placement: Placement }) {
         />
       </If>
       <If when={inline() && !drilledIn()}>
-        <Scroll testID="mention-tab-strip" horizontal smoothWheel scrollbar={false} style={{ width: "100%", minWidth: 0, flexShrink: 0 }}
+        <Scroll wheelLineHeight={desktopWheelLineHeight()} testID="mention-tab-strip" horizontal smoothWheel scrollbar={false} style={{ width: "100%", minWidth: 0, flexShrink: 0 }}
           contentStyle={{ flexDirection: "row", alignItems: "center", gap: space.hair, paddingHorizontal: space.xs, paddingVertical: space.hair }}>
           <Each of={mentionInlineTabs} key={tab => tab.value}>
             {tab => {
@@ -10794,7 +10671,7 @@ function MentionPopoverSurface(props: { placement: Placement }) {
                       color: active() ? palette().text : palette().textMuted,
                       fontSize: textSize(12),
                       lineHeight: textLineHeight(12, 1.3),
-                      fontWeight: active() ? "500" : "400",
+                      fontWeight: active() ? selectedRowFontWeight() : "400",
                       numberOfLines: 1,
                     }}
                   >
@@ -10807,7 +10684,7 @@ function MentionPopoverSurface(props: { placement: Placement }) {
         </Scroll>
       </If>
       <If when={source() === "sources"}>
-        <Scroll testID="mention-source-list" smoothWheel style={{ maxHeight: 312, minHeight: 0 }} scrollbar={true}>
+        <Scroll wheelLineHeight={desktopWheelLineHeight()} testID="mention-source-list" smoothWheel style={{ maxHeight: 312, minHeight: 0 }} scrollbar={true}>
           <View style={{ gap: POPOVER_ROW_GAP }}>
             <Each of={mentionSourceRows} key={row => row.id}>
               {(row, idx) => {
@@ -10863,7 +10740,7 @@ function MentionPopoverSurface(props: { placement: Placement }) {
             tooltip={tr("common.back")}
             onPress={browseMentionParent}
           />
-          <Scroll horizontal smoothWheel scrollbar={false} style={{ flex: 1, minWidth: 0 }}
+          <Scroll wheelLineHeight={desktopWheelLineHeight()} horizontal smoothWheel scrollbar={false} style={{ flex: 1, minWidth: 0 }}
             contentStyle={{ flexDirection: "row", alignItems: "center", gap: space.hair }}>
             <View
               role="button"
@@ -10888,7 +10765,7 @@ function MentionPopoverSurface(props: { placement: Placement }) {
                   color: palette().textMuted,
                   fontSize: textSize(12),
                   lineHeight: textLineHeight(12, 1.3),
-                  fontWeight: "500",
+                  fontWeight: uiFontWeight("500"),
                   numberOfLines: 1,
                 }}
               >
@@ -10922,7 +10799,7 @@ function MentionPopoverSurface(props: { placement: Placement }) {
                           color: isLast() ? palette().text : palette().textMuted,
                           fontSize: textSize(12),
                           lineHeight: textLineHeight(12, 1.3),
-                          fontWeight: "500",
+                          fontWeight: uiFontWeight("500"),
                           numberOfLines: 1,
                         }}
                       >
@@ -10960,7 +10837,7 @@ function MentionPopoverSurface(props: { placement: Placement }) {
                 color: palette().accent,
                 fontSize: textSize(11),
                 lineHeight: textLineHeight(11, 1.25),
-                fontWeight: "500",
+                fontWeight: uiFontWeight("500"),
                 numberOfLines: 1,
               }}
             >
@@ -11048,7 +10925,7 @@ function MentionPopoverSurface(props: { placement: Placement }) {
         </Text>
       </If>
       <If when={mentionHits().length > 0}>
-        <Scroll testID="mention-result-list" smoothWheel style={{ maxHeight: 312, minHeight: 0 }} scrollbar={true}>
+        <Scroll wheelLineHeight={desktopWheelLineHeight()} testID="mention-result-list" smoothWheel style={{ maxHeight: 312, minHeight: 0 }} scrollbar={true}>
           <View style={{ gap: space.hair }}>
             <Each of={hitSections()} key={section => section.key}>
               {(section, sectionIdx) => (
@@ -11108,7 +10985,7 @@ function QuickActionsSurface(props: { placement: Placement }) {
           color: palette().textMuted,
           fontSize: textSize(12),
           lineHeight: textLineHeight(12, 1.3),
-          fontWeight: "500",
+          fontWeight: uiFontWeight("500"),
         }}
       >
         {tr("sessions.quickActions")}
@@ -11198,7 +11075,7 @@ function AgentRow(props: {
       <ListRowContent
         leading={<Icon name={agentModeIcon(props.choice.id)} size={POPOVER_ICON_SIZE} color={palette().textMuted} />}
         title={label()}
-        titleWeight={current() ? "500" : "400"}
+        titleWeight={current() ? selectedRowFontWeight() : "400"}
         trailing={
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexShrink: 0 }}>
             <If when={needsSetup()}>
@@ -11248,7 +11125,7 @@ function AgentSubmenuTriggerRow(props: {
       <ListRowContent
         icon={props.icon}
         title={props.label}
-        titleWeight={props.selected ? "500" : "400"}
+        titleWeight={props.selected ? selectedRowFontWeight() : "400"}
         trailing={
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexShrink: 0 }}>
             <If when={props.selected}>
@@ -11290,7 +11167,7 @@ function AgentSubmenuContent(props: {
   return (
     <View style={{ gap: POPOVER_ROW_GAP }}>
       <If when={hasChoices()}>
-        <Scroll smoothWheel style={{ maxHeight: 320, minHeight: 0 }} scrollbar={true}>
+        <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ maxHeight: 320, minHeight: 0 }} scrollbar={true}>
           <View
             onMouseLeave={() => hoveredKey.set(null)}
             style={{ position: "relative", gap: POPOVER_ROW_GAP }}
@@ -11615,7 +11492,7 @@ function AgentPickerSurface(props: { placement: Placement }) {
         when={isCompact() ? mobileSubmenu() : null}
         else={
           <If when={hasContent()}>
-            <Scroll smoothWheel style={{ maxHeight: 360, minHeight: 0 }} scrollbar={true}>
+            <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ maxHeight: 360, minHeight: 0 }} scrollbar={true}>
               <View
                 onMouseLeave={() => hoveredKey.set(null)}
                 style={{ position: "relative", gap: POPOVER_ROW_GAP }}
@@ -12060,7 +11937,7 @@ function AcpOptionsSurface(props: {
       ]}
     >
       <View style={{ paddingHorizontal: POPOVER_ROW_PADDING_X, paddingTop: space.xs }}>
-        <Text style={{ ...textStyle("label", { color: palette().text }), fontWeight: "500" }}>
+        <Text style={{ ...textStyle("label", { color: palette().text }), fontWeight: uiFontWeight("500") }}>
           {tr("sessions.acpOptionsTitle", { name: name() })}
         </Text>
       </View>
@@ -12070,7 +11947,7 @@ function AcpOptionsSurface(props: {
       <If
         when={needsConnect()}
         else={
-          <Scroll smoothWheel style={{ maxHeight: 340, minHeight: 0 }} scrollbar={true}>
+          <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ maxHeight: 340, minHeight: 0 }} scrollbar={true}>
             <View style={{ gap: POPOVER_ROW_GAP }}>
               <If
                 when={(options()?.availableModels.length ?? 0) > 0}
@@ -12109,7 +11986,7 @@ function AcpOptionsSurface(props: {
                         <ListRowContent
                           icon="cpu"
                           title={model().name || model().id}
-                          titleWeight={selected() ? "500" : "400"}
+                          titleWeight={selected() ? selectedRowFontWeight() : "400"}
                           subtitle={model().description || model().providerName || ""}
                           trailing={selected() ? <PopoverCheck /> : undefined}
                         />
@@ -12314,7 +12191,7 @@ function ModelPickerSurface(props: {
     return resolved.groups ? "ready" : "unavailable";
   });
   const showDeviceHeaders = computed(() => shouldShowModelDeviceHeaders(catalog()));
-  const search = computed<string>(previous => open() ? modelPickerSearch() : previous ?? "");
+  const search = computed<string>((previous: string | undefined) => open() ? modelPickerSearch() : previous ?? "");
   const providers = computed(() => modelPickerProviders(catalog()));
   const activeProvider = computed(() => providers().find(item => item.id === props.provider));
   const visible = computed(() => {
@@ -12482,7 +12359,7 @@ function ModelPickerSurface(props: {
                     color: palette().accent,
                     fontSize: textSize(11),
                     lineHeight: textLineHeight(11, 1.3),
-                    fontWeight: "500",
+                    fontWeight: uiFontWeight("500"),
                     numberOfLines: 1,
                     textOverflow: "ellipsis",
                   }}
@@ -12535,7 +12412,7 @@ function ModelPickerSurface(props: {
                 color: !activeProvider() ? palette().text : palette().textMuted,
                 fontSize: textSize(12),
                 lineHeight: textLineHeight(12, 1.3),
-                fontWeight: !activeProvider() ? "500" : "400",
+                fontWeight: !activeProvider() ? selectedRowFontWeight() : "400",
               }}
             >
               {tr("sessions.modelAllProviders")}
@@ -12570,7 +12447,7 @@ function ModelPickerSurface(props: {
                       color: selected() ? palette().text : palette().textMuted,
                       fontSize: textSize(12),
                       lineHeight: textLineHeight(12, 1.3),
-                      fontWeight: selected() ? "500" : "400",
+                      fontWeight: selected() ? selectedRowFontWeight() : "400",
                     }}
                   >
                     {item().label}
@@ -12755,6 +12632,7 @@ function ModelPickerList(props: {
   const maxHeight = () => compactLayout() ? 228 : 340;
   return (
     <Scroll
+      wheelLineHeight={desktopWheelLineHeight()}
       smoothWheel
       onLayout={event => {
         if (!props.filtering) unfilteredHeight.set(event.bounds.size.height);
@@ -12823,7 +12701,7 @@ function ModelPickerList(props: {
                             color: palette().textMuted,
                             fontSize: textSize(11),
                             lineHeight: textLineHeight(11, 1.3),
-                            fontWeight: "500",
+                            fontWeight: uiFontWeight("500"),
                             numberOfLines: 1,
                             textOverflow: "ellipsis",
                           }}
@@ -12968,7 +12846,7 @@ function ModelPickerRow(props: {
               color: palette().text,
               fontSize: textSize(13),
               lineHeight: listRowTitleLineHeight(),
-              fontWeight: active() ? "600" : "400",
+              fontWeight: uiFontWeight(active() ? "600" : "400"),
               numberOfLines: 1,
               textOverflow: "ellipsis",
             }}
@@ -12982,7 +12860,7 @@ function ModelPickerRow(props: {
                 color: palette().textMuted,
                 fontSize: textSize(11),
                 lineHeight: textLineHeight(11, 1.25),
-                fontWeight: "500",
+                fontWeight: uiFontWeight("500"),
                 paddingHorizontal: space.chip + 1,
                 paddingVertical: 1,
                 borderRadius: radii.pill,
@@ -13050,7 +12928,7 @@ interface ModelParamRailOption {
   accessibilityLabel: string;
 }
 
-/** Compact single-row spring-sliding segmented track for reasoning & context parameters. */
+/** Compact single-row segmented track for reasoning & context parameters. */
 function ModelParamRail(props: {
   options: ReadonlyArray<ModelParamRailOption>;
   value: string;
@@ -13120,7 +12998,7 @@ function ModelParamRail(props: {
               onPress={() => {
                 if (props.disabled) return;
                 if (activeFrame() && opt().value !== props.value && !isHeadlessMotionSync() && !motionReduced()) {
-                  thumbRef()?.animateLayout({ type: "spring", stiffness: 520, damping: 44 });
+                  thumbRef()?.animateLayout({ type: "linear", duration: MOTION_DURATION.fast });
                 }
                 props.onSelect(opt().value);
               }}
@@ -13153,7 +13031,7 @@ function ModelParamRail(props: {
                   color: selected() ? palette().text : palette().textMuted,
                   fontSize: textSize(12),
                   lineHeight: textLineHeight(12, 1.3),
-                  fontWeight: selected() ? "500" : "400",
+                  fontWeight: selected() ? selectedRowFontWeight() : "400",
                   ...(props.tabular ? { fontVariant: ["tabular-nums"] } : {}),
                   numberOfLines: 1,
                   textOverflow: "ellipsis",
@@ -13269,7 +13147,7 @@ function ModelConfigPanelContent(props: {
     return defaultReasoningPresetFor(props.modelId, choices(), props.deviceId);
   };
   const reasoningView = computed(() => modelReasoningPresentation(choices(), effectiveReasoningId()));
-  const currentContextTokens = () => pickerTargetContextLength();
+  const currentContextTokens = () => pickerTargetContextLength(props.modelId);
   const customActive = () => isCustomContextLength(currentContextTokens());
   const contextOptions = CONTEXT_LENGTH_PRESETS.map(preset => ({
     value: String(preset.tokens),
@@ -13309,7 +13187,7 @@ function ModelConfigPanelContent(props: {
             color: palette().text,
             fontSize: textSize(13),
             lineHeight: textLineHeight(13, 1.3),
-            fontWeight: "600",
+            fontWeight: uiFontWeight("600"),
             numberOfLines: 1,
             textOverflow: "ellipsis",
           }}
@@ -13345,7 +13223,7 @@ function ModelConfigPanelContent(props: {
                 color: palette().accent,
                 fontSize: textSize(11),
                 lineHeight: textLineHeight(11, 1.3),
-                fontWeight: "500",
+                fontWeight: uiFontWeight("500"),
               }}
             >
               {tr("common.current")}
@@ -13362,7 +13240,7 @@ function ModelConfigPanelContent(props: {
               color: palette().textMuted,
               fontSize: textSize(12),
               lineHeight: textLineHeight(12, 1.3),
-              fontWeight: "500",
+              fontWeight: uiFontWeight("500"),
             }}
           >
             {tr("sessions.reasoning")}
@@ -13374,7 +13252,7 @@ function ModelConfigPanelContent(props: {
                   color: isCurrentModel() ? palette().accent : palette().textSecondary,
                   fontSize: textSize(11),
                   lineHeight: textLineHeight(11, 1.3),
-                  fontWeight: "500",
+                  fontWeight: uiFontWeight("500"),
                 }}
               >
                 {label()}
@@ -13463,7 +13341,7 @@ function ModelConfigPanelContent(props: {
               color: palette().textMuted,
               fontSize: textSize(12),
               lineHeight: textLineHeight(12, 1.3),
-              fontWeight: "500",
+              fontWeight: uiFontWeight("500"),
             }}
           >
             {tr("models.contextLength")}
@@ -13474,7 +13352,7 @@ function ModelConfigPanelContent(props: {
                 color: customActive() ? palette().accent : palette().textSecondary,
                 fontSize: textSize(11),
                 lineHeight: textLineHeight(11, 1.3),
-                fontWeight: "500",
+                fontWeight: uiFontWeight("500"),
                 fontVariant: ["tabular-nums"],
               }}
             >
@@ -13523,7 +13401,7 @@ function ModelConfigPanelContent(props: {
                   color: modelCustomContextOpen() || customActive() ? palette().accent : palette().textMuted,
                   fontSize: textSize(11),
                   lineHeight: textLineHeight(11, 1.3),
-                  fontWeight: "500",
+                  fontWeight: uiFontWeight("500"),
                 }}
               >
                 {modelCustomContextOpen() ? tr("models.contextPresets") : tr("models.contextCustom")}
@@ -13920,7 +13798,7 @@ function QueuedPanel() {
                       color: palette().textMuted,
                       fontSize: textSize(11),
                       lineHeight: textLineHeight(11, 1.3),
-                      fontWeight: "500",
+                      fontWeight: uiFontWeight("500"),
                     }}
                   >
                     {tr("sessions.queuedClearAll")}
@@ -13932,7 +13810,7 @@ function QueuedPanel() {
             onOpenChange={open => queueCollapsed.set(!open)}
             style={enter?.style}
           >
-            <Scroll smoothWheel style={{ maxHeight: 168, minHeight: 0 }} scrollbar={true}>
+            <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ maxHeight: 168, minHeight: 0 }} scrollbar={true}>
               <View style={{ gap: space.hair }}>
                 <Each of={queuedForActive()} key={item => item.id}>
                   {(item, index) => (
@@ -13956,7 +13834,7 @@ function QueuedPanel() {
                               color: palette().textMuted,
                               fontSize: textSize(10.5),
                               lineHeight: textLineHeight(10.5, 1.2),
-                              fontWeight: "600",
+                              fontWeight: uiFontWeight("600"),
                               fontVariant: ["tabular-nums"],
                               textAlign: "center",
                             }}
@@ -14348,6 +14226,7 @@ function SecondaryEmptyPicker() {
   });
   return (
     <Scroll
+      wheelLineHeight={desktopWheelLineHeight()}
       smoothWheel
       style={{ flex: 1, minHeight: 0 }}
       contentStyle={{
@@ -14891,6 +14770,7 @@ function SecondaryComposerDock() {
       onRemoveImage={id => removeSecondaryImageAttachment(id)}
       onRemoveFile={id => removeSecondaryFileAttachment(id)}
       onSubmit={() => void (followed() ? sendSecondaryTurn(secondaryComposerText()) : secondarySlash.submit())}
+      onSteer={() => void secondarySlash.submit("immediate")}
       onStop={() => void stopSecondaryTurn()}
       onFocusPane={() => focusPane(1)}
       onPaste={(event, insertText) => void handleSecondaryPaste(event, insertText)}

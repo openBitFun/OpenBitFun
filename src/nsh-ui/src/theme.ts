@@ -13,6 +13,7 @@ import {
   colorScheme,
   computed,
   context,
+  horizontalSizeClass,
   platform,
   setColorScheme,
   setTheme,
@@ -25,7 +26,8 @@ import { workbenchLayout } from "../../../design-system/packages/nsh-ui/src/work
 import { designTokens } from "./generated/designTokens";
 import { currentLocale } from "./i18n";
 
-export { lineBoxHeight } from "../../../design-system/packages/nsh-ui/src/appearance";
+import { lineBoxHeight, selectedRowFontWeight, uiFontWeight } from "../../../design-system/packages/nsh-ui/src/appearance";
+export { lineBoxHeight, selectedRowFontWeight, uiFontWeight };
 
 const typography = designTokens.typography;
 
@@ -1400,26 +1402,13 @@ export function elevationShadow(level: ElevationLevel, opts?: ElevationOptions):
   return undefined;
 }
 
-/**
- * Motion tokens (visual spec §2.6). Springs are NSH's
- * `transitionTimingFunction: "spring(stiffness, damping)"`, which times
- * itself (no duration). Durations are milliseconds.
- */
-export const springs = {
-  /** Job card enter, Inbox and history row insert/remove, modal entrance. */
-  snappy: "spring(420, 41)",
-  /** Toggle thumb. */
-  toggle: "spring(520, 36)",
-  /** Critically damped default for larger moves. */
-  standard: "spring(320, 36)",
-} as const;
-
+/** Motion durations in milliseconds. */
 export const motionTiming = {
   /** Hover and press tint (`paintTransition(120)`). */
   hover: 120,
   /** A state word, mark, count or diffstat change crossfades in place. */
   crossfade: 160,
-  /** Sheets, drawers, the ⌘I Inbox sheet: in at 220 (drawer ease), out at 180. */
+  /** Sheets, drawers, the ⌘I Inbox sheet: in at 220, out at 180. */
   sheetIn: 220,
   sheetOut: 180,
   /** Menus and popovers: fade + 4 px rise. */
@@ -1434,7 +1423,7 @@ export const motionTiming = {
   /** OpenBitFun thinking: the matrix ring cells pulse with this stagger, looping. */
   matrixStagger: 140,
   matrixLoop: 680,
-  /** An answered prompt fades to `textMuted`, holds, then collapses (snappy spring). */
+  /** An answered prompt fades to `textMuted`, holds, then collapses. */
   answeredFade: 160,
   answeredHold: 1600,
   /** A cited card's `accentSoft` fades out. */
@@ -1476,8 +1465,13 @@ export const compactLayout = signal(false);
 /** Keep the phone's navigation stack when its long edge becomes the width.
  * A short desktop window or a landscape tablet still uses its workbench. */
 export function usesPhoneLayout(width: number, height: number): boolean {
-  return width > 0 && (width <= layout.phoneMaxWidth ||
-    (platform.idiom === "phone" && height > 0 && height < 600));
+  // Size classes can change before the next layout pass during rotation.
+  // Keep short phones compact even when the long edge becomes regular.
+  if (platform.idiom === "phone" && width > 0 && height > 0) {
+    if (Math.min(width, height) < 600) return true;
+    if (platform.os === "ios" && horizontalSizeClass() === "regular") return false;
+  }
+  return width > 0 && width <= layout.phoneMaxWidth;
 }
 
 /** Search, address and filter fields sit directly on a scene. Keep the
@@ -1631,7 +1625,7 @@ export function textStyle(role: TextRole, opts?: TextStyleOptions): TextStyle {
   const style: TextStyle = {
     color: opts?.color ?? spec.color(palette()),
     fontSize,
-    fontWeight: token.weight,
+    fontWeight: spec.mono ? token.weight : uiFontWeight(token.weight),
     lineHeight: textLineHeight(token.size,
       role === "smallBody" && cjkTypography() ? Math.max(token.lineHeight, CJK_LINE_HEIGHT_RATIO) : token.lineHeight,
     ),

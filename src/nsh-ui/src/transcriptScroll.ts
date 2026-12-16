@@ -2,14 +2,15 @@
 // BTW, and cloud-superagent conversation threads.
 //
 // Design:
-// 1. Native scroll physics stay in charge: smooth wheel/trackpad scrolling and
-//    momentum belong to the native `<List smoothWheel>` / `<Scroll smoothWheel>`.
-//    This controller never runs a JS per-frame `scrollToOffset` chase loop.
+// 1. Native scroll physics stay in charge for manual interaction: wheel/trackpad
+//    scrolling and momentum belong to the native `<List>` / `<Scroll>`.
 // 2. Single owner of bottom-following: keep `maintainVisibleContentPosition={{}}`
 //    for prepend anchoring only; when `following()` is true and content grows,
-//    coalesce tail-follow into one native command per layout frame.
-//    NSH retargets short, measured advances from the displayed
-//    position. Initial positioning and large corrections still snap.
+//    drive a velocity-continuous critically-damped spring on the native display
+//    frame clock (`requestAnimationFrame`) via instant `scrollToOffset` writes
+//    (`animated: false`). This avoids NSH's fixed-duration `animated: true`
+//    retarget stalls and zero-velocity restarts, delivering true 120Hz glide.
+//    Initial positioning, reduced motion, and large (>1 viewport) jumps still snap.
 // 3. Immediate upward-intent detection: observes `onWheel`, `onScrollDragStart`,
 //    and `onScroll` (including inside the bottom band) so the first upward
 //    gesture detaches follow without fighting the user.
@@ -24,18 +25,8 @@
 //    `following()` is true.
 // 6. Coarse signals only & constant work per scroll frame.
 
-import { platform, signal, type Point, type ScrollEvent, type Signal, type WheelEvent } from "nsh";
+import { signal, type Point, type ScrollEvent, type Signal, type WheelEvent } from "nsh";
 import { isHeadlessMotionSync, motionReduced } from "./ui/motion";
-
-/**
- * Points one mouse-wheel line scrolls a conversation (`wheelLineHeight`), set to
- * what Chromium-based browsers and editors scroll so a notch moves the reader as
- * far as it does there: 100 per notch on Windows (three lines), 40 per AppKit line
- * on macOS (whose own acceleration still applies), 53 per notch on Linux. The
- * platform defaults (16, 10, a notch's length) move a 25.5pt-leading reply only
- * one to two lines per notch. Touchpads report points and never use it.
- */
-export const CONVERSATION_WHEEL_LINE_HEIGHT = platform.os === "windows" ? 33 : platform.os === "macos" ? 40 : platform.os === "linux" ? 53 : 0;
 
 /** Matches `<List loadMoreAtStartThreshold={0.5}>` so scroll-geometry detection aligns with NSH. */
 export const START_LOAD_THRESHOLD_RATIO = 0.5;
@@ -166,6 +157,48 @@ const DOWNWARD_WHEEL_INTENT_MS = 400;
 const JUMP_SETTLE_DELAY_MS = 180;
 /** Bounded follow-up passes when `jumpToEnd({ animated: true })` crosses unmeasured virtualized cells. */
 const JUMP_SETTLE_MAX_PASSES = 5;
+/** Window (ms) in which an in-flight programmatic `scrollToOffset` echo may still land after `ScrollBy`. */
+const PROGRAMMATIC_ECHO_TTL_MS = 250;
+/** Max distance (points) for matching a native `onScroll` echo against an issued `scrollToOffset` (covers float32/Retina rounding). */
+const PROGRAMMATIC_ECHO_EPSILON = 1.0;
+/** Max queued programmatic offsets retained for FIFO echo matching. */
+const MAX_PENDING_ISSUED_OFFSETS = 16;
+/** Window (ms) after `notifyPrepended` to guard against stale pre-prepend coordinates before post-prepend `onScroll` lands. */
+const PREPEND_ANCHOR_SYNC_MS = 180;
+/** Window (ms) after structural content updates where an above-viewport shrink + below-viewport growth reflow must not detach follow. */
+const CONTENT_REFLOW_GRACE_MS = 120;
+
+/** Angular frequency (rad/s) of the critically-damped tail-follow spring. */
+const FOLLOW_SPRING_OMEGA = 34;
+/** Settle distance (points) below which the spring snaps cleanly to target. */
+const FOLLOW_SPRING_STOP_DIST = 0.25;
+/** Settle velocity (points/sec) below which the spring stops ticking. */
+const FOLLOW_SPRING_STOP_VEL = 1.5;
+/** Initial step (seconds) so the very first animation frame moves without stalling. */
+const FOLLOW_SPRING_INITIAL_DT = 1 / 120;
+/** Clamp frame delta (seconds) so background pauses never blow up integration. */
+const FOLLOW_SPRING_MAX_DT = 0.05;
+
+/**
+ * Exact closed-form critically-damped spring step:
+ * zero overshoot, unconditionally stable at any refresh rate (60–240Hz),
+ * and C1-continuous velocity whenever `target` moves mid-flight.
+ */
+export function stepFollowSpring(
+  pos: number,
+  vel: number,
+  target: number,
+  dtSec: number,
+  omega = FOLLOW_SPRING_OMEGA,
+): { pos: number; vel: number } {
+  const x0 = pos - target;
+  const exp = Math.exp(-omega * dtSec);
+  const c2 = vel + omega * x0;
+  return {
+    pos: target + (x0 + c2 * dtSec) * exp,
+    vel: (vel - omega * c2 * dtSec) * exp,
+  };
+}
 
 /**
  * Only animate if the destination viewport overlaps the current one. Flying
@@ -226,6 +259,9 @@ export function createTranscriptScrollController(
   let wheelDetachUntil = 0;
   let navSuppressUntil = 0;
   let prependGraceUntil = 0;
+  let prependAnchorUntil = 0;
+  let awaitingPrependSync = false;
+  let contentReflowGraceUntil = 0;
   let lastWheelDirection: "up" | "down" | null = null;
   let lastWheelAt = Number.NEGATIVE_INFINITY;
 
@@ -235,7 +271,16 @@ export function createTranscriptScrollController(
   let wasNearStartWhileDetached = false;
 
   let followRafId: number | null = null;
-  let followOffset: number | undefined;
+  let followMode: "idle" | "snap" | "spring" = "idle";
+  let springPos = 0;
+  let springVel = 0;
+  let springTarget = 0;
+  let springLastTs = 0;
+  let springReportedAtBottom = false;
+  /** Highest offset issued by the active follow spring; prevents consecutive rAF frames from issuing decreasing offsets before `onScroll` echoes. */
+  let lastIssuedOffset: number | null = null;
+  /** FIFO queue of recent programmatic `scrollToOffset` writes used to recognize stale echoes that race with native `ScrollBy` / `follow_pin`. */
+  const pendingIssuedOffsets: Array<{ offset: number; at: number }> = [];
   let restoreRafId: number | null = null;
   let unmeasuredUpProbeRafId: number | null = null;
   let deferredStartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -266,8 +311,44 @@ export function createTranscriptScrollController(
     lastActivityAt = at;
   };
 
+  const clearIssuedOffsets = () => {
+    pendingIssuedOffsets.length = 0;
+    lastIssuedOffset = null;
+  };
+
+  const pruneIssuedOffsets = (currentNow: number) => {
+    let dropCount = 0;
+    while (
+      dropCount < pendingIssuedOffsets.length &&
+      currentNow - pendingIssuedOffsets[dropCount]!.at > PROGRAMMATIC_ECHO_TTL_MS
+    ) {
+      dropCount += 1;
+    }
+    if (dropCount > 0) {
+      pendingIssuedOffsets.splice(0, dropCount);
+    }
+  };
+
+  const findMatchingIssuedOffset = (clampedY: number, rawY: number, clampMax?: number): number => {
+    for (let i = pendingIssuedOffsets.length - 1; i >= 0; i -= 1) {
+      const targetOffset = pendingIssuedOffsets[i]!.offset;
+      const expected = clampMax !== undefined ? Math.min(targetOffset, clampMax) : targetOffset;
+      if (
+        Math.abs(clampedY - expected) <= PROGRAMMATIC_ECHO_EPSILON ||
+        Math.abs(rawY - targetOffset) <= PROGRAMMATIC_ECHO_EPSILON
+      ) {
+        return i;
+      }
+    }
+    return -1;
+  };
+
   const cancelFollowFrame = () => {
-    followOffset = undefined;
+    followMode = "idle";
+    springVel = 0;
+    springLastTs = 0;
+    springReportedAtBottom = false;
+    lastIssuedOffset = null;
     if (followRafId !== null) {
       cancelFrame(followRafId);
       followRafId = null;
@@ -388,44 +469,176 @@ export function createTranscriptScrollController(
   const detachWithWheelGrace = (graceMs = WHEEL_DETACH_GRACE_MS) => {
     cancelFollowFrame();
     cancelJumpSettle();
+    clearIssuedOffsets();
+    awaitingPrependSync = false;
+    prependAnchorUntil = 0;
+    contentReflowGraceUntil = 0;
     if (following()) {
       following.set(false);
     }
     wheelDetachUntil = Math.max(wheelDetachUntil, now() + graceMs);
   };
 
-  const scheduleFollowEnd = (measuredEnd?: number) => {
-    if (!following() || userDragging || !target) return;
-    const syncHeadless = options.requestFrame === undefined && (isHeadlessMotionSync() || typeof requestAnimationFrame !== "function");
-    if (syncHeadless) {
+  const issueInstantOffset = (offset: number) => {
+    if (!target) return;
+    if (target.scrollToOffset || target.scrollTo) {
+      const currentNow = now();
+      pruneIssuedOffsets(currentNow);
+      pendingIssuedOffsets.push({ offset, at: currentNow });
+      if (pendingIssuedOffsets.length > MAX_PENDING_ISSUED_OFFSETS) {
+        pendingIssuedOffsets.splice(0, pendingIssuedOffsets.length - MAX_PENDING_ISSUED_OFFSETS);
+      }
+      lastIssuedOffset = offset;
+      if (target.scrollToOffset) target.scrollToOffset({ offset, animated: false });
+      else target.scrollTo!({ y: offset, animated: false });
+      return;
+    }
+    lastIssuedOffset = null;
+    target.scrollToEnd({ animated: false });
+  };
+
+  const tickFollow = (ts: number) => {
+    followRafId = null;
+    if (!following() || userDragging || !target) {
+      cancelFollowFrame();
+      return;
+    }
+    if (followMode === "snap") {
+      followMode = "idle";
+      springVel = 0;
+      springLastTs = 0;
+      springReportedAtBottom = false;
+      lastIssuedOffset = null;
       target.scrollToEnd({ animated: false });
       options.onAtBottom?.();
       return;
     }
-    // The cell's layout and the list's new extent may arrive in either order.
-    // Measure the same change once, even if a structural update shares the frame.
-    if (measuredEnd !== undefined) followOffset = measuredEnd;
-    if (followRafId !== null) return;
-    const id = requestFrame(() => {
-      followRafId = null;
-      const offset = followOffset;
-      followOffset = undefined;
-      if (!following() || userDragging || !target) return;
-      // An animated scrollToEnd pins a virtual list to a moving target.
-      // A new measurement can restart it even after the wheel took over.
-      // Give NSH a fixed destination for this growth only, no pin or JS tween.
-      if (offset !== undefined && offset > lastClampedY &&
-          canAnimateTranscriptScroll(offset - lastClampedY, lastViewportHeight)) {
-        if (target.scrollToOffset) target.scrollToOffset({ offset, animated: true });
-        else if (target.scrollTo) target.scrollTo({ y: offset, animated: true });
-        else target.scrollToEnd({ animated: false });
-      } else {
-        target.scrollToEnd({ animated: false });
+    if (followMode !== "spring") return;
+
+    // Reconcile with the latest native scroll bounds in case content grew, shrank, or
+    // NSH itself already moved the viewport forward (e.g. initialScrollAtEnd pin).
+    // Never rewind `springPos` behind an already-issued offset when multiple 120Hz frames
+    // execute before the platform delivers the previous frame's `onScroll` echo.
+    if (hasObservedScroll) {
+      if (lastRawMax > springTarget) springTarget = lastRawMax;
+      const monotonicFloor = Math.max(lastClampedY, lastIssuedOffset ?? 0);
+      if (monotonicFloor > springPos) {
+        springPos = monotonicFloor;
       }
+      if (springPos >= springTarget - FOLLOW_SPRING_STOP_DIST) {
+        const finalTarget = springTarget;
+        springPos = finalTarget;
+        springVel = 0;
+        springLastTs = 0;
+        followMode = "idle";
+        springReportedAtBottom = false;
+        const alreadyIssued = lastIssuedOffset !== null && finalTarget <= lastIssuedOffset + 0.05;
+        lastIssuedOffset = null;
+        if (finalTarget - lastClampedY > 0.05 && !alreadyIssued) {
+          issueInstantOffset(finalTarget);
+        }
+        return;
+      }
+    }
+
+    const dtSec =
+      springLastTs > 0
+        ? clamp((ts - springLastTs) / 1000, 0.001, FOLLOW_SPRING_MAX_DT)
+        : FOLLOW_SPRING_INITIAL_DT;
+    springLastTs = ts;
+
+    const next = stepFollowSpring(springPos, springVel, springTarget, dtSec);
+    // Tail-following must never pull the viewport backward behind either the
+    // observed native offset or an already-issued in-flight spring offset.
+    const floorY = Math.max(hasObservedScroll ? lastClampedY : 0, lastIssuedOffset ?? 0);
+    springPos = Math.max(floorY, next.pos);
+    springVel = next.pos < floorY ? 0 : next.vel;
+
+    if (!springReportedAtBottom) {
+      springReportedAtBottom = true;
       options.onAtBottom?.();
-    });
+    }
+
+    const remaining = springTarget - springPos;
+    if (Math.abs(remaining) <= FOLLOW_SPRING_STOP_DIST && Math.abs(springVel) <= FOLLOW_SPRING_STOP_VEL) {
+      const finalTarget = springTarget;
+      springPos = finalTarget;
+      springVel = 0;
+      springLastTs = 0;
+      followMode = "idle";
+      springReportedAtBottom = false;
+      const alreadyIssued = lastIssuedOffset !== null && finalTarget <= lastIssuedOffset + 0.05;
+      lastIssuedOffset = null;
+      if (!alreadyIssued) {
+        issueInstantOffset(finalTarget);
+      }
+      return;
+    }
+
+    issueInstantOffset(springPos);
+    const id = requestFrame(tickFollow);
     if (id < 0) {
-      followOffset = undefined;
+      followMode = "idle";
+      springVel = 0;
+      springLastTs = 0;
+      springReportedAtBottom = false;
+      lastIssuedOffset = null;
+      target.scrollToEnd({ animated: false });
+    } else {
+      followRafId = id;
+    }
+  };
+
+  const scheduleFollowEnd = (measuredEnd?: number) => {
+    if (!following() || userDragging || !target) return;
+    const syncHeadless = options.requestFrame === undefined && (isHeadlessMotionSync() || typeof requestAnimationFrame !== "function");
+    if (syncHeadless) {
+      cancelFollowFrame();
+      target.scrollToEnd({ animated: false });
+      options.onAtBottom?.();
+      return;
+    }
+
+    const canSpring =
+      measuredEnd !== undefined &&
+      hasObservedScroll &&
+      lastViewportHeight > 0 &&
+      (target.scrollToOffset !== undefined || target.scrollTo !== undefined);
+
+    if (canSpring) {
+      const dest = Math.max(0, measuredEnd);
+      const basePos = followMode === "spring" ? springPos : lastClampedY;
+      if (dest <= basePos + FOLLOW_SPRING_STOP_DIST) {
+        return;
+      }
+      if (!canAnimateTranscriptScroll(dest - basePos, lastViewportHeight)) {
+        // Large jump (> 1 viewport) or reduced motion: snap cleanly instead of flying through unmounted cells.
+        cancelFollowFrame();
+        followMode = "snap";
+      } else {
+        if (followMode !== "spring") {
+          springPos = lastClampedY;
+          springVel = 0;
+          springLastTs = 0;
+          springTarget = dest;
+          springReportedAtBottom = false;
+          followMode = "spring";
+        } else {
+          // Spring already in flight: retarget seamlessly without resetting velocity or stalling a frame.
+          springTarget = Math.max(springTarget, dest);
+        }
+      }
+    } else if (followMode !== "spring") {
+      followMode = "snap";
+    } else {
+      // Structural update while spring is already gliding: let the spring keep running smoothly.
+      return;
+    }
+
+    if (followRafId !== null) return;
+    const id = requestFrame(tickFollow);
+    if (id < 0) {
+      cancelFollowFrame();
       target.scrollToEnd({ animated: false });
       options.onAtBottom?.();
     } else {
@@ -439,6 +652,7 @@ export function createTranscriptScrollController(
     cancelRestoreFrame();
     cancelUnmeasuredUpProbe();
     cancelDeferredStart();
+    clearIssuedOffsets();
     pendingRestoreOffset = null;
     hasObservedScroll = false;
     lastClampedY = 0;
@@ -454,6 +668,9 @@ export function createTranscriptScrollController(
     wheelDetachUntil = 0;
     navSuppressUntil = 0;
     prependGraceUntil = 0;
+    prependAnchorUntil = 0;
+    awaitingPrependSync = false;
+    contentReflowGraceUntil = 0;
     lastWheelDirection = null;
     lastWheelAt = Number.NEGATIVE_INFINITY;
     startEdgeObservedWhileFollowing = false;
@@ -476,6 +693,7 @@ export function createTranscriptScrollController(
     cancelRestoreFrame();
     cancelUnmeasuredUpProbe();
     cancelDeferredStart();
+    clearIssuedOffsets();
     hasObservedScroll = false;
     lastClampedY = Math.max(0, Number.isFinite(state.offsetY) ? state.offsetY : 0);
     lastRawMax = 0;
@@ -489,6 +707,9 @@ export function createTranscriptScrollController(
     dragStartY = 0;
     wheelDetachUntil = 0;
     prependGraceUntil = 0;
+    prependAnchorUntil = 0;
+    awaitingPrependSync = false;
+    contentReflowGraceUntil = 0;
     lastWheelDirection = null;
     lastWheelAt = Number.NEGATIVE_INFINITY;
     startEdgeObservedWhileFollowing = false;
@@ -527,6 +748,8 @@ export function createTranscriptScrollController(
 
     markScrollActivity();
     cancelRestoreFrame();
+    clearIssuedOffsets();
+    contentReflowGraceUntil = 0;
     pendingRestoreOffset = null;
 
     if (dy < -0.5) {
@@ -585,12 +808,16 @@ export function createTranscriptScrollController(
       : Math.max(0, event.offset.y);
     cancelFollowFrame();
     cancelJumpSettle();
+    clearIssuedOffsets();
+    contentReflowGraceUntil = 0;
   };
 
   const handleScrollDragEnd = (event: { offset: Point }) => {
     userDragging = false;
     markScrollActivity();
     cancelRestoreFrame();
+    clearIssuedOffsets();
+    contentReflowGraceUntil = 0;
     pendingRestoreOffset = null;
     const endY = hasObservedScroll
       ? clamp(event.offset.y, 0, Math.max(lastRawMax, event.offset.y))
@@ -625,6 +852,8 @@ export function createTranscriptScrollController(
     cancelUnmeasuredUpProbe();
     pendingRestoreOffset = null;
     inMomentum = true;
+    clearIssuedOffsets();
+    contentReflowGraceUntil = 0;
     if (!following()) {
       cancelFollowFrame();
     }
@@ -653,6 +882,9 @@ export function createTranscriptScrollController(
   const handleScroll = (event: ScrollEvent) => {
     cancelUnmeasuredUpProbe();
 
+    const currentNow = now();
+    pruneIssuedOffsets(currentNow);
+
     const contentHeight = Math.max(0, event.contentSize.height);
     const viewportHeight = Math.max(0, event.size.height);
     const rawMax = Math.max(0, contentHeight - viewportHeight);
@@ -662,10 +894,18 @@ export function createTranscriptScrollController(
     const prevObserved = hasObservedScroll;
     const prevClampedY = lastClampedY;
     const prevRawMax = lastRawMax;
+    const prevContentHeight = lastContentHeight;
     const prevViewportHeight = lastViewportHeight;
     const prevDistFromEnd = prevObserved ? Math.max(0, prevRawMax - prevClampedY) : distFromEnd;
     const maxShrink = prevObserved ? Math.max(0, prevRawMax - rawMax) : 0;
     const resized = prevObserved && Math.abs(viewportHeight - prevViewportHeight) > 1;
+    const contentHeightChanged = prevObserved && Math.abs(contentHeight - prevContentHeight) > 0.5;
+    const recentUpwardWheel =
+      lastWheelDirection === "up" && currentNow - lastWheelAt <= WHEEL_DETACH_GRACE_MS;
+
+    if (awaitingPrependSync && (!prevObserved || contentHeight > prevContentHeight + 0.5 || clampedY > prevClampedY + 0.5)) {
+      awaitingPrependSync = false;
+    }
 
     hasObservedScroll = true;
     lastClampedY = clampedY;
@@ -685,6 +925,13 @@ export function createTranscriptScrollController(
 
     if (maxShrink > 0) {
       highWaterY = Math.max(0, highWaterY - maxShrink);
+      if (lastIssuedOffset !== null) {
+        lastIssuedOffset = Math.min(lastIssuedOffset, rawMax);
+      }
+      if (followMode === "spring") {
+        springTarget = Math.min(springTarget, rawMax);
+        springPos = Math.min(springPos, rawMax);
+      }
     }
     if (highWaterY > rawMax) {
       highWaterY = rawMax;
@@ -702,15 +949,60 @@ export function createTranscriptScrollController(
     }
 
     if (following() && movedUp) {
-      // A preview can resize the viewport just as NSH re-anchors a settled
-      // tool row. Its offset may drop even if another new row grew the list.
-      // Wheel intent already detached in handleWheel. Never override a drag,
-      // momentum, a reader away from the tail, or a normal keyboard scroll.
-      if (resized && prevDistFromEnd <= 4 && !userDragging && !inMomentum) {
+      // An in-flight programmatic `scrollToOffset` can arrive just after NSH's own
+      // `ScrollBy` (row measurement, `follow_pin`, or prepend anchor) shifted the
+      // viewport forward. Recognize the stale echo, keep follow locked, and recover
+      // forward instead of detaching or jumping back up the transcript.
+      const echoIndex =
+        !userDragging && !inMomentum && !recentUpwardWheel
+          ? findMatchingIssuedOffset(clampedY, event.offset.y)
+          : -1;
+      if (echoIndex >= 0) {
+        pendingIssuedOffsets.splice(0, echoIndex + 1);
+        lastIssuedOffset = null;
         highWaterY = clampedY;
-        if (distFromEnd > 4) scheduleFollowEnd();
+        if (followMode === "spring") {
+          springPos = Math.min(springPos, clampedY);
+          springVel = 0;
+          springLastTs = 0;
+        }
+        if (distFromEnd > 0.5) {
+          if (awaitingPrependSync || currentNow < prependAnchorUntil) {
+            cancelFollowFrame();
+            target?.scrollToEnd({ animated: false });
+            options.onAtBottom?.();
+          } else {
+            scheduleFollowEnd(rawMax);
+          }
+        }
         return;
       }
+
+      // A viewport resize or a structural settle update can shrink a row above the
+      // viewport (triggering a negative NSH anchor `ScrollBy`) in the same commit
+      // that a row below grows (footer, file changes, or active reveal curtain).
+      // Wheel intent already detached in handleWheel. Never override a drag,
+      // momentum, or a keyboard/non-wheel scroll where `contentHeight` is unchanged.
+      const structuralReflow =
+        !userDragging &&
+        !inMomentum &&
+        !recentUpwardWheel &&
+        ((resized && prevDistFromEnd <= 4) ||
+          (contentHeightChanged && currentNow < contentReflowGraceUntil));
+      if (structuralReflow) {
+        highWaterY = clampedY;
+        lastIssuedOffset = null;
+        if (followMode === "spring") {
+          springPos = Math.min(springPos, clampedY);
+          springVel = 0;
+          springLastTs = 0;
+        }
+        if (distFromEnd > (resized ? 4 : 0.5)) {
+          scheduleFollowEnd(resized ? undefined : rawMax);
+        }
+        return;
+      }
+
       // Detach immediately even if the user is still inside the bottom band.
       detachWithWheelGrace();
       wasNearStartWhileDetached = nearStartNow;
@@ -721,10 +1013,25 @@ export function createTranscriptScrollController(
     }
 
     if (following()) {
+      const ackIndex = findMatchingIssuedOffset(clampedY, event.offset.y, rawMax);
+      if (ackIndex >= 0) {
+        pendingIssuedOffsets.splice(0, ackIndex + 1);
+      }
       // Already at the tail: `onAtBottom` fired when follow engaged and fires
       // with every follow frame, never once per scroll frame.
       if (clampedY > highWaterY) {
         highWaterY = clampedY;
+      }
+      if (followMode === "spring") {
+        if (clampedY > springPos) {
+          springPos = clampedY;
+        }
+        if (rawMax > springTarget) {
+          springTarget = rawMax;
+        }
+        if (springPos >= springTarget - 0.05 && distFromEnd <= 0.05) {
+          cancelFollowFrame();
+        }
       }
       wasNearStartWhileDetached = false;
       if (jumpSettlePasses > 0 && !userDragging) {
@@ -735,19 +1042,19 @@ export function createTranscriptScrollController(
       } else if (
         !userDragging &&
         prevObserved &&
-        distFromEnd > 4 &&
-        (rawMax > prevRawMax + 2 || resized)
+        distFromEnd > 0.5 &&
+        (rawMax > prevRawMax + 0.5 || resized)
       ) {
         // Content expanded (for example, viewport resize re-wrapped markdown or
         // bottom cells measured taller) while following tail: stay pinned at end.
-        scheduleFollowEnd(resized ? undefined : rawMax);
+        const snapNow = resized || awaitingPrependSync || currentNow < prependAnchorUntil;
+        scheduleFollowEnd(snapNow ? undefined : rawMax);
       }
       return;
     }
 
     // Currently detached: re-engage only on genuine downward progress toward
     // the end (never from a prepend anchor offset shift or an underfilled list).
-    const currentNow = now();
     const suppressUntil = Math.max(wheelDetachUntil, navSuppressUntil, prependGraceUntil);
     const movedCloserToEnd = prevObserved && distFromEnd < prevDistFromEnd - 0.5;
     const recentDownwardWheel =
@@ -784,7 +1091,15 @@ export function createTranscriptScrollController(
 
   const handleTailResize = (deltaHeight: number) => {
     if (!following() || userDragging || !target) return;
-    if (!Number.isFinite(deltaHeight) || deltaHeight <= 0.5) return;
+    if (!Number.isFinite(deltaHeight) || deltaHeight <= 0.1) return;
+
+    if (awaitingPrependSync && now() < prependAnchorUntil) {
+      // Earlier rows were just prepended above the viewport; wait for the
+      // post-prepend `onScroll` before issuing absolute offsets so we never
+      // write a stale pre-prepend coordinate back over the list.
+      scheduleFollowEnd();
+      return;
+    }
 
     pendingTailGrowth += deltaHeight;
     if (
@@ -799,6 +1114,7 @@ export function createTranscriptScrollController(
 
   const notifyContentChanged = () => {
     if (!following() || userDragging || !target) return;
+    contentReflowGraceUntil = Math.max(contentReflowGraceUntil, now() + CONTENT_REFLOW_GRACE_MS);
     scheduleFollowEnd();
   };
 
@@ -807,6 +1123,8 @@ export function createTranscriptScrollController(
     if (!Number.isFinite(deltaPoints) || Math.abs(deltaPoints) < 0.5) return;
     cancelFollowFrame();
     cancelJumpSettle();
+    clearIssuedOffsets();
+    contentReflowGraceUntil = 0;
     if (following()) following.set(false);
     target.scrollToOffset?.({
       offset: lastClampedY + deltaPoints,
@@ -822,7 +1140,20 @@ export function createTranscriptScrollController(
       return;
     }
     if (userDragging || !target) return;
-    if (hasObservedScroll && !isUnderfilled()) return;
+    pendingTailGrowth = 0;
+    awaitingPrependSync = true;
+    prependAnchorUntil = Math.max(prependAnchorUntil, now() + PREPEND_ANCHOR_SYNC_MS);
+    if (hasObservedScroll && !isUnderfilled()) {
+      if (followMode === "spring") {
+        // Cancel the active spring whose target is in stale pre-prepend coordinates
+        // and finish via a coordinate-free end snap once the prepend commits.
+        cancelFollowFrame();
+        scheduleFollowEnd();
+      } else {
+        lastIssuedOffset = null;
+      }
+      return;
+    }
     cancelFollowFrame();
     target.scrollToEnd({ animated: false });
     options.onAtBottom?.();
@@ -832,6 +1163,7 @@ export function createTranscriptScrollController(
     wheelDetachUntil = 0;
     navSuppressUntil = 0;
     prependGraceUntil = 0;
+    pendingTailGrowth = 0;
     cancelFollowFrame();
     cancelJumpSettle();
     cancelRestoreFrame();
@@ -860,6 +1192,10 @@ export function createTranscriptScrollController(
     cancelRestoreFrame();
     cancelUnmeasuredUpProbe();
     cancelDeferredStart();
+    clearIssuedOffsets();
+    awaitingPrependSync = false;
+    prependAnchorUntil = 0;
+    contentReflowGraceUntil = 0;
     pendingRestoreOffset = null;
     if (following()) {
       following.set(false);
@@ -872,6 +1208,10 @@ export function createTranscriptScrollController(
     cancelJumpSettle();
     cancelRestoreFrame();
     cancelUnmeasuredUpProbe();
+    clearIssuedOffsets();
+    awaitingPrependSync = false;
+    prependAnchorUntil = 0;
+    contentReflowGraceUntil = 0;
     pendingRestoreOffset = null;
     if (following()) {
       following.set(false);
@@ -885,6 +1225,10 @@ export function createTranscriptScrollController(
     cancelRestoreFrame();
     cancelUnmeasuredUpProbe();
     cancelDeferredStart();
+    clearIssuedOffsets();
+    awaitingPrependSync = false;
+    prependAnchorUntil = 0;
+    contentReflowGraceUntil = 0;
     pendingRestoreOffset = null;
     userDragging = false;
     inMomentum = false;

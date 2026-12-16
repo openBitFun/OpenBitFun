@@ -15,7 +15,7 @@ import { Scroll, Text, View, cleanup, computed, openUrl, signal, untracked, type
 import { TextView } from "nsh/base";
 import { contentWidth } from "../contentWidthStore";
 import { lineCountOf } from "../format";
-import { CONVERSATION_WHEEL_LINE_HEIGHT, createTranscriptScrollController } from "../transcriptScroll";
+import { createTranscriptScrollController } from "../transcriptScroll";
 import { FLEET_ENTRY_LOST, fleetErrorKind } from "../fleetTypes";
 import { localizeHostError, tr } from "../i18n";
 import {
@@ -48,7 +48,7 @@ import {
   type ConversationMessage,
   type SuperagentModelSelection,
 } from "../superagentStore";
-import { compactLayout, controlHeight, layout, palette, radii, space, textStyle } from "../theme";
+import { compactLayout, controlHeight, layout, palette, radii, space, textStyle, uiFontWeight } from "../theme";
 import { openAccountAuthModal } from "../ui/AccountAuthModal";
 import { Icon } from "../ui/icons";
 import { CaptionDragStrip, SceneAtWindowTop, SceneCaptionInset, SceneLeadingNavigation, SceneToolbarBottomPadding } from "../ui/titleBar";
@@ -65,7 +65,7 @@ import {
   type ComposerBlocked,
 } from "../ui/jobs";
 import { createMarkdownCodeActions, createMarkdownStyles, STATIC_MARKDOWN_OPTIONS, STREAMING_MARKDOWN_OPTIONS } from "../ui/markdown";
-import { BrandSpinner, MOTION_DURATION, motionReduced, paintTransition, pressTransition, tactileActiveStyle } from "../ui/motion";
+import { BrandSpinner, MOTION_DURATION, motionReduced, paintTransition, pressTransition, tactileActiveStyle, desktopWheelLineHeight } from "../ui/motion";
 import { FloatingNotice, DropdownMenu, type DropdownMenuItem } from "../ui/overlays";
 import { resolveTooltip, Button, EmptyStateCard, IconButton, focusRingStyle } from "../ui/primitives";
 import { CardsStrip } from "../ui/cardView"; // wave22-p3
@@ -293,6 +293,7 @@ function NewConversation(props: { height: number }) {
     <View style={{ flex: 1, minHeight: 0, flexDirection: "column" }}>
       <CaptionDragStrip testID="openbitfun-caption-drag-strip" />
       <Scroll
+        wheelLineHeight={desktopWheelLineHeight()}
         smoothWheel
         testID="sa-new-conversation"
         style={{ flex: 1, minHeight: 0 }}
@@ -466,7 +467,7 @@ function UserBubble(props: { text: string; pending?: boolean }) {
             activeStyle={tactileActiveStyle(0.98)}
             focusVisibleStyle={focusRingStyle()}
           >
-            <Text style={{ ...textStyle("caption", { color: palette().textSecondary }), fontWeight: "500" }}>
+            <Text style={{ ...textStyle("caption", { color: palette().textSecondary }), fontWeight: uiFontWeight("500") }}>
               {expanded() ? tr("session.showLess") : tr("session.showMore")}
             </Text>
           </View>
@@ -638,8 +639,8 @@ function Thread(props: { height: number }) {
       <ConversationHeader />
       <View style={{ flex: 1, minHeight: 0, position: "relative" }}>
         <Scroll
+          wheelLineHeight={desktopWheelLineHeight()}
           smoothWheel
-          wheelLineHeight={CONVERSATION_WHEEL_LINE_HEIGHT}
           ref={el => {
             scrollRef = el;
             threadScroll.attach(el);

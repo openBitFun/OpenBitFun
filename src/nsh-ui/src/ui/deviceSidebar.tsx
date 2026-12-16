@@ -15,7 +15,7 @@
 import { cleanup, computed, effect, platform, signal, Text, untracked, View, type JSX, type Point, type ViewRef } from "nsh";
 import { TextLabel, UiTheme, textRecipe } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import { NavigationHeading, NavigationItem, NavigationLabel } from "../../../../design-system/packages/nsh-ui/src/navigation";
-import { backendConnection, fleetActive, invokeRawCommand, listenEvent } from "../bridge";
+import { backendConnection, fleetActive, invokeCommand, invokeRawCommand, listenEvent } from "../bridge";
 import { assistantAvatarWritten } from "../assistantStore";
 import { agentLabel, isAcpAgentType } from "../agentModeStore";
 import type { SessionPage, WorkspaceRecord } from "../api";
@@ -56,14 +56,15 @@ import {
   type DeviceTreeNode,
 } from "../deviceTree";
 import { deviceCanCreateWorkspace, deviceMenuItems, newWorkspaceOn } from "../deviceActions";
-import { compactLayout, componentChromeAppearance, layout, palette, radii, space, textStyle } from "../theme";
-import { formatCompactRelativeTime, formatRelativeTime } from "../format";
+import { compactLayout, componentChromeAppearance, layout, palette, space, textStyle, uiFontWeight } from "../theme";
+import { formatCompactRelativeTime, formatPercent, formatRelativeTime } from "../format";
 import { StateMark, deviceException, deviceGlyphIcon, stateColor, type MarkState } from "./fleet";
 import { Icon, type IconName } from "./icons";
 import { MOTION_DURATION, SmoothDisclosure, animateLayout, paintTransition, rotatingChevronStyle } from "./motion";
 import { ContextMenuOverlay, DropdownMenu, pushToast, type DropdownMenuItem } from "./overlays";
 import { createContextMenuTrigger } from "./touchInteraction";
 import { Badge, Button, IconButton, TooltipBubble } from "./primitives";
+import { SidebarCapsule, UpdateAction, UpdateProgress } from "./UpdateCapsule";
 import { externalSessionSourceLabel } from "../externalSession";
 import { sessionMenuItems } from "./sessionActions";
 import { AssistantAvatar, assistantAvatarPreset, DEFAULT_ASSISTANT_AVATAR } from "./studio";
@@ -730,7 +731,7 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
               <Text
                 style={{
                   ...textStyle("label", { color: palette().chromeText }),
-                  fontWeight: current() ? "600" : "500",
+                  fontWeight: uiFontWeight(current() ? "600" : "500"),
                   flexShrink: 0,
                   maxWidth: "65%",
                   numberOfLines: 1,
@@ -824,7 +825,7 @@ function DevRouteTag(props: { node: DeviceTreeNode }) {
           testID={`sidebar-device-dev-route-${props.node.deviceId || "local"}`}
           style={{
             ...textStyle("micro", { color: palette().chromeTextMuted, tabular: true }),
-            fontWeight: "500",
+            fontWeight: uiFontWeight("500"),
             flexShrink: 0,
             numberOfLines: 1,
           }}
@@ -833,6 +834,53 @@ function DevRouteTag(props: { node: DeviceTreeNode }) {
         </Text>
       )}
     </If>
+  );
+}
+
+function DeviceUpdateControl(props: { node: DeviceTreeNode }) {
+  const update = () => props.node.peerUpdate;
+  const sending = signal(false);
+  const phase = () => update()?.phase;
+  const restarting = () => phase() === "restarting";
+  const downloading = () => phase() === "downloading" || sending();
+  const fraction = () => {
+    const percent = update()?.percent;
+    return percent == null ? null : percent / 100;
+  };
+  const status = () => {
+    if (restarting()) return tr("tree.peerUpdate.restarting");
+    const progress = formatPercent(fraction());
+    return !progress
+      ? tr("tree.peerUpdate.downloading")
+      : tr("tree.peerUpdate.progress", { progress });
+  };
+  const start = async () => {
+    const offered = update();
+    if (!offered || sending()) return;
+    sending.set(true);
+    try {
+      await invokeCommand<void>("fleet_update_peer", { deviceId: props.node.deviceId, version: offered.version });
+    } catch {
+      pushToast(tr("tree.peerUpdate.failed"), "error");
+    } finally {
+      sending.set(false);
+    }
+  };
+  return (
+    <>
+      <If when={!sending() && (phase() === "available" || phase() === "failed")}>
+        <UpdateAction
+          accessibilityLabel={tr("tree.peerUpdate.start", { device: props.node.name, version: update()?.version ?? "" })}
+          tooltip={phase() === "failed" ? "Retry update" : undefined}
+          testID={`sidebar-device-update-${props.node.deviceId}`}
+          onPress={() => void start()}
+        />
+      </If>
+      <If when={downloading() || restarting()}>
+        <UpdateProgress fraction={fraction()} restarting={restarting()} accessibilityLabel={status()}
+          testID={`sidebar-device-update-progress-${props.node.deviceId}`} />
+      </If>
+    </>
   );
 }
 
@@ -877,7 +925,7 @@ function DeviceSection(props: { node: DeviceTreeNode; onNavigate?: () => void })
             <If when={!(hovered() || menuOpen())}>
               <DevRouteTag node={props.node} />
             </If>
-            <If when={!(hovered() || menuOpen() || alwaysShowRowActions())}>
+            <If when={props.node.peerUpdate?.phase !== "restarting" && !(hovered() || menuOpen() || alwaysShowRowActions())}>
               <DeviceState node={props.node} />
             </If>
             <If when={hovered() || menuOpen() || alwaysShowRowActions()}>
@@ -908,7 +956,7 @@ function DeviceSection(props: { node: DeviceTreeNode; onNavigate?: () => void })
           <Text
             style={{
               ...textStyle("caption", { uppercase: true, color: palette().chromeTextMuted }),
-              fontWeight: "600",
+              fontWeight: uiFontWeight("600"),
               opacity: offline() ? 0.6 : 1,
               flexShrink: 1,
               minWidth: 0,
@@ -918,31 +966,12 @@ function DeviceSection(props: { node: DeviceTreeNode; onNavigate?: () => void })
           >
             {props.node.name}
           </Text>
+          <DeviceUpdateControl node={props.node} />
           <If when={props.node.isClient}>
-            <View
+            <SidebarCapsule
               testID={`sidebar-device-this-device-${id()}`}
-              style={{
-                paddingHorizontal: space.chip,
-                paddingVertical: space.hair,
-                borderRadius: radii.pill,
-                borderCurve: "continuous",
-                backgroundColor: palette().chromeTextMuted,
-                alignItems: "center",
-                justifyContent: "center",
-                flexShrink: 0,
-              }}
-            >
-              <Text
-                style={{
-                  ...textStyle("micro", { color: palette().chromeBg }),
-                  fontWeight: "500",
-                  fontVariant: undefined,
-                  numberOfLines: 1,
-                }}
-              >
-                {tr("device.thisDevice")}
-              </Text>
-            </View>
+              label={tr("device.thisDevice")}
+            />
           </If>
           {/* The fold state, shown while pointed at (a folded device always says so). */}
           <If when={hovered() || !open()}>

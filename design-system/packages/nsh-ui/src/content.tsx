@@ -1,6 +1,7 @@
 import { cleanup, createAnimatedValue, effect, Image, lifecycle, reduceMotion, Scroll, signal, Text, View,
   type ImageProps, type JSX, type ScrollProps, type ScrollRef, type StyleProp, type TextStyle, type ViewProps, type ViewStyle } from "nsh";
-import { sizeToken, space, TextLabel, token, useAppearance } from "./appearance";
+import { sizeToken, space, TextLabel, token, useAppearance, uiFontWeight } from "./appearance";
+import { desktopWheelLineHeight } from "./motion";
 import { cardFrameStyle } from "./surfaces";
 
 type SurfaceStyle = StyleProp<ViewStyle>;
@@ -35,7 +36,7 @@ export function Avatar(props: {
       alignItems: "center", justifyContent: "center", backgroundColor: token("color.surface.tertiary") }, props.style]}>
     <If when={props.src && props.src !== broken()} else={props.children ??
       <Text adjustsFontSizeToFit style={{ fontFamily: useAppearance().fontFamily, fontSize: size() * 0.38,
-        fontWeight: "600", color: token("color.content.secondary"), numberOfLines: 1,
+        fontWeight: uiFontWeight("600"), color: token("color.content.secondary"), numberOfLines: 1,
         maxWidth: "100%", maxHeight: "100%" }}>{initials()}</Text>}>
       <Image src={props.src!} onError={() => broken.set(props.src)} style={{ width: size(), height: size(), borderRadius: radius(), objectFit: "cover" }} />
     </If>
@@ -182,7 +183,7 @@ function withZeroAlpha(color: string): string {
   return "transparent";
 }
 
-export function ScrollArea(props: Pick<ScrollProps, "onScroll" | "smoothWheel" | "pagingEnabled" | "role"> & {
+export function ScrollArea(props: Pick<ScrollProps, "onScroll" | "smoothWheel" | "wheelLineHeight" | "pagingEnabled" | "role"> & {
   children?: JSX.Element; orientation?: "horizontal" | "vertical";
   scrollbarVisibility?: "auto" | "hover" | "always" | "hidden"; label?: string; edgeFade?: boolean; edgeColor?: string;
   scrollRef?: (ref: ScrollRef | null) => void; contentStyle?: SurfaceStyle; style?: SurfaceStyle; testID?: string;
@@ -225,7 +226,7 @@ export function ScrollArea(props: Pick<ScrollProps, "onScroll" | "smoothWheel" |
   return <View onLayout={props.onLayout} style={[{ minWidth: 0, minHeight: 0, position: "relative" }, props.style]}>
     <Scroll testID={props.testID} ref={node => { if (typeof props.scrollRef === "function") props.scrollRef(node); }}
       role={props.role} accessibilityLabel={props.label} horizontal={horizontal()}
-      smoothWheel={props.smoothWheel ?? true} pagingEnabled={props.pagingEnabled}
+      smoothWheel={props.smoothWheel ?? true} wheelLineHeight={props.wheelLineHeight ?? desktopWheelLineHeight()} pagingEnabled={props.pagingEnabled}
       scrollEventThrottle={props.onScroll ? 8 : props.edgeFade ? 32 : undefined}
       scrollbar={props.scrollbarVisibility !== "hidden" && (!hoverScrollbar() || hovered())}
       onMouseEnter={hoverScrollbar() ? (() => hovered.set(true)) : undefined}
@@ -283,8 +284,8 @@ export function RollingText(props: { text: string; transitionKey?: string | numb
     if (reduceMotion()) return;
     offset.set(16);
     fade.set(0);
-    void offset.timing(0, { duration: 210, easing: "easeOut" });
-    void fade.timing(1, { duration: 210, easing: "easeOut" });
+    void offset.timing(0, { duration: 210, easing: "linear" });
+    void fade.timing(1, { duration: 210, easing: "linear" });
   });
   effect(() => {
     if (moving()) {

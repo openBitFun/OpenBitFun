@@ -31,6 +31,7 @@ import {
   typeScale,
   uiFontBasePx,
   type Palette,
+  uiFontWeight,
 } from "../theme";
 
 /**
@@ -123,14 +124,14 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
     },
     heading: {
       color: p.text,
-      fontWeight: "600",
+      fontWeight: uiFontWeight("600"),
       marginTop: compact ? 8 : 10,
       marginBottom: 0,
       lineHeight: textLineHeight(h2Size, 1.35),
     },
     heading1: {
       fontSize: textSize(h1Size),
-      fontWeight: "600",
+      fontWeight: uiFontWeight("600"),
       lineHeight: textLineHeight(h1Size, 1.28),
       letterSpacing: textTracking(h1Size),
       marginTop: compact ? 10 : 14,
@@ -138,7 +139,7 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
     },
     heading2: {
       fontSize: textSize(h2Size),
-      fontWeight: "600",
+      fontWeight: uiFontWeight("600"),
       lineHeight: textLineHeight(h2Size, 1.34),
       letterSpacing: textTracking(h2Size),
       marginTop: compact ? 8 : 12,
@@ -146,7 +147,7 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
     },
     heading3: {
       fontSize: textSize(h3Size),
-      fontWeight: "600",
+      fontWeight: uiFontWeight("600"),
       lineHeight: textLineHeight(h3Size, 1.38),
       letterSpacing: textTracking(h3Size),
       marginTop: compact ? 6 : 8,
@@ -154,7 +155,7 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
     },
     heading4: {
       fontSize: textSize(base),
-      fontWeight: "600",
+      fontWeight: uiFontWeight("600"),
       lineHeight: textLineHeight(base, 1.42),
       letterSpacing: textTracking(base),
       marginTop: compact ? 4 : 6,
@@ -162,7 +163,7 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
     },
     heading5: {
       fontSize: textSize(h5Size),
-      fontWeight: "600",
+      fontWeight: uiFontWeight("600"),
       lineHeight: textLineHeight(h5Size, 1.42),
       color: p.textSecondary,
       marginTop: compact ? 4 : 6,
@@ -170,7 +171,7 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
     },
     heading6: {
       fontSize: textSize(h6Size),
-      fontWeight: "600",
+      fontWeight: uiFontWeight("600"),
       lineHeight: textLineHeight(h6Size, 1.42),
       color: p.textMuted,
       marginTop: compact ? 4 : 6,
@@ -304,7 +305,7 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
       paddingVertical: 1,
     },
     strong: {
-      fontWeight: "600",
+      fontWeight: uiFontWeight("600"),
       color: p.text,
     },
     emphasis: {
@@ -342,32 +343,27 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
       marginTop: compact ? 2 : 4,
       marginBottom: compact ? 2 : 4,
     },
+    // NSH draws top/left on the grid and right/bottom on each cell.
+    // A second border or rounded clip on the scroll wrapper doubles those edges.
     table: {
-      borderRadius: 10,
-      borderCurve: "continuous",
-      borderWidth: 1,
-      borderColor: p.borderSubtle,
-      backgroundColor: p.surfaceTertiary,
       marginTop: compact ? 2 : 4,
       marginBottom: compact ? 2 : 4,
-      overflow: "hidden",
+    },
+    tableGrid: {
+      borderColor: p.borderSubtle,
+      backgroundColor: p.surfaceTertiary,
     },
     tableHead: {
       backgroundColor: p.surfaceSubtle,
     },
-    tableRow: {
-      borderBottomWidth: 1,
-      borderColor: p.borderSubtle,
-    },
     tableCell: {
-      paddingHorizontal: 12,
-      paddingVertical: 8,
+      borderColor: p.borderSubtle,
       fontSize: textSize(tableBase),
       lineHeight: textLineHeight(tableBase, 1.48),
       color: p.text,
     },
     tableHeaderCell: {
-      fontWeight: "600",
+      fontWeight: uiFontWeight("600"),
       color: p.text,
     },
     rule: {
@@ -390,7 +386,7 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
     },
     summary: {
       color: p.text,
-      fontWeight: "600",
+      fontWeight: uiFontWeight("600"),
     },
     summaryMarker: {
       color: p.textMuted,
@@ -550,7 +546,7 @@ function buildDiffViewStyles(p: Palette): DiffViewStyles {
       paddingHorizontal: 12,
       paddingVertical: 7,
       fontSize: textSize(12),
-      fontWeight: "600",
+      fontWeight: uiFontWeight("600"),
     },
     lineSelected: {
       backgroundColor: p.accentSoft,
@@ -598,7 +594,7 @@ function buildEditorStyles(p: Palette): EditorStyles {
     },
     activeLineNumber: {
       color: p.text,
-      fontWeight: "600",
+      fontWeight: uiFontWeight("600"),
     },
     foldMarker: {
       color: p.textMuted,

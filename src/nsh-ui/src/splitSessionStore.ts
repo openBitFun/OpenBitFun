@@ -73,6 +73,7 @@ import {
   notifySessionCreated,
   registerSecondaryPaneBridge,
   rememberSubagentSession,
+  rememberWorkspaceSessionSummaries,
   replacePrimaryPaneFromTransfer,
   runningTurns,
   runStep,
@@ -940,13 +941,31 @@ export async function createSecondarySession(
       device ? { target: device } : undefined,
     );
     refreshCreatedSessionRow(targetWs, device, created?.sessionId);
-    if (!created?.sessionId) return;
-    if (!created.reused) {
-      const createdModel = (created.modelId ?? created.modelName ?? "").trim() || undefined;
-      notifySessionCreated({ sessionId: created.sessionId, deviceId: device, workspaceId: targetWs, modelId: createdModel });
+    if (created?.sessionId) {
+      if (!created.reused) {
+        const createdModel = (created.modelId ?? created.modelName ?? "").trim() || undefined;
+        notifySessionCreated({ sessionId: created.sessionId, deviceId: device, workspaceId: targetWs, modelId: createdModel });
+      }
+      if (secondarySessionKey() !== originalSession || splitPaneOpen() !== wasOpen) return;
+      if (created.reused) {
+        selectSecondarySession(created.sessionId, device, targetWs);
+        return;
+      }
+      rememberWorkspaceSessionSummaries(device, [{
+        sessionId: created.sessionId,
+        sessionName: created.sessionName || tr("nav.newSession"),
+        agentType: created.agentType || agentType || chosenAgentType(),
+        workspaceId: targetWs,
+        ...(device ? { deviceId: device } : {}),
+        status: "active",
+        persistedStatus: "active",
+        createdAt: Date.now(),
+        lastActiveAt: Date.now(),
+        lastUpdated: Date.now(),
+        messageCount: 0,
+      }]);
+      selectSecondarySession(created.sessionId, device, targetWs, { freshlyCreated: true });
     }
-    if (secondarySessionKey() !== originalSession || splitPaneOpen() !== wasOpen) return;
-    selectSecondarySession(created.sessionId, device, targetWs, { freshlyCreated: !created.reused });
   });
 }
 

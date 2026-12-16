@@ -13,7 +13,7 @@ import { backendConnection, fleetActive } from "./bridge";
 import { sessionsWithUnsavedBoards } from "./sessionWhiteboard";
 import { sessionsWithDrafts } from "./composerDraftStore";
 import { localDeviceId } from "./devicePrefsStore";
-import { fleetDevices } from "./fleetStore";
+import { fleetDevices, reconcileLiveSessionTitle } from "./fleetStore";
 import type { FleetDevice, FleetRouteKind } from "./fleetTypes";
 import { tr } from "./i18n";
 import { resolveDefaultAgentMode } from "./agentModeStore";
@@ -37,6 +37,7 @@ import {
   isSessionArchived,
   navigateScene,
   onSessionCreated,
+  onSessionTitlePatched,
   rememberWorkspaceSessionSummaries,
   secondarySessionDevice,
   secondarySessionId,
@@ -92,6 +93,7 @@ export interface DeviceTreeNode {
   state: string;
   asOfMs?: number;
   version?: string;
+  peerUpdate?: FleetDevice["peerUpdate"];
   // TEMPORARY (dev diagnostics): Link route kind & latency for the sidebar header tag; remove/comment out before release.
   routeKind?: FleetRouteKind;
   routeLatencyMs?: number;
@@ -114,7 +116,9 @@ export function isRuntimeFleetDevice(device: FleetDevice): boolean {
  * and open-session offline notices.
  */
 export function isSidebarFleetDevice(device: FleetDevice): boolean {
-  return isRuntimeFleetDevice(device) && (device.isClientDevice || deviceException(device.state) !== "offline");
+  return isRuntimeFleetDevice(device) && (
+    device.isClientDevice || device.peerUpdate?.phase === "restarting" || deviceException(device.state) !== "offline"
+  );
 }
 
 /**
@@ -171,6 +175,32 @@ function currentCatalogue() {
   }
   return catalogue;
 }
+
+onSessionTitlePatched(({ sessionId, deviceId, workspaceId, title }) => {
+  const catalogue = catalogues.get(backendConnection());
+  if (!catalogue) return;
+  const pageDevice = fleetActive() ? deviceId : (localDeviceId() ?? "");
+  const exactKey = workspaceId ? pageKey(pageDevice, workspaceId) : null;
+  const prefix = `${pageDevice}/`;
+  catalogue.pages.update(all => {
+    let changed = false;
+    const next: Record<string, WorkspacePage> = { ...all };
+    for (const [key, page] of Object.entries(all)) {
+      if (exactKey ? key !== exactKey : !key.startsWith(prefix)) continue;
+      let pageChanged = false;
+      const rows = page.rows.map(row => {
+        if (row.sessionId !== sessionId || row.sessionName === title) return row;
+        pageChanged = true;
+        return { ...row, sessionName: title };
+      });
+      if (pageChanged) {
+        next[key] = { ...page, rows };
+        changed = true;
+      }
+    }
+    return changed ? next : all;
+  });
+});
 /** Sessions a "Show more" asks the owning device for at a time. */
 export const SESSION_PAGE = 20;
 
@@ -207,10 +237,22 @@ export function loadWorkspaceSessions(
       const target = fleetActive() && deviceId ? { target: deviceId } : undefined;
       const page = await listSessions(workspaceId, count, undefined, { ...target, ...query });
       if (publishing.get(key) === load && (!query?.refreshExternalDiscovery || page.discoveryRefreshed)) {
-        const rows = (page.sessions ?? []).filter(row => !isSessionArchived(row));
+        const effectiveDevice = fleetActive() ? deviceId : "";
+        const rows = (page.sessions ?? [])
+          .filter(row => !isSessionArchived(row))
+          .map(row => {
+            const resolved = reconcileLiveSessionTitle(
+              effectiveDevice,
+              row.sessionId,
+              row.sessionName,
+              connection,
+              row.workspaceId || workspaceId,
+            );
+            return resolved === row.sessionName ? row : { ...row, sessionName: resolved };
+          });
         const total = Math.max(rows.length, page.totalTopLevelCount ?? 0);
         pages.update(all => ({ ...all, [key]: { rows, total, count } }));
-        rememberWorkspaceSessionSummaries(fleetActive() ? deviceId : "", rows, connection);
+        rememberWorkspaceSessionSummaries(effectiveDevice, rows, connection);
       }
       return page;
     } catch (error) {
@@ -343,6 +385,7 @@ function buildDeviceTree(): DeviceTreeNode[] {
           state: device.state,
           asOfMs: device.asOfMs,
           version: device.version,
+          peerUpdate: device.peerUpdate,
           // TEMPORARY (dev diagnostics): Link route kind & latency for the sidebar header tag.
           routeKind: device.route?.kind,
           routeLatencyMs: device.route?.latencyMs,
@@ -431,7 +474,7 @@ function reuseTreeNode(held: DeviceTreeNode, fresh: DeviceTreeNode): DeviceTreeN
  * (and so does the list), so a status change on one session rebuilds that row
  * and its parents only.
  */
-export const deviceTree = computed<DeviceTreeNode[]>(previous =>
+export const deviceTree = computed<DeviceTreeNode[]>((previous: DeviceTreeNode[] | undefined) =>
   reuseRows(previous, buildDeviceTree(), node => node.deviceId, reuseTreeNode),
 );
 

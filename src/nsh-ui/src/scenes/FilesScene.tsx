@@ -180,6 +180,7 @@ import {
   textSize,
   textStyle,
   touchSlop,
+  uiFontWeight,
 } from "../theme";
 import { deviceException, stateColor } from "../ui/fleet";
 import { Icon, type IconName } from "../ui/icons";
@@ -207,6 +208,7 @@ import {
   rotatingChevronStyle,
   Spinner,
   tactileActiveStyle,
+  desktopWheelLineHeight,
 } from "../ui/motion";
 import { createImageViewState, ImageViewerSurface } from "../ui/ImageLightbox";
 import { PdfReviewWorkspace } from "../ui/PdfReviewWorkspace";
@@ -974,7 +976,7 @@ function PendingEditBar() {
             <Text
               style={{
                 ...textStyle("caption", { color: palette().text }),
-                fontWeight: "600",
+                fontWeight: uiFontWeight("600"),
                 flexShrink: 0,
               }}
             >
@@ -1086,7 +1088,7 @@ function ChangedFiles(props: { compact?: boolean }) {
         <Text
           style={{
             ...textStyle("caption", { color: palette().textSecondary, tabular: true }),
-            fontWeight: "600",
+            fontWeight: uiFontWeight("600"),
             flexShrink: 0,
           }}
         >
@@ -1123,7 +1125,7 @@ function ChangedFiles(props: { compact?: boolean }) {
         <Text
           style={{
             ...textStyle("caption", { color: palette().textMuted }),
-            fontWeight: "500",
+            fontWeight: uiFontWeight("500"),
             flexShrink: 0,
           }}
         >
@@ -1131,7 +1133,7 @@ function ChangedFiles(props: { compact?: boolean }) {
         </Text>
       </View>
       <If when={gitListOpen()}>
-        <Scroll smoothWheel style={{ maxHeight: props.compact ? 120 : 176, minHeight: 0 }}>
+        <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ maxHeight: props.compact ? 120 : 176, minHeight: 0 }}>
           <View style={{ paddingHorizontal: space.xs, paddingBottom: space.xs, gap: 2 }}>
             <List<string> viewport="parent" each={changedPaths()} keyExtractor={path => path}
               estimatedItemSize={compactLayout() ? WORKBENCH_TOUCH_MIN : layout.navItemHeight}
@@ -1163,7 +1165,7 @@ function ChangedFileRow(props: { path: string }) {
           <Text
             style={{
               ...textStyle("caption", { color: palette().text }),
-              fontWeight: openFile()?.path === props.path ? "600" : "500",
+              fontWeight: uiFontWeight(openFile()?.path === props.path ? "600" : "500"),
               flexShrink: 1,
               minWidth: 0,
               numberOfLines: 1,
@@ -1264,7 +1266,7 @@ function SearchMatchRow(props: { hit: SearchHit; onOpen: () => void }) {
             style={{
               ...style(),
               color: palette().text,
-              fontWeight: "600",
+              fontWeight: uiFontWeight("600"),
               backgroundColor: palette().accentSoft,
             }}
           >
@@ -1310,7 +1312,7 @@ function SearchResults(props: { compact?: boolean; onOpenDetail: () => void }) {
             flex: 1,
             minWidth: 0,
             ...textStyle("caption", { color: palette().textMuted, tabular: true }),
-            fontWeight: "600",
+            fontWeight: uiFontWeight("600"),
             numberOfLines: 1,
           }}
         >
@@ -1335,7 +1337,7 @@ function SearchResults(props: { compact?: boolean; onOpenDetail: () => void }) {
           onPress={clearFileSearchResults}
         />
       </View>
-      <Scroll smoothWheel style={{ maxHeight: props.compact ? 160 : 280, minHeight: 0 }}>
+      <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ maxHeight: props.compact ? 160 : 280, minHeight: 0 }}>
         <View style={{ paddingHorizontal: space.xs, paddingBottom: space.xs, paddingTop: 2, gap: 2 }}>
           <List<SearchRow> viewport="parent" each={searchRows().rows} keyExtractor={row => row.key}
             estimatedItemSize={compactLayout() ? WORKBENCH_TOUCH_MIN : layout.navItemHeight}
@@ -1368,7 +1370,7 @@ function SearchResults(props: { compact?: boolean; onOpenDetail: () => void }) {
                   <Text
                     style={{
                       ...textStyle("label", { color: palette().text }),
-                      fontWeight: "500",
+                      fontWeight: uiFontWeight("500"),
                       flexShrink: 0,
                       maxWidth: "60%",
                       numberOfLines: 1,
@@ -1551,11 +1553,11 @@ function renderExplorerRow(
                     : palette().textSecondary,
           }),
           fontWeight:
-            selectedPath() === entry.id
+            uiFontWeight(selectedPath() === entry.id
               ? "600"
               : entry.folder || knownDirectoryPaths().has(entry.id)
                 ? "500"
-                : "400",
+                : "400"),
           numberOfLines: 1,
           textOverflow: "ellipsis-middle",
         }}
@@ -1684,7 +1686,7 @@ function FileTree(props: {
           <Text
             style={{
               ...textStyle("label"),
-              fontWeight: "600", flexShrink: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis",
+              fontWeight: uiFontWeight("600"), flexShrink: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis",
             }}
           >
             {tr("files.explorer")}
@@ -2195,7 +2197,7 @@ function OpenFileTabChip(props: {
             ...textStyle("caption", {
               color: active() ? palette().text : palette().textSecondary,
             }),
-            fontWeight: active() ? "600" : "500",
+            fontWeight: uiFontWeight(active() ? "600" : "500"),
             textDecorationLine: changedOnDisk()[props.path] === "deleted" ? "line-through" : "none",
             numberOfLines: 1,
             textOverflow: "ellipsis-middle",
@@ -2252,6 +2254,7 @@ function OpenFileTabStrip(props: { compact?: boolean }) {
       else={<View style={{ flex: 1 }} />}
     >
       <Scroll
+        wheelLineHeight={desktopWheelLineHeight()}
         smoothWheel
         horizontal
         onLayout={event => tabStripWidth.set(Math.round(event.bounds.size.width))}
@@ -3189,7 +3192,7 @@ function PreviewBody(props: { compact?: boolean; onDiffStats: (stats: DiffStats)
           </If>
           <If when={markdownMode() === "preview"}>
             <ReadOnlyPreviewBar file={file()} compact={props.compact} />
-            <Scroll smoothWheel style={{ flex: 1, minHeight: 0 }}>
+            <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }}>
               <View style={{ padding: props.compact ? space.lg : space.x3l, alignItems: "center" }}>
                 <View style={{ width: "100%", maxWidth: layout.conversationWidth }}>
                   <If when={openPlan()} else={renderMarkdown(editingContent() ?? file().content, file().path)}>
@@ -3253,7 +3256,7 @@ function PreviewBody(props: { compact?: boolean; onDiffStats: (stats: DiffStats)
                 }}
               />
               <View style={{ flex: 1 - markdownSplitRatio(), minWidth: 240, minHeight: 0, overflow: "hidden", flexDirection: "column" }}>
-                <Scroll smoothWheel style={{ flex: 1, minHeight: 0 }}>
+                <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }}>
                   <View style={{ padding: space.xl, alignItems: "center" }}>
                     <View style={{ width: "100%", maxWidth: layout.conversationWidth }}>
                       <MarkdownPreview
@@ -3463,7 +3466,7 @@ function PreviewBody(props: { compact?: boolean; onDiffStats: (stats: DiffStats)
                 }
               >
                 {/* Word, slides and sheets, converted to Markdown by the device that owns the workspace. */}
-                <Scroll smoothWheel style={{ flex: 1, minHeight: 0 }}>
+                <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }}>
                   <View style={{ padding: props.compact ? space.md : space.xl, alignItems: "center" }}>
                     <View style={{ width: "100%", maxWidth: layout.conversationWidth }}>
                       <MarkdownPreview
@@ -3487,7 +3490,7 @@ function PreviewBody(props: { compact?: boolean; onDiffStats: (stats: DiffStats)
             <View style={{ flex: 1, minHeight: 0, padding: space.md, gap: space.sm }}>
               <If when={file().note}>{note => <Text style={textStyle("caption")}>{note()}</Text>}</If>
               <If when={file().archiveEntries?.length} else={<If when={!file().note}><Text>{tr("files.archiveEmpty")}</Text></If>}>
-                <List<string> each={file().archiveEntries ?? []} estimatedItemSize={32} smoothWheel
+                <List<string> wheelLineHeight={desktopWheelLineHeight()} each={file().archiveEntries ?? []} estimatedItemSize={32} smoothWheel
                   accessibilityLabel="file-archive-entries" style={{ flex: 1 }}>
                   {name => <Text style={{ ...textStyle("body"), fontFamily: fontMono(), paddingVertical: space.xs }}>{name()}</Text>}
                 </List>
@@ -3960,7 +3963,7 @@ function Preview(props: { compact?: boolean; stacked?: boolean; onBack?: () => v
                 <Text
                   style={{
                     ...textStyle("caption", { color: palette().warning }),
-                    fontWeight: "600",
+                    fontWeight: uiFontWeight("600"),
                     flexShrink: 0,
                   }}
                 >

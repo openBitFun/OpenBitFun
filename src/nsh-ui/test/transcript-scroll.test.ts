@@ -1,12 +1,25 @@
 // Verifies intent-aware transcript auto-follow: immediate upward wheel/drag/scroll
-// detach with zero fight, macOS overscroll bounce & reflow immunity, single-rAF
-// coalesced bottom-following (no JS scrollToOffset chase loop), coarse threshold
+// detach with zero fight, macOS overscroll bounce & reflow immunity, 120Hz
+// velocity-continuous critically-damped spring tail-following, coarse threshold
 // signals, and active-scroll hover suppression.
 
 import { expect, test } from "nsh/test";
 import type { ScrollEvent, WheelEvent } from "nsh";
-import { canAnimateTranscriptScroll, createTranscriptScrollController, type ScrollContainerTarget } from "../src/transcriptScroll";
-import { buildTranscriptBlockProjection, TRANSCRIPT_TURN_GAP, type TurnRow } from "../src/transcript/projection";
+import {
+  canAnimateTranscriptScroll,
+  createTranscriptScrollController,
+  stepFollowSpring,
+  type ScrollContainerTarget,
+} from "../src/transcriptScroll";
+import {
+  blocksForLiveTurn,
+  blocksForSingleTurn,
+  buildLiveDisplayBlocks,
+  buildTranscriptBlockProjection,
+  TRANSCRIPT_TURN_GAP,
+  type TurnRow,
+} from "../src/transcript/projection";
+import { hasVisibleTextFrom, type LiveModelRound } from "../src/agentEvents";
 
 function scrollEvent(y: number, contentHeight: number, viewportHeight = 600): ScrollEvent {
   return {
@@ -225,7 +238,7 @@ test("drag gestures pause chasing and never fight the user", () => {
   expect(h.ctrl.following()).toBe(false);
 });
 
-test("line wraps coalesce into one native glide and cancel immediately on upward wheel", () => {
+test("line wraps coalesce into one 120Hz spring glide and cancel immediately on upward wheel", () => {
   const h = createHarness();
   h.ctrl.handleScroll(scrollEvent(600, 1200, 600));
   h.calls.length = 0;
@@ -237,38 +250,102 @@ test("line wraps coalesce into one native glide and cancel immediately on upward
   expect(h.pendingFrameCount()).toBe(1);
   expect(h.calls.length).toBe(0);
 
-  h.flushFrame();
+  // First 120Hz frame moves immediately without stalling or overshoot.
+  h.flushFrame(8.33);
   expect(h.calls.length).toBe(1);
-  expect(h.calls[0]).toEqual({ kind: "offset", offset: 644, animated: true });
-  expect(h.pendingFrameCount()).toBe(0);
-
-  // Interrupting a queued follow rAF with upward wheel cancels it cleanly.
-  h.calls.length = 0;
-  h.ctrl.handleTailResize(22);
+  expect(h.calls[0]!.kind).toBe("offset");
+  expect(h.calls[0]!.animated).toBe(false);
+  expect(h.calls[0]!.offset!).toBeGreaterThan(600);
+  expect(h.calls[0]!.offset!).toBeLessThan(644);
   expect(h.pendingFrameCount()).toBe(1);
+
+  // Interrupting an in-flight spring with upward wheel cancels it immediately.
+  h.calls.length = 0;
   h.ctrl.handleWheel(wheelEvent(-8));
   expect(h.ctrl.following()).toBe(false);
   expect(h.pendingFrameCount()).toBe(0);
-  h.flushFrame();
+  h.flushFrame(8.33);
   expect(h.calls.length).toBe(0);
 });
 
-test("new measurements retarget a glide without chasing its frames or animating a page replacement", () => {
+test("new measurements retarget the 120Hz spring smoothly without velocity reset or animating a page replacement", () => {
   const h = createHarness();
   h.ctrl.handleScroll(scrollEvent(600, 1200));
   h.ctrl.handleTailResize(24);
   h.ctrl.handleScroll(scrollEvent(600, 1224));
-  h.flushFrame();
-  expect(h.calls).toEqual([{ kind: "offset", offset: 624, animated: true }]);
-  h.ctrl.handleScroll(scrollEvent(612, 1224));
+
+  // Step 4 frames at 120Hz toward 624, feeding native onScroll back each frame.
+  let prevOffset = 600;
+  for (let i = 0; i < 4; i += 1) {
+    h.flushFrame(8.33);
+    const call = h.calls.at(-1)!;
+    expect(call.kind).toBe("offset");
+    expect(call.animated).toBe(false);
+    expect(call.offset!).toBeGreaterThan(prevOffset);
+    expect(call.offset!).toBeLessThanOrEqual(624);
+    prevOffset = call.offset!;
+    h.ctrl.handleScroll(scrollEvent(prevOffset, 1224));
+  }
+
+  // Content grows again mid-flight: spring keeps moving monotonically toward 648 without stalling.
+  h.ctrl.handleScroll(scrollEvent(prevOffset, 1248));
+  h.flushFrame(8.33);
+  const nextCall = h.calls.at(-1)!;
+  expect(nextCall.kind).toBe("offset");
+  expect(nextCall.animated).toBe(false);
+  expect(nextCall.offset!).toBeGreaterThan(prevOffset);
+  expect(nextCall.offset!).toBeLessThanOrEqual(648);
+
+  // Run until settled: lands exactly at 648 with zero overshoot.
+  for (let i = 0; i < 60 && h.pendingFrameCount() > 0; i += 1) {
+    h.flushFrame(8.33);
+    const cur = h.calls.at(-1)!.offset!;
+    expect(cur).toBeLessThanOrEqual(648.01);
+    h.ctrl.handleScroll(scrollEvent(cur, 1248));
+  }
+  expect(Math.abs(h.calls.at(-1)!.offset! - 648)).toBeLessThan(0.01);
   expect(h.pendingFrameCount()).toBe(0);
-  h.ctrl.handleScroll(scrollEvent(617, 1248));
-  h.flushFrame();
-  expect(h.calls[1]).toEqual({ kind: "offset", offset: 648, animated: true });
+
+  // Jumps exceeding one full viewport still snap instead of flying across unmounted cells.
+  h.calls.length = 0;
   h.ctrl.handleTailResize(610);
-  h.flushFrame();
-  expect(h.calls[2]).toEqual({ kind: "end", animated: false });
+  h.flushFrame(8.33);
+  expect(h.calls).toEqual([{ kind: "end", animated: false }]);
   expect(h.ctrl.following()).toBe(true);
+});
+
+test("follow spring never pulls backward if native scroll already jumped ahead (e.g. initialScrollAtEnd)", () => {
+  const h = createHarness();
+  h.ctrl.handleScroll(scrollEvent(28, 628, 600));
+  h.calls.length = 0;
+
+  // Tail grows by 26pt and schedules a spring from 28 -> 54.
+  h.ctrl.handleTailResize(26);
+  // Before the spring frame fires, NSH itself advances native offset to 54.
+  h.ctrl.handleScroll(scrollEvent(54, 654, 600));
+  h.flushFrame(8.33);
+
+  // Must never emit an offset < 54 and must stay following.
+  for (const call of h.calls) {
+    if (call.kind === "offset") expect(call.offset!).toBeGreaterThanOrEqual(54);
+  }
+  expect(h.ctrl.following()).toBe(true);
+});
+
+test("critically damped follow spring converges monotonically without overshoot across refresh rates", () => {
+  for (const hz of [60, 90, 120, 144]) {
+    let pos = 0;
+    let vel = 0;
+    const dt = 1 / hz;
+    for (let i = 0; i < hz; i += 1) {
+      const next = stepFollowSpring(pos, vel, 100, dt);
+      expect(next.pos).toBeGreaterThanOrEqual(pos);
+      expect(next.pos).toBeLessThanOrEqual(100.0001);
+      pos = next.pos;
+      vel = next.vel;
+    }
+    expect(Math.abs(pos - 100)).toBeLessThan(0.01);
+  }
 });
 
 test("farFromEnd updates coarsely at threshold and isScrolling settles after scroll activity", () => {
@@ -650,4 +727,208 @@ test("revealing folded steps keeps nearby motion and skips movement over a whole
   ]);
   expect(h.ctrl.following()).toBe(false);
   h.ctrl.dispose();
+});
+
+test("consecutive 120Hz spring frames before native onScroll echoes never rewind or emit decreasing offsets", () => {
+  const h = createHarness();
+  h.ctrl.handleScroll(scrollEvent(6430.83, 7090, 600));
+  h.ctrl.handleTailResize(90);
+  h.calls.length = 0;
+
+  // Fire 4 consecutive 120Hz frames before native delivers any `onScroll` echo.
+  // Even once `springPos - lastClampedY > 8`, the spring must never rewind backward.
+  const emitted: number[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    h.flushFrame(8.33);
+    const call = h.calls.at(-1)!;
+    expect(call.kind).toBe("offset");
+    expect(call.animated).toBe(false);
+    emitted.push(call.offset!);
+  }
+  expect(emitted[0]!).toBeGreaterThan(6430.83);
+  expect(emitted[1]!).toBeGreaterThanOrEqual(emitted[0]!);
+  expect(emitted[2]!).toBeGreaterThanOrEqual(emitted[1]!);
+  expect(emitted[3]!).toBeGreaterThanOrEqual(emitted[2]!);
+  expect(emitted[3]! - 6430.83).toBeGreaterThan(8);
+
+  // Echoing the issued offsets back in FIFO order keeps follow locked.
+  for (const y of emitted) {
+    h.ctrl.handleScroll(scrollEvent(y, 7180, 600));
+    expect(h.ctrl.following()).toBe(true);
+  }
+  h.ctrl.dispose();
+});
+
+test("in-flight scrollToOffset echoing after native ScrollBy or follow_pin keeps follow locked and recovers forward", () => {
+  const h = createHarness();
+  h.ctrl.handleScroll(scrollEvent(5716, 6363, 600));
+  h.ctrl.handleTailResize(30);
+  h.calls.length = 0;
+
+  // Frame 1 issues an absolute spring offset (in flight to native).
+  h.flushFrame(8.33);
+  expect(h.calls.length).toBe(1);
+  const inFlight = h.calls[0]!.offset!;
+  expect(inFlight).toBeGreaterThan(5716);
+
+  // Native `ScrollBy(+35)` or `follow_pin` jumps the viewport ahead to 5751 before `inFlight` lands.
+  h.ctrl.handleScroll(scrollEvent(5751, 6450, 600));
+  expect(h.ctrl.following()).toBe(true);
+
+  // Our own already-issued `scrollToOffset(inFlight)` executes after `ScrollBy` and echoes back.
+  h.calls.length = 0;
+  h.ctrl.handleScroll(scrollEvent(inFlight, 6450, 600));
+  expect(h.ctrl.following()).toBe(true);
+
+  // Recovery advances monotonically from `inFlight` toward 5850 without tripping `highWaterY`.
+  h.flushFrame(8.33);
+  const nextCall = h.calls.at(-1)!;
+  expect(nextCall.kind).toBe("offset");
+  expect(nextCall.offset!).toBeGreaterThan(inFlight);
+  h.ctrl.handleScroll(scrollEvent(nextCall.offset!, 6450, 600));
+  expect(h.ctrl.following()).toBe(true);
+
+  // Once the spring lands and all issued offsets are acknowledged, genuine upward scroll still detaches.
+  for (let i = 0; i < 80 && h.pendingFrameCount() > 0; i += 1) {
+    h.flushFrame(8.33);
+    const cur = h.calls.at(-1)!;
+    if (cur.kind === "offset") h.ctrl.handleScroll(scrollEvent(cur.offset!, 6450, 600));
+  }
+  expect(h.ctrl.following()).toBe(true);
+  h.ctrl.handleScroll(scrollEvent(5840, 6450, 600));
+  expect(h.ctrl.following()).toBe(false);
+  h.ctrl.dispose();
+});
+
+test("notifyPrepended cancels an active pre-prepend spring and guards against stale pre-prepend offsets", () => {
+  const h = createHarness();
+  h.ctrl.handleScroll(scrollEvent(1510, 2110, 600));
+  h.ctrl.handleTailResize(90);
+  h.calls.length = 0;
+
+  // Spring is actively gliding and already dispatched one pre-prepend `scrollToOffset`.
+  h.flushFrame(8.33);
+  const staleOffset = h.calls[0]!.offset!;
+  expect(staleOffset).toBeGreaterThan(1510);
+  expect(staleOffset).toBeLessThan(1600);
+  h.calls.length = 0;
+
+  // `autoBackfill` prepends older turns (+1400pt) while the spring is still mid-glide.
+  h.ctrl.notifyPrepended();
+  // A tail resize arriving before the post-prepend `onScroll` must not write a stale pre-prepend offset.
+  h.ctrl.handleTailResize(8);
+  h.flushFrame(8.33);
+  expect(h.calls).toEqual([{ kind: "end", animated: false }]);
+  expect(h.ctrl.following()).toBe(true);
+  h.calls.length = 0;
+
+  // Native applies prepend `ScrollBy(+1400)` moving offset to 2910, then the stale in-flight write lands.
+  h.ctrl.handleScroll(scrollEvent(2910, 3510, 600));
+  expect(h.ctrl.following()).toBe(true);
+  h.ctrl.handleScroll(scrollEvent(staleOffset, 3510, 600));
+  expect(h.ctrl.following()).toBe(true);
+  expect(h.calls).toEqual([{ kind: "end", animated: false }]);
+
+  // Back at the post-prepend tail, smooth 120Hz spring following resumes in post-prepend coordinates.
+  h.ctrl.handleScroll(scrollEvent(2910, 3510, 600));
+  h.calls.length = 0;
+  h.ctrl.handleTailResize(24);
+  h.flushFrame(8.33);
+  expect(h.calls[0]!.kind).toBe("offset");
+  expect(h.calls[0]!.offset!).toBeGreaterThan(2910);
+  h.ctrl.dispose();
+});
+
+test("structural settle reflow with above-viewport shrink and below-viewport growth keeps follow locked", () => {
+  const h = createHarness();
+  h.ctrl.handleScroll(scrollEvent(1766, 2404, 600));
+  h.ctrl.handleTailResize(38);
+  h.calls.length = 0;
+
+  // Turn settles: structural change triggers `notifyContentChanged`, then NSH emits
+  // negative anchor `ScrollBy(-88)` from a shrinking row above while the footer grows below.
+  h.ctrl.notifyContentChanged();
+  h.advanceClock(8);
+  h.ctrl.handleScroll(scrollEvent(1678, 2443, 600));
+  expect(h.ctrl.following()).toBe(true);
+
+  // Follow recovers cleanly toward the new end (1843) without detaching.
+  h.flushFrame(8.33);
+  const recovery = h.calls.at(-1)!;
+  expect(recovery.kind).toBe("offset");
+  expect(recovery.offset!).toBeGreaterThan(1678);
+  h.ctrl.handleScroll(scrollEvent(1843, 2443, 600));
+  expect(h.ctrl.following()).toBe(true);
+
+  // Contrast: a keyboard/non-wheel upward scroll with unchanged `contentHeight` still detaches
+  // immediately, even inside the reflow grace window.
+  h.ctrl.notifyContentChanged();
+  h.advanceClock(8);
+  h.ctrl.handleScroll(scrollEvent(1830, 2443, 600));
+  expect(h.ctrl.following()).toBe(false);
+  h.ctrl.dispose();
+});
+
+test("whitespace-only text before a tool call does not shift live text cell keys across settle", () => {
+  expect(hasVisibleTextFrom("  \n\nActual reply", 0, 4)).toBe(false);
+  expect(hasVisibleTextFrom("  \n\nActual reply", 4)).toBe(true);
+
+  const liveRound: LiveModelRound = {
+    roundId: "r-1",
+    roundIndex: 0,
+    text: "  \n\nActual reply after tool",
+    thinking: "",
+    tools: [
+      {
+        toolId: "c1",
+        toolName: "Read",
+        detail: "",
+        status: "completed",
+        textOffset: 4,
+      },
+    ],
+    completed: true,
+  };
+
+  const liveDisplay = buildLiveDisplayBlocks([liveRound], () => [liveRound]);
+  expect(liveDisplay.map(b => b.kind)).toEqual(["explore", "liveText"]);
+  expect((liveDisplay[1] as Extract<(typeof liveDisplay)[number], { kind: "liveText" }>).start).toBe(4);
+
+  const liveProjected = blocksForLiveTurn({
+    pane: () => [liveRound],
+    sessionKeyId: "s",
+    liveTurnId: "t1",
+    pendingTurnId: "",
+    userPrompt: { text: "Question", images: [] },
+    liveDisplayBlocks: liveDisplay,
+    awaitingResponse: false,
+    trailingGroupAwaitingNext: false,
+    waitingStartedAt: () => undefined,
+    reserveFooterSpace: true,
+    cardPrefix: "",
+  })!;
+
+  const settledBlocks = blocksForSingleTurn(
+    {
+      key: "s|turn:t1",
+      sessionKey: "s",
+      turn: {
+        turnId: "t1",
+        turnIndex: 0,
+        kind: "user_dialog",
+        settled: true,
+        status: "completed",
+        user: { text: "Question" },
+        items: [
+          { kind: "text", id: "ws", text: "  \n\n" },
+          { kind: "tool", tool: { id: "c1", name: "Read", status: "completed" } },
+          { kind: "text", id: "ans", text: "Actual reply after tool" },
+        ],
+      },
+    },
+    false,
+    new Set(["t1"]),
+  );
+
+  expect(liveProjected.blocks.map(b => b.key)).toEqual(settledBlocks.map(b => b.key));
 });

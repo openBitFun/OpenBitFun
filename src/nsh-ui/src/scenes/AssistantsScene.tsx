@@ -96,6 +96,7 @@ import {
   textTracking,
   touchSlop,
   inputFontSans,
+  uiFontWeight,
 } from "../theme";
 import { stateColor } from "../ui/fleet";
 import { Icon } from "../ui/icons";
@@ -137,6 +138,7 @@ import {
   paintTransition,
   pressTransition,
   tactileActiveStyle,
+  desktopWheelLineHeight,
 } from "../ui/motion";
 import { PopupPresence, PopupOverlay } from "../ui/popupPresence";
 import { FloatingNotice, DropdownMenu, ModalDialog, listRowHoverBg, menuSurfaceStyle, type DropdownMenuItem } from "../ui/overlays";
@@ -444,7 +446,7 @@ function CompanionsRail() {
                 minWidth: 0,
                 color: palette().text,
                 fontSize: textSize(studioCompact() ? studioTitleSize() : 17),
-                fontWeight: "600",
+                fontWeight: uiFontWeight("600"),
                 letterSpacing: textTracking(studioCompact() ? studioTitleSize() : 17),
                 lineHeight: textLineHeight(studioCompact() ? studioTitleSize() : 17, 1.25),
                 numberOfLines: 1,
@@ -497,7 +499,7 @@ function CompanionsRail() {
         </If>
       </View>
 
-      <Scroll smoothWheel style={{ flex: 1, minHeight: 0 }}>
+      <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }}>
         <View
           style={{
             paddingHorizontal: studioCompact() ? studioGutter() : space.sm,
@@ -556,7 +558,7 @@ function CompanionsRail() {
 
 function AssistantLibraryList() {
   return (
-    <Scroll smoothWheel style={{ flex: 1, minHeight: 0 }}>
+    <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }}>
       <LibraryToolbar
         accessibilityLabel="assistants-toolbar"
         fillLeading
@@ -693,7 +695,7 @@ function AvatarPickerLabel(props: { label: string }) {
       style={{
         color: palette().textMuted,
         fontSize: textSize(12),
-        fontWeight: "500",
+        fontWeight: uiFontWeight("500"),
         lineHeight: textLineHeight(12, 1.3),
       }}
     >
@@ -781,7 +783,7 @@ function AvatarPicker(props: { assistant: AssistantWorkspaceView; size: number }
               style={{
                 color: palette().text,
                 fontSize: textSize(13),
-                fontWeight: "600",
+                fontWeight: uiFontWeight("600"),
                 lineHeight: textLineHeight(13, 1.3),
               }}
             >
@@ -921,7 +923,7 @@ function AssistantNameEditor(props: { assistant: AssistantWorkspaceView }) {
               minWidth: 0,
               color: palette().text,
               fontSize: textSize(studioCompact() ? 17 : 22),
-              fontWeight: "600",
+              fontWeight: uiFontWeight("600"),
               letterSpacing: textTracking(studioCompact() ? 17 : 22),
               lineHeight: textLineHeight(studioCompact() ? 17 : 22, 1.25),
               numberOfLines: 1,
@@ -954,7 +956,7 @@ function AssistantNameEditor(props: { assistant: AssistantWorkspaceView }) {
           caretColor: palette().accent,
           fontFamily: inputFontSans(),
           fontSize: textSize(studioCompact() ? 17 : 22),
-          fontWeight: "600",
+          fontWeight: uiFontWeight("600"),
         }}
         onChange={event => assistantNameDraft.set(event.value)}
         onSubmit={() => void commitAssistantNameEdit()}
@@ -987,6 +989,7 @@ function StudioTabs() {
 function AssistantSessionsPane(props: { assistant: AssistantWorkspaceView }) {
   return (
     <Scroll
+      wheelLineHeight={desktopWheelLineHeight()}
       smoothWheel
       style={{ flex: 1, minHeight: 0 }}
       contentStyle={{ paddingHorizontal: studioGutter(), paddingTop: space.xl, paddingBottom: space.lg, alignItems: "center" }}
@@ -1000,7 +1003,7 @@ function AssistantSessionsPane(props: { assistant: AssistantWorkspaceView }) {
                 minWidth: 0,
                 color: palette().textSecondary,
                 fontSize: textSize(13),
-                fontWeight: "600",
+                fontWeight: uiFontWeight("600"),
                 lineHeight: textLineHeight(13, 1.3),
               }}
             >
@@ -1247,7 +1250,7 @@ function PersonaStudioPane() {
                             gap: space.sm,
                           }}
                         >
-                          <Scroll smoothWheel horizontal scrollbar={false} style={{ maxWidth: "100%", minWidth: 0 }}>
+                          <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel horizontal scrollbar={false} style={{ maxWidth: "100%", minWidth: 0 }}>
                             <SegmentedTabs
                               size="sm"
                               options={PERSONA_TAB_OPTIONS}
@@ -1434,6 +1437,7 @@ function PersonaStudioPane() {
                         }
                       >
                         <Scroll
+                          wheelLineHeight={desktopWheelLineHeight()}
                           smoothWheel
                           style={{ flex: 1, minHeight: 0 }}
                           contentStyle={{ paddingHorizontal: studioGutter(), paddingTop: space.sm, paddingBottom: space.xl, alignItems: "center" }}

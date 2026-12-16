@@ -62,7 +62,7 @@ jobs:
     name: Build Shared UI
     if: ${{ inputs.build_desktop_packages || inputs.build_linux_binaries }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
         with:
@@ -72,8 +72,10 @@ jobs:
         id: nsh-web-runtime
         uses: actions/cache/restore@v5
         with:
-          path: target/nsh-runtime
-          key: nsh-web-runtime-v1-${{ hashFiles('scripts/ci/install-nsh.mjs', 'scripts/nsh-motion-runtime.mjs', 'patches/**') }}
+          path: |
+            target/nsh-runtime
+            ~/.nsh
+          key: nsh-web-runtime-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ci/install-nsh.mjs', 'scripts/nsh-motion-runtime.mjs', 'patches/**') }}
 
       - name: Install LLVM tools for the NSH browser runtime
         if: steps.nsh-web-runtime.outputs.cache-hit != 'true'
@@ -180,7 +182,9 @@ jobs:
           steps.nsh-web-runtime.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
-          path: target/nsh-runtime
+          path: |
+            target/nsh-runtime
+            ~/.nsh
           key: ${{ steps.nsh-web-runtime.outputs.cache-primary-key }}
 
       - name: Save NSH native describe cache
@@ -555,20 +559,20 @@ jobs:
 
           case "${{ matrix.platform }}" in
             linux-*)
-              require_one 'native Linux package' target/desktop-nsh/OpenBitFun-nsh_*-linux.tar.gz
+              require_one 'native Linux package' target/desktop-nsh/OpenBitFun-Desktop-*-${{ matrix.platform }}.tar.gz
               ;;
             macos-*)
               bundle="target/${PACKAGE_TARGET}/release/bundle"
               test -x "$bundle/macos/OpenBitFun.app/Contents/MacOS/OpenBitFun"
-              require_one 'macOS DMG' "$bundle"/dmg/*.dmg
-              require_one 'macOS updater archive' "$bundle"/macos/OpenBitFun-nsh_*.app.tar.gz
+              require_one 'macOS DMG' "$bundle"/dmg/OpenBitFun-Desktop-*-${{ matrix.platform }}.dmg
+              require_one 'macOS updater archive' "$bundle"/macos/OpenBitFun-Desktop-*-${{ matrix.platform }}.app.tar.gz
               require_one 'macOS CLI' OpenBitFun-CLI-*-${{ matrix.platform }}.tar.gz
               require_one 'macOS CLI checksum' OpenBitFun-CLI-*-${{ matrix.platform }}.tar.gz.sha256
               ;;
             windows-x64)
               require_one 'Windows CLI' OpenBitFun-CLI-*-windows-x64.zip
               require_one 'Windows CLI checksum' OpenBitFun-CLI-*-windows-x64.zip.sha256
-              require_one 'Windows Installer' target/desktop-nsh/OpenBitFun-nsh_*-windows-installer.exe
+              require_one 'Windows Installer' target/desktop-nsh/OpenBitFun-Desktop-*-windows-x64.exe
               ;;
             *)
               echo "Unsupported package platform: ${{ matrix.platform }}" >&2
@@ -585,10 +589,10 @@ jobs:
           retention-days: ${{ inputs.artifact_retention_days }}
           path: |
             target/*/release/bundle/dmg
-            target/*/release/bundle/macos/OpenBitFun-nsh_*.app.tar.gz
-            target/*/release/bundle/macos/OpenBitFun-nsh_*.app.tar.gz.sig
-            target/desktop-nsh/OpenBitFun-nsh_*-windows-installer.exe
-            target/desktop-nsh/OpenBitFun-nsh_*-linux.tar.gz
+            target/*/release/bundle/macos/OpenBitFun-Desktop-*-macos-*.app.tar.gz
+            target/*/release/bundle/macos/OpenBitFun-Desktop-*-macos-*.app.tar.gz.sig
+            target/desktop-nsh/OpenBitFun-Desktop-*-windows-x64.exe
+            target/desktop-nsh/OpenBitFun-Desktop-*-linux-*.tar.gz
             OpenBitFun-CLI-*.tar.gz
             OpenBitFun-CLI-*.tar.gz.sha256
             OpenBitFun-CLI-*.tar.gz.sig

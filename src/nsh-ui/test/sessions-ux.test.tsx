@@ -78,14 +78,18 @@ test("switching to a blank session keeps the welcome area visible while its tran
   });
   const invoke = backend.handlers["openbitfun.invoke"];
   const load = { release: null as (() => void) | null };
+  let markLoaded!: () => void;
+  const loadStarted = new Promise<void>(resolve => { markLoaded = resolve; });
   let holdTranscript = false;
   backend.handlers["openbitfun.invoke"] = data => {
     const call = data as { action?: string; request?: { session_id?: string } };
     if (!holdTranscript || call.action !== "get_session_transcript_view" || call.request?.session_id !== "session-empty") {
       return invoke(data);
     }
+    holdTranscript = false;
     return new Promise(resolve => {
       load.release = () => resolve(invoke(data));
+      markLoaded();
     });
   };
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
@@ -96,7 +100,10 @@ test("switching to a blank session keeps the welcome area visible while its tran
   const switchSession = app.press("id:sidebar-session-session-empty >> nth=0");
   let welcomeBounds;
   try {
-    await app.waitUntil(() => load.release !== null);
+    // Let press handle the held host call; a concurrent waitUntil can pick it
+    // up and block on load.release, which only runs after the wait.
+    await Promise.race([loadStarted, switchSession]);
+    expect(load.release).not.toBeNull();
     await app.waitFor("text:Loading…");
     welcomeBounds = app.layout("id:session-welcome");
     expect(welcomeBounds).not.toBeNull();
@@ -2523,6 +2530,7 @@ test("composer syncs session model from get_session_model_target, omits open ske
             sessionId: "sess-1",
             selection: { kind: "model", model_ref: "fast-small" },
             reasoningPreset: "high",
+            contextWindowOverride: 128_000,
           },
         };
       }
@@ -2563,7 +2571,12 @@ test("composer syncs session model from get_session_model_target, omits open ske
     sessionId: "sess-1",
     modelName: "cfg-fast",
     reasoningPreset: "low",
+    contextWindowOverride: 128_000,
   });
+  expect(app.accessibility("context-option-128000")?.selected).toBe(true);
+  await app.hover("label:model-option-cfg-primary");
+  await app.waitFor("id:model-config-side-panel >> text:Primary model");
+  expect(app.accessibility("context-option-128000")?.selected).toBe(false);
   await app.keyboard.press("escape");
   await app.waitFor("id:model-picker", { state: "gone" });
 
@@ -2583,17 +2596,16 @@ test("the model menu keeps reasoning selected until its device accepts the new p
   const backend = createBackend({ sessionReasoningPreset: "high" });
   const invoke = backend.handlers["openbitfun.invoke"];
   const requests: Array<Record<string, unknown> | undefined> = [];
-  let markRequested!: () => void;
-  const requested = new Promise<void>(resolve => { markRequested = resolve; });
-  let respond!: (reply: unknown) => void;
+  let respond: ((reply: unknown) => void) | undefined;
+  let onRequest: (() => void) | undefined;
   backend.handlers["openbitfun.invoke"] = data => {
     const call = data as { action?: string; request?: Record<string, unknown> };
     if (call.action !== "update_session_model") return invoke(data);
     requests.push(call.request);
-    if (requests.length > 1) return invoke(data);
     return new Promise(resolve => {
       respond = resolve;
-      markRequested();
+      onRequest?.();
+      onRequest = undefined;
     });
   };
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
@@ -2606,18 +2618,24 @@ test("the model menu keeps reasoning selected until its device accepts the new p
   await app.waitFor("reasoning-option-low");
   expect(String(app.accessibility("reasoning-option-high")?.pressed)).toBe("true");
 
+  const firstStarted = new Promise<void>(resolve => { onRequest = resolve; });
   const first = app.press("reasoning-option-low");
-  // A concurrent app.waitUntil can service the very host call it is waiting to release.
-  await requested;
-  expect(app.enabled("reasoning-option-low")).toBe(false);
+  await Promise.race([firstStarted, first]);
+  expect(requests.length).toBe(1);
+  await app.waitUntil(() => app.enabled("reasoning-option-low") === false);
   expect(String(app.accessibility("reasoning-option-high")?.pressed)).toBe("true");
-  respond({ ok: false, error: "The model setting could not be saved" });
+  respond?.({ ok: false, error: "The model setting could not be saved" });
   await first;
   await app.waitFor("The model setting could not be saved");
   expect(app.enabled("reasoning-option-low")).toBe(true);
   expect(String(app.accessibility("reasoning-option-high")?.pressed)).toBe("true");
 
-  await app.press("reasoning-option-low");
+  const retryStarted = new Promise<void>(resolve => { onRequest = resolve; });
+  const retry = app.press("reasoning-option-low");
+  await Promise.race([retryStarted, retry]);
+  expect(requests.length).toBe(2);
+  respond?.({ ok: true, value: null });
+  await retry;
   await app.waitFor("label:bot-capsule-trigger >> text:Low");
   expect(requests).toMatchObject([
     { sessionId: "session-1", workspaceId: "workspace-1", reasoningPreset: "low" },
@@ -2625,7 +2643,7 @@ test("the model menu keeps reasoning selected until its device accepts the new p
   ]);
 });
 
-test("the model menu validates and applies custom session context length", async () => {
+test("the model menu validates and restores custom session context length per model", async () => {
   const backend = createBackend();
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
   await openSession(app, "NSH skeleton");
@@ -2652,6 +2670,28 @@ test("the model menu validates and applies custom session context length", async
   );
   await app.waitFor("id:model-config-side-panel >> text:64K");
   expect(app.shows("label:bot-capsule-trigger >> text:64K")).toBe(false);
+
+  // Previewing a different model must not carry over or write the custom length.
+  const writes = () => backend.calls.filter(call => call.action === "update_session_model");
+  const beforeHover = writes().length;
+  await app.hover("label:model-option-cfg-fast");
+  await app.waitFor("id:model-config-side-panel >> text:Fast model");
+  expect(app.accessibility("context-option-300000")?.selected).toBe(true);
+  expect(writes()).toHaveLength(beforeHover);
+
+  await app.press("label:model-option-cfg-fast");
+  await app.waitFor("label:bot-capsule-trigger >> text:Fast model");
+  expect(writes().at(-1)?.request).toMatchObject({ modelName: "cfg-fast", contextWindowOverride: 300_000 });
+  await app.press("context-option-500000");
+  await app.waitUntil(() => app.accessibility("context-option-500000")?.selected === true);
+  await app.hover("label:model-option-cfg-primary");
+  await app.waitFor("id:model-config-side-panel >> text:64K");
+  await app.press("label:model-option-cfg-primary");
+  await app.waitFor("label:bot-capsule-trigger >> text:Primary model");
+  expect(writes().at(-1)?.request).toMatchObject({ modelName: "cfg-primary", contextWindowOverride: 64_000 });
+  await app.hover("label:model-option-cfg-fast");
+  await app.waitFor("id:model-config-side-panel >> text:Fast model");
+  expect(app.accessibility("context-option-500000")?.selected).toBe(true);
 });
 
 test("hovering model picker rows keeps the list width and position steady across desktop widths", async () => {
@@ -2911,6 +2951,8 @@ test("consecutive live explore rounds fold directly into one collapsed group wit
 
 test("composer clears immediately on submit before the host RPC resolves and restores on failure", async () => {
   let resolveSend!: (value: unknown) => void;
+  let markSubmitted!: () => void;
+  const submitted = new Promise<void>(resolve => { markSubmitted = resolve; });
   let shouldFail = false;
   const backend = createBackend();
   const baseInvoke = backend.handlers["openbitfun.invoke"];
@@ -2919,6 +2961,7 @@ test("composer clears immediately on submit before the host RPC resolves and res
     if (args.action === "submit_user_message") {
       return new Promise(resolve => {
         resolveSend = resolve;
+        markSubmitted();
       });
     }
     return baseInvoke(data);
@@ -2931,11 +2974,12 @@ test("composer clears immediately on submit before the host RPC resolves and res
   // Send while backend RPC is still pending: composer text clears synchronously (0ms).
   await app.type("composer", "Instant clear test");
   const pressPromise = app.press("Send");
+  await Promise.race([submitted, pressPromise]);
   await app.waitUntil(() => composerValue(app) === "");
   expect(app.texts()).toContain("Instant clear test");
 
   // If the RPC fails, the draft is restored so the user never loses what they typed.
-  await app.waitUntil(() => typeof resolveSend === "function");
+  expect(typeof resolveSend).toBe("function");
   shouldFail = true;
   resolveSend({ ok: false, error: "network timeout" });
   await pressPromise;
@@ -3503,6 +3547,8 @@ test("returning to a session paints the tail it was left with and reloads it fro
   const baseInvoke = backend.handlers["openbitfun.invoke"];
   let holdSession1Reload = false;
   const reloadGate: { release: (() => void) | null } = { release: null };
+  let markReloadStarted!: () => void;
+  const reloadStarted = new Promise<void>(resolve => { markReloadStarted = resolve; });
   let delayedResponse: unknown = null;
   let heldRequest: { session_id?: string; cursor?: string } | undefined;
 
@@ -3514,6 +3560,7 @@ test("returning to a session paints the tail it was left with and reloads it fro
       delayedResponse = baseInvoke(data);
       return new Promise(resolve => {
         reloadGate.release = () => resolve(delayedResponse);
+        markReloadStarted();
       });
     }
     return baseInvoke(data);
@@ -3530,9 +3577,12 @@ test("returning to a session paints the tail it was left with and reloads it fro
   // Returning to session-1 shows that tail at once, without an empty view, while the host's answer is out.
   holdSession1Reload = true;
   const switchPromise = app.press("id:sidebar-session-session-1 >> nth=0");
-  await app.waitUntil(() => reloadGate.release !== null);
+  // Let press handle the held reload; a concurrent waitUntil can pick it up
+  // and block on reloadGate.release, which only runs after the wait.
+  await Promise.race([reloadStarted, switchPromise]);
+  expect(reloadGate.release).not.toBeNull();
+  await app.waitUntil(() => app.texts().includes("Add the plan and fix the imports."));
   expect(app.texts()).not.toContain("How can I help today?");
-  expect(app.texts()).toContain("Add the plan and fix the imports.");
   expect(app.texts()).not.toContain("Port the terminal.");
 
   // The host's answer is the truth: it is a whole read and it replaces the tail.
@@ -4258,12 +4308,18 @@ test("workspace plus in a split pane reuses a session on the selected fleet devi
 test("creating a session on the active workspace reuses cached default mode and skips empty-session open RPCs", async () => {
   const backend = createBackend();
   const gate: { release?: () => void } = {};
+  let markHeld!: () => void;
+  const catalogueHeld = new Promise<void>(resolve => { markHeld = resolve; });
   let holdCatalogue = false;
   const invoke = backend.handlers["openbitfun.invoke"];
   backend.handlers["openbitfun.invoke"] = data => {
     const answer = invoke(data);
     if (holdCatalogue && (data as { action?: string }).action === "list_persisted_sessions_page") {
-      return new Promise(resolve => { gate.release = () => resolve(answer); });
+      holdCatalogue = false;
+      return new Promise(resolve => {
+        gate.release = () => resolve(answer);
+        markHeld();
+      });
     }
     return answer;
   };
@@ -4276,7 +4332,8 @@ test("creating a session on the active workspace reuses cached default mode and 
   await app.hover("id:sidebar-workspace-row-workspace-1");
   const click = app.press("sidebar-new-session-workspace-1");
   try {
-    await app.waitUntil(() => Boolean(gate.release));
+    await Promise.race([catalogueHeld, click]);
+    expect(Boolean(gate.release)).toBe(true);
     await app.waitUntil(() => app.shows("How can I help today?"));
   } finally {
     holdCatalogue = false;

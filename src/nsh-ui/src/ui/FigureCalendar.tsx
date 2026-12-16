@@ -2,7 +2,7 @@ import { computed, Scroll, Text, View } from "nsh";
 import { dateFormatterAtLocale } from "../../../shared/i18n/formatDate";
 import { createFigureWidgetReader } from "../figureReaderStore";
 import { currentLocale, tr } from "../i18n";
-import { componentAppearance, palette, radii, space, textStyle } from "../theme";
+import { componentAppearance, palette, radii, space, textStyle, uiFontWeight } from "../theme";
 import { DesignSystemProvider } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import { CalendarCell, CalendarGrid } from "../../../../design-system/packages/nsh-ui/src/calendar";
 import { calendarDateKey, calendarDayAt, calendarPeriod, calendarViews as views, moveCalendarPeriod,
@@ -11,6 +11,7 @@ import { figurePaint } from "./figurePaint";
 import type { FigureWidget } from "./figurePreviewDocument";
 import { SelectDropdown } from "./overlays";
 import { focusRingStyle, IconButton } from "./primitives";
+import { desktopWheelLineHeight } from "./motion";
 
 type CalendarData = FigureWidget<"calendar">["data"];
 type FigureEvent = CalendarData["events"][number];
@@ -85,11 +86,11 @@ export function FigureCalendar(props: { figure: FigureWidget<"calendar">; showCa
 
   return (
     <DesignSystemProvider appearance={componentAppearance()}>
-    <Scroll testID="native-figure-calendar" smoothWheel scrollbar={true}
+    <Scroll wheelLineHeight={desktopWheelLineHeight()} testID="native-figure-calendar" smoothWheel scrollbar={true}
       style={{ flex: 1, minHeight: 0, alignSelf: "stretch", borderRadius: radii.md, backgroundColor: figurePaint().canvas }}
       contentStyle={{ gap: space.md, padding: space.sm }}>
       <If when={props.showCaption}>
-        <Text style={{ ...textStyle("body"), fontWeight: "600" }}>{props.figure.title}</Text>
+        <Text style={{ ...textStyle("body"), fontWeight: uiFontWeight("600") }}>{props.figure.title}</Text>
       </If>
       <If when={data().description}>
         {description => <Text style={textStyle("body")}>{description()}</Text>}
@@ -111,7 +112,7 @@ export function FigureCalendar(props: { figure: FigureWidget<"calendar">; showCa
         <Each of={days()} key={day => day.key}>
           {day => (
             <View testID={`figure-calendar-day-${day().key}`} style={{ minWidth: 0 }}>
-              <Text style={{ ...textStyle("label"), fontWeight: "600" }}>
+              <Text style={{ ...textStyle("label"), fontWeight: uiFontWeight("600") }}>
                 {formatDate()(day().date, { month: "short", day: "numeric", weekday: "short" })}
               </Text>
               <View style={{

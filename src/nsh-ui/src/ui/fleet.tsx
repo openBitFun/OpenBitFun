@@ -24,13 +24,14 @@ import {
   touchSlop,
   type Palette,
   type SurfacePlane,
+  uiFontWeight,
 } from "../theme";
 import { Icon } from "./icons";
 import { OpenBitFunLogoMark, openBitFunTabIconSvg } from "./studio";
 import {
   BrandSpinner,
   MOTION_DURATION,
-  MOTION_EASE_STANDARD,
+  MOTION_LINEAR,
   paintTransition,
   pressTransition,
   tactileActiveStyle,
@@ -248,10 +249,10 @@ export function StateLabel(props: StateLabelProps) {
       <Text
         style={{
           color: stateColor(props.state, props.seen),
-          fontWeight: neutral() ? "400" : "500",
+          fontWeight: uiFontWeight(neutral() ? "400" : "500"),
           transitionProperty: "color, opacity",
           transitionDuration: MOTION_DURATION.popover,
-          transitionTimingFunction: MOTION_EASE_STANDARD,
+          transitionTimingFunction: MOTION_LINEAR,
         }}
       >
         {stateWord(props.state, props.device)}
@@ -330,7 +331,7 @@ export function DeviceBadge(props: DeviceBadgeProps) {
       <Text
         style={{
           ...textStyle(xs() ? "micro" : "caption", { color: xs() ? palette().textMuted : palette().textSecondary }),
-          fontWeight: xs() ? "400" : "500",
+          fontWeight: uiFontWeight(xs() ? "400" : "500"),
           ...(xs() ? { lineHeight: textLineHeight(11, 1.15) } : {}),
           flexShrink: 1,
           minWidth: 0,

@@ -28,17 +28,6 @@ import { admitRuntimeEvent, runtimeEventCursor } from "./runtimeEventReplay";
 import { isAcpAgentType } from "./shared/acpIdentity";
 import { applyToolEvent, replayStepStartTime, type StepStartTime, type LiveRoundMeta, type LiveToolItem } from "./liveToolEvents";
 export { liveToolToCallView, type LiveToolItem } from "./liveToolEvents";
-import {
-  ANSWER_PACER_PROFILE,
-  THINKING_PACER_PROFILE,
-  createStreamPacerState,
-  measureVisualUnits,
-  notePacerAppended,
-  notePacerSyncedToTarget,
-  resetStreamPacerState,
-  stepStreamPacer,
-  type StreamPacerState,
-} from "./streamPacer";
 import type { RunningTurnSnapshot, TranscriptTurnView } from "./api";
 import type { ImageAttachment } from "./attachmentStore";
 import { backendConnection, listenEvent, windowShellId } from "./bridge";
@@ -145,12 +134,8 @@ export interface LiveTurnState {
 interface RoundStreamChannel {
   /** Full received text from the host (ground truth, never drops characters). */
   target: string;
-  /** UTF-16 offset currently revealed into `displayed`. */
-  revealed: number;
   /** Plain mirror of `displayed()` for O(1) untracked reads. */
   displayedText: string;
-  /** Visual-unit smooth pacing state. */
-  pacer: StreamPacerState;
   /** UTF-16 offset of the latest tool boundary in this round. */
   tailOffset: number;
   /** Reactive displayed text signal bound by UI views. */
@@ -223,18 +208,13 @@ interface LivePaneSlot {
   getRunningTurnId(key: string): string | null;
 }
 
-const FRAME_BUDGET_MS = 8.33;
-const MAX_FRAME_DT_MS = 28;
-const DRAIN_SAFETY_FALLBACK_MS = 48;
-const IMMEDIATE_STEP_MIN_GAP_MS = 7;
-const SMOOTH_FINISH_MAX_BACKLOG = 360;
-
 /**
- * Whether `text` holds anything other than whitespace from `from` on, without
+ * Whether `text` holds anything other than whitespace within `[from, to)`, without
  * allocating a trimmed copy on every streaming frame.
  */
-export function hasVisibleTextFrom(text: string, from = 0): boolean {
-  for (let i = Math.max(0, from); i < text.length; i += 1) {
+export function hasVisibleTextFrom(text: string, from = 0, to = text.length): boolean {
+  const end = Math.min(text.length, Math.max(0, to));
+  for (let i = Math.max(0, from); i < end; i += 1) {
     const c = text.charCodeAt(i);
     if (
       c > 0x20 &&
@@ -312,14 +292,10 @@ const secondarySlot = createSlot({
   getRunningTurnId: key => runningTurns()[key] ?? null,
 });
 
-const ALL_SLOTS: readonly LivePaneSlot[] = [primarySlot, secondarySlot];
-
 /** Structured live rounds & tools for the active session's in-flight/settling turn. */
 export const liveTurn = primarySlot.liveTurn;
 /** Structured live rounds & tools for the secondary split pane's in-flight/settling turn. */
 export const secondaryLiveTurn = secondarySlot.liveTurn;
-/** True while any buffered live text or thinking is still smoothly draining. */
-export const isStreamDraining = signal<boolean>(false);
 
 export const hasLiveText = computed<boolean>(() => primarySlot.hasText());
 export const hasLiveThinking = computed<boolean>(() => primarySlot.hasThinking());
@@ -339,19 +315,9 @@ export const liveTools = computed<LiveToolItem[]>(() => {
 const pendingChannels = new Map<RoundStreamChannel, { slot: LivePaneSlot; thinking: boolean }>();
 let eventOrigin = "";
 let drainRafId: number | null = null;
-let drainFallbackTimerId: ReturnType<typeof setTimeout> | null = null;
-let lastDrainFrameMs: number | null = null;
-let lastDrainCommitMs = 0;
-let smoothingOverride: boolean | null = null;
 
 function keyOf(sessionId: string, origin: string = eventOrigin): string {
   return `${origin}/${sessionId}`;
-}
-
-function nowTimestampMs(): number {
-  return typeof performance !== "undefined" && typeof performance.now === "function"
-    ? performance.now()
-    : Date.now();
 }
 
 function isHeadlessTestHost(): boolean {
@@ -363,27 +329,13 @@ function isHeadlessTestHost(): boolean {
 }
 
 function shouldCoalesceToFrame(): boolean {
-  if (typeof requestAnimationFrame !== "function") return false;
-  if (smoothingOverride !== null) return smoothingOverride;
-  return !isHeadlessTestHost();
-}
-
-function shouldSmoothStream(): boolean {
-  if (!shouldCoalesceToFrame()) return false;
-  if (smoothingOverride === true) return true;
-  return lifecycle() !== "background";
-}
-
-export function setStreamingSmoothingEnabled(enabled: boolean | null): void {
-  smoothingOverride = enabled;
+  return typeof requestAnimationFrame === "function" && !isHeadlessTestHost() && lifecycle() !== "background";
 }
 
 function createChannel(): RoundStreamChannel {
   return {
     target: "",
-    revealed: 0,
     displayedText: "",
-    pacer: createStreamPacerState(),
     tailOffset: 0,
     displayed: signal<string>(""),
     hasAny: signal<boolean>(false),
@@ -423,17 +375,9 @@ function ensureSlotRoundStream(slot: LivePaneSlot, roundId: string): RoundStream
   return entry;
 }
 
-function appendToChannel(channel: RoundStreamChannel, chunk: string): void {
-  channel.target += chunk;
-  channel.pacer.finishing = false;
-  notePacerAppended(channel.pacer, chunk);
-}
-
 function resetChannel(channel: RoundStreamChannel): void {
   pendingChannels.delete(channel);
   channel.target = "";
-  channel.revealed = 0;
-  resetStreamPacerState(channel.pacer);
   channel.tailOffset = 0;
   if (channel.displayedText !== "") {
     channel.displayedText = "";
@@ -444,66 +388,12 @@ function resetChannel(channel: RoundStreamChannel): void {
 
 function commitChannelImmediate(channel: RoundStreamChannel, restored?: string): boolean {
   pendingChannels.delete(channel);
-  if (restored !== undefined) {
-    channel.target = restored;
-    channel.pacer.targetUnits = measureVisualUnits(restored);
-  }
+  if (restored !== undefined) channel.target = restored;
   const target = channel.target;
-  notePacerSyncedToTarget(channel.pacer);
-  if (channel.revealed === target.length && channel.displayedText === target) return false;
-  const appendedFrom = restored === undefined ? channel.revealed : 0;
-  channel.revealed = target.length;
+  if (channel.displayedText === target) return false;
+  const appendedFrom = restored === undefined ? channel.displayedText.length : 0;
   channel.displayedText = target;
   channel.displayed.set(target);
-  syncChannelFlags(channel, appendedFrom);
-  return true;
-}
-
-function advanceChannel(
-  channel: RoundStreamChannel,
-  nowMs: number,
-  dtMs: number,
-  smooth: boolean,
-  isThinking: boolean,
-): boolean {
-  const target = channel.target;
-  const targetLen = target.length;
-  if (channel.revealed >= targetLen) {
-    stepStreamPacer(
-      channel.pacer,
-      target,
-      channel.revealed,
-      nowMs,
-      dtMs,
-      isThinking ? THINKING_PACER_PROFILE : ANSWER_PACER_PROFILE,
-    );
-    if (channel.displayedText !== target) {
-      channel.revealed = targetLen;
-      channel.displayedText = target;
-      channel.displayed.set(target);
-      syncChannelFlags(channel);
-      return true;
-    }
-    return false;
-  }
-
-  if (!smooth) return commitChannelImmediate(channel);
-
-  const outcome = stepStreamPacer(
-    channel.pacer,
-    target,
-    channel.revealed,
-    nowMs,
-    dtMs,
-    isThinking ? THINKING_PACER_PROFILE : ANSWER_PACER_PROFILE,
-  );
-  if (!outcome.advanced) return false;
-
-  const appendedFrom = channel.revealed;
-  channel.revealed = outcome.nextRevealed;
-  const nextText = outcome.nextRevealed >= targetLen ? target : target.slice(0, outcome.nextRevealed);
-  channel.displayedText = nextText;
-  channel.displayed.set(nextText);
   syncChannelFlags(channel, appendedFrom);
   return true;
 }
@@ -525,88 +415,25 @@ function syncSlotContentFlags(slot: LivePaneSlot): void {
   if (slot.hasThinking() !== anyThinking) slot.hasThinking.set(anyThinking);
 }
 
-function clearDrainRaf(): void {
-  if (drainRafId !== null && typeof cancelAnimationFrame === "function") {
-    cancelAnimationFrame(drainRafId);
-  }
-  drainRafId = null;
-}
-
-function clearDrainSchedule(): void {
-  clearDrainRaf();
-  if (drainFallbackTimerId !== null) clearTimeout(drainFallbackTimerId);
-  drainFallbackTimerId = null;
-}
-
-function armDrainWatchdog(): void {
-  if (drainFallbackTimerId !== null) return;
-  // Single reusable watchdog when the window throttles rAF while occluded or unfocused;
-  // avoids allocating and clearing a setTimeout on every 120Hz frame while rAF ticks normally.
-  drainFallbackTimerId = setTimeout(() => {
-    drainFallbackTimerId = null;
-    if (pendingChannels.size === 0) return;
-    const nowMs = nowTimestampMs();
-    if (lastDrainFrameMs === null || nowMs - lastDrainFrameMs >= DRAIN_SAFETY_FALLBACK_MS - 4) {
-      drainFrame(nowMs, false);
-      return;
-    }
-    armDrainWatchdog();
-  }, DRAIN_SAFETY_FALLBACK_MS);
+// Coalesce transport packets once per display frame. Only the mounted
+// Markdown view animates incoming text. Tool boundaries and finalization
+// flush the original text immediately, even when frames are suspended.
+function scheduleDrainFrame(): void {
+  if (drainRafId !== null) return;
+  drainRafId = requestAnimationFrame(() => {
+    drainRafId = null;
+    batch(() => {
+      for (const [channel, { slot, thinking }] of pendingChannels) {
+        if (commitChannelImmediate(channel)) markSlotContent(slot, thinking);
+      }
+    });
+  });
 }
 
 function stopDrainIfIdle(): void {
-  if (pendingChannels.size === 0) {
-    clearDrainSchedule();
-    lastDrainFrameMs = null;
-    if (isStreamDraining()) isStreamDraining.set(false);
-  }
-}
-
-function drainFrame(frameTimestamp: number, forceAll = false): void {
-  clearDrainRaf();
-
-  const nowMs = Number.isFinite(frameTimestamp) && frameTimestamp > 0 ? frameTimestamp : nowTimestampMs();
-  const smooth = !forceAll && shouldSmoothStream();
-  const prevMs = lastDrainFrameMs;
-  lastDrainFrameMs = nowMs;
-  const dtMs =
-    prevMs === null
-      ? FRAME_BUDGET_MS
-      : Math.min(MAX_FRAME_DT_MS, Math.max(4, nowMs - prevMs));
-
-  batch(() => {
-    for (const [channel, { slot, thinking }] of pendingChannels) {
-      if (advanceChannel(channel, nowMs, dtMs, smooth, thinking)) {
-        lastDrainCommitMs = nowMs;
-        markSlotContent(slot, thinking);
-      }
-      if (channel.revealed >= channel.target.length) pendingChannels.delete(channel);
-    }
-    if (isStreamDraining() !== (pendingChannels.size > 0)) isStreamDraining.set(pendingChannels.size > 0);
-  });
-
-  if (pendingChannels.size > 0) {
-    scheduleDrainFrame();
-  } else {
-    clearDrainSchedule();
-    lastDrainFrameMs = null;
-  }
-}
-
-function scheduleDrainFrame(): void {
-  if (drainRafId !== null) return;
-  if (!isStreamDraining()) isStreamDraining.set(true);
-  if (typeof requestAnimationFrame === "function") {
-    drainRafId = requestAnimationFrame(ts => {
-      drainRafId = null;
-      drainFrame(ts, false);
-    });
-    armDrainWatchdog();
-  } else if (drainFallbackTimerId === null) {
-    drainFallbackTimerId = setTimeout(() => {
-      drainFallbackTimerId = null;
-      drainFrame(nowTimestampMs(), false);
-    }, FRAME_BUDGET_MS);
+  if (pendingChannels.size === 0 && drainRafId !== null) {
+    cancelAnimationFrame(drainRafId);
+    drainRafId = null;
   }
 }
 
@@ -625,28 +452,6 @@ function flushSlotStreams(slot: LivePaneSlot): void {
   });
 }
 
-function finishSlotStreamsSmoothlyOrFlush(slot: LivePaneSlot): void {
-  if (!shouldSmoothStream()) {
-    flushSlotStreams(slot);
-    return;
-  }
-  let totalBacklog = 0;
-  for (const entry of slot.roundStreams.values()) {
-    totalBacklog += Math.max(0, entry.text.target.length - entry.text.revealed);
-    totalBacklog += Math.max(0, entry.thinking.target.length - entry.thinking.revealed);
-  }
-  if (totalBacklog === 0) return;
-  if (totalBacklog > SMOOTH_FINISH_MAX_BACKLOG) {
-    flushSlotStreams(slot);
-    return;
-  }
-  for (const entry of slot.roundStreams.values()) {
-    if (entry.text.revealed < entry.text.target.length) entry.text.pacer.finishing = true;
-    if (entry.thinking.revealed < entry.thinking.target.length) entry.thinking.pacer.finishing = true;
-  }
-  scheduleDrainFrame();
-}
-
 function clearSlotStreams(slot: LivePaneSlot): void {
   for (const entry of slot.roundStreams.values()) {
     resetChannel(entry.text);
@@ -656,16 +461,6 @@ function clearSlotStreams(slot: LivePaneSlot): void {
   if (slot.hasText()) slot.hasText.set(false);
   if (slot.hasThinking()) slot.hasThinking.set(false);
   stopDrainIfIdle();
-}
-
-/** Immediately drains all pending streaming text across all panes with zero loss. */
-export function flushStreamingBuffers(): void {
-  clearDrainSchedule();
-  lastDrainFrameMs = null;
-  batch(() => {
-    for (const slot of ALL_SLOTS) flushSlotStreams(slot);
-    if (isStreamDraining()) isStreamDraining.set(false);
-  });
 }
 
 // ── Fine-grained per-round reactive readers ──────────────────────────────────
@@ -691,6 +486,10 @@ export function hasLiveRoundText(roundId: string): boolean {
 }
 export function hasLiveRoundTailText(roundId: string): boolean {
   return primarySlot.roundStreams.get(roundId)?.text.hasTail() ?? false;
+}
+export function hasLiveRoundTextRange(pane: 0 | 1, roundId: string, start: number, end: number): boolean {
+  const text = (pane === 1 ? secondarySlot : primarySlot).roundStreams.get(roundId)?.text.displayedText ?? "";
+  return hasVisibleTextFrom(text, start, end);
 }
 export function hasLiveRoundThinking(roundId: string): boolean {
   return primarySlot.roundStreams.get(roundId)?.thinking.hasAny() ?? false;
@@ -1727,7 +1526,7 @@ function applyTextChunkToSlot(slot: LivePaneSlot, sessionId: string, payload: Te
 
     const entry = ensureSlotRoundStream(slot, roundId);
     if (isThinking) {
-      appendToChannel(entry.thinking, chunk);
+      entry.thinking.target += chunk;
       if (payload.isThinkingEnd === true) {
         if (commitChannelImmediate(entry.thinking)) {
           markSlotContent(slot, true);
@@ -1736,13 +1535,13 @@ function applyTextChunkToSlot(slot: LivePaneSlot, sessionId: string, payload: Te
         return;
       }
     } else {
-      if (entry.thinking.revealed < entry.thinking.target.length && commitChannelImmediate(entry.thinking)) {
+      if (pendingChannels.has(entry.thinking) && commitChannelImmediate(entry.thinking)) {
         markSlotContent(slot, true);
       }
       if (entry.text.target.length === entry.text.tailOffset) {
         entry.textStartedAt = snapshotStepStart ? undefined : Date.now();
       }
-      appendToChannel(entry.text, chunk);
+      entry.text.target += chunk;
     }
 
     const channel = isThinking ? entry.thinking : entry.text;
@@ -1753,32 +1552,7 @@ function applyTextChunkToSlot(slot: LivePaneSlot, sessionId: string, payload: Te
       return;
     }
 
-    if (channel.revealed >= channel.target.length) return;
     if (!pendingChannels.has(channel)) pendingChannels.set(channel, { slot, thinking: isThinking });
-
-    // Step once immediately when waking from idle (typically inside the wire coalescer's rAF)
-    // so the very first chunk paints on this frame with zero extra frame latency.
-    const nowMs = nowTimestampMs();
-    if (drainRafId === null && nowMs - lastDrainCommitMs >= IMMEDIATE_STEP_MIN_GAP_MS) {
-      const dtMs =
-        lastDrainFrameMs === null
-          ? FRAME_BUDGET_MS
-          : Math.min(MAX_FRAME_DT_MS, Math.max(4, nowMs - lastDrainFrameMs));
-      lastDrainFrameMs = nowMs;
-      if (advanceChannel(channel, nowMs, dtMs, shouldSmoothStream(), isThinking)) {
-        lastDrainCommitMs = nowMs;
-        markSlotContent(slot, isThinking);
-      }
-      if (channel.revealed >= channel.target.length) pendingChannels.delete(channel);
-      if (pendingChannels.size > 0) {
-        scheduleDrainFrame();
-      } else {
-        lastDrainFrameMs = null;
-        if (isStreamDraining()) isStreamDraining.set(false);
-      }
-      return;
-    }
-
     scheduleDrainFrame();
   });
 }
@@ -1811,7 +1585,7 @@ function applyRoundStartedToSlot(slot: LivePaneSlot, sessionId: string, payload:
 }
 
 function applyRoundCompletedToSlot(slot: LivePaneSlot, payload: ModelRoundEventPayload): void {
-  finishSlotStreamsSmoothlyOrFlush(slot);
+  flushSlotStreams(slot);
   const current = slot.liveTurn();
   if (!current) return;
   const roundId = roundOf(payload);
@@ -2245,8 +2019,7 @@ export function subscribeAgentEvents(): void {
       return;
     }
 
-    if (kind === "completed") finishSlotStreamsSmoothlyOrFlush(slot);
-    else flushSlotStreams(slot);
+    flushSlotStreams(slot);
 
     const effectiveTurnId = eventTurnId ?? slot.liveTurn()?.turnId ?? (slot.pane === 0 ? runningTurnId() : null);
     const message = kind === "failed" ? payload?.error ?? payload?.message ?? payload?.reason : undefined;
@@ -2380,8 +2153,8 @@ export function subscribeAgentEvents(): void {
   onAgentEvent<SessionTitleGeneratedPayload>("session_title_generated", payload => {
     const sessionId = sessionOf(payload);
     const title = typeof payload?.title === "string" ? payload.title.trim() : "";
-    if (!sessionId || !title || eventOrigin !== deviceContext()) return;
-    patchSessionTitle(sessionId, title);
+    if (!sessionId || !title) return;
+    patchSessionTitle(sessionId, title, eventOrigin);
   });
 
   onAgentEvent<{
@@ -2418,13 +2191,14 @@ export function subscribeAgentEvents(): void {
         (typeof payload?.agent_type === "string" && payload.agent_type) ||
         undefined,
       workspaceId: wsId || activeWs || undefined,
+      ...(eventOrigin ? { deviceId: eventOrigin } : {}),
       status: "active",
       persistedStatus: "active",
       createdAt: Date.now(),
       lastActiveAt: Date.now(),
       lastUpdated: Date.now(),
       messageCount: 0,
-    });
+    }, { fromSessionCreatedEvent: true });
   });
 
   onAgentEvent<TurnEventPayload>("agentic://session-deleted", payload => {

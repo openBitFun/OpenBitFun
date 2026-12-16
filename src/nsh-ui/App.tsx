@@ -11,11 +11,13 @@ import {
   mount,
   PanResponder,
   platform,
+  reservedRegions,
   safeArea,
   Scroll,
   signal,
   Text,
   View,
+  windowSize,
   type JSX,
   type Point,
   type PressEvent,
@@ -213,6 +215,7 @@ import {
   textStyle,
   touchSlop,
   uiFontScale,
+  uiFontWeight,
 } from "./src/theme";
 import { applyAppearance, loadAppearance, syncAppearanceFromHost } from "./src/themeStore";
 import { loadFontPreference, loadLocalFontPreference } from "./src/fontPreferenceStore";
@@ -292,6 +295,7 @@ import {
   pressTransition,
   tactileActiveStyle,
   type CapsuleFrame,
+  desktopWheelLineHeight,
 } from "./src/ui/motion";
 import {
   FloatingNotice,
@@ -317,6 +321,7 @@ import {
   focusRingStyle,
   type ControlSurface,
 } from "./src/ui/primitives";
+import { SidebarCapsule, UpdateAction, UpdateProgress } from "./src/ui/UpdateCapsule";
 import {
   AccountAuthModal,
   onAccountAuthChanged,
@@ -1055,20 +1060,22 @@ function AccountRow() {
         <NavigationItem label="account-row" expanded={accountMenuOpen()} style={{ flex: 1 }}
           onPress={() => accountMenuOpen.update(open => !open)}
           leading={<AccountAvatar size={space.xl} testID="sidebar-account-avatar" />}
-          endContent={<If when={isUpdateDownloading()}><AppUpdateProgress /></If>}
           actions={<>
+            <If when={isUpdateDownloading()}>
+              <UpdateProgress fraction={updateFraction()} accessibilityLabel={updateProgressLabel()} testID="app-update-progress" />
+            </If>
             <If when={updatePhase() === "available"}>
-              <IconButton icon="download" size="xs" variant="primary" shape="circle"
+              <UpdateAction
                 testID="account-update-download"
                 accessibilityLabel={tr("shell.updates.download", { version: updateVersion() })}
-                tooltip={tr("shell.updates.download", { version: updateVersion() })}
                 onPress={() => void downloadAppUpdate()} />
             </If>
             <If when={updatePhase() === "ready"}>
-              <IconButton icon="refresh" size="xs" variant="primary" shape="circle"
+              <SidebarCapsule
+                label="Restart"
                 testID="account-update-restart"
                 accessibilityLabel={tr("shell.restartToUpdate")}
-                tooltip={tr("shell.restartToUpdate")}
+                tooltip="Restart to update"
                 onPress={openAppUpdatePrompt} />
             </If>
           </>}>
@@ -1453,29 +1460,6 @@ function updateProgressLabel(): string {
   return percent ? `${label} ${percent}` : label;
 }
 
-function AppUpdateProgress() {
-  const width = space.xl + space.lg;
-  return (
-    <View
-      role="progressbar"
-      testID="app-update-progress"
-      accessibilityLabel={updateProgressLabel()}
-      accessibilityValue={{ text: updateProgressLabel() }}
-      tooltip={<TooltipBubble text={updateProgressLabel()} />}
-      style={{ flexShrink: 0, width, alignItems: "center", gap: space.hair }}
-    >
-      <Text style={textStyle("micro", { color: palette().chromeTextMuted, tabular: true })}>
-        {formatPercent(updateFraction()) || "…"}
-      </Text>
-      <If when={updateFraction() !== null}>
-        <View style={{ width: "100%", height: 3, borderRadius: radii.pill, backgroundColor: palette().chromeBorder, overflow: "hidden" }}>
-          <View style={{ width: width * (updateFraction() ?? 0), height: "100%", backgroundColor: palette().chromeAccent }} />
-        </View>
-      </If>
-    </View>
-  );
-}
-
 function applyUpdateDownload(download: UpdateDownload): void {
   // The legacy progress payload has only byte counts. Its command response
   // still completes a manual update on an older desktop backend.
@@ -1597,6 +1581,7 @@ async function downloadAppUpdate(): Promise<void> {
   try {
     const pending = await invokeCommand<PendingAppUpdate>("download_update", {
       expectedVersion: expected,
+      allowNewerVersion: true,
     });
     if (updateVersion() !== expected && updateVersion() !== pending?.version) return;
     showReadyUpdate(pending?.version ? pending : { version: expected }, true);
@@ -2263,7 +2248,7 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
             <Text
               style={{
                 ...textStyle("caption", { color: palette().textSecondary }),
-                fontWeight: "500",
+                fontWeight: uiFontWeight("500"),
                 minWidth: 0,
                 flexShrink: 1,
                 numberOfLines: 1,
@@ -2879,6 +2864,16 @@ const hasWindowsTitleBar = computed(() =>
   nativeWindowsCanvas() && !windowFullscreen() && !pageDrawsWindowControls(),
 );
 const workspaceCaptionInset = computed(() => hasWindowsTitleBar() ? 0 : windowControlsRightInsetPx());
+// The Duo status capsule covers only the top corner. Inset the toolbar
+// without narrowing the conversation or drawing a desktop caption divider.
+const toolbarRightInset = computed(() => {
+  if (platform.os !== "ios" || compactShell()) return workspaceCaptionInset();
+  const width = windowSize().width;
+  return reservedRegions().reduce((inset, { kind, bounds: { origin, size } }) => {
+    if (kind !== "occlusion" || origin.y >= layout.topBarHeight || origin.x + size.width < width) return inset;
+    return Math.max(inset, width - origin.x);
+  }, safeArea().right);
+});
 const joinedWindowsCanvas = computed(() => nativeWindowsCanvas() && sidebarDocked());
 const floatingCanvas = computed(() => !compactShell() && !nativeWindowsCanvas());
 const canvasEdgeInset = computed(() => floatingCanvas() ? layout.canvasInset : 0);
@@ -3001,7 +2996,7 @@ function showCaptionDivider(): boolean {
 function canvasCaptionInset(): number {
   if (compactShell() || showSceneTopBar()) return 0;
   const rightFrame = canvasEdgeInset() + canvasFrameWidth();
-  return Math.max(0, workspaceCaptionInset() - rightFrame);
+  return Math.max(0, toolbarRightInset() - rightFrame);
 }
 
 function sceneCaptionInset(): number {
@@ -3120,7 +3115,7 @@ function SceneTopBar() {
         minWidth: 0,
         overflow: "hidden",
         paddingLeft: !drawerOpen() ? collapsedNavInset() : space.sm,
-        paddingRight: workspaceCaptionInset() > 0 ? workspaceCaptionInset() : space.sm,
+        paddingRight: toolbarRightInset() > 0 ? toolbarRightInset() : space.sm,
         paddingBottom: windowToolbarBottomPadding(),
         flexDirection: "row",
         alignItems: "center",
@@ -3348,7 +3343,7 @@ function CompactDrawer(props: { open: () => boolean }) {
           gap: space.xs,
         }}
       >
-        <Text style={{ ...textStyle("prose", { color: palette().chromeText }), fontWeight: "600", flex: 1 }}>
+        <Text style={{ ...textStyle("prose", { color: palette().chromeText }), fontWeight: uiFontWeight("600"), flex: 1 }}>
           {tr("nav.history")}
         </Text>
         <IconButton
@@ -3376,7 +3371,7 @@ function CompactDrawer(props: { open: () => boolean }) {
           style={{ width: layout.touchTarget, height: layout.touchTarget }}
         />
       </View>
-      <Scroll smoothWheel style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingHorizontal: space.sm, paddingBottom: space.lg }}>
+      <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingHorizontal: space.sm, paddingBottom: space.lg }}>
         <If when={showCloudHistory()}>
           <ConversationHistory onOpen={() => drawerOpen.set(false)} />
         </If>
@@ -3467,7 +3462,7 @@ function AuxPaneSheet() {
             transform: sheet.surfaceTransform(),
           }}
         >
-          <AuxPane captionInset={() => onLeft() ? 0 : workspaceCaptionInset()} />
+          <AuxPane captionInset={() => onLeft() ? 0 : toolbarRightInset()} />
         </View>
         <SplitHandle
           surface="canvas"
@@ -3658,7 +3653,7 @@ function AppUpdateProgressNotice() {
 function AppUpdateRestartPrompt() {
   return (
     <ModalDialog open={updatePromptOpen()} size="sm" accessibilityLabel="app-update-restart-prompt"
-      title={tr("shell.updates.readyVersion", { version: updateVersion() })}
+      title={tr("shell.updates.restartTitle")} titleSize="sm"
       onClose={() => updatePromptOpen.set(false)}
       footer={<View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
         <Button size="sm" variant="secondary" label={tr("shell.updates.later")}

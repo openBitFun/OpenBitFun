@@ -13,7 +13,7 @@ import { formatRelativeTime } from "../format";
 import { tr } from "../i18n";
 import { compactLayout, controlHeight, layout, motionTiming, palette, radii, space, textStyle, touchSlop, usesPhoneLayout } from "../theme";
 import { Icon } from "../ui/icons";
-import { BrandSpinner, pressTransition, tactileActiveStyle } from "../ui/motion";
+import { BrandSpinner, pressTransition, tactileActiveStyle, desktopWheelLineHeight } from "../ui/motion";
 import { DeviceGlyph, EmptyStateCard, focusRingStyle } from "../ui/primitives";
 import { RemoteDisclaimerModal } from "../ui/RemoteDisclaimerModal";
 import { SignInView } from "../ui/SignInView";
@@ -138,6 +138,7 @@ function SignInStep() {
       error={controllerFailure() ? failureText(controllerFailure()!) : ""}
       emailCode
       email={email()}
+      emailAutoFocus={platform.idiom !== "phone"}
       onEmailChange={value => {
         email.set(value);
         // A new attempt: the previous refusal no longer describes what is typed.
@@ -330,6 +331,7 @@ function Launcher() {
   const topShare = () => (signingIn() || controllerPhase() === "devices" ? SIGN_IN_TOP_SHARE : OPENING_TOP_SHARE);
   return (
     <Scroll
+      wheelLineHeight={desktopWheelLineHeight()}
       smoothWheel
       onLayout={event => {
         const { width, height } = event.bounds.size;

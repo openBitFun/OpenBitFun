@@ -3,15 +3,16 @@ import {
   type Align, type InputRef, type KeyEvent, type ListRef, type Placement, type StyleProp, type ViewProps, type ViewRef, type ViewStyle,
 } from "nsh";
 import { ListRowContent, listRowHoverBg, menuSurfaceStyle, popoverWidth } from "./anchoredMenu";
-import { focusPaint, lineBoxHeight, sizeToken, space, textRecipe, token, useAppearance } from "./appearance";
+import { focusPaint, lineBoxHeight, selectedRowFontWeight, sizeToken, space, textRecipe, token, useAppearance } from "./appearance";
 import { SelectTrigger } from "./controls";
 import { FieldInput } from "./fieldSurface";
 import { useFieldSurface } from "./formLayout";
 import { Icon, type LibraryIconName } from "./icon";
 import { ListboxEmpty, ListboxGroup, ListboxOption, MenuSeparator } from "./menu";
 import {
-  MOTION_DURATION, MOTION_EASE_DRAWER_BEZIER, MOTION_EASE_STANDARD, SlidingRowHighlight, createRowMetrics,
+  MOTION_DURATION, MOTION_LINEAR, SlidingRowHighlight, createRowMetrics,
   motionReduced, paintTransition, popoverOrigin, popupMenuTransform, pressTransition, tactileActiveStyle,
+  desktopWheelLineHeight,
 } from "./motion";
 import { registerEscapeDismiss } from "./overlayStack";
 import { bindPickerNavigation } from "./pickerNavigation";
@@ -260,7 +261,7 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
             icon={opt().icon}
             iconColor={token("color.content.secondary")}
             title={opt().label}
-            titleWeight={opt().value === props.value ? "500" : "400"}
+            titleWeight={opt().value === props.value ? selectedRowFontWeight() : "400"}
             subtitle={opt().description}
             trailing={
               opt().value === props.value ? (
@@ -344,7 +345,7 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
         </View>
       </If>
       <If when={virtual()} else={
-        <Scroll ref={props.listRef} role="listbox" smoothWheel scrollbar
+        <Scroll wheelLineHeight={desktopWheelLineHeight()} ref={props.listRef} role="listbox" smoothWheel scrollbar
           style={{ flexShrink: 1, minHeight: 0, maxHeight: listMaxHeight() }}>
           <View style={{ position: "relative", gap: menuSize("rowGap") }}>
             <SlidingRowHighlight
@@ -362,7 +363,7 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
           </View>
         </Scroll>
       }>
-        <List<SelectDropdownOption<T>> role="listbox" smoothWheel scrollbar
+        <List<SelectDropdownOption<T>> wheelLineHeight={desktopWheelLineHeight()} role="listbox" smoothWheel scrollbar
           ref={node => { list = node; props.listRef(node); }}
           each={props.options} keyExtractor={opt => opt.value}
           initialScrollIndex={initialIndex()}
@@ -536,7 +537,7 @@ export function SelectDropdown<T extends string = string>(props: SelectDropdownP
             transform: [{ rotate: open() ? "180deg" : "0deg" }],
             transitionProperty: motionReduced() ? "none" : "transform",
             transitionDuration: motionReduced() ? 0 : MOTION_DURATION.fast,
-            transitionTimingFunction: MOTION_EASE_STANDARD,
+            transitionTimingFunction: MOTION_LINEAR,
           }}
         >
           <Icon
@@ -551,10 +552,8 @@ export function SelectDropdown<T extends string = string>(props: SelectDropdownP
         when={open() && anchorRef() !== null}
         enterDuration={props.compactItemHeight ? MOTION_DURATION.menuInMobile : MOTION_DURATION.menuIn}
         exitDuration={MOTION_DURATION.menuOut}
-        easing={MOTION_EASE_DRAWER_BEZIER}
       >
         <PopupOverlay
-          opaqueSurface
           anchor={anchorRef()}
           placement={props.placement ?? "bottom"}
           align={props.align ?? "start"}

@@ -2,13 +2,13 @@ import type { GlyphArtwork } from "./appearance";
 import { cleanup, effect, Picker, safeAreaInsets, Scroll, signal, View, windowSize, type JSX, type PickedFile, type PickFilesOptions,
   type PanResponder, type StyleProp, type ViewStyle } from "nsh";
 import { Button as NativeButton, Collapsible, Dialog, RadioGroup, Sheet, Tab, Tabs } from "nsh/base";
-import { focusPaint, Glyph, sizeToken, space, TextLabel, textRecipe, token } from "./appearance";
+import { focusPaint, Glyph, sizeToken, space, TextLabel, textRecipe, token, uiFontWeight } from "./appearance";
 import { Button, Link, TabGroup } from "./controls";
 import { Avatar, Card } from "./content";
 import { Alert, type AlertTone } from "./feedback";
 import { Checkbox, Input, NumberInput, Radio, SegmentedControl, Textarea } from "./forms";
 import { StatusPill } from "./selection";
-import { MOTION_DURATION, MOTION_EASE_STANDARD, motionReduced } from "./motion";
+import { MOTION_DURATION, MOTION_LINEAR, motionReduced, desktopWheelLineHeight } from "./motion";
 import { Spinner } from "./spinner";
 import { Switch } from "./switch";
 
@@ -92,7 +92,7 @@ export function MobileSheet(props: {
       <View style={{ width: 36, height: 4, alignSelf: "center", backgroundColor: token("color.border.strong"), borderRadius: 9999 }} />
       <TextLabel size={16} lineHeight={24} weight="600" heading={2} style={{ textAlign: "center", paddingTop: 4 }}>{props.title}</TextLabel>
       <If when={props.description}>{description => <TextLabel size={13} tone="secondary" style={{ textAlign: "center" }}>{description()}</TextLabel>}</If>
-      <Scroll scrollbar={true} style={{ minHeight: 0, flexShrink: 1 }} contentStyle={{ gap: 8, alignItems: "stretch" }}>{props.children}</Scroll>
+      <Scroll wheelLineHeight={desktopWheelLineHeight()} scrollbar={true} style={{ minHeight: 0, flexShrink: 1 }} contentStyle={{ gap: 8, alignItems: "stretch" }}>{props.children}</Scroll>
       <If when={props.footer != null}><View style={{ gap: 8 }}>{props.footer}</View></If>
     </View>
   </Sheet>;
@@ -193,8 +193,6 @@ export function MobileDisclosure(props: { title: string; open: boolean; disabled
   metadata?: JSX.Element; children: JSX.Element; onToggle: () => void; style?: MobileStyle }) {
   return <Collapsible
     open={props.open}
-    reveal={!motionReduced()}
-    revealSpring={{ stiffness: 360, damping: 34, mass: 1 }}
     style={props.style}
     content={props.children}
   >
@@ -204,7 +202,7 @@ export function MobileDisclosure(props: { title: string; open: boolean; disabled
           transform: [{ rotate: props.open ? "180deg" : "0deg" }],
           transitionProperty: motionReduced() ? "none" : "transform",
           transitionDuration: motionReduced() ? 0 : MOTION_DURATION.fast,
-          transitionTimingFunction: MOTION_EASE_STANDARD,
+          transitionTimingFunction: MOTION_LINEAR,
         }}><Glyph paths="chevron-down" size={16} tone="muted" /></View>
       </View>} />
   </Collapsible>;
@@ -395,7 +393,7 @@ function MobileNavigationBar(props: MobileNavigationBarProps) {
         onPress={() => item().onPress()} focusVisibleStyle={focusPaint()} activeStyle={{ transform: [{ scale: 0.96 }] }}
         style={{ flex: 1, minWidth: 0, paddingHorizontal: space(1), alignItems: "center", justifyContent: "center",
           gap: space(1) / 2, cursor: "pointer", userSelect: "none", transitionProperty: "transform",
-          transitionDuration: 120, transitionTimingFunction: "ease-out" }}>
+          transitionDuration: 120, transitionTimingFunction: "linear" }}>
         <View style={{ width: iconSize(), height: iconSize(), alignItems: "center", justifyContent: "center" }}>
           {item().renderIcon(color())}
           <If when={count() > 0}>
@@ -410,7 +408,7 @@ function MobileNavigationBar(props: MobileNavigationBarProps) {
             </View>
           </If>
         </View>
-        <TextLabel style={[textRecipe("type.micro"), { color: color(), fontWeight: "500", maxWidth: "100%",
+        <TextLabel style={[textRecipe("type.micro"), { color: color(), fontWeight: uiFontWeight("500"), maxWidth: "100%",
           numberOfLines: 1, textOverflow: "ellipsis", userSelect: "none" }]}>{item().label}</TextLabel>
       </Tab>;
     }}</Each>
@@ -439,7 +437,7 @@ export function MobilePageHeader(props: { title: string; subtitle?: string; cent
     borderColor: token("color.border.subtle"),
   }, props.style]}>
     <View style={{ minWidth: props.leadingWidth ?? space(12), alignItems: "flex-start", flexShrink: 0 }}>{props.leading}</View>
-    <TextLabel heading={1} style={[textRecipe("type.body.lg"), { flex: 1, flexShrink: 1, minWidth: 0, fontWeight: "600",
+    <TextLabel heading={1} style={[textRecipe("type.body.lg"), { flex: 1, flexShrink: 1, minWidth: 0, fontWeight: uiFontWeight("600"),
       textAlign: props.centered === false ? "left" : "center", numberOfLines: 1, textOverflow: "ellipsis" }]}>{props.title}</TextLabel>
     <View style={{ minWidth: space(12), flexDirection: "row", alignItems: "center", justifyContent: "flex-end", flexShrink: 0 }}>
       {props.actions}

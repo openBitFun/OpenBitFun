@@ -73,6 +73,7 @@ import {
   textLineHeight,
   textSize,
   textStyle,
+  uiFontWeight,
 } from "../theme";
 import {
   LibraryActionButton,
@@ -92,7 +93,7 @@ import { AgentHarnessOverview } from "./AgentHarnessOverview";
 import { ChoiceCheckbox } from "../ui/ChoiceIndicator";
 import { Icon, type IconName } from "../ui/icons";
 import type { MessageKey } from "../locales/en-US";
-import { Spinner } from "../ui/motion";
+import { Spinner, desktopWheelLineHeight } from "../ui/motion";
 import {
   InsetGroup,
   MoreMenu,
@@ -841,7 +842,7 @@ function AgentCapabilityCards(props: { onOpen: (capability: AgentCapability) => 
                       minWidth: 0,
                       color: palette().text,
                       fontSize: textSize(14),
-                      fontWeight: "600",
+                      fontWeight: uiFontWeight("600"),
                       lineHeight: textLineHeight(14, 1.35),
                       numberOfLines: 1,
                       textOverflow: "ellipsis",
@@ -960,7 +961,7 @@ function ParentSubagentsPanel(props: {
                   onChange={enabled => props.onChange([item().id], enabled)}
                 >
                   <View style={{ flex: 1, minWidth: 0, gap: space.hair }}>
-                    <Text style={{ ...textStyle("label"), fontWeight: "500" }}>{rowLabel(item())}</Text>
+                    <Text style={{ ...textStyle("label"), fontWeight: uiFontWeight("500") }}>{rowLabel(item())}</Text>
                     <Text style={{ ...textStyle("caption"), numberOfLines: 1, textOverflow: "ellipsis" }}>
                       {plainDescriptionText(item().description) || item().id}
                     </Text>
@@ -1152,7 +1153,7 @@ export function AgentsScene(props: { embedded?: boolean }) {
       onLayout={trackStudioWidth}
       style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", backgroundColor: palette().canvas }}
     >
-      <Scroll smoothWheel style={{ flex: 1, minHeight: 0 }}>
+      <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }}>
         <If
           when={props.embedded}
           else={

@@ -5792,6 +5792,7 @@ version = "2.0.0"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
+ "axum",
  "chrono",
  "dashmap",
  "dirs 6.0.0",
@@ -6049,6 +6050,7 @@ dependencies = [
  "pulldown-cmark",
  "ratatui",
  "reqwest",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
