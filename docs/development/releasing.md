@@ -192,8 +192,7 @@ finalization before publication. Use `artifact_run_ids` with `target_platform=al
 
 If a `linux-release-assets` recovery replaces an earlier Linux build, pass its
 run ID in `linux_artifact_run_id` as well as `artifact_run_ids`. The release
-takes both Linux desktop bundles, the CLI and Relay archives, and the Relay
-image descriptor from that run.
+takes both Linux desktop bundles and the CLI archives from that run.
 
 macOS verification uploads a DMG once, records its submission ID and SHA256 in
 `<dmg>.notary-submission.json`, then waits for that submission. A transient
@@ -290,9 +289,9 @@ and advances `channel-v2-beta/latest-v1.json` after verification. Official
 builds fall back to `https://openbitfun.com/release/v2/beta/latest-v1.json`.
 Keep that channel and its mirror at `2.0.0-beta.6` for older installations.
 The bridge itself checks `channel-v2-preview/latest-v1.json` and
-`https://openbitfun.com/release/v2/preview/latest-v1.json`. Seed the new
-feed with the bridge manifest before promotion and publish `2.0.0-preview`
-only to the new feed. Fork builds use the fork for both endpoints.
+`https://openbitfun.com/release/v2/preview/latest-v1.json`. The workflow seeds
+and verifies this feed before promoting Beta.6. When publishing `2.0.0-preview`,
+advance this feed and keep the old Beta pointer on Beta.6. Fork builds use the fork for both endpoints.
 The mutable channel tag defaults to the repository's default branch. The
 versioned tag on the prerelease branch supplies all build inputs.
 The first version is installed manually. Windows installations created with the
@@ -365,7 +364,8 @@ OPENBITFUN_RELEASE_CHANNEL=beta scripts/openbitfun-release-sync.sh
 
 The beta invocation writes below `/release/beta`. Run a separate
 `OPENBITFUN_RELEASE_CHANNEL=v2-beta scripts/openbitfun-release-sync.sh` for
-`/release/v2/beta`. Both beta syncs skip the stable CLI and Relay manifests.
+`/release/v2/beta` and `OPENBITFUN_RELEASE_CHANNEL=v2-preview scripts/openbitfun-release-sync.sh`
+for `/release/v2/preview`. These syncs skip the stable CLI manifests.
 
 Production cron must run this in-repo script from the OpenBitFun checkout. Do not
 create a detached copy. Host-specific Nginx and restore paths belong to your own

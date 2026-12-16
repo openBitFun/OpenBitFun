@@ -1640,6 +1640,16 @@ test('Desktop packaging keeps beta identity explicit and stable-safe', () => {
   const publishStep = uploadSteps.find(
     (step) => step.name === 'Publish beta channel manifest',
   );
+  const seed = uploadSteps.find(
+    (step) => step.name === 'Initialize the Preview feed for the Beta.6 bridge',
+  );
+  assert.ok(uploadSteps.indexOf(promotionStep) < uploadSteps.indexOf(seed));
+  assert.ok(uploadSteps.indexOf(seed) < uploadSteps.indexOf(publishStep));
+  assert.equal(seed.if, "steps.beta-channel.outputs.promote == 'true' && needs.prepare.outputs.beta_tag == 'channel-v2-beta' && needs.prepare.outputs.version == '2.0.0-beta.6'");
+  assert.match(seed.run, /tag=channel-v2-preview/);
+  assert.match(seed.run, /--prerelease --latest=false/);
+  assert.match(seed.run, /cmp -s latest[.]published[.]json preview[.]published[.]json/);
+  assert.doesNotMatch(seed.run, /--clobber/);
   assert.equal(
     publishStep.env.CHANNEL_EXISTS,
     '${{ steps.beta-channel.outputs.channel_exists }}',

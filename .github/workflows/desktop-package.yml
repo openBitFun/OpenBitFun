@@ -1416,6 +1416,38 @@ jobs:
           fi
           node scripts/plan-channel-promotion.mjs "${args[@]}"
 
+      - name: Initialize the Preview feed for the Beta.6 bridge
+        if: steps.beta-channel.outputs.promote == 'true' && needs.prepare.outputs.beta_tag == 'channel-v2-beta' && needs.prepare.outputs.version == '2.0.0-beta.6'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=channel-v2-preview
+          jq -e '.version == "2.0.0-beta.6"' latest.published.json >/dev/null
+          mkdir -p preview-channel
+          cp latest.published.json preview-channel/latest-v1.json
+          # Never replace an existing pointer. A retry must not roll Preview back.
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets >preview.release.json; then
+            jq -e '.isPrerelease and (.isDraft | not)' preview.release.json >/dev/null
+            if ! jq -e 'any(.assets[]; .name == "latest-v1.json")' preview.release.json >/dev/null; then
+              gh release upload "$tag" preview-channel/latest-v1.json --repo "$GITHUB_REPOSITORY"
+            fi
+          else
+            gh release create "$tag" preview-channel/latest-v1.json --repo "$GITHUB_REPOSITORY" \
+              --prerelease --latest=false --title "OpenBitFun Preview Update Channel" \
+              --notes "Updater manifest for Beta.6 and its Preview successor."
+          fi
+          for attempt in {1..60}; do
+            if curl -fsSL --max-time 30 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/latest-v1.json" \
+              -o preview.published.json && cmp -s latest.published.json preview.published.json; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Preview feed does not match the verified bridge manifest." >&2
+          exit 1
+
       - name: Publish beta channel manifest
         if: steps.beta-channel.outputs.promote == 'true'
         shell: bash

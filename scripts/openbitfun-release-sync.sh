@@ -59,6 +59,10 @@ case "$RELEASE_CHANNEL" in
     CHANNEL_PATH="/v2/beta"
     GITHUB_RELEASE_ROOT="https://github.com/openBitFun/OpenBitFun/releases/download/channel-v2-beta"
     ;;
+  v2-preview)
+    CHANNEL_PATH="/v2/preview"
+    GITHUB_RELEASE_ROOT="https://github.com/openBitFun/OpenBitFun/releases/download/channel-v2-preview"
+    ;;
   *)
     echo "Unsupported OPENBITFUN_RELEASE_CHANNEL: $RELEASE_CHANNEL" >&2
     exit 1
@@ -616,6 +620,11 @@ main() {
   log "Latest version: $VERSION"
   if [ "$RELEASE_CHANNEL" = "v2-beta" ] && ! [[ "$VERSION" =~ ^2\.0\.0-beta\.[1-9][0-9]*$ ]]; then
     log "ERROR: The 2.0 Beta feed returned an invalid version: $VERSION"
+    exit 1
+  fi
+
+  if [ "$RELEASE_CHANNEL" = "v2-preview" ] && [[ "$VERSION" != "2.0.0-beta.6" && "$VERSION" != "2.0.0-preview" ]]; then
+    log "ERROR: The bridge feed returned an invalid version: $VERSION"
     exit 1
   fi
 
