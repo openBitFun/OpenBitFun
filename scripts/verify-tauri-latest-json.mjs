@@ -80,7 +80,7 @@ for (const platform of Object.keys(manifest.platforms)) {
 const manualInstallers = manifest.manual_installers || {};
 for (const [platform, entry] of Object.entries(manifest.platforms)) {
   const betaWindows = isV2Beta(manifest.version) && platform.startsWith('windows-');
-  if (betaWindows && (!entry.url.endsWith('-windows.zip') || !entry.setup)) {
+  if (betaWindows && (!/-windows(?:-x64|-arm64)?\.zip$/.test(entry.url) || !entry.setup)) {
     fail(`2.0 Beta requires both signed Windows packages for ${platform}`);
   }
   const installerUrl = betaWindows ? entry.setup.url : entry.url;

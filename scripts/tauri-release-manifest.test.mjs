@@ -218,7 +218,7 @@ test('2.0 Beta advertises separate signed Windows portable and installer package
   assert.equal(generated.status, 0, generated.stderr);
   const manifest = JSON.parse(fs.readFileSync(release.out, 'utf8'));
   const windows = manifest.platforms['windows-x86_64-nsh'];
-  assert.match(windows.url, /-windows\.zip$/);
+  assert.equal(path.basename(windows.url), `OpenBitFun-Desktop-${version}-windows-x64.zip`);
   assert.equal(windows.signature, `signature of ${path.basename(zip)}`);
   assert.equal(windows.setup.url, manifest.manual_installers['windows-x86_64'].url);
   assert.match(windows.setup.url, /-windows-x64\.exe$/);
@@ -360,17 +360,20 @@ test('the download table and the updater point to the same signed, staged releas
   const tag = `v${version}`;
   const repo = 'GCWing/OpenBitFun';
   const base = `https://github.com/${repo}/releases/download/${tag}`;
+  writeSigned(path.join(release.assets, 'windows-x64', `OpenBitFun-nsh_${version}_x64-windows.zip`), 'portable');
   assert.equal(collect(release, version).status, 0);
-  assert.equal(generate(release, version).status, 0);
+  const keys = `${NATIVE_UPDATER_PLATFORMS},windows-x86_64-nsh,linux-x86_64-nsh,linux-aarch64-nsh`;
+  const generated = generate(release, version, ['--required-platforms', keys]);
+  assert.equal(generated.status, 0, generated.stderr);
   const manifest = JSON.parse(fs.readFileSync(release.out, 'utf8'));
   const selected = run('scripts/desktop-release-assets.mjs', [release.assets, version]);
   assert.equal(selected.status, 0, selected.stderr);
   const packages = selected.stdout.trim().split('\n');
-  assert.equal(packages.length, 5);
+  assert.equal(packages.length, 6);
   const installers = packages.flatMap((file) => [file, `${file}.sig`]);
   const nightlyFiles = run('scripts/desktop-release-assets.mjs', [release.assets, version, '--include-updaters']);
   assert.equal(nightlyFiles.status, 0, nightlyFiles.stderr);
-  assert.equal(nightlyFiles.stdout.trim().split('\n').length, 7);
+  assert.equal(nightlyFiles.stdout.trim().split('\n').length, 8);
   const updaters = fs.readdirSync(release.updater).map((file) => path.join(release.updater, file));
   const cli = ['macos-arm64.tar.gz', 'macos-x64.tar.gz', 'windows-x64.zip', 'linux-x64.tar.gz', 'linux-arm64.tar.gz']
     .map((file) => `OpenBitFun-CLI-${version}-${file}`);

@@ -99,7 +99,7 @@ if (installerAssetsDir) {
       const signaturePath = `${file}.sig`;
       if (!existsSync(signaturePath)) fail(`Missing signed Windows portable update pair: ${file} and ${signaturePath}`);
       windowsPortableUpdates[nativeKey] = {
-        url: releaseUrl(basename(file)),
+        url: releaseUrl(publicDesktopAssetName(file)),
         signature: readFileSync(signaturePath, 'utf8').trim(),
       };
       continue;

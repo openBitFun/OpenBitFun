@@ -13,7 +13,9 @@ export function publicDesktopAssetName(file) {
   const asset = classifyDesktopReleaseAsset(name.replace(/\.sig$/, ''));
   if (!['manual', 'windows-setup', 'native-updater'].includes(asset.kind)) return name;
   const platform = releasePlatforms.find(({ key }) => key === asset.platform.replace(/-nsh$/, ''));
-  if (platform?.os === 'windows' && asset.kind === 'manual' && isV2Beta(asset.version)) return name;
+  if (platform?.os === 'windows' && asset.kind === 'manual' && isV2Beta(asset.version)) {
+    return releaseFiles(asset.version, platform).installer.replace(/\.exe$/, '.zip') + suffix;
+  }
   if (!platform || (asset.kind === 'manual' && platform.os === 'windows')) {
     throw new Error(`Unsupported desktop release asset: ${name}`);
   }

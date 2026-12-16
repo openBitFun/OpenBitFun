@@ -248,8 +248,8 @@ def describe(url):
         return {"fileName": name, "format": "dmg", "kind": "installer"}
     if lower.endswith(".exe"):
         return {"fileName": name, "format": "exe", "kind": "installer"}
-    if lower.endswith("-windows.zip"):
-        root = name.split("-nsh_", 1)[0]
+    if lower.endswith(("-windows.zip", "-windows-x64.zip", "-windows-arm64.zip")):
+        root = name.split("-nsh_", 1)[0].split("-Desktop-", 1)[0]
         return {"fileName": name, "format": "zip", "kind": "archive", "entry": f"{root}/openbitfun-desktop.exe"}
     if lower.endswith(("-linux.tar.gz", "-linux-x64.tar.gz", "-linux-arm64.tar.gz")):
         root = name.split("-nsh_", 1)[0].split("-Desktop-", 1)[0]
