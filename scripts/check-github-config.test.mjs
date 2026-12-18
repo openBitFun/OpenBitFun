@@ -1835,6 +1835,15 @@ test('Desktop releases publish a verified Inno Setup installer without the old W
   assert.match(upload.with.path, /OpenBitFun-Desktop-\*-windows-x64\.exe/);
 
   const recovery = jobs['sign-windows-installer'];
+  const restore = step('Restore Preview installer tooling');
+  const bridge = step('Recover and test the Preview 1.x Windows upgrade installer');
+  assert.ok(steps.indexOf(restore) < steps.indexOf(installer));
+  assert.match(restore.run, /github\.workflow_sha/);
+  assert.match(restore.run, /scripts\/windows-installer\.mjs src\/apps\/desktop\/installer\/windows\.iss/);
+  assert.match(bridge.if, /target_platform == 'windows-x64'/);
+  assert.match(bridge.run, /scripts\/ci\/preview\/windows\.ps1/);
+  assert.match(upload.with.path, /windows-x64-from-v1\.exe/);
+  assert.match(recovery.steps[2].run, /-from-v1\.exe/);
   assert.deepEqual(recovery.needs, ['prepare', 'package']);
   assert.equal(recovery.if, "needs.prepare.outputs.target_platform == 'windows-x64' && needs.prepare.outputs.upload_to_release == 'true'");
   assert.equal(recovery.permissions.contents, 'read');

@@ -829,6 +829,17 @@ jobs:
           $archive = "target/desktop-nsh/OpenBitFun-nsh_${env:RELEASE_VERSION}_x64-windows.zip"
           Compress-Archive -Path 'target/desktop-nsh/windows/OpenBitFun' -DestinationPath $archive -Force
 
+      # The original Preview tag predates signing embedded Inno Setup images.
+      # Keep the tagged app intact and pin only packaging to this workflow.
+      - name: Restore Preview installer tooling
+        if: runner.os == 'Windows' && needs.prepare.outputs.version == '2.0.0-preview'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "${{ github.workflow_sha }}"
+          git restore --source="${{ github.workflow_sha }}" -- \
+            scripts/windows-installer.mjs src/apps/desktop/installer/windows.iss
+
       - name: Build and sign Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -893,6 +904,19 @@ jobs:
               Start-Process -FilePath $uninstaller -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
             }
           }
+
+      - name: Recover and test the Preview 1.x Windows upgrade installer
+        if: >-
+          runner.os == 'Windows' && needs.prepare.outputs.version == '2.0.0-preview' &&
+          needs.prepare.outputs.target_platform == 'windows-x64' && needs.prepare.outputs.upload_to_release == 'true'
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -Type Directory -Path release-assets | Out-Null
+          Copy-Item -LiteralPath $env:WINDOWS_INSTALLER -Destination release-assets
+          & ./scripts/ci/preview/windows.ps1
+          Copy-Item 'preview-assets/*-from-v1.exe' -Destination target/desktop-nsh
 
       - name: Sign, notarize and archive macOS release
         if: runner.os == 'macOS'
@@ -959,6 +983,7 @@ jobs:
           path: |
             target/*/release/bundle
             target/desktop-nsh/OpenBitFun-Desktop-*-windows-x64.exe
+            target/desktop-nsh/OpenBitFun-Desktop-*-windows-x64-from-v1.exe
             target/desktop-nsh/OpenBitFun-Desktop-*-linux-*.tar.gz
             target/desktop-nsh/OpenBitFun-nsh_*-windows.zip
 
@@ -991,8 +1016,14 @@ jobs:
           mapfile -t matches < <(find windows-bundle -type f -name "$INSTALLER")
           [[ "${#matches[@]}" -eq 1 ]]
           node scripts/stage-github-release-assets.mjs --out-dir windows-installer "${matches[0]}"
+          if [[ "$RELEASE_VERSION" == 2.0.0-preview ]]; then
+            bridge="${INSTALLER%.exe}-from-v1.exe"
+            mapfile -t bridges < <(find windows-bundle -type f -name "$bridge")
+            [[ "${#bridges[@]}" -eq 1 ]]
+            cp "${bridges[0]}" "windows-installer/$bridge"
+          fi
           bash scripts/sign-release-assets.sh windows-installer/*.exe
-          test -s windows-installer/*.exe.sig
+          for file in windows-installer/*.exe; do test -s "$file.sig"; done
 
       - uses: actions/upload-artifact@v6
         with:
