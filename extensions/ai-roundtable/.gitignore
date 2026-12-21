@@ -1,0 +1,9 @@
+# Local runtime state (tasks, chat history, token usage)
+data/
+
+# Compiled macOS app binary
+macos/build/
+
+# macOS metadata
+.DS_Store
+._*

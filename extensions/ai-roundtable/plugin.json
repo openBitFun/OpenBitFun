@@ -1,0 +1,6 @@
+{
+  "name": "ai-guild-hub",
+  "displayName": "AI 圆桌",
+  "version": "0.7.0",
+  "description": "多 AI 共享任务圆桌与本地 Git 验收工作台（四皮肤 + 毕方 3D + 一键接入 Cursor/Codex/OpenCode/Claude + Token 采集 + 飞书/Slack 桥接）。"
+}
