@@ -392,7 +392,7 @@ Returns numbered lines (`line\\ttext`). Omit `limit` to read up to {max_lines} l
             "properties": {
                 "file_path": {
                     "type": "string",
-                    "description": "Workspace-relative path, absolute path on the workspace host, or exact openbitfun:// URI."
+                    "description": "Workspace-relative path, absolute path on the workspace host, or exact input reference."
                 },
                 "offset": {
                     "type": "integer",
@@ -519,7 +519,7 @@ Returns numbered lines (`line\\ttext`). Omit `limit` to read up to {max_lines} l
             };
         }
 
-        let resolved = match context.map(|ctx| ctx.resolve_tool_path(file_path)) {
+        let resolved = match context.map(|ctx| ctx.resolve_tool_input(file_path)) {
             Some(Ok(path)) => path,
             Some(Err(err)) => {
                 return ValidationResult {
@@ -534,7 +534,8 @@ Returns numbered lines (`line\\ttext`). Omit `limit` to read up to {max_lines} l
                     return ValidationResult {
                         result: false,
                         message: Some(
-                            "Tool context is required to resolve OpenBitFun URIs".to_string(),
+                            "Tool context is required to resolve private file references"
+                                .to_string(),
                         ),
                         error_code: Some(400),
                         meta: None,
@@ -674,7 +675,7 @@ Returns numbered lines (`line\\ttext`). Omit `limit` to read up to {max_lines} l
             .read_window_limit(input)
             .map_err(OpenBitFunError::tool)?;
 
-        let resolved = context.resolve_tool_path(file_path)?;
+        let resolved = context.resolve_tool_input(file_path)?;
         context.enforce_path_operation(ToolPathOperation::Read, &resolved)?;
         #[cfg(feature = "tools-miniapp")]
         if is_virtual_context_path(context, &resolved) {

@@ -379,7 +379,7 @@ test("browser/remote CLI peer session link reports no_local_shell and surfaces e
       "/srv/reports/budget.xlsx": "xlsx",
     },
   });
-  withTranscriptText(backend, "Report: [budget.xlsx](reports/budget.xlsx)");
+  withTranscriptText(backend, "Report: [budget.xlsx](reports/budget.xlsx) and [session copy](openbitfun://current-session/artifacts/%E9%A2%84%E7%AE%97.xlsx)");
 
   const baseInvoke = backend.handlers["openbitfun.invoke"];
   backend.handlers["openbitfun.invoke"] = data => {
@@ -447,6 +447,15 @@ test("browser/remote CLI peer session link reports no_local_shell and surfaces e
   expect((resolveCalls[0].args.request as Record<string, unknown>).clientLocality).toBe("no_local_shell");
   expect((resolveCalls[0].args.request as Record<string, unknown>).preference).toBe("external_app");
   expect((resolveCalls[0].args.request as Record<string, unknown>).path).toBe("/srv/reports/budget.xlsx");
+
+  await app.press("text:session copy");
+  await app.waitUntil(() => host.fleetCalls.filter(call => call.command === "resolve_file_open_action").length === 2);
+  const sessionCall = host.fleetCalls.filter(call => call.command === "resolve_file_open_action")[1];
+  expect(sessionCall.target).toBe("owner");
+  expect(sessionCall.args.request).toMatchObject({
+    workspaceId: "ws-ssh",
+    path: "openbitfun://runtime/ws-ssh/sessions/session-1/artifacts/预算.xlsx",
+  });
   expect(host.fleetCalls.some(call => call.command === "open_file_in_external_app")).toBe(false);
   expect(host.fleetCalls.some(call => call.command === "preview_document")).toBe(false);
   expect(host.fleetCalls.some(call => call.command === "read_file_content")).toBe(false);
@@ -519,6 +528,50 @@ test("FilesScene skips read_file_content for oversized text files and offers Ope
   await app.press("file-open-external");
   await app.waitFor("Opened huge.log in the default app.");
   expect(openedExternal).toEqual(["/repo/huge.log"]);
+});
+
+test("session document links send the original Chinese filenames to the host", async () => {
+  const backend = createBackend();
+  const stem = "openbitfun://current-session/artifacts/u10-pass/" + encodeURIComponent("课时 计划");
+  const runtime = "openbitfun://runtime/workspace-1/sessions/session-1/artifacts/u10-pass/课时 计划";
+  withTranscriptText(backend, [
+    `Edit [Word](${stem}.docx)`,
+    `Print [PDF](${stem}.pdf)`,
+    `Download [ZIP](${stem}.zip)`,
+  ].join("\n"));
+  const invoke = backend.handlers["openbitfun.invoke"];
+  const opened: string[] = [];
+  const downloads: string[] = [];
+  backend.handlers["openbitfun.invoke"] = data => {
+    const { action, request } = data as { action: string; request: { path: string } };
+    if (action === "resolve_file_open_action") {
+      return { ok: true, value: { action: "open_external", reason: "format_prefers_external" } };
+    }
+    if (action === "save_file_to_downloads") {
+      downloads.push(request.path);
+      return { ok: true, value: { savedPath: "/Downloads/课时 计划.zip" } };
+    }
+    if (action === "open_file_in_external_app") {
+      opened.push(request.path);
+      return { ok: true, value: { outcome: "opened_external" } };
+    }
+    return invoke(data);
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.press("text:Word");
+  await app.waitUntil(() => opened.length === 1);
+  await app.rightClick("text:PDF");
+  await app.chooseMenuItem("Reveal in file manager");
+  await app.waitUntil(() => backend.reveals.length === 1);
+  await app.press("text:ZIP");
+  await app.waitUntil(() => opened.length === 2);
+  await app.rightClick("text:ZIP");
+  await app.chooseMenuItem("Download");
+  await app.waitUntil(() => downloads.length === 1);
+  expect(downloads).toEqual([`${runtime}.zip`]);
+  expect(opened).toEqual([`${runtime}.docx`, `${runtime}.zip`]);
+  expect(backend.reveals).toEqual([`${runtime}.pdf`]);
 });
 
 test("file menus distinguish the link from its resolved path and bypass the preview policy", async () => {

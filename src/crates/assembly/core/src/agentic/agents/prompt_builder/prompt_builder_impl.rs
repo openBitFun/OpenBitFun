@@ -100,7 +100,10 @@ fn render_computer_use_guidance(needs: RuntimeContextNeeds) -> String {
     sections.join("\n\n")
 }
 
-const FILE_REFERENCES: &str = "# File and Image References\nLink files with Markdown `[filename.ts](src/filename.ts)` (workspace-relative inside workspace, absolute outside; bare filename label, outside backticks). Append `#L42` or `#L42-L51` for source lines (not extracted document lines). Display images with `![alt](path-or-url)`. Use raw paths only in commands, code/config, or when copyable paths are requested.\n";
+const FILE_REFERENCES: &str = r#"# File and Image References
+Save user deliverables in the workspace by default. Verify each file and link its actual path. Keep internal references private. Never use them as download links or output paths. If a link fails, look for the existing file and repair the link. A broken link alone is no reason to regenerate a file.
+Link files with Markdown `[filename.ts](src/filename.ts)` (workspace-relative inside workspace, absolute outside, bare filename label, outside backticks). Append `#L42` or `#L42-L51` for source lines (not extracted document lines). Display images with `![alt](path-or-url)`. Use raw paths only in commands, code/config, or when copyable paths are requested.
+"#;
 
 #[derive(Debug, Clone)]
 pub struct PromptBuilderContext {
@@ -1128,6 +1131,20 @@ mod tests {
             .expect("prompt should build");
 
         assert_eq!(prompt, "plain template");
+    }
+
+    #[tokio::test]
+    async fn file_references_prefer_verified_workspace_outputs() {
+        let context =
+            PromptBuilderContext::new("workspace/root", Some("session-1".to_string()), None);
+        let prompt = PromptBuilder::new(context)
+            .build_prompt_from_template("{FILE_REFERENCES}")
+            .await
+            .expect("prompt should build");
+
+        assert!(prompt.contains("Save user deliverables in the workspace by default"));
+        assert!(prompt.contains("Keep internal references private"));
+        assert!(prompt.contains("look for the existing file and repair the link"));
     }
 
     #[tokio::test]

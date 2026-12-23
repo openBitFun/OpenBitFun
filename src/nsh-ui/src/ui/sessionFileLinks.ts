@@ -11,7 +11,7 @@ import {
 import { downloadWorkspaceFile, fileDownloadMode } from "../fileStore";
 import { currentLocale, localizeHostError, tr, type AppLocale } from "../i18n";
 import { resolveWorkspaceFilePath } from "../shared/workspaceUtils";
-import { resolveOpenBitFunFileUri, resolveWorkspaceMarkdownLink } from "./markdown";
+import { privateToolInputUri, resolveOpenBitFunFileUri, resolveWorkspaceMarkdownLink } from "./markdown";
 import { copyTextToClipboard, pushToast } from "./overlays";
 
 export interface SessionLinkContext extends WorkspaceKey {
@@ -98,6 +98,13 @@ export function handleSessionLink(
 export function sessionFileTarget(context: SessionLinkContext | null, path: string, base?: string): OpenSessionFileLinkOptions | null {
   if (!context || !path) return null;
   const { root, isRemoteWorkspace } = context;
+  // A tool may return a private operand directly, or a Glob row relative to one.
+  const privateBase = base && privateToolInputUri(base);
+  const operand = privateToolInputUri(path) ?? (privateBase ? privateBase + "/" + path : null);
+  if (operand) {
+    const resolved = resolveOpenBitFunFileUri(operand, context);
+    return resolved ? { ...context, ...resolved } : null;
+  }
   const directory = base ? resolveWorkspaceFilePath(base, root, isRemoteWorkspace) : root;
   const resolved = /^openbitfun:\/\//i.test(path.trim())
     ? resolveOpenBitFunFileUri(path, context)
