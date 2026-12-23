@@ -6,7 +6,7 @@ use super::super::{
     ActiveSubagentExecution, ConversationCoordinator, InterruptedTurnIntentState,
 };
 use crate::agentic::core::{
-    Message, ProcessingPhase, SessionConfig, SessionKind, SessionState, ToolCall,
+    Message, ProcessingPhase, SessionConfig, SessionKind, SessionState, ToolCall, ToolResult,
 };
 use crate::agentic::events::AgenticEvent;
 use crate::agentic::execution::{ExecutionResult, FinishReason};
@@ -370,6 +370,123 @@ async fn completed_persisted_turn_emits_a_durable_history_fence() {
         .delete_session_by_id(&session.session_id)
         .await
         .expect("clean up persisted test session");
+}
+
+#[tokio::test]
+async fn failed_execution_keeps_generated_rounds_once_after_reload() {
+    let workspace = tempfile::tempdir().unwrap();
+    crate::service::workspace::legacy_compat::register_local_fixture_blocking(workspace.path());
+    let (coordinator, manager) = test_persistent_coordinator();
+    let session = manager
+        .create_session(
+            "Failed execution".into(),
+            "Standard".into(),
+            SessionConfig {
+                workspace_path: Some(workspace.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let session_id = &session.session_id;
+    let turn_id = manager
+        .start_dialog_turn(
+            session_id,
+            "Standard".into(),
+            "Edit a file".into(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let messages = [
+        Message::assistant("Checking the file".into()).with_round_id("saved".into()),
+        Message::assistant_with_tools(
+            "Applying the edit".into(),
+            vec![ToolCall {
+                tool_id: "edit-1".into(),
+                tool_name: "Edit".into(),
+                arguments: serde_json::json!({}),
+                ..Default::default()
+            }],
+        )
+        .with_round_id("edit".into()),
+        Message::tool_result(ToolResult {
+            tool_id: "edit-1".into(),
+            tool_name: "Edit".into(),
+            effective_tool_name: None,
+            result: serde_json::json!({"changed": true}),
+            result_for_assistant: None,
+            is_error: false,
+            duration_ms: None,
+            image_attachments: None,
+        }),
+    ];
+
+    // A client checkpoint already contains the first round.
+    let storage = manager
+        .require_session_storage_path(session_id)
+        .await
+        .unwrap();
+    let persistence = manager.persistence_manager();
+    let mut checkpoint = persistence
+        .load_dialog_turn(&storage, session_id, 0)
+        .await
+        .unwrap()
+        .unwrap();
+    crate::agentic::session::SessionManager::append_generation_rounds(
+        &mut checkpoint,
+        &turn_id,
+        &messages[..1],
+        1,
+    );
+    persistence
+        .save_dialog_turn(&storage, &checkpoint)
+        .await
+        .unwrap();
+
+    for message in &messages {
+        coordinator
+            .execution_engine
+            .remember_generation_message(session_id, &turn_id, message);
+    }
+    ConversationCoordinator::persist_failed_dialog_execution(
+        &coordinator.event_queue,
+        &manager,
+        None,
+        &coordinator.execution_engine,
+        session_id,
+        &turn_id,
+        &OpenBitFunError::AIClient("next request failed".into()),
+    )
+    .await;
+
+    let guard = manager.acquire_session_mutation(session_id).await.unwrap();
+    let turns = manager
+        .load_persisted_transcript_turns_locked(session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(guard);
+    let turn = &turns[0];
+    assert_eq!(turn.status, TurnStatus::Error);
+    assert_eq!(turn.finish_reason.as_deref(), Some("failed"));
+    assert_eq!(turn.has_final_response, Some(false));
+    assert_eq!(turn.model_rounds.len(), 2);
+    let saved = &turn.model_rounds[0];
+    assert_eq!(saved.id, "saved");
+    assert_eq!(saved.text_items.len(), 1);
+    assert_eq!(saved.text_items[0].content, "Checking the file");
+    let edit = &turn.model_rounds[1];
+    assert_eq!(edit.id, "edit");
+    assert_eq!(edit.text_items.len(), 1);
+    assert_eq!(edit.text_items[0].content, "Applying the edit");
+    assert_eq!(edit.tool_items.len(), 1);
+    let tool = &edit.tool_items[0];
+    assert_eq!(tool.tool_call.id, "edit-1");
+    assert_eq!(tool.tool_result.as_ref().unwrap().result["changed"], true);
+    manager.delete_session_by_id(session_id).await.unwrap();
 }
 
 #[tokio::test]

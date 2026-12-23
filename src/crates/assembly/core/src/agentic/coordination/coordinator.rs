@@ -4293,6 +4293,30 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         crate::service::session::TurnStatus::Cancelled
     }
 
+    async fn persist_failed_dialog_execution(
+        event_queue: &EventQueue,
+        session_manager: &SessionManager,
+        scheduler_notify_tx: Option<&mpsc::UnboundedSender<(String, TurnOutcome)>>,
+        execution_engine: &ExecutionEngine,
+        session_id: &str,
+        turn_id: &str,
+        error: &OpenBitFunError,
+    ) -> crate::service::session::TurnStatus {
+        let generation_messages = execution_engine.take_generation_messages(session_id, turn_id);
+        Self::persist_failed_dialog_turn_with_messages(
+            event_queue,
+            session_manager,
+            scheduler_notify_tx,
+            session_id,
+            turn_id,
+            error,
+            true,
+            &generation_messages,
+            false,
+        )
+        .await
+    }
+
     async fn persist_failed_dialog_turn(
         event_queue: &EventQueue,
         session_manager: &SessionManager,
@@ -8296,9 +8320,9 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                     .0,
                 ),
                 Err(e) => {
-                    let generation_messages = execution_engine
-                        .take_generation_messages(&session_id_clone, &turn_id_clone);
                     if matches!(&e, OpenBitFunError::Cancelled(_)) {
+                        let generation_messages = execution_engine
+                            .take_generation_messages(&session_id_clone, &turn_id_clone);
                         if interrupted_turn_intent_is_pending(
                             interrupted_turn_intents.as_ref(),
                             &interrupted_turn_key,
@@ -8331,14 +8355,14 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                         }
                     } else {
                         Some(
-                            Self::persist_failed_dialog_turn(
+                            Self::persist_failed_dialog_execution(
                                 event_queue.as_ref(),
                                 session_manager.as_ref(),
                                 scheduler_notify_tx.as_ref(),
+                                execution_engine.as_ref(),
                                 &session_id_clone,
                                 &turn_id_clone,
                                 &e,
-                                true,
                             )
                             .await,
                         )
