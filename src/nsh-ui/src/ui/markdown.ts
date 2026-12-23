@@ -1061,3 +1061,64 @@ export function resolveWorkspaceMarkdownLink(
     ...(endLine !== undefined ? { endLine } : {}),
   };
 }
+
+// ── KaTeX tex normalization ──────────────────────────────────────────────────
+
+/**
+ * Rewrites standalone `\=` accents into plain `=` so vendored KaTeX renders
+ * ggml-style formulas instead of throwing (issue #4279).
+ *
+ * KaTeX 0.16.x fails "Expected group as argument to '\='" on a bare `\=` that
+ * carries no accent argument (common as a plain equals sign in README math),
+ * while GitHub/MathJax draw it as `=`. Only an unescaped `\=` followed by
+ * something other than a letter or `{` (a legal accent argument in KaTeX), and
+ * not already inside a `{...}` group such as `\text{...}`, becomes `=`; `\\`
+ * newline sequences and `\=o`-style accents stay untouched. Idempotent, and
+ * mirrored in `assets/document-renderer.js` (the browser island is a plain
+ * script and cannot import this module).
+ */
+export function normalizeTexForKatex(tex: string): string {
+  let result = "";
+  let index = 0;
+  let groupDepth = 0;
+  while (index < tex.length) {
+    const char = tex.charAt(index);
+    if (char === "{") {
+      groupDepth += 1;
+      result += char;
+      index += 1;
+      continue;
+    }
+    if (char === "}") {
+      if (groupDepth > 0) groupDepth -= 1;
+      result += char;
+      index += 1;
+      continue;
+    }
+    if (char !== "\\") {
+      result += char;
+      index += 1;
+      continue;
+    }
+    // Count the run of consecutive backslashes starting here; an even run
+    // (paired escapes / `\\` newlines) means any `\=` after it is escaped or
+    // belongs to a command, never a standalone equals accent.
+    let backslashes = 0;
+    while (index + backslashes < tex.length && tex.charAt(index + backslashes) === "\\") backslashes += 1;
+    const equalsAt = index + backslashes;
+    const next = equalsAt + 1 < tex.length ? tex.charAt(equalsAt + 1) : "";
+    if (
+      backslashes % 2 === 1 &&
+      tex.charAt(equalsAt) === "=" &&
+      groupDepth === 0 &&
+      (next === "" || (next !== "{" && !/[A-Za-z]/.test(next)))
+    ) {
+      result += "=";
+      index = equalsAt + 1;
+      continue;
+    }
+    result += tex.slice(index, equalsAt);
+    index = equalsAt;
+  }
+  return result;
+}

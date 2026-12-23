@@ -105,6 +105,7 @@ import { Icon } from "./icons";
 import {
   createMarkdownCodeActions,
   createMarkdownStyles,
+  normalizeTexForKatex,
   resolveWorkspaceMarkdownLink,
   STATIC_MARKDOWN_OPTIONS,
 } from "./markdown";
@@ -657,8 +658,11 @@ function mermaidAppearance() {
 }
 
 function islandDrawScript(kind: IslandKind, source: string): string {
+  // KaTeX 0.16 throws on a standalone `\=` (issue #4279); normalize it to `=`
+  // before embedding, the same way `assets/document-renderer.js` does for the
+  // browser island.
   const draw = kind === "math"
-    ? `try{katex.render(${scriptLiteral(source)},output(),{displayMode:true,throwOnError:true});done()}catch(e){fail()}`
+    ? `try{katex.render(${scriptLiteral(normalizeTexForKatex(source))},output(),{displayMode:true,throwOnError:true});done()}catch(e){fail()}`
     : `try{mermaid.initialize(${scriptLiteral(mermaidAppearance())});` +
       `mermaid.render('d',${scriptLiteral(source)}).then(function(r){var o=output();o.innerHTML=r.svg;` +
       `var h=Math.ceil(o.getBoundingClientRect().height);post('svg:'+h+':'+r.svg);post('h:'+h)}).catch(fail)}catch(e){fail()}`;
