@@ -846,26 +846,35 @@ export interface SessionArtifactContext {
   sessionId?: string | null;
 }
 
+function unsafeArtifactSegment(part: string): boolean {
+  const trimmed = part.trim();
+  return !trimmed || trimmed === "." || trimmed === ".." || /^[a-z]:/i.test(trimmed) || /[/\\\u0000-\u001f\u007f]/.test(part);
+}
+
 function normalizeOpenBitFunRelativePath(rawRelative: string, source: "markdown" | "literal"): string | null {
-  const parts = rawRelative.replace(/\\/g, "/").split("/");
   const clean: string[] = [];
-  for (const segment of parts) {
-    // Markdown escapes filenames. Tool and attachment paths are already literal.
-    // Decode once before validation, without letting an escape create a separator.
+  for (const segment of rawRelative.replace(/\\/g, "/").split("/")) {
+    if (!segment || segment === ".") continue;
     let part = segment;
     if (source === "markdown" && segment.includes("%")) {
       try {
         part = decodeURIComponent(segment);
       } catch {
-        // Older links may contain a literal percent sign.
+        return null;
       }
-      if (/[/\\\u0000-\u001f\u007f]/.test(part) || /^[a-z]:/i.test(part)) return null;
+      // Inspect residual ASCII escapes for path syntax without changing the
+      // filename sent to the host. A literal "%20" must remain three characters.
+      if (part.includes("%")) {
+        const probe = part.replace(/%([0-7][0-9a-f])/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+        if (unsafeArtifactSegment(probe) || /%[0-9a-f]{2}/i.test(probe)) return null;
+      }
     }
-    if (!part || part === ".") continue;
-    if (part === "..") return null;
+    if (unsafeArtifactSegment(part)) return null;
     clean.push(part);
   }
-  return clean.length > 0 ? clean.join("/") : null;
+  const relative = clean.join("/");
+  // The host trims the relative path before resolving it. Reject ambiguous edges.
+  return relative && relative === relative.trim() ? relative : null;
 }
 
 /**

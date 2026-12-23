@@ -530,6 +530,50 @@ test("FilesScene skips read_file_content for oversized text files and offers Ope
   expect(openedExternal).toEqual(["/repo/huge.log"]);
 });
 
+test("only the validated session path reaches the host for preview, reveal and download", async () => {
+  const prefix = "openbitfun://current-session/artifacts/";
+  const expected = "openbitfun://runtime/workspace-1/sessions/session-1/artifacts/报告 100%#?%20.txt";
+  const backend = createBackend({ fileContent: { [expected]: "safe text" } });
+  withTranscriptText(backend, [
+    `[malformed](${prefix}bad%2f%ZZ.txt)`,
+    `[separator](${prefix}dir%252fother.txt)`,
+    `[parent](${prefix}%252e%252e/other.txt)`,
+    `[valid](${prefix}./%E6%8A%A5%E5%91%8A%20100%25%23%3F%2520.txt?download=1#L3)`,
+  ].join("\n"));
+  const invoke = backend.handlers["openbitfun.invoke"];
+  const decisions: string[] = [];
+  const reads: string[] = [];
+  const downloads: string[] = [];
+  backend.handlers["openbitfun.invoke"] = data => {
+    const { action, request } = data as { action: string; request: { path: string; filePath: string } };
+    if (action === "resolve_file_open_action") {
+      decisions.push(request.path);
+      return { ok: true, value: { action: "inline_preview", reason: "inline_supported" } };
+    }
+    if (action === "read_file_content") reads.push(request.filePath);
+    if (action === "save_file_to_downloads") {
+      downloads.push(request.path);
+      return { ok: true, value: { savedPath: "/Downloads/report.txt" } };
+    }
+    return invoke(data);
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  for (const label of ["malformed", "separator", "parent"]) await app.press("text:" + label);
+  await app.rightClick("text:separator");
+  await app.chooseMenuItem("Download");
+  await app.rightClick("text:valid");
+  await app.chooseMenuItem("Reveal in file manager");
+  await app.rightClick("text:valid");
+  await app.chooseMenuItem("Download");
+  await app.press("text:valid");
+  await app.waitUntil(() => reads.length > 0 && downloads.length > 0 && backend.reveals.length > 0);
+  expect(decisions).toEqual([expected]);
+  expect(reads).toEqual([expected]);
+  expect(backend.reveals).toEqual([expected]);
+  expect(downloads).toEqual([expected]);
+});
+
 test("session document links send the original Chinese filenames to the host", async () => {
   const backend = createBackend();
   const stem = "openbitfun://current-session/artifacts/u10-pass/" + encodeURIComponent("课时 计划");

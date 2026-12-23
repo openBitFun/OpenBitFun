@@ -12,6 +12,7 @@ import { PERMISSION_ACTIONS, PERMISSION_MODES } from "../src/permissionPolicySto
 import { getAppearancePreset } from "../src/theme";
 import { permissionAlwaysContext, permissionRequestText } from "../src/ui/attention";
 import { extractVisualizeDirectives, resolveOpenBitFunFileUri, resolveWorkspaceMarkdownLink } from "../src/ui/markdown";
+import { resolveMarkdownMediaTarget } from "../src/ui/markdownMedia";
 import { sessionFileTarget } from "../src/ui/sessionFileLinks";
 import { toolKindOf, toolTargetOf } from "../src/ui/toolCards";
 import { createBackend, fakeTranscriptTurns, openSession, showAllSessions } from "./support";
@@ -700,6 +701,24 @@ test("artifact links decode only Markdown path segments before checking boundari
     for (const invalid of ["%2E%2e/file", "dir%2Ffile", "dir%5cfile", "bad%00.pdf", "%43%3A/file"]) {
       expect(resolveWorkspaceMarkdownLink(prefix + invalid, "/repo", true, context)).toEqual({ kind: "ignore" });
     }
+  }
+});
+
+test("malformed escapes and nested path syntax are rejected in artifact links and media", () => {
+  const context = { workspaceId: "ws-1", sessionId: "session-42" };
+  const options = { sessionContext: context, workspaceRoot: "/repo", isRemote: true };
+  const invalid = [
+    "bad%.txt", "bad%2", "bad%zz", "bad%E4%B8", "bad%C0%AF", "%2f%zz", "bad%25%2f%",
+    "dir%252fchild", "dir%255Cchild", "%252e%252E/file", ".%252e/file", "%252e./file",
+    "bad%2500.txt", "%2543%253A/file", "C%253a/file", "C:/file", "a%25252fb", "a%25%2532%2546b",
+    "100%25%252fchild", "a%25%32%66b", "..%20/file",
+  ];
+  for (const prefix of ["openbitfun://current-session/artifacts/", "openbitfun://runtime/ws-1/artifacts/"]) {
+    const links = invalid.map(name => prefix + name);
+    expect(links.filter(url => resolveWorkspaceMarkdownLink(url, "/repo", true, context).kind !== "ignore")).toEqual([]);
+    expect(links.filter(url => resolveMarkdownMediaTarget(url, options).kind !== "invalid")).toEqual([]);
+    // A tool supplies a literal filename, even when it resembles an escape.
+    expect(resolveOpenBitFunFileUri(prefix + "100%-a%2fb.txt", context)?.path.endsWith("/100%-a%2fb.txt")).toBe(true);
   }
 });
 
