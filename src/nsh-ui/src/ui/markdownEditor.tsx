@@ -688,7 +688,10 @@ function islandHtml(
   if (renderer.browser) {
     const { scriptUrl, bootstrapUrl } = renderer.browser;
     // `srcdoc` has an opaque origin. Grant the bundle's origin explicitly and
-    // use external scripts so the embedding page's strict CSP also allows them.
+    // use external scripts so the embedding page's strict CSP also allows
+    // them. The bootstrap loads as a module: it exports its mirrored
+    // `normalizeTexForKatex` for the test suite (issue #4279), which a
+    // classic script would reject at parse time.
     const origin = escapeAttr(new URL(scriptUrl).origin);
     const csp = `default-src 'none'; script-src ${origin}; style-src 'unsafe-inline'; font-src data:; img-src data:`;
     const config = input.kind === "mermaid" ? mermaidAppearance() : undefined;
@@ -697,7 +700,8 @@ function islandHtml(
       `<meta http-equiv="Content-Security-Policy" content="${csp}">` +
       `${renderer.style ? `<style>${inlineSafe(renderer.style)}</style>` : ""}${style}</head>` +
       `<body><div id="${ISLAND_OUTPUT_ID}" data-diagram="${data}"></div>` +
-      `<script src="${escapeAttr(scriptUrl)}"></script><script src="${escapeAttr(bootstrapUrl)}"></script></body></html>`;
+      `<script src="${escapeAttr(scriptUrl)}"></script>` +
+      `<script type="module" src="${escapeAttr(bootstrapUrl)}"></script></body></html>`;
   }
   const scriptTag = injectScript ? "" : `<script>${inlineSafe(renderer.script)}</script>`;
   const drawTag = injectScript ? "" : `<script>${islandDrawScript(input.kind, input.source)}</script>`;
