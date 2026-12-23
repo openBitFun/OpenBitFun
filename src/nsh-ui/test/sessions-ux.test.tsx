@@ -2689,6 +2689,11 @@ test("the model menu validates and restores custom session context length per mo
   await app.press("label:model-option-cfg-primary");
   await app.waitFor("label:bot-capsule-trigger >> text:Primary model");
   expect(writes().at(-1)?.request).toMatchObject({ modelName: "cfg-primary", contextWindowOverride: 64_000 });
+  await app.press("context-option-custom");
+  await app.press("context-option-default");
+  await app.waitUntil(() => app.accessibility("context-option-300000")?.selected === true);
+  expect(writes().at(-1)?.request).toMatchObject({ modelName: "cfg-primary", contextWindowOverride: null });
+  expect(app.shows("context-option-default")).toBe(false);
   await app.hover("label:model-option-cfg-fast");
   await app.waitFor("id:model-config-side-panel >> text:Fast model");
   expect(app.accessibility("context-option-500000")?.selected).toBe(true);

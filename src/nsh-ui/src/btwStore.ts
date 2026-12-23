@@ -63,12 +63,12 @@ export const sideQuestionSessionReferences = signal<SessionReferenceCandidate[]>
 export const sideQuestionModelOverride = signal<string | null>(null);
 /** `undefined` inherits the parent session's reasoning preset; `null` selects the model default. */
 export const sideQuestionReasoningOverride = signal<string | null | undefined>(undefined);
-/** A side question can try several models without changing its parent's selections. */
-const sideQuestionContexts = signal<ReadonlyMap<string, number>>(new Map());
-export function sideQuestionContextLengthOverride(modelId: string | null): number | null {
-  return modelId ? sideQuestionContexts().get(modelId) ?? null : null;
+/** Missing inherits the parent session; null explicitly follows the model default. */
+const sideQuestionContexts = signal<ReadonlyMap<string, number | null>>(new Map());
+export function sideQuestionContextLengthOverride(modelId: string | null): number | null | undefined {
+  return modelId ? sideQuestionContexts().get(modelId) : undefined;
 }
-export function setSideQuestionContextLength(modelId: string | null, tokens: number): void {
+export function setSideQuestionContextLength(modelId: string | null, tokens: number | null): void {
   if (modelId) sideQuestionContexts.update(current => new Map(current).set(modelId, tokens));
 }
 /** Pre-creation permission override applied as soon as the ephemeral child session is admitted. */
@@ -332,7 +332,7 @@ export async function askSideQuestion(
   const contextWindowOverride =
     target.contextWindowOverride !== undefined
       ? target.contextWindowOverride
-      : untracked(() => sideQuestionContextLengthOverride(modelId)) ?? undefined;
+      : untracked(() => sideQuestionContextLengthOverride(modelId));
   const initialModelSelection =
     modelId && (hasExplicitReasoning || contextWindowOverride !== undefined)
       ? {

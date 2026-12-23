@@ -465,6 +465,7 @@ export const enUSMessages = {
   "models.searchPlaceholder": "Search models or devices…",
   "models.noSearchResults": "No matching models",
   "models.contextLength": "Context length",
+  "models.contextFollowDefault": "Use model default",
   "models.contextCustom": "Custom",
   "models.contextPresets": "Presets",
   "models.contextCustomPlaceholder": "e.g. 400K or 400000",
