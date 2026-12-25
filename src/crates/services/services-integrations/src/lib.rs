@@ -3,6 +3,7 @@
 //! Heavy external integrations live here behind feature groups so local checks
 //! can opt into only the integration family they need.
 
+#[cfg(any(windows, test))]
 #[cfg(any(
     feature = "account-identity",
     feature = "browser-control",
@@ -15,9 +16,27 @@
     feature = "skillhub",
     feature = "web-tools",
 ))]
-pub(crate) fn reqwest_client_builder() -> reqwest::ClientBuilder {
+mod windows_proxy;
+
+/// Start an HTTP client with the shared TLS provider and proxy policy.
+#[cfg(any(
+    feature = "account-identity",
+    feature = "browser-control",
+    feature = "mcp",
+    feature = "miniapp-market",
+    feature = "miniapp-runtime",
+    feature = "models-dev",
+    feature = "remote-connect",
+    feature = "review-platform",
+    feature = "skillhub",
+    feature = "web-tools",
+))]
+pub fn reqwest_client_builder() -> reqwest::ClientBuilder {
     openbitfun_services_core::tls_provider::ensure_ring_crypto_provider();
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder();
+    #[cfg(windows)]
+    let builder = windows_proxy::configure(builder);
+    builder
 }
 
 #[cfg(any(

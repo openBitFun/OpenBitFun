@@ -220,8 +220,7 @@ fn release_from_manifest(
 }
 
 fn http_client() -> Result<reqwest::Client, String> {
-    crate::ensure_rustls_crypto_provider();
-    reqwest::Client::builder()
+    openbitfun_services_integrations::reqwest_client_builder()
         .connect_timeout(std::time::Duration::from_secs(20))
         .read_timeout(std::time::Duration::from_secs(60))
         .build()
