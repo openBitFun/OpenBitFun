@@ -464,6 +464,7 @@ export const zhTWMessages: Record<MessageKey, string> = {
   "models.searchPlaceholder": "搜尋模型或裝置…",
   "models.noSearchResults": "找不到相符的模型",
   "models.contextLength": "上下文長度",
+  "models.contextFollowDefault": "跟隨模型預設值",
   "models.contextCustom": "自訂",
   "models.contextPresets": "預設",
   "models.contextCustomPlaceholder": "例如 400K 或 400000",

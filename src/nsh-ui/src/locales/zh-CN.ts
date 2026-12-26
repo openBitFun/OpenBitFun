@@ -464,6 +464,7 @@ export const zhCNMessages: Record<MessageKey, string> = {
   "models.searchPlaceholder": "搜索模型或设备…",
   "models.noSearchResults": "未找到匹配的模型",
   "models.contextLength": "上下文长度",
+  "models.contextFollowDefault": "跟随模型默认",
   "models.contextCustom": "自定义",
   "models.contextPresets": "预设",
   "models.contextCustomPlaceholder": "例如 400K 或 400000",

@@ -215,6 +215,19 @@ test("setting context length for a cross-device fleet model writes to the sessio
     target: "dev-a",
     args: { request: { modelName: "fleet:dev-b/big", contextWindowOverride: 500_000 } },
   });
+  // Reset on the same model and recover its catalog window, not the generic fallback.
+  await app.press("context-option-default");
+  await app.waitFor("context-option-default", { state: "gone" });
+  expect(host.fleetCalls.filter(call => call.command === "update_session_model").at(-1)).toMatchObject({
+    target: "dev-a",
+    args: { request: { modelName: "fleet:dev-b/big", contextWindowOverride: null } },
+  });
+  expect(app.accessibility("context-option-128000")?.selected).toBe(true);
+  // Pinning the same number is still an override.
+  await app.press("context-option-128000");
+  await app.waitFor("context-option-default");
+  await app.press("context-option-default");
+  await app.waitFor("context-option-default", { state: "gone" });
   await app.hover("label:model-option-cfg-fast");
   await app.waitFor("id:model-config-side-panel >> text:Fast model");
   expect(app.accessibility("context-option-256000")?.selected).toBe(true);

@@ -294,6 +294,35 @@ test("BTW recovers missing reasoning, tool work and text from a journal after dr
   await app.waitFor("Stopped.");
 });
 
+test("BTW can follow the model default without clearing its parent's context length", async () => {
+  const fixture = btwBackend();
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: fixture.backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.press("bot-capsule-trigger");
+  await app.hover("model-option-cfg-primary");
+  await app.waitFor("context-option-256000");
+  await app.press("context-option-256000");
+  await app.waitUntil(() => app.accessibility("context-option-256000")?.selected === true);
+  await app.keyboard.press("escape");
+
+  await app.type("composer", "/btw");
+  await app.press("Send");
+  await app.waitFor("btw-bot-capsule-trigger");
+  await app.press("btw-bot-capsule-trigger");
+  await app.hover("model-option-cfg-primary");
+  await app.waitFor("context-option-default");
+  await app.press("context-option-default");
+  await app.waitUntil(() => app.accessibility("context-option-300000")?.selected === true);
+  await app.keyboard.press("escape");
+  await app.type("side-question-input", "Use the model default");
+  await app.press("side-question-ask");
+  await app.waitUntil(() => fixture.requests.length === 1);
+  expect(fixture.requests[0]).toMatchObject({
+    initialModelSelection: { modelId: "cfg-primary", contextWindowOverride: null },
+  });
+  expect(fixture.backend.calls.filter(call => call.action === "update_session_model")).toHaveLength(1);
+});
+
 test("BTW shares model config side panel, composer controls, and aligned pane focus with normal sessions", async () => {
   const fixture = btwBackend();
   const modelWrites: Record<string, unknown>[] = [];
