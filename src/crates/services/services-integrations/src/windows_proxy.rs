@@ -17,6 +17,21 @@ pub(super) fn configure(builder: reqwest::ClientBuilder) -> reqwest::ClientBuild
     builder.proxy(reqwest::Proxy::custom(select))
 }
 
+// Keep hyper-util's CIDR support for ProxyOverride without giving literal
+// Windows hostnames its broader domain-suffix semantics.
+fn windows_networks(proxy: &SystemProxy) -> Option<Matcher> {
+    let rules = proxy.no_proxy.as_deref()?;
+    if !rules.contains('/') {
+        return None;
+    }
+    let networks = rules
+        .split(',')
+        .filter(|entry| entry.contains('/'))
+        .collect::<Vec<_>>()
+        .join(",");
+    Some(Matcher::builder().all(&proxy.url).no(networks).build())
+}
+
 fn selector(
     system: HttpProxies,
     env: impl Fn(&str) -> Option<String>,
@@ -27,7 +42,8 @@ fn selector(
         if let Some(url) = env(key).filter(|s| !s.is_empty()) {
             (url, None)
         } else if let Some(proxy) = system {
-            (proxy.url.clone(), Some(proxy))
+            let networks = windows_networks(&proxy);
+            (proxy.url.clone(), Some((proxy, networks)))
         } else {
             (String::new(), None)
         }
@@ -61,12 +77,15 @@ fn selector(
             fallback.intercept(&uri)?;
             return Some(all.clone());
         }
-        let host = url.host_str()?;
-        if system
-            .as_ref()
-            .is_some_and(|proxy| proxy.bypasses_host(host))
-        {
-            return None;
+        if let Some((proxy, networks)) = system {
+            // A Windows exclusion means direct, even when ALL_PROXY is set.
+            if proxy.bypasses_host(url.host_str()?)
+                || networks
+                    .as_ref()
+                    .is_some_and(|m| m.intercept(&uri).is_none())
+            {
+                return None;
+            }
         }
         // Matcher separates credentials from the URI. Preserve the original URL.
         Some(target.clone())
@@ -143,6 +162,38 @@ mod tests {
             select(&"http://outside.test/".parse().unwrap()).as_deref(),
             Some("http://127.0.0.1:8001")
         );
+    }
+
+    #[test]
+    fn windows_networks_only_bypass_inherited_routes() {
+        for no_proxy in [None, Some("localhost,127.0.0.1,::1")] {
+            let mut proxies = system();
+            for proxy in [&mut proxies.http, &mut proxies.https]
+                .into_iter()
+                .flatten()
+            {
+                proxy.no_proxy = Some("192.168.0.0/16,2001:db8::/32,exact.test".into());
+            }
+            let select = selector(proxies, |key| match key {
+                "HTTP_PROXY" => Some("http://explicit.test:3128".into()),
+                "ALL_PROXY" => Some("http://fallback.test:3128".into()),
+                "NO_PROXY" => no_proxy.map(str::to_owned),
+                _ => None,
+            });
+            for host in ["192.168.1.2", "[2001:db8::7]"] {
+                assert_eq!(select(&format!("https://{host}/").parse().unwrap()), None);
+                assert_eq!(
+                    select(&format!("http://{host}/").parse().unwrap()).as_deref(),
+                    Some("http://explicit.test:3128")
+                );
+            }
+            for host in ["192.169.1.2", "[2001:db9::7]", "child.exact.test"] {
+                assert_eq!(
+                    select(&format!("https://{host}/").parse().unwrap()).as_deref(),
+                    Some("http://127.0.0.1:8002")
+                );
+            }
+        }
     }
 
     #[test]
