@@ -131,7 +131,7 @@ impl GrepTool {
         context: &ToolUseContext,
     ) -> OpenBitFunResult<Vec<ToolResult>> {
         let resolved =
-            context.resolve_tool_path(input.get("path").and_then(Value::as_str).unwrap_or("."))?;
+            context.resolve_tool_input(input.get("path").and_then(Value::as_str).unwrap_or("."))?;
         let fs = context.file_system_for_path(&resolved)?;
         let options = self.build_grep_options(input, context)?;
         let pattern = options.pattern.clone();
@@ -189,7 +189,7 @@ impl GrepTool {
             .ok_or_else(|| OpenBitFunError::tool("pattern is required".to_string()))?;
 
         let search_path = input.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-        let resolved = context.resolve_tool_path(search_path)?;
+        let resolved = context.resolve_tool_input(search_path)?;
         let resolved_path = resolved.resolved_path.clone();
 
         let case_insensitive = input.get("-i").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -614,7 +614,7 @@ impl Tool for GrepTool {
     ) -> OpenBitFunResult<Vec<ToolResult>> {
         // Resolve and authorize the workspace path before selecting IO.
         let search_path = input.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-        let resolved = context.resolve_tool_path(search_path)?;
+        let resolved = context.resolve_tool_input(search_path)?;
         context.enforce_path_operation(ToolPathOperation::Read, &resolved)?;
         #[cfg(feature = "tools-miniapp")]
         if is_virtual_context_path(context, &resolved) {

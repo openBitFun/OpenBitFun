@@ -59,6 +59,7 @@ import {
   extractVisualizeDirectives,
   hasVisualizeDirective,
   inferCodeLanguage,
+  privateToolInputUri,
   stripVisualizeDirectives,
 } from "./markdown";
 import {
@@ -379,6 +380,7 @@ export function toolTargetOf(call: ToolCallView, kind: ToolKind = toolKindOf(cal
       return firstStringOf(input, ["pattern", "glob_pattern", "file_pattern"]) || call.detail;
     case "ls": {
       const path = firstStringOf(input, ["path", "target_directory", "directory"]);
+      if (privateToolInputUri(path)) return basename(path);
       return path || (call.input === undefined ? call.detail : "") || ".";
     }
     case "websearch":
@@ -403,7 +405,7 @@ export function toolTargetOf(call: ToolCallView, kind: ToolKind = toolKindOf(cal
       return computerActionTarget(input, call.result);
     case "image": {
       const path = firstStringOf(input, ["path", "image_path", "file_path"]);
-      if (path.startsWith("openbitfun://current-session/attachments/images/")) return tr("computerUse.snapshot");
+      if ((privateToolInputUri(path) ?? path).startsWith("openbitfun://current-session/attachments/images/")) return tr("computerUse.snapshot");
       return path ? basename(path) : firstStringOf(input, ["prompt", "description"]) || call.detail;
     }
     case "skill": {
@@ -1344,7 +1346,8 @@ function ToolObservation(props: { call: ToolCallView; kind: ToolKind; owner: Att
   const result = computed(() => resultRecord(props.call.result) ?? {});
   const preview = computed(() => {
     const reference = firstStringOf(result(), ["source_image_reference", "path"]);
-    const path = reference || (props.kind === "image" ? firstStringOf(inputRecord(props.call), ["path", "image_path", "file_path"]) : "");
+    const operand = reference || (props.kind === "image" ? firstStringOf(inputRecord(props.call), ["path", "image_path", "file_path"]) : "");
+    const path = privateToolInputUri(operand) ?? operand;
     if (path?.startsWith("openbitfun://current-session/attachments/images/") && !shortenedFilePath(path)) {
       return sessionToolImagePreview(path, props.owner) ?? { status: "loading" as const };
     }

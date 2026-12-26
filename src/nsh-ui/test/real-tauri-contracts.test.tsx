@@ -11,7 +11,9 @@ import {
 import { PERMISSION_ACTIONS, PERMISSION_MODES } from "../src/permissionPolicyStore";
 import { getAppearancePreset } from "../src/theme";
 import { permissionAlwaysContext, permissionRequestText } from "../src/ui/attention";
-import { extractVisualizeDirectives, resolveWorkspaceMarkdownLink } from "../src/ui/markdown";
+import { extractVisualizeDirectives, resolveOpenBitFunFileUri, resolveWorkspaceMarkdownLink } from "../src/ui/markdown";
+import { resolveMarkdownMediaTarget } from "../src/ui/markdownMedia";
+import { sessionFileTarget } from "../src/ui/sessionFileLinks";
 import { toolKindOf, toolTargetOf } from "../src/ui/toolCards";
 import { createBackend, fakeTranscriptTurns, openSession, showAllSessions } from "./support";
 
@@ -670,6 +672,53 @@ test("host.js dev-mode start_dialog_turn streams chunks and persists real Rust t
     );
   } finally {
     if (prevTauri !== undefined) (globalThis as Record<string, unknown>).__TAURI__ = prevTauri;
+  }
+});
+
+test("private tool operands stay scoped to their owner and cannot become workspace links", () => {
+  const context = { workspaceId: "ws-1", sessionId: "session-42", deviceId: "owner", root: "/repo", isRemoteWorkspace: true, pane: 0 as const };
+  const session = "{{session}}/artifacts/reference%20text.md";
+  const directory = "{{runtime}}/ws-1/attachments/notes";
+  expect(sessionFileTarget(context, session)?.path).toBe("openbitfun://runtime/ws-1/sessions/session-42/artifacts/reference%20text.md");
+  expect(sessionFileTarget(context, "文档.txt", directory)?.path).toBe("openbitfun://runtime/ws-1/attachments/notes/文档.txt");
+  expect(sessionFileTarget(context, "../file", directory)).toBe(null);
+  expect(sessionFileTarget({ ...context, sessionId: null }, session)).toBe(null);
+  for (const path of [session, directory, encodeURIComponent(session)]) {
+    expect(resolveWorkspaceMarkdownLink(path, "/repo", true, context)).toEqual({ kind: "ignore" });
+  }
+});
+
+test("artifact links decode only Markdown path segments before checking boundaries", () => {
+  const context = { workspaceId: "ws-1", sessionId: "session-42" };
+  const session = "openbitfun://current-session/artifacts/";
+  const runtime = "openbitfun://runtime/ws-1/sessions/session-42/artifacts/";
+  for (const prefix of [session, runtime]) {
+    expect(resolveWorkspaceMarkdownLink(
+      prefix + "%E5%9B%BE%20A/100%25%23%3F%2520.pdf?download=1#L5", "/repo", true, context,
+    )).toEqual({ kind: "workspace", path: runtime + "图 A/100%#?%20.pdf", line: 5 });
+    expect(resolveOpenBitFunFileUri(prefix + "literal%20name.zip", context)?.path)
+      .toBe(runtime + "literal%20name.zip");
+    for (const invalid of ["%2E%2e/file", "dir%2Ffile", "dir%5cfile", "bad%00.pdf", "%43%3A/file"]) {
+      expect(resolveWorkspaceMarkdownLink(prefix + invalid, "/repo", true, context)).toEqual({ kind: "ignore" });
+    }
+  }
+});
+
+test("malformed escapes and nested path syntax are rejected in artifact links and media", () => {
+  const context = { workspaceId: "ws-1", sessionId: "session-42" };
+  const options = { sessionContext: context, workspaceRoot: "/repo", isRemote: true };
+  const invalid = [
+    "bad%.txt", "bad%2", "bad%zz", "bad%E4%B8", "bad%C0%AF", "%2f%zz", "bad%25%2f%",
+    "dir%252fchild", "dir%255Cchild", "%252e%252E/file", ".%252e/file", "%252e./file",
+    "bad%2500.txt", "%2543%253A/file", "C%253a/file", "C:/file", "a%25252fb", "a%25%2532%2546b",
+    "100%25%252fchild", "a%25%32%66b", "..%20/file",
+  ];
+  for (const prefix of ["openbitfun://current-session/artifacts/", "openbitfun://runtime/ws-1/artifacts/"]) {
+    const links = invalid.map(name => prefix + name);
+    expect(links.filter(url => resolveWorkspaceMarkdownLink(url, "/repo", true, context).kind !== "ignore")).toEqual([]);
+    expect(links.filter(url => resolveMarkdownMediaTarget(url, options).kind !== "invalid")).toEqual([]);
+    // A tool supplies a literal filename, even when it resembles an escape.
+    expect(resolveOpenBitFunFileUri(prefix + "100%-a%2fb.txt", context)?.path.endsWith("/100%-a%2fb.txt")).toBe(true);
   }
 });
 

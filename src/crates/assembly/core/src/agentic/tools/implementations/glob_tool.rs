@@ -173,7 +173,7 @@ impl Tool for GlobTool {
     async fn description(&self) -> OpenBitFunResult<String> {
         Ok(r#"Fast file-name glob search (returns up to 100 matching paths).
 - Supports patterns like `**/*.js` or `src/**/*.ts`; absolute patterns search from their static parent directory.
-- Omit `path` to search the active workspace (never pass placeholders like `/workspace`). Accepts workspace-relative paths, absolute paths on the workspace host, or exact `openbitfun://...` URIs."#
+- Omit `path` to search the active workspace (never pass placeholders like `/workspace`). Accepts workspace-relative paths, absolute paths on the workspace host, or exact input references."#
             .to_string())
     }
 
@@ -237,7 +237,7 @@ impl Tool for GlobTool {
             .ok_or_else(|| OpenBitFunError::tool("pattern is required".to_string()))?;
 
         let resolved = match input.get("path").and_then(|v| v.as_str()) {
-            Some(user_path) => context.resolve_tool_path(user_path)?,
+            Some(user_path) => context.resolve_tool_input(user_path)?,
             None => {
                 let root = context
                     .workspace

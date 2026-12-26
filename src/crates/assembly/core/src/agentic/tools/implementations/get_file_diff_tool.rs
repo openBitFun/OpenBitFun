@@ -1265,7 +1265,7 @@ This tool compares the current file content against:
 3. Full file content (if neither baseline nor git is available)
 
 Usage:
-- The file_path parameter accepts a workspace-relative path, an absolute path on the workspace host, or an exact `openbitfun://...` URI returned by another tool.
+- The file_path parameter accepts a workspace-relative path, an absolute path on the workspace host, or an exact input reference returned by a tool.
 - The diff is returned in unified diff format, showing additions (+) and deletions (-).
 - The response includes diff_type indicating the source: "baseline", "git", or "full".
 - The response includes stats for additions and deletions.
@@ -1316,7 +1316,7 @@ Usage:
                 "file_path": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "The file to get diff for. Use a workspace-relative path, an absolute path on the workspace host, or an exact openbitfun:// URI returned by another tool."
+                    "description": "The file to get diff for. Use a workspace-relative path, an absolute path on the workspace host, or an exact input reference returned by a tool."
                 }
             },
             "required": ["file_path"],
@@ -1383,7 +1383,7 @@ Usage:
                 };
             }
 
-            let resolved = match context.map(|ctx| ctx.resolve_tool_path(file_path)) {
+            let resolved = match context.map(|ctx| ctx.resolve_tool_input(file_path)) {
                 Some(Ok(value)) => value,
                 Some(Err(err)) => {
                     return ValidationResult {
@@ -1398,7 +1398,8 @@ Usage:
                         return ValidationResult {
                             result: false,
                             message: Some(
-                                "Tool context is required to resolve OpenBitFun URIs".to_string(),
+                                "Tool context is required to resolve private file references"
+                                    .to_string(),
                             ),
                             error_code: Some(400),
                             meta: None,
@@ -1564,7 +1565,7 @@ Usage:
             .and_then(|v| v.as_str())
             .ok_or_else(|| OpenBitFunError::tool("file_path is required".to_string()))?;
 
-        let resolved = context.resolve_tool_path(file_path)?;
+        let resolved = context.resolve_tool_input(file_path)?;
         debug!(
             "GetFileDiff tool starting diff retrieval for file: {:?}",
             resolved.logical_path

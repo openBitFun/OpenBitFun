@@ -925,6 +925,17 @@ impl ToolUseContext {
             .join(file_name))
     }
 
+    /// Only read tools accept private references. Reuse the original scope,
+    /// permission and provider selection without teaching controllers a new URI.
+    pub(crate) fn resolve_tool_input(&self, path: &str) -> OpenBitFunResult<ToolPathResolution> {
+        use super::workspace_paths::{model_input_reference, tool_input_path};
+        let mut resolved = self.resolve_tool_path(&tool_input_path(path)?)?;
+        if resolved.is_runtime_artifact() {
+            resolved.logical_path = model_input_reference(&resolved.logical_path).into_owned();
+        }
+        Ok(resolved)
+    }
+
     pub fn resolve_tool_path(&self, path: &str) -> OpenBitFunResult<ToolPathResolution> {
         if is_openbitfun_tool_uri(path) {
             let workspace_scope = self.current_workspace_scope();
@@ -1508,6 +1519,15 @@ mod path_resolution_tests {
     fn runtime_uri_resolution_rejects_different_workspace_scope() {
         let context = remote_context("/home/wsp/projects/test", Some("workspace-123".to_string()));
 
+        for path in [
+            "{{runtime}}/workspace-456/attachments/file.txt",
+            "{{runtime}}/workspace-123/../file.txt",
+            "{{session}}/artifacts/C:/file.txt",
+            "{{session}}/artifacts/../file.txt",
+            r"{{session}}/artifacts/..\file.txt",
+        ] {
+            assert!(context.resolve_tool_input(path).is_err(), "{path}");
+        }
         let err = context
             .resolve_tool_path("openbitfun://runtime/workspace-456/plans/demo.plan.md")
             .expect_err("runtime artifact scopes must match the active workspace");

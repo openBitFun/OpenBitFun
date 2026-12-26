@@ -58,6 +58,7 @@ use crate::agentic::tools::implementations::{AgentExecutionTool, SkillTool};
 use crate::agentic::tools::product_runtime::{
     collect_product_loaded_deferred_tool_specs, GetToolSpecTool,
 };
+use crate::agentic::tools::workspace_paths::model_input_reference;
 use crate::agentic::tools::{tool_context_runtime, ResolvedToolManifest, ToolRuntimeRestrictions};
 use crate::agentic::WorkspaceBinding;
 use crate::infrastructure::ai::reasoning_catalog::reasoning_preset_runtime_fingerprint;
@@ -2605,7 +2606,7 @@ impl ExecutionEngine {
         note.push_str(" For visual checks, call view_image with the exact saved path and a prompt describing what to inspect:");
         for path in paths {
             note.push('\n');
-            note.push_str(path);
+            note.push_str(&model_input_reference(path));
         }
         note.push(']');
         note
@@ -2643,12 +2644,10 @@ impl ExecutionEngine {
         } else {
             note.push_str(" To inspect again, call view_image with the exact path:");
             for path in paths {
-                if crate::agentic::image_analysis::attachments::is_saved_image(path, context) {
-                    note.push_str(&format!("\n{path}"));
-                } else {
-                    note.push_str(&format!(
-                        "\n{path} (source file; its contents may have changed)"
-                    ));
+                note.push('\n');
+                note.push_str(&model_input_reference(path));
+                if !crate::agentic::image_analysis::attachments::is_saved_image(path, context) {
+                    note.push_str(" (source file; its contents may have changed)");
                 }
             }
         }
@@ -2679,7 +2678,10 @@ impl ExecutionEngine {
             if let Some(path) = path {
                 content.push_str(&format!(
                     "- {} ({}, image_id={}, path={})\n",
-                    name, image.mime_type, image.id, path
+                    name,
+                    image.mime_type,
+                    image.id,
+                    model_input_reference(path)
                 ));
             } else {
                 content.push_str(&format!(
@@ -6281,7 +6283,7 @@ mod tests {
     use super::{
         activate_conditional_instructions_after_round,
         build_skill_agent_tool_listing_sections_from_snapshot, deferred_tool_listing_reminder,
-        manual_compaction_terminal_error, reached_fixed_model_round_limit,
+        manual_compaction_terminal_error, model_input_reference, reached_fixed_model_round_limit,
         resolve_round_permission_mode, runtime_context_needs_for_manifest,
         skill_agent_listing_reminders, ContextHealthSnapshot, ExecutionEngine,
         ExecutionEngineConfig, RoundResult, TurnExecution, TurnPromptScaffold,
@@ -6928,8 +6930,13 @@ mod tests {
                 "{text}"
             );
             assert!(outgoing[0].tool_image_attachments.is_none());
+            assert!(!text.contains("openbitfun://"), "{text}");
             assert_eq!(text.contains("view_image"), available, "{text}");
-            assert_eq!(text.contains(&references[0]), available, "{text}");
+            assert_eq!(
+                text.contains(model_input_reference(&references[0]).as_ref()),
+                available,
+                "{text}"
+            );
             assert_eq!(
                 text.contains("Image analysis is unavailable"),
                 !available,
@@ -7174,7 +7181,9 @@ mod tests {
             let text = message.content.unwrap();
             assert!(text.contains("view_image"));
             for image in expected_images {
-                assert!(text.contains(image.image_path.as_deref().unwrap()));
+                assert!(text.contains(
+                    model_input_reference(image.image_path.as_deref().unwrap()).as_ref()
+                ));
                 assert!(text.contains(&format!("image_id={}", image.id)));
             }
             assert!(!text.contains("base64"));
@@ -7307,7 +7316,7 @@ mod tests {
         assert!(outgoing[0].tool_image_attachments.is_none());
         let text = outgoing[0].content.as_deref().unwrap();
         assert!(text.contains("Workspace screenshot"));
-        assert!(text.contains(&references[0]));
+        assert!(text.contains(model_input_reference(&references[0]).as_ref()));
         assert!(text.contains("view_image"));
     }
 

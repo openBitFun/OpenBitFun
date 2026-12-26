@@ -2324,7 +2324,7 @@ impl ConversationCoordinator {
                     "| [session-ref:{}] | {} | {} | {} | {} | {} | {} |",
                     index + 1,
                     Self::session_reference_display_name(&artifact.session_name),
-                    transcript.uri,
+                    crate::agentic::tools::workspace_paths::model_input_reference(&transcript.uri),
                     artifact.session_id,
                     index_range,
                     latest_turn,
@@ -7640,7 +7640,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         );
 
         // Materialize references only when a queued turn is actually being
-        // dispatched. The agent receives local artifact URIs, never a path to
+        // dispatched. The agent receives private input references, never a path to
         // another session's persisted storage.
         additional_prepended_messages.extend(
             self.materialize_session_references_for_turn(
@@ -7675,7 +7675,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                     .as_deref()
                     .map(str::trim)
                     .filter(|value| !value.is_empty()),
-                user_input,
+                super::file_attachments::model_attachment_tags(user_input),
                 session.config.enable_tools,
                 &turn_tool_context,
             )
