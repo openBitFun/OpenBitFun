@@ -81,11 +81,7 @@ pub(crate) fn build_reqwest_client(
     }
 }
 
-#[cfg(any(
-    feature = "browser-control",
-    feature = "mcp",
-    feature = "remote-connect",
-))]
+#[cfg(any(feature = "mcp", feature = "remote-connect"))]
 pub(crate) fn reqwest_client() -> reqwest::Client {
     openbitfun_services_core::tls_provider::ensure_ring_crypto_provider();
     build_reqwest_client(|builder| builder)
