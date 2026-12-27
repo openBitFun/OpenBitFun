@@ -5196,6 +5196,7 @@ export const zhTWMessages: Record<MessageKey, string> = {
   "doc.videoUnavailable": "無法預覽影片：{{name}}",
   "doc.audioUnavailable": "無法預覽音訊：{{name}}",
   "doc.mediaTooLarge": "{{name}}（{{size}}）過大，無法內嵌預覽。",
+  "doc.refreshMedia": "重新整理圖片",
   "doc.latexSplit": "分欄",
   "doc.latexBuild": "編譯",
   "doc.latexBuilding": "編譯中…",

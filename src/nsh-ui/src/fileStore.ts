@@ -15,7 +15,7 @@ import { isDesktopLocalShell, isRemotePeerContext } from "./shared/deviceScope";
 import { errorMessageOf, isFileContentTooLarge, isTransferCancelled } from "./shared/errorUtils";
 import { inferCodeLanguage } from "./fileSyntax";
 import { mediaMimeOf, MEDIA_PREVIEW_LIMIT_BYTES } from "./mediaFormats";
-import { invalidateMarkdownMediaCache } from "./ui/markdownMedia";
+import { invalidateMarkdownMediaCache, resolveMarkdownMediaTarget } from "./ui/markdownMedia";
 import { readFileWithEncoding, type EditorFileByteIdentity, type EditorFileEncoding } from "./editorFileEncoding";
 import { localizeHostError, tr } from "./i18n";
 import { dismissToast, pushToast } from "./ui/overlays";
@@ -756,6 +756,9 @@ export async function openFileAt(path: string, reload = false): Promise<void> {
   } finally {
     if (openingFile?.ticket === ticket) openingFile = null;
   }
+  // A tab the breadcrumb opened past the workspace root still live-reloads:
+  // register its directory with the host watcher (#4127).
+  ensureWorkspaceWatch();
 }
 
 async function readFileForTab(workspaceId: string, path: string, ticket: number, reload: boolean): Promise<void> {
@@ -2076,6 +2079,8 @@ interface WatchedRoot {
   deviceId: string;
   workspaceId: string;
   root: string;
+  /** Directories opened outside `root` through breadcrumb navigation (#4127). */
+  stray: string[];
 }
 
 let watchedRoot: WatchedRoot | null = null;
@@ -2119,7 +2124,6 @@ function isUnderRoot(path: string, root: string): boolean {
 
 function handleFileSystemEvents(payload: unknown): void {
   const root = activeWorkspaceRoot();
-  if (!root) return;
   const events = (Array.isArray(payload) ? payload : [payload]) as FsEventRecord[];
   let relevant = false;
   for (const event of events) {
@@ -2129,7 +2133,10 @@ function handleFileSystemEvents(payload: unknown): void {
       (value): value is string => typeof value === "string" && value.length > 0,
     );
     for (const path of paths) {
-      if (!isUnderRoot(path, root)) continue;
+      // Breadcrumb navigation reaches outside the workspace root, so an event
+      // counts when it touches the root or a file the document pane shows
+      // there (#4127): a watched directory of a shown document still refreshes.
+      if (root && !isUnderRoot(path, root) && !shownFileIs(path)) continue;
       relevant = true;
       if (kind === "create" || kind === "remove" || kind === "rename") pendingStructureChange = true;
       pendingDirectories.add(parentOf(path));
@@ -2157,6 +2164,7 @@ async function flushFileSystemChanges(): Promise<void> {
   const loaded = dirChildren();
   void loadDirectories(directories.filter(directory => loaded[directory] !== undefined));
   void loadGitStatus({ quiet: true });
+  invalidateMarkdownMediaForChangedFiles(files.map(([path]) => path));
   if (structureChanged) for (const handler of [...directoryChangeSubscribers]) handler(directories);
   for (const handler of [...workspaceChangeSubscribers]) {
     try {
@@ -2171,6 +2179,64 @@ async function flushFileSystemChanges(): Promise<void> {
     if (!openFilePaths().includes(path)) continue;
     await syncOpenFileFromDisk(workspaceId, path, change);
   }
+}
+
+/**
+ * Drops the cached media bytes of images a disk change touched, so an open
+ * preview shows the new file instead of the bytes it cached at open (#4127).
+ *
+ * Every open Markdown document's embedded media is resolved the way the
+ * preview resolves a `src`, and each changed path invalidates the candidates
+ * it equals. The invalidation itself decides what to wake: mounted views
+ * re-read their images only when a cached entry actually went away, so an
+ * unrelated change (another file, a document with no embedded media) costs
+ * nothing.
+ */
+function invalidateMarkdownMediaForChangedFiles(changedPaths: readonly string[]): void {
+  if (changedPaths.length === 0) return;
+  for (const path of openFilePaths()) {
+    if (previewKindOf(path) !== "markdown") continue;
+    for (const candidate of markdownMediaPathsIn(path)) {
+      if (changedPaths.includes(candidate)) invalidateMarkdownMediaCache(candidate);
+    }
+  }
+}
+
+/** The workspace paths an open Markdown document's embedded images and media resolve to. */
+function markdownMediaPathsIn(documentPath: string): string[] {
+  const file = openFile();
+  if (file?.path !== documentPath) return [];
+  const paths: string[] = [];
+  const visit = (src: string) => {
+    const target = resolveMarkdownMediaTarget(src, { documentPath });
+    if (target.kind === "workspace") {
+      for (const candidate of target.paths) {
+        if (!paths.includes(candidate)) paths.push(candidate);
+      }
+    }
+  };
+  const markdown = editingContent() ?? file.content;
+  for (const match of markdown.matchAll(/!\[[^\]]*]\(([^)\s]+)/g)) visit(match[1] ?? "");
+  for (const match of markdown.matchAll(/<(?:img|video|audio)\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']/gi)) visit(match[1] ?? "");
+  return paths;
+}
+
+/**
+ * True when a watcher event path is shown by the document pane outside the
+ * workspace root: an open tab (breadcrumb navigation reaches past the root),
+ * or a file embedded in one of its open Markdown documents — a Markdown
+ * image's parent directory counts, so watching that one directory (the
+ * registration a stray open makes) still covers the image.
+ */
+function shownFileIs(path: string): boolean {
+  if (openFilePaths().includes(path)) return true;
+  for (const documentPath of openFilePaths()) {
+    if (previewKindOf(documentPath) !== "markdown") continue;
+    for (const candidate of markdownMediaPathsIn(documentPath)) {
+      if (candidate === path || parentOf(candidate) === path) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -2240,37 +2306,66 @@ function installWatchListeners(): void {
 }
 
 /**
+ * The directories of open files the breadcrumb reached outside the active
+ * workspace root, where the root watcher says nothing (#4127): the document
+ * pane keeps live-reloading a file it shows wherever it lives. Non-recursive
+ * (one folder per document), so browsing past the root never watches a user
+ * directory tree.
+ */
+function strayWatchDirectories(): string[] {
+  const root = activeWorkspaceRoot();
+  const directories: string[] = [];
+  for (const path of openFilePaths()) {
+    if (root && isPathAtOrUnder(path, root, activeIsRemote())) continue;
+    const directory = dirnameOfPath(path, activeIsRemote());
+    if (!directory || directories.includes(directory)) continue;
+    directories.push(directory);
+  }
+  return directories;
+}
+
+/**
  * Registers the host watcher on the active workspace root, the way the desktop
- * explorer does. A remote workspace has no watcher on the host, so the state
- * says so (the explorer shows it); the backend keeps its Git status live
- * (`git://status-changed`) with one poll for all clients.
+ * explorer does, plus the directories of files opened outside it. A remote
+ * workspace has no watcher on the host, so the state says so (the explorer
+ * shows it); the backend keeps its Git status live (`git://status-changed`)
+ * with one poll for all clients.
  */
 export function ensureWorkspaceWatch(): void {
   installWatchListeners();
   const ws = activeWorkspace();
   if (!ws) return;
+  const remote = isRemoteWorkspace(ws);
   const deviceKey = currentDeviceScopeKey();
   const deviceId = fleetActive() && deviceKey !== "local" ? deviceKey : "";
-  const key = `${deviceKey}::${ws.id}::${ws.rootPath}`;
+  const stray = remote ? [] : strayWatchDirectories();
+  const key = `${deviceKey}::${ws.id}::${ws.rootPath}::${stray.join("\n")}`;
   if (watchedRoot?.key === key) return;
   const previous = watchedRoot;
-  watchedRoot = { key, deviceId, workspaceId: ws.id, root: ws.rootPath };
+  watchedRoot = { key, deviceId, workspaceId: ws.id, root: ws.rootPath, stray };
   if (previous) {
     // Route `stop_file_watch` explicitly to the device that owns the previous
     // watched root so switching devices never tears down a watch on the new device.
     const stopTarget = fleetActive() && previous.deviceId ? { target: previous.deviceId } : undefined;
-    void invokeCommand<unknown>(
-      "stop_file_watch",
-      { workspaceId: previous.workspaceId, path: previous.root },
-      stopTarget,
-    ).catch(() => undefined);
+    for (const path of [previous.root, ...previous.stray]) {
+      void invokeCommand<unknown>(
+        "stop_file_watch",
+        { workspaceId: previous.workspaceId, path },
+        stopTarget,
+      ).catch(() => undefined);
+    }
   }
-  if (isRemoteWorkspace(ws)) {
+  if (remote) {
     fileWatchState.set({ kind: "unsupported" });
     return;
   }
   fileWatchState.set({ kind: "idle" });
-  void invokeCommand<unknown>("start_file_watch", { workspaceId: ws.id, path: ws.rootPath, recursive: true }, toolFleetRoute(deviceId))
+  const route = toolFleetRoute(deviceId);
+  const registrations: Array<Promise<unknown>> = [
+    invokeCommand<unknown>("start_file_watch", { workspaceId: ws.id, path: ws.rootPath, recursive: true }, route),
+    ...stray.map(path => invokeCommand<unknown>("start_file_watch", { workspaceId: ws.id, path, recursive: false }, route)),
+  ];
+  void Promise.all(registrations)
     .then(() => {
       if (watchedRoot?.key === key) fileWatchState.set({ kind: "live" });
     })

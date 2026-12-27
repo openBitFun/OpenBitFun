@@ -5197,6 +5197,7 @@ export const enUSMessages = {
   "doc.videoUnavailable": "Video unavailable: {{name}}",
   "doc.audioUnavailable": "Audio unavailable: {{name}}",
   "doc.mediaTooLarge": "{{name}} ({{size}}) is too large to embed here.",
+  "doc.refreshMedia": "Refresh images",
   "doc.latexSplit": "Split",
   "doc.latexBuild": "Compile",
   "doc.latexBuilding": "Compiling…",
