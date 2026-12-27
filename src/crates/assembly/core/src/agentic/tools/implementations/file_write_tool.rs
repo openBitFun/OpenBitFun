@@ -2,7 +2,8 @@ use super::plan_artifact_diagnostics::{
     diagnose_plan_artifact, is_plan_artifact_path, PlanArtifactIssue,
 };
 use crate::agentic::inline_figure::{
-    canonical_figure_write_path, model_figure_path, verify_written_figure, written_figure_uri,
+    canonical_figure_write_path, model_figure_path, validate_write_destination,
+    verify_written_figure, written_figure_uri,
 };
 use crate::agentic::tools::file_permissions::{
     file_permission_intents, file_permission_intents_allowing_managed_plan_edits,
@@ -145,6 +146,7 @@ impl FileWriteTool {
             return Ok(ParsedWritePayload::MissingPath { content: value });
         }
 
+        validate_write_destination(file_path)?;
         Ok(ParsedWritePayload::Target { file_path, content })
     }
 
@@ -290,11 +292,11 @@ impl FileWriteTool {
             "properties": {
                 "source_artifact": {
                     "type": "string",
-                    "description": "Optional exact current-session binary artifact URI returned by MCP. Use with a path-only payload to copy original bytes."
+                    "description": "Optional exact binary input reference returned by MCP. Use with a path-only payload to copy original bytes."
                 },
                 "payload": {
                     "type": "string",
-                    "description": "A path-first Write payload in the format `+++ {file_path}\n{file_content}` (workspace-relative path, absolute path on the workspace host, exact `openbitfun://...` URI, or the session-relative `artifacts/visualizations/v2/<slug>.html` path for inline figures). New inline figures default to native OpenUI JSON (kind openui-lang with nonempty content) and use self-contained HTML only when browser runtime capabilities (Canvas/animations/games) are needed. Content lines do not need a leading `+`."
+                    "description": "A path-first Write payload in the format `+++ {file_path}\n{file_content}` (workspace-relative path, absolute path on the workspace host, or the session-relative `artifacts/visualizations/v2/<slug>.html` path for inline figures). New inline figures default to native OpenUI JSON (kind openui-lang with nonempty content) and use self-contained HTML only when browser runtime capabilities (Canvas/animations/games) are needed. Content lines do not need a leading `+`."
                 }
             },
             "required": ["payload"],
@@ -307,9 +309,9 @@ impl FileWriteTool {
 
 For text use the `payload` string in format:
 `+++ {file_path}\n{file_content}`
-- Line 1 must start with `+++ ` followed by a workspace-relative path, an absolute path on the workspace host, or an exact `openbitfun://...` URI; everything after the first newline is written verbatim (do NOT add leading `+` or diff headers; do NOT pass `file_path` or `content` as separate keys).
+- Line 1 must start with `+++ ` followed by a workspace-relative path or an absolute path on the workspace host. Everything after the first newline is written verbatim (do NOT add leading `+` or diff headers; do NOT pass `file_path` or `content` as separate keys).
 - New inline figures must use `artifacts/visualizations/v2/<slug>.html` (native OpenUI JSON by default, or self-contained HTML for free-form browser simulations/animations). This path is scoped to the current session and is stored by the runtime as a session artifact. Existing v1 figures remain readable when requested for revision.
-- For an MCP binary artifact, set `source_artifact` to its exact current-session URI and use only `+++ {file_path}` as the payload, without any file content.
+- For an MCP binary artifact, set `source_artifact` to its exact input reference and use only `+++ {file_path}` as the payload, without any file content.
 - If `+++ {file_path}` is missing, the text payload is saved to `__OPENBITFUN_WRITE_FALLBACK_DIRECTORY__/write_{suffix}.tmp`.
 - Prefer `Edit` for existing files; if overwriting an existing file, use the Read tool first.
 - Do not create unsolicited documentation/README files or add emojis unless requested.
@@ -504,10 +506,10 @@ impl Tool for FileWriteTool {
                     format!(
                         "Writing {} characters to {}",
                         content.len(),
-                        canonical_figure_write_path(file_path)
+                        model_figure_path(file_path)
                     )
                 } else {
-                    format!("Write {}", canonical_figure_write_path(file_path))
+                    format!("Write {}", model_figure_path(file_path))
                 }
             }
             Ok(ParsedWritePayload::MissingPath { content }) => {
@@ -889,9 +891,10 @@ mod tests {
         .await;
         assert!(!rendered.contains(image));
         assert!(rendered.contains("unavailable"));
+        assert!(!rendered.contains("openbitfun://"));
         let refs: Vec<_> = rendered
             .split_whitespace()
-            .filter(|s| s.starts_with("openbitfun://"))
+            .filter(|s| s.starts_with("{{session}}/"))
             .collect();
         assert_eq!(refs.len(), 3, "{rendered}");
         let expected = [
@@ -949,7 +952,7 @@ mod tests {
         context.session_id = Some("other".into());
         assert!(tool.call_impl(&input, &context).await.is_err());
         context.session_id = Some("owner".into());
-        let source = context.resolve_tool_path(refs[2]).unwrap();
+        let source = context.resolve_tool_input(refs[2]).unwrap();
         std::fs::write(source.resolved_path, b"changed").unwrap();
         assert!(tool.call_impl(&input, &context).await.is_err());
         assert!(!root.path().join("denied.bin").exists());
@@ -958,6 +961,36 @@ mod tests {
         )
         .is_err());
         assert!(FileWriteTool::parse_payload(&json!({"payload":"+++ target","source_artifact":"openbitfun://current-session/tool-results/mcp/../../metadata.json"})).is_err());
+    }
+
+    #[tokio::test]
+    async fn ordinary_outputs_require_real_workspace_paths_before_any_io() {
+        let root = tempfile::tempdir().unwrap();
+        let context = local_context(root.path().to_owned());
+        let tool = FileWriteTool::new();
+        for path in [
+            "openbitfun://current-session/artifacts/u10-课时.zip",
+            "openbitfun://runtime/current/attachments/report.pdf",
+            "OPENBITFUN://current-session/artifacts/file.txt",
+            "{{session}}/artifacts/report.docx",
+            "{{runtime}}/current/attachments/file.txt",
+            "artifacts/visualizations/v2/../report.zip",
+        ] {
+            let input = json!({"payload":format!("+++ {path}\nhello")});
+            assert!(
+                !tool.validate_input(&input, Some(&context)).await.result,
+                "{path}"
+            );
+            assert!(tool.permission_intents(&input, &context).is_err(), "{path}");
+            assert!(tool.call_impl(&input, &context).await.is_err(), "{path}");
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        let input = json!({"payload":"+++ artifacts/中文 课时.txt\nhello"});
+        tool.call_impl(&input, &context).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("artifacts/中文 课时.txt")).unwrap(),
+            "hello"
+        );
     }
 
     #[tokio::test]
@@ -1107,11 +1140,12 @@ mod tests {
                 .join(session)
                 .join("artifacts/visualizations/v2/latency.html");
             assert_eq!(tokio::fs::read_to_string(&file).await.unwrap(), html);
-            let edits = super::super::file_edit_tool::FileEditTool::new()
-                .call_impl(
-                    &json!({"file_path": uri, "old_string": session, "new_string": "edited"}),
-                    &context,
-                )
+            let edit = super::super::file_edit_tool::FileEditTool::new();
+            let input = json!({"file_path":model_path,"old_string":session,"new_string":"edited"});
+            let validation = edit.validate_input(&input, Some(&context)).await;
+            assert!(validation.result, "{:?}", validation.message);
+            let edits = edit
+                .call_impl(&input, &context)
                 .await
                 .expect("edit session artifact");
             let ToolResult::Result {

@@ -2,7 +2,7 @@ use crate::agentic::tools::file_permissions::file_permission_intents;
 use crate::agentic::tools::framework::{
     PermissionIntent, Tool, ToolRenderOptions, ToolResult, ToolUseContext, ValidationResult,
 };
-use crate::agentic::tools::workspace_paths::is_openbitfun_tool_uri;
+use crate::agentic::tools::workspace_paths::validate_output_path;
 use crate::agentic::tools::ToolPathOperation;
 use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
 use async_trait::async_trait;
@@ -37,7 +37,7 @@ impl Tool for DeleteFileTool {
 
     async fn description(&self) -> OpenBitFunResult<String> {
         Ok(r#"Delete a file or directory (prefer over shell `rm`). Records a lightweight checkpoint when session context is available (rollback is not automatic).
-- `path`: workspace-relative path, absolute path on the workspace host, or exact `openbitfun://...` URI.
+- `path`: workspace-relative path or absolute path on the workspace host.
 - Set `recursive: true` to delete non-empty directories. Verify contents with `Read`/`Glob` before deleting."#
             .to_string())
     }
@@ -53,7 +53,7 @@ impl Tool for DeleteFileTool {
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "File or directory path (workspace-relative, absolute on the workspace host, or exact openbitfun:// URI)."
+                    "description": "File or directory path (workspace-relative or absolute on the workspace host)."
                 },
                 "recursive": {
                     "type": "boolean",
@@ -96,6 +96,7 @@ impl Tool for DeleteFileTool {
             .get("path")
             .and_then(Value::as_str)
             .ok_or_else(|| OpenBitFunError::validation("path parameter is required".to_string()))?;
+        validate_output_path(path).map_err(OpenBitFunError::validation)?;
         let mut intents = file_permission_intents("edit", [path], context)?;
         let resources = intents
             .iter()
@@ -132,6 +133,14 @@ impl Tool for DeleteFileTool {
             };
         }
 
+        if let Err(message) = validate_output_path(path_str) {
+            return ValidationResult {
+                result: false,
+                message: Some(message),
+                error_code: Some(400),
+                meta: None,
+            };
+        }
         let force = input
             .get("force")
             .and_then(|v| v.as_bool())
@@ -166,17 +175,6 @@ impl Tool for DeleteFileTool {
                 };
             }
             None => {
-                if is_openbitfun_tool_uri(path_str) {
-                    return ValidationResult {
-                        result: false,
-                        message: Some(
-                            "Tool context is required to resolve OpenBitFun URIs".to_string(),
-                        ),
-                        error_code: Some(400),
-                        meta: None,
-                    };
-                }
-
                 let local_path = Path::new(path_str);
                 if !local_path.is_absolute() {
                     return ValidationResult {
@@ -309,6 +307,7 @@ impl Tool for DeleteFileTool {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
+        validate_output_path(path_str).map_err(OpenBitFunError::validation)?;
         let resolved = context.resolve_tool_path(path_str)?;
         context.enforce_path_operation(ToolPathOperation::Delete, &resolved)?;
         context

@@ -59,7 +59,7 @@ impl Tool for LSTool {
         Ok(r#"Recursively lists files and directories in a given path.
 
 Usage:
-- The path parameter accepts a workspace-relative path, an absolute path on the workspace host, or an exact `openbitfun://...` URI returned by another tool
+- The path parameter accepts a workspace-relative path, an absolute path on the workspace host, or an exact input reference returned by a tool
 - Do not list host roots such as `/`, `/Users`, `/home`, or placeholder paths such as `/workspace`
 - Hidden files (files starting with '.') are automatically excluded
 - Results are sorted by modification time (newest first)"#
@@ -77,7 +77,7 @@ Usage:
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Directory to list. Use a workspace-relative path, an absolute path on the workspace host, or an exact openbitfun:// URI returned by another tool."
+                    "description": "Directory to list. Use a workspace-relative path, an absolute path on the workspace host, or an exact input reference returned by a tool."
                 },
                 "limit": {
                     "type": "integer",
@@ -151,7 +151,7 @@ Usage:
                 };
             }
 
-            let resolved = match context.map(|ctx| ctx.resolve_tool_path(path)) {
+            let resolved = match context.map(|ctx| ctx.resolve_tool_input(path)) {
                 Some(Ok(value)) => value,
                 Some(Err(err)) => {
                     return ValidationResult {
@@ -166,7 +166,8 @@ Usage:
                         return ValidationResult {
                             result: false,
                             message: Some(
-                                "Tool context is required to resolve OpenBitFun URIs".to_string(),
+                                "Tool context is required to resolve private file references"
+                                    .to_string(),
                             ),
                             error_code: Some(400),
                             meta: None,
@@ -283,7 +284,7 @@ Usage:
 
         let limit = self.parse_limit(input).map_err(OpenBitFunError::tool)?;
 
-        let resolved = context.resolve_tool_path(path)?;
+        let resolved = context.resolve_tool_input(path)?;
 
         let fs = context.file_system_for_path(&resolved)?;
         let listing = list_workspace_directory(fs.as_ref(), &resolved.resolved_path, limit)
@@ -293,9 +294,11 @@ Usage:
             .entries
             .iter()
             .map(|entry| {
-                let entry_path = resolved
-                    .logical_child_path(Path::new(&entry.path))
-                    .unwrap_or_else(|| entry.path.clone());
+                let entry_path = if resolved.is_runtime_artifact() {
+                    format!("{}/{}", resolved.logical_path, entry.components.join("/"))
+                } else {
+                    entry.path.clone()
+                };
                 json!({
                     "name": entry.name,
                     "relative_path": entry.components.join("/"),

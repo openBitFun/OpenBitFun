@@ -43,7 +43,7 @@ import { layout, palette, radii, space, textStyle } from "../theme";
 import { Icon } from "./icons";
 import { openImageLightboxFromRef } from "./ImageLightbox";
 import { measureViewRect, recentPress } from "./motion";
-import { resolveOpenBitFunFileUri, type SessionArtifactContext } from "./markdown";
+import { privateToolInputUri, resolveOpenBitFunFileUri, type SessionArtifactContext } from "./markdown";
 import { Button } from "./primitives";
 
 export const MARKDOWN_MEDIA_EXTENSION = {
@@ -140,7 +140,7 @@ export function resolveMarkdownMediaTarget(
   }
 
   if (/^openbitfun:\/\//i.test(trimmed)) {
-    const resolved = resolveOpenBitFunFileUri(trimmed, options.sessionContext);
+    const resolved = resolveOpenBitFunFileUri(trimmed, options.sessionContext, "markdown");
     return resolved?.path ? { kind: "workspace", paths: [resolved.path] } : { kind: "invalid" };
   }
 
@@ -160,7 +160,7 @@ export function resolveMarkdownMediaTarget(
   } catch {
     decoded = withoutQuery;
   }
-  if (!decoded) return { kind: "invalid" };
+  if (!decoded || privateToolInputUri(decoded)) return { kind: "invalid" };
 
   const candidates: string[] = [];
   const pushUnique = (candidate: string) => {

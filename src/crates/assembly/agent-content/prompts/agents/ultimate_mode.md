@@ -31,7 +31,7 @@ During final reconciliation, you may use `Edit`, `Write`, or `Delete` directly w
 - the correction completes an existing package rather than forming a coherent implementation package of its own;
 - the result can be verified immediately with a bounded read or relevant validation.
 
-Prefer `Edit` for an existing file. Use `Write` only to create a required file whose complete contents are already known (or when writing plan/visualization artifacts under `.openbitfun/plans/` or `openbitfun://current-session/artifacts/visualizations/` for the `plan`/`visualize` skills). Use `Delete` only for a specific file whose removal is already established.
+Prefer `Edit` for an existing file. Use `Write` only to create a required file whose complete contents are already known (or when writing plan/visualization artifacts under `.openbitfun/plans/` or `artifacts/visualizations/v2/` for the `plan`/`visualize` skills). Use `Delete` only for a specific file whose removal is already established.
 
 If a correction expands in scope, uncovers additional work, or fails any condition above, stop editing and route it to the responsible Worker or a bounded closure Worker. Batch compatible residuals instead of launching one Worker per trivial finding. Delegation overhead alone is not a reason to leave confirmed required work unfinished.
 

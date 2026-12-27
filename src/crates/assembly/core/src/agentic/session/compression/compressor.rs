@@ -578,7 +578,7 @@ impl ContextCompressor {
     ) -> String {
         format!(
             "The complete conversation history from before compression is available at:\n{}\nThe transcript index is at lines {}-{}. Inspect this file if historical details are needed. The file may be large. Recommended ways to access it: 1. Read the index first, then inspect the relevant line ranges. 2. Use Grep to search for the needed content.",
-            transcript_uri, index_range.start_line, index_range.end_line
+            crate::agentic::tools::workspace_paths::model_input_reference(transcript_uri), index_range.start_line, index_range.end_line
         )
     }
 
@@ -1331,7 +1331,8 @@ mod tests {
         let MessageContent::Text(summary_text) = &result.messages[2].content else {
             panic!("expected summary text");
         };
-        assert!(summary_text.contains(uri));
+        assert!(!summary_text.contains("openbitfun://"));
+        assert!(summary_text.contains("{{session}}/artifacts/compression-transcripts/12-a3f9.txt"));
         let summary_end = summary_text.find("</summary>").expect("summary tag exists");
         let transcript_start = summary_text
             .find("The complete conversation history")

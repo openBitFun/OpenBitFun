@@ -6,10 +6,12 @@ use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
 use sha2::{Digest, Sha256};
 
 const DIRECTORY: &str = "tool-results/mcp/";
-pub(crate) const RESULT_HEADER: &str = "MCP binary results. To save original bytes, call Write with payload \"+++ <destination>\" and source_artifact set to the exact URI.";
+pub(crate) const RESULT_HEADER: &str = "MCP binary results. To save original bytes, call Write with payload \"+++ <destination>\" and source_artifact set to the exact input reference.";
 
 fn artifact_digest(reference: &str) -> Option<&str> {
-    let relative = reference.strip_prefix("openbitfun://current-session/")?;
+    let relative = reference
+        .strip_prefix(super::workspace_paths::OPENBITFUN_CURRENT_SESSION_URI_PREFIX)
+        .or_else(|| reference.strip_prefix(super::workspace_paths::SESSION_INPUT))?;
     let name = relative
         .strip_prefix(DIRECTORY)
         .or_else(|| relative.strip_prefix("attachments/images/"))?;
@@ -24,13 +26,13 @@ fn artifact_digest(reference: &str) -> Option<&str> {
 pub(super) fn validate_reference(reference: &str) -> Result<(), String> {
     artifact_digest(reference)
         .map(|_| ())
-        .ok_or_else(|| "Expected an exact current-session binary artifact URI".to_string())
+        .ok_or_else(|| "Expected an exact session binary input reference".to_string())
 }
 
 pub(super) async fn read(context: &ToolUseContext, reference: &str) -> OpenBitFunResult<Vec<u8>> {
     let digest = artifact_digest(reference)
-        .ok_or_else(|| OpenBitFunError::validation("Invalid binary artifact URI".to_string()))?;
-    let resolved = context.resolve_tool_path(reference)?;
+        .ok_or_else(|| OpenBitFunError::validation("Invalid binary input reference".to_string()))?;
+    let resolved = context.resolve_tool_input(reference)?;
     context.enforce_path_operation(ToolPathOperation::Read, &resolved)?;
     let bytes = context
         .file_system_for_path(&resolved)?
@@ -156,7 +158,10 @@ pub(crate) mod capture {
             let Some((mime, data)) = item else { continue };
             let label = format!("Content {} ({mime})", index + 1);
             match persist(context, mime, data).await {
-                Ok((uri, size)) => refs.push(format!("{label}, {size} bytes: {uri}")),
+                Ok((uri, size)) => refs.push(format!(
+                    "{label}, {size} bytes: {}",
+                    crate::agentic::tools::workspace_paths::model_input_reference(&uri)
+                )),
                 Err(error) => refs.push(format!("{label}: binary artifact unavailable: {error}")),
             }
         }

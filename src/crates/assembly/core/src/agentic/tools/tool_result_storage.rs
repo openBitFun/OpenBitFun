@@ -213,7 +213,7 @@ async fn persist_tool_result(
     );
 
     Ok(PersistedToolOutput {
-        reference,
+        reference: super::workspace_paths::model_input_reference(&reference).into_owned(),
         original_chars: serialized.chars().count(),
         line_count: count_tool_result_lines(&serialized),
         preview,

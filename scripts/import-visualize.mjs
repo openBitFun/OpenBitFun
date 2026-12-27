@@ -97,7 +97,7 @@ if (!check) {
 // Keep the packaged guides and validation workflow intact. Only the resource
 // location and the final reference differ between Codex and FlowChat.
 const guidePrefix = 'skills/visualize/';
-const uri = 'openbitfun://current-session/artifacts/visualizations/v2/<title>.html';
+const figurePath = 'artifacts/visualizations/v2/<title>.html';
 const streetMaps = 'For a geographic map write to map-<slug>.html. For a map of sightseeing, walking or transit stops within one city, use detail:"street", city, optional ISO country and the ordered public stop names in places. Submit the names directly. The host resolves stops, fetches the visible tiles, and saves the verified map for offline replay. Use a short local query and a matching osmTag (railway:station or highway:pedestrian for those stop types), or a reported osmId to identify the intended place. Ask about unresolved ambiguity. Sourced WGS84 coordinates are also accepted. Do not invent roads, shorelines, route geometry or scales. For a missing-map follow-up write the atlas declaration again in the current turn using the earlier stops. Repair it with the verified candidate coordinates in the current receipt. If name lookup fails for a public stop, get sourced WGS84 coordinates with WebSearch or WebFetch and resubmit the same map with a source credit. If coordinates or tiles remain unavailable, report the current error in text. An itinerary request may still show its schedule as an <ol data-visual-itinerary>. For explicitly offline or private locations use sourced local geometry. For figures with bound data supply stop coordinates or local geometry.';
 
 function flowChatEntry(upstream, resourceDirectory) {
@@ -113,16 +113,16 @@ function flowChatEntry(upstream, resourceDirectory) {
     .replace(/### File[\s\S]*?(?=### Fragment)/,
       '### Publish in FlowChat\n\n' +
       '- An explicitly requested webpage (网页), website, or project page is a normal project file. Deliver a working independently openable page and link its entry file.\n' +
-      '- For an inline HTML figure, write the literal fragment directly with Write. The first line is `+++ ' + uri + '` (replace <title> with an ASCII lowercase slug). The next line starts the markup. This is your only HTML destination. Use Edit on that URI for corrections.\n' +
-      '- FlowChat opens this exact source privately with the conversation renderer during publication. Write/Edit returns the render result. Repair reported issues on the same URI, then use the returned reference. All preview instructions in the guides, including “open it before replying” for maps, are fulfilled by this host check. Do not create scratch HTML, launch a server, open a browser, request screenshots, or produce tool-by-tool progress messages for verification.\n' +
+      '- For an inline HTML figure, write the literal fragment directly with Write. The first line is `+++ ' + figurePath + '` (replace <title> with an ASCII lowercase slug). The next line starts the markup. This is your only HTML destination. Use Edit on that path for corrections.\n' +
+      '- FlowChat opens this exact source privately with the conversation renderer during publication. Write/Edit returns the render result. Repair reported issues on the same path, then use the returned reference. All preview instructions in the guides, including “open it before replying” for maps, are fulfilled by this host check. Do not create scratch HTML, launch a server, open a browser, request screenshots, or produce tool-by-tool progress messages for verification.\n' +
       '- Choose a day calendar or timeline for a time-based itinerary. For today or tonight, verify the destination time and offer start times still available. An adjustable arrival time can shift its events and return time together. Choose a map for spatial questions. When both matter, combine them. For a city or regional marker map, publish the bundled offline atlas inline first. Write a heading and `<script type="application/json" data-visual-atlas="1">{"places":[{"name":"京都","country":"JP"},{"name":"大阪","country":"JP"}]}</script>` using the requested city names. Support for worldwide land, coasts, lakes, rivers, province boundaries, city coordinates, labels and projection is built in. It produces a complete standalone SVG in the saved reply. No downloads, npm, scratch scripts or local previews are necessary. ' + streetMaps + ' Follow the adapted maps guide for other map types. For a moving simulation put data-visual-motion on the moving element or canvas.\n\n')
     .replace(/- Check that JavaScript has no undefined identifiers[^\n]+/,
       '- Check selectors, JavaScript identifiers and the primary interaction. Use the FlowChat publication result for the render check.')
     .replace(
       'using the absolute executor-side file path:',
-      'using the session URI from the successful Write or Edit:',
+      'using the session-relative path from the successful Write or Edit:',
     )
-    .replaceAll('<absolute-path>/<title>.html', uri);
+    .replaceAll('<absolute-path>/<title>.html', figurePath);
 }
 
 async function syncGuide(destination, expected) {
@@ -150,7 +150,7 @@ for (const entry of Object.keys(manifest.files)) {
     ? flowChatEntry(await readFile(path.join(packagedGuides, name), 'utf8'), '../upstream/skills/visualize')
     : name === 'maps.md'
       ? (await readFile(path.join(target, entry), 'utf8'))
-        .replace('# Maps', '# Maps\n\nFor city, regional and multi-city marker maps use the packaged regional atlas. Write the diagram once to the FlowChat URI with a heading and `<script type="application/json" data-visual-atlas="1">{"places":[{"name":"京都","country":"JP"},{"name":"大阪","country":"JP"}]}</script>`. A place takes its local name and optional ISO-2 country, first-level region, or sourced coordinates [longitude, latitude]. Optional bounds are [west,south,east,north]. Use this same path for any covered region. It already supplies real coastlines, rivers, lakes and boundaries. ' + streetMaps + ' For a custom projected map mark the SVG with data-visual-map and data-map-source (source URL), and its real basemap geometry with data-visual-region.')
+        .replace('# Maps', '# Maps\n\nFor city, regional and multi-city marker maps use the packaged regional atlas. Write the diagram once to the session-relative figure path with a heading and `<script type="application/json" data-visual-atlas="1">{"places":[{"name":"京都","country":"JP"},{"name":"大阪","country":"JP"}]}</script>`. A place takes its local name and optional ISO-2 country, first-level region, or sourced coordinates [longitude, latitude]. Optional bounds are [west,south,east,north]. Use this same path for any covered region. It already supplies real coastlines, rivers, lakes and boundaries. ' + streetMaps + ' For a custom projected map mark the SVG with data-visual-map and data-map-source (source URL), and its real basemap geometry with data-visual-region.')
         .replace('Open it before replying and fix', 'The background Write/Edit check opens the final fragment before the reply. Use its diagnostics to fix')
       : await readFile(path.join(target, entry), 'utf8');
   await syncGuide(path.join(owner, 'authoring', name), expected);

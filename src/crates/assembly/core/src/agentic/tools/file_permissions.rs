@@ -38,7 +38,11 @@ fn file_permission_intents_with_plan_edit_access<'a>(
 
     for path in paths {
         has_paths = true;
-        let resolved = context.resolve_tool_path(path)?;
+        let resolved = if action == "read" {
+            context.resolve_tool_input(path)?
+        } else {
+            context.resolve_tool_path(path)?
+        };
         let skip_edit_permission = allow_managed_plan_edits
             && action == "edit"
             && is_current_workspace_plan_path(context, &resolved)?;
@@ -360,6 +364,9 @@ mod tests {
         ] {
             let intents = file_permission_intents("read", [path], &context)
                 .expect("current session permission intents");
+            let reference = crate::agentic::tools::workspace_paths::model_input_reference(path);
+            let read = file_permission_intents("read", [reference.as_ref()], &context).unwrap();
+            assert_eq!(read[0].resources, intents[0].resources);
 
             assert_eq!(intents.len(), 1, "{path}");
             assert_eq!(intents[0].action, "read", "{path}");

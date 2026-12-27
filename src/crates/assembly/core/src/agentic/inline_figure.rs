@@ -16,6 +16,21 @@ const LEGACY_URI_PREFIX: &str = "openbitfun://current-session/artifacts/visualiz
 const MODEL_PATH_PREFIX: &str = "artifacts/visualizations/v2/";
 pub(crate) const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 
+/// Only validated inline figures may use a private destination. Preserve
+/// their legacy spellings when a turn from an older build is resumed.
+pub(crate) fn validate_write_destination(path: &str) -> Result<(), String> {
+    if path.starts_with(MODEL_PATH_PREFIX)
+        || path.starts_with(URI_PREFIX)
+        || path.starts_with(LEGACY_URI_PREFIX)
+    {
+        if figure_uri(path, None).is_none() {
+            return Err("Inline figures require artifacts/visualizations/v2/<slug>.html".into());
+        }
+        return Ok(());
+    }
+    super::tools::workspace_paths::validate_output_path(path)
+}
+
 /// New writes use the v2 artifact namespace while reads continue to accept v1.
 pub(crate) fn canonical_figure_write_path(path: &str) -> String {
     if let Some(name) = path.strip_prefix(MODEL_PATH_PREFIX) {

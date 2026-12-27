@@ -1,6 +1,6 @@
 use crate::agentic::inline_figure::{
-    canonical_figure_write_path, model_figure_path, verify_written_figure, written_figure_uri,
-    MAX_SOURCE_BYTES,
+    canonical_figure_write_path, model_figure_path, validate_write_destination,
+    verify_written_figure, written_figure_uri, MAX_SOURCE_BYTES,
 };
 use crate::agentic::tools::file_permissions::file_permission_intents_allowing_managed_plan_edits;
 use crate::agentic::tools::file_tool_guidance::file_tool_guidance_message;
@@ -19,7 +19,7 @@ const EDIT_TOOL_PROMPT: &str = r#"Performs exact string replacements in files.
 
 - Read the target file first. Copy `old_string` verbatim (preserving indentation/whitespace; omit Read's line-number/tab prefix). Never edit from truncated lines or extracted document Markdown.
 - Use the smallest unique `old_string`; add surrounding lines if non-unique, or set `replace_all: true` to replace every occurrence.
-- `file_path` accepts a workspace-relative path, an absolute path on the workspace host, or an exact `openbitfun://...` URI. Use the session-relative `artifacts/visualizations/v2/<slug>.html` path for inline figures."#;
+- `file_path` accepts a workspace-relative path or an absolute path on the workspace host. Use the session-relative `artifacts/visualizations/v2/<slug>.html` path for inline figures."#;
 
 impl Default for FileEditTool {
     fn default() -> Self {
@@ -151,6 +151,7 @@ impl Tool for FileEditTool {
             .get("file_path")
             .and_then(Value::as_str)
             .ok_or_else(|| OpenBitFunError::validation("file_path is required".to_string()))?;
+        validate_write_destination(file_path).map_err(OpenBitFunError::validation)?;
         let file_path = canonical_figure_write_path(file_path);
         file_permission_intents_allowing_managed_plan_edits("edit", [file_path.as_str()], context)
     }
@@ -221,7 +222,7 @@ impl Tool for FileEditTool {
         }
 
         if let Some(ctx) = context {
-            let resolved = match ctx.resolve_tool_path(file_path) {
+            let resolved = match ctx.resolve_tool_path(&canonical_figure_write_path(file_path)) {
                 Ok(resolved) => resolved,
                 Err(err) => {
                     return ValidationResult {
@@ -279,6 +280,14 @@ impl Tool for FileEditTool {
         else {
             return ValidationResult::default();
         };
+        if let Err(message) = validate_write_destination(file_path) {
+            return ValidationResult {
+                result: false,
+                message: Some(message),
+                error_code: Some(400),
+                meta: None,
+            };
+        }
         let force_requested = input.get("force").and_then(Value::as_bool).unwrap_or(false);
         let file_path = canonical_figure_write_path(file_path);
         crate::agentic::execution::edit_constraint_guard::check_edit(
@@ -301,6 +310,7 @@ impl Tool for FileEditTool {
             .get("file_path")
             .and_then(|v| v.as_str())
             .ok_or_else(|| OpenBitFunError::tool("file_path is required".to_string()))?;
+        validate_write_destination(requested_file_path).map_err(OpenBitFunError::validation)?;
         let file_path = canonical_figure_write_path(requested_file_path);
 
         let new_string = input

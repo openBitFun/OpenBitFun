@@ -13,6 +13,58 @@ pub use openbitfun_agent_tools::{
 };
 use std::path::Path;
 
+// Private read operands for model tools only. Keep persisted references and
+// controller paths on the existing contract, including the owning workspace ID.
+// Never expand these in arbitrary text, shell commands or file contents.
+pub(super) const SESSION_INPUT: &str = "{{session}}/";
+const RUNTIME_INPUT: &str = "{{runtime}}/";
+
+pub(crate) fn model_input_reference(path: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = path.strip_prefix(OPENBITFUN_CURRENT_SESSION_URI_PREFIX) {
+        return format!("{SESSION_INPUT}{rest}").into();
+    }
+    if let Some(rest) = path.strip_prefix(OPENBITFUN_RUNTIME_URI_PREFIX) {
+        return format!("{RUNTIME_INPUT}{rest}").into();
+    }
+    path.into()
+}
+
+pub(super) fn tool_input_path(path: &str) -> OpenBitFunResult<std::borrow::Cow<'_, str>> {
+    let (prefix, rest) = if let Some(rest) = path.trim().strip_prefix(SESSION_INPUT) {
+        (OPENBITFUN_CURRENT_SESSION_URI_PREFIX, rest)
+    } else if let Some(rest) = path.trim().strip_prefix(RUNTIME_INPUT) {
+        (OPENBITFUN_RUNTIME_URI_PREFIX, rest)
+    } else {
+        return Ok(path.into());
+    };
+    if rest.contains('\\')
+        || rest.split('/').any(|part| {
+            matches!(part, "" | "." | "..")
+                || matches!(part.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+        })
+    {
+        return Err(OpenBitFunError::validation(
+            "Invalid private file reference",
+        ));
+    }
+    Ok(format!("{prefix}{rest}").into())
+}
+
+/// Never reinterpret a session destination as a file in a different workspace.
+/// The caller must choose the actual destination before permission checks.
+pub(crate) fn validate_output_path(path: &str) -> Result<(), String> {
+    let path = path.trim();
+    if path.starts_with(SESSION_INPUT)
+        || path.starts_with(RUNTIME_INPUT)
+        || path
+            .get(.."openbitfun:".len())
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("openbitfun:"))
+    {
+        return Err("Choose a workspace-relative file path or an absolute path on the workspace host. Private input references cannot be used as output paths.".into());
+    }
+    Ok(())
+}
+
 pub fn normalize_path(path: &str) -> String {
     openbitfun_agent_tools::normalize_host_path(path)
 }
@@ -76,6 +128,69 @@ pub fn resolve_workspace_tool_path(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn file_tool_contracts_do_not_advertise_private_urls() {
+        use crate::agentic::tools::{implementations::*, Tool};
+        let tools: &[&dyn Tool] = &[
+            &FileReadTool::new(),
+            &FileWriteTool::new(),
+            &FileEditTool::new(),
+            &DeleteFileTool::new(),
+            &LSTool::new(),
+            &GlobTool::new(),
+            &GrepTool::new(),
+            #[cfg(feature = "tools-git")]
+            &GetFileDiffTool::new(),
+            #[cfg(feature = "tools-image-analysis")]
+            &ViewImageTool::new(),
+            #[cfg(feature = "tools-office-documents")]
+            &GenOfficeFileTool::new(),
+        ];
+        for tool in tools {
+            for text in [
+                tool.description().await.unwrap(),
+                tool.short_description(),
+                tool.input_schema_for_model().await.to_string(),
+            ] {
+                assert!(!text.contains("openbitfun://"), "{}", tool.name());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn private_read_operands_are_never_workspace_edit_or_delete_targets() {
+        use crate::agentic::tools::{
+            implementations::{DeleteFileTool, FileEditTool},
+            Tool, ToolUseContext,
+        };
+        use crate::agentic::WorkspaceBinding;
+        use serde_json::json;
+        let root = tempfile::tempdir().unwrap();
+        let context = ToolUseContext::for_tool_listing(
+            Some(WorkspaceBinding::new(None, root.path().to_owned())),
+            None,
+        );
+        let path = "{{session}}/artifacts/report.txt";
+        let file = root.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "keep").unwrap();
+        let edit = FileEditTool::new();
+        let delete = DeleteFileTool::new();
+        let operations: [(&dyn Tool, _); 2] = [
+            (
+                &edit,
+                json!({"file_path":path,"old_string":"keep","new_string":"changed"}),
+            ),
+            (&delete, json!({"path":path})),
+        ];
+        for (tool, input) in operations {
+            assert!(!tool.validate_input(&input, Some(&context)).await.result);
+            assert!(tool.permission_intents(&input, &context).is_err());
+            assert!(tool.call_impl(&input, &context).await.is_err());
+        }
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "keep");
+    }
 
     #[test]
     fn resolves_relative_paths_from_workspace_root() {

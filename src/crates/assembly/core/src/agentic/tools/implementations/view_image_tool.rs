@@ -355,7 +355,7 @@ Divide by that factor to map anything in `analysis` back to source pixels — bu
             });
         }
 
-        match context.map(|ctx| ctx.resolve_tool_path(input_path)) {
+        match context.map(|ctx| ctx.resolve_tool_input(input_path)) {
             Some(Ok(resolved)) => {
                 if resolved.uses_remote_workspace_backend() {
                     return Ok(ResolvedImagePath::RemoteWorkspace {
@@ -473,7 +473,7 @@ impl Tool for ViewImageTool {
 
     async fn description(&self) -> OpenBitFunResult<String> {
         Ok(
-            "Inspect an image from the filesystem or an openbitfun:// attachment URI. Attaches image pixels directly when the active model supports multimodal tool results; otherwise delegates to an image understanding model and returns text analysis (guided by optional `prompt`). Use only when given an image path and the image is not already attached to the current turn."
+            "Inspect an image from the filesystem or an uploaded attachment. Attaches image pixels directly when the active model supports multimodal tool results; otherwise delegates to an image understanding model and returns text analysis (guided by optional `prompt`). Use only when given an image path and the image is not already attached to the current turn."
                 .to_string(),
         )
     }
@@ -493,7 +493,7 @@ impl Tool for ViewImageTool {
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Image path (absolute path in the active workspace host, workspace-relative path, or exact openbitfun:// URI)."
+                    "description": "Image path (absolute path in the active workspace host, workspace-relative path, or exact attachment reference)."
                 },
                 "prompt": {
                     "type": "string",
@@ -906,7 +906,10 @@ mod tests {
         else {
             panic!("expected image")
         };
-        assert_eq!(data["path"], reference.as_str());
+        assert_eq!(
+            data["path"],
+            crate::agentic::tools::workspace_paths::model_input_reference(reference).as_ref()
+        );
         assert_eq!(data["source_image_reference"], reference.as_str());
         assert_eq!(images[0].data_base64, frame.data_base64);
         assert!(!data.to_string().contains(root.path().to_str().unwrap()));

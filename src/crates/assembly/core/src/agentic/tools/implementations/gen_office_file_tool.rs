@@ -108,6 +108,9 @@ impl GenOfficeFileTool {
             Action::Guide => "guide needs `format` (docx, xlsx, pptx) or a `file_path`".to_string(),
             _ => "`file_path` is required".to_string(),
         })?;
+        if action.writes() {
+            crate::agentic::tools::workspace_paths::validate_output_path(path)?;
+        }
         OfficeFormat::from_path(path)
             .ok_or_else(|| format!("`{path}` must end in .docx, .xlsx, or .pptx"))
     }
@@ -213,7 +216,7 @@ impl GenOfficeFileTool {
                     "image `{source}` is a web URL; download it into the workspace first (for example with ExecCommand) and pass the workspace path (absolute or relative)"
                 )));
             }
-            let resolved = context.resolve_tool_path(&source)?;
+            let resolved = context.resolve_tool_input(&source)?;
             context.enforce_path_operation(ToolPathOperation::Read, &resolved)?;
             let bytes = context
                 .file_system_for_path(&resolved)?
@@ -310,7 +313,7 @@ Fonts: omit font choices unless the user or template requires a particular famil
 
 Actions:
 - guide: pass format (docx | xlsx | pptx) for fields, defaults and examples.
-- create: file_path (absolute, workspace-relative, or openbitfun:// URI), optional settings and operations. Existing files require explicit overwrite:true.
+- create: file_path (workspace-relative by default, or absolute on the workspace host), optional settings and operations. Existing files require explicit overwrite:true.
 - edit: file_path and non-empty operations. For content corrections, replace/update in place; do not insert/delete/move just to replace content.
 - read: only for a file this tool generated, to verify output or get current indexes before edit. file_path, offset/limit, detail:"full" for exact content and current indexes. XLSX accepts sheet and range (A1:D20); use next_offset to continue.
 
@@ -323,7 +326,7 @@ Common edits:
 
 Completion for ALL formats: finish edits, inspect warnings, then read back changed content and references. This is structural verification, not visual rendering; PPTX layout warnings are estimates. External rendering is optional, not a generation dependency. Do not automatically probe/install/repair LibreOffice/soffice or other Office packages, or build a substitute renderer. When visual inspection is required, use a known available viewer on the file-owning machine; otherwise deliver and state the unverified scope. Never infer compatibility with one viewer from another. Choose fonts for the target environment; DOCX/PPTX language can be overridden with lang.
 
-Images accept workspace paths (absolute or relative), openbitfun:// URIs, or data URLs (PNG/JPEG/GIF/BMP); download web images first. Reuse embedded asset names from read. Only files created by this tool can be read or edited here. External modifications are preserved by refusing edits; discard_external_changes:true explicitly rebuilds from the last embedded model and drops those modifications."#
+Images accept workspace paths (absolute or relative), exact attachment references, or data URLs (PNG/JPEG/GIF/BMP); download web images first. Reuse embedded asset names from read. Only files created by this tool can be read or edited here. External modifications are preserved by refusing edits; discard_external_changes:true explicitly rebuilds from the last embedded model and drops those modifications."#
             .to_string()
     }
 }
@@ -440,6 +443,8 @@ impl Tool for GenOfficeFileTool {
         if !action.writes() {
             return file_permission_intents("read", [file_path], context);
         }
+        crate::agentic::tools::workspace_paths::validate_output_path(file_path)
+            .map_err(OpenBitFunError::validation)?;
         let mut intents = file_permission_intents("edit", [file_path], context)?;
         let operations = Self::operations(input).unwrap_or_default();
         let images: Vec<String> = collect_image_sources(&operations)
@@ -543,7 +548,11 @@ impl Tool for GenOfficeFileTool {
 
         let file_path = Self::file_path(input)
             .ok_or_else(|| OpenBitFunError::tool("`file_path` is required".to_string()))?;
-        let resolved = context.resolve_tool_path(file_path)?;
+        let resolved = if action.writes() {
+            context.resolve_tool_path(file_path)?
+        } else {
+            context.resolve_tool_input(file_path)?
+        };
         let operation = if action.writes() {
             ToolPathOperation::Write
         } else {
@@ -922,6 +931,9 @@ mod tests {
             GenOfficeFileTool::check_input(&json!({"action": "guide", "format": "pptx"})).is_ok()
         );
         let cases = [
+            json!({"action": "create", "file_path": "openbitfun://current-session/artifacts/课程.docx"}),
+            json!({"action": "create", "file_path": "{{session}}/artifacts/课程.docx"}),
+            json!({"action": "edit", "file_path": "openbitfun://runtime/current/out.xlsx", "operations":[{"op":"format_range","range":"A1"}]}),
             json!({"action": "create", "file_path": "/a/b.doc"}),
             json!({"action": "edit", "file_path": "/a/b.docx"}),
             json!({"action": "edit", "file_path": "/a/b.docx", "operations": [{"op": "insert_blocks"}], "settings": {}}),
@@ -1138,6 +1150,7 @@ mod tests {
                         .unwrap(),
                 );
                 let guide = guide["guide"].as_str().unwrap();
+                assert!(!guide.contains("openbitfun://"));
                 assert!(guide.contains("default completion path"));
                 assert!(guide.contains("Do not automatically probe, install or repair"));
                 for (action, operations) in [("create", initial), ("edit", edit)] {

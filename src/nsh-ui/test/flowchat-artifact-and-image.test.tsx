@@ -82,7 +82,7 @@ test("clicking an openbitfun://current-session link in FlowChat opens its runtim
 
 test("session-scoped Markdown images resolve openbitfun://current-session URIs", async () => {
   const runtimeImageUri =
-    "openbitfun://runtime/workspace-1/sessions/session-1/artifacts/visualizations/v2/pelican.png";
+    "openbitfun://runtime/workspace-1/sessions/session-1/artifacts/visualizations/v2/鹈鹕 1.png";
   const backend = createBackend({
     fileContent: { [runtimeImageUri]: TINY_PNG_BASE64 },
   });
@@ -105,7 +105,7 @@ test("session-scoped Markdown images resolve openbitfun://current-session URIs",
             kind: "text",
             id: "ans-image",
             roundIndex: 0,
-            text: "![pelican](openbitfun://current-session/artifacts/visualizations/v2/pelican.png)",
+            text: "![pelican](openbitfun://current-session/artifacts/visualizations/v2/%E9%B9%88%E9%B9%95%201.png)",
           },
         ],
       },

@@ -831,20 +831,50 @@ const OPENBITFUN_SCHEME_PREFIX = "openbitfun://";
 const OPENBITFUN_CURRENT_SESSION_PREFIX = "openbitfun://current-session/";
 const OPENBITFUN_RUNTIME_PREFIX = "openbitfun://runtime/";
 
+// Model input references can occur in tool cards. They are never Markdown links.
+const SESSION_INPUT = "{{session}}/";
+const RUNTIME_INPUT = "{{runtime}}/";
+
+export function privateToolInputUri(path: string): string | null {
+  if (path.startsWith(SESSION_INPUT)) return OPENBITFUN_CURRENT_SESSION_PREFIX + path.slice(SESSION_INPUT.length);
+  if (path.startsWith(RUNTIME_INPUT)) return OPENBITFUN_RUNTIME_PREFIX + path.slice(RUNTIME_INPUT.length);
+  return null;
+}
+
 export interface SessionArtifactContext {
   workspaceId?: string | null;
   sessionId?: string | null;
 }
 
-function normalizeOpenBitFunRelativePath(rawRelative: string): string | null {
-  const parts = rawRelative.replace(/\\/g, "/").split("/");
+function unsafeArtifactSegment(part: string): boolean {
+  const trimmed = part.trim();
+  return !trimmed || trimmed === "." || trimmed === ".." || /^[a-z]:/i.test(trimmed) || /[/\\\u0000-\u001f\u007f]/.test(part);
+}
+
+function normalizeOpenBitFunRelativePath(rawRelative: string, source: "markdown" | "literal"): string | null {
   const clean: string[] = [];
-  for (const part of parts) {
-    if (!part || part === ".") continue;
-    if (part === "..") return null;
+  for (const segment of rawRelative.replace(/\\/g, "/").split("/")) {
+    if (!segment || segment === ".") continue;
+    let part = segment;
+    if (source === "markdown" && segment.includes("%")) {
+      try {
+        part = decodeURIComponent(segment);
+      } catch {
+        return null;
+      }
+      // Inspect residual ASCII escapes for path syntax without changing the
+      // filename sent to the host. A literal "%20" must remain three characters.
+      if (part.includes("%")) {
+        const probe = part.replace(/%([0-7][0-9a-f])/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+        if (unsafeArtifactSegment(probe) || /%[0-9a-f]{2}/i.test(probe)) return null;
+      }
+    }
+    if (unsafeArtifactSegment(part)) return null;
     clean.push(part);
   }
-  return clean.length > 0 ? clean.join("/") : null;
+  const relative = clean.join("/");
+  // The host trims the relative path before resolving it. Reject ambiguous edges.
+  return relative && relative === relative.trim() ? relative : null;
 }
 
 /**
@@ -856,6 +886,7 @@ function normalizeOpenBitFunRelativePath(rawRelative: string): string | null {
 export function resolveOpenBitFunFileUri(
   rawUri: string,
   context?: SessionArtifactContext,
+  source: "markdown" | "literal" = "literal",
 ): { path: string; line?: number; endLine?: number } | null {
   const trimmed = rawUri.trim();
   if (!/^openbitfun:\/\//i.test(trimmed)) return null;
@@ -876,7 +907,7 @@ export function resolveOpenBitFunFileUri(
     const slash = rest.indexOf("/");
     if (slash <= 0) return null;
     const scope = rest.slice(0, slash).trim();
-    const rel = normalizeOpenBitFunRelativePath(rest.slice(slash + 1));
+    const rel = normalizeOpenBitFunRelativePath(rest.slice(slash + 1), source);
     if (!scope || scope === "." || scope === ".." || !rel) return null;
     return {
       path: `${OPENBITFUN_RUNTIME_PREFIX}${scope}/${rel}`,
@@ -890,7 +921,7 @@ export function resolveOpenBitFunFileUri(
     if (!sessionId || sessionId.includes("/") || sessionId.includes("\\") || sessionId === "." || sessionId === "..") {
       return null;
     }
-    const rel = normalizeOpenBitFunRelativePath(normalizedUri.slice(OPENBITFUN_CURRENT_SESSION_PREFIX.length));
+    const rel = normalizeOpenBitFunRelativePath(normalizedUri.slice(OPENBITFUN_CURRENT_SESSION_PREFIX.length), source);
     if (!rel) return null;
     const workspaceScope = context?.workspaceId?.trim() || "current";
     return {
@@ -985,7 +1016,7 @@ export function resolveWorkspaceMarkdownLink(
     return { kind: "external", url: trimmed };
   }
   if (/^openbitfun:\/\//i.test(trimmed)) {
-    const resolvedUri = resolveOpenBitFunFileUri(trimmed, sessionContext);
+    const resolvedUri = resolveOpenBitFunFileUri(trimmed, sessionContext, "markdown");
     if (!resolvedUri) return { kind: "ignore" };
     return {
       kind: "workspace",
@@ -1035,7 +1066,7 @@ export function resolveWorkspaceMarkdownLink(
   }
 
   const { path: pathOnly, line, endLine } = parseLineSuffix(rawPath, hash);
-  if (!pathOnly) return { kind: "ignore" };
+  if (!pathOnly || privateToolInputUri(pathOnly)) return { kind: "ignore" };
 
   const useWindows = !isRemoteWorkspace && (/^[A-Za-z]:[\\/]/.test(baseDirOrRoot) || /^[A-Za-z]:[\\/]/.test(pathOnly));
   const isAbsolute = useWindows
