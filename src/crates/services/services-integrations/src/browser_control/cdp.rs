@@ -77,7 +77,7 @@ impl CdpEndpointProvider {
     /// Discover browser version on the given debug port.
     pub async fn get_version(port: u16) -> Result<CdpVersionInfo, CdpEndpointError> {
         let url = format!("http://127.0.0.1:{}/json/version", port);
-        let resp = crate::reqwest_client()
+        let resp = super::cdp_client()
             .get(&url)
             .send()
             .await
@@ -94,7 +94,7 @@ impl CdpEndpointProvider {
     /// List all pages/tabs on the given debug port.
     pub async fn list_pages(port: u16) -> Result<Vec<CdpPageInfo>, CdpEndpointError> {
         let url = format!("http://127.0.0.1:{}/json", port);
-        let resp = crate::reqwest_client()
+        let resp = super::cdp_client()
             .get(&url)
             .send()
             .await
@@ -119,7 +119,7 @@ impl CdpEndpointProvider {
         } else {
             format!("http://127.0.0.1:{}/json/new", port)
         };
-        let resp = crate::reqwest_client()
+        let resp = super::cdp_client()
             .put(&endpoint)
             .send()
             .await
@@ -139,10 +139,57 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn local_cdp_ignores_explicit_http_proxy() {
+        use crate::browser_control::{
+            test_support::serve_fixed_http, BrowserLauncher, CdpPortProbe,
+        };
+        use openbitfun_services_core::process_manager::create_tokio_command;
+
+        // Isolate proxy settings from other tests sharing this process.
+        const CHILD: &str = "OPENBITFUN_CDP_PROXY_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let proxy = serve_fixed_http("502 Bad Gateway", "").await;
+            let mut child = create_tokio_command(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "browser_control::cdp::tests::local_cdp_ignores_explicit_http_proxy",
+                ])
+                .env(CHILD, "1")
+                .env_remove("REQUEST_METHOD")
+                .env_remove("no_proxy")
+                .env_remove("NO_PROXY")
+                .env("HTTP_PROXY", format!("http://127.0.0.1:{proxy}"))
+                .kill_on_drop(true);
+            let output = tokio::time::timeout(std::time::Duration::from_secs(20), child.output())
+                .await
+                .expect("CDP proxy test timed out")
+                .expect("spawn isolated CDP proxy test");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let port = serve_fixed_http("404 Not Found", "").await;
+        assert_eq!(
+            BrowserLauncher::probe_cdp_port(port).await,
+            CdpPortProbe::GuardedNoHttp
+        );
+        assert_guarded_endpoint_errors(port).await;
+    }
+
+    #[tokio::test]
     async fn guarded_endpoint_404_returns_actionable_error_for_every_http_call() {
         let port =
             crate::browser_control::test_support::serve_fixed_http("404 Not Found", "").await;
+        assert_guarded_endpoint_errors(port).await;
+    }
 
+    async fn assert_guarded_endpoint_errors(port: u16) {
         let version = CdpEndpointProvider::get_version(port).await.unwrap_err();
         let pages = CdpEndpointProvider::list_pages(port).await.unwrap_err();
         let created = CdpEndpointProvider::create_page(port, Some("https://example.com"))
