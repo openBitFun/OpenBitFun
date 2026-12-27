@@ -106,6 +106,23 @@ test("ToastHost follows the selected appearance after mounting", async () => {
   expect(app.viewStyle(modalToast)?.backgroundColor).toBe(darkOverlay);
 });
 
+test("toast reflow stops visiting dismissed cards and their empty stacks", async () => {
+  const app = await open("./fixtures/toastFixture.tsx", { ...DESKTOP, clock: {} });
+  const cycle = async () => {
+    const before = app.workCounts().ops;
+    await app.press("show-scoped");
+    await app.waitFor("scoped-notice");
+    await app.press("Resolve");
+    await app.waitFor("scoped-notice", { state: "gone" });
+    return app.workCounts().ops - before;
+  };
+  // Each leaked reference sends an extra layout command on the next reflow.
+  // Compare identical cycles after warm-up without pinning an engine op count.
+  await cycle();
+  const baseline = await cycle();
+  expect(await cycle()).toBe(baseline);
+});
+
 test("ToastHost appears at the bottom-left on desktop and auto-dismisses all notifications after 10s", async () => {
   const app = await open("./fixtures/toastFixture.tsx", { ...DESKTOP, clock: {} });
 
