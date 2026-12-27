@@ -15,7 +15,9 @@ dmg_python="$(node "${script_dir}/resolve-dmg-python.mjs")"
 echo "[create-dmg] Using ${dmg_python} ($("${dmg_python}" --version 2>&1))"
 
 width=760
-height=370
+# Finder's title, tab, path and status bars can take 124 pt of the window.
+# Leave 356 pt for the artwork, icons and labels when all four are visible.
+height=480
 icon_y=184
 background="${work}/background.png"
 swift "${script_dir}/dmg-background.swift" "${background}" "${name}" "${width}" "${height}" "${icon_y}"
