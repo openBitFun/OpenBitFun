@@ -48,6 +48,7 @@ import {
   type TextViewImage,
   type TextViewLinkPressEvent,
   type TextViewProps,
+  type TextViewRef,
 } from "nsh/base";
 import {
   askInlineAi,
@@ -98,6 +99,10 @@ import { Icon } from "./icons";
 import {
   createMarkdownCodeActions,
   createMarkdownStyles,
+  githubStyleHeadingSlug,
+  isMarkdownAnchorUrl,
+  markdownAnchorFragment,
+  markdownHeadingAnchors,
   resolveWorkspaceMarkdownLink,
   STATIC_MARKDOWN_OPTIONS,
 } from "./markdown";
@@ -988,6 +993,10 @@ function openDefaultMarkdownUrl(
   url: string,
   owner?: { root?: string; isRemote?: boolean; pane?: 0 | 1 },
 ): void {
+  // An in-document anchor (`#heading`) never resolves to a workspace path;
+  // MarkdownPreview scrolls to the heading before this runs, and a surface
+  // without a preview ref treats the press as a no-op.
+  if (isMarkdownAnchorUrl(url)) return;
   const isRemote = owner?.isRemote ?? toolIsRemote();
   const root = owner?.root ?? toolWorkspaceRoot();
   const resolved = resolveWorkspaceMarkdownLink(url, root, isRemote);
@@ -1028,6 +1037,7 @@ function withDisplayFormulaIslands(blocks: TextViewBlock[]): TextViewBlock[] {
 /** A Markdown document as a reader sees it, with typeset formulas and Mermaid diagrams. */
 export function MarkdownPreview(props: MarkdownPreviewProps) {
   const columnWidth = signal<number>(layout.conversationWidth);
+  const textViewRef = signal<TextViewRef | null>(null);
   const preparedMarkdown = () => transformEmbeddedMediaMarkdown(props.markdown);
   const document = computed(() => {
     const markdown = preparedMarkdown();
@@ -1039,6 +1049,31 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
       footnotes: parsed.footnotes?.map(note => ({ ...note, children: withDisplayFormulaIslands(note.children) })),
     };
   });
+
+  /**
+   * Scrolls an in-document anchor (`#heading`, `#footnote-…`) to its heading.
+   * The fragment resolves against the document's heading slugs (the GitHub
+   * rule `markdownHeadingAnchors` derives); the matching heading's
+   * plain-text range is revealed through the TextView ref, which scrolls the
+   * scroll views around it. A press that matches no heading is a silent
+   * no-op: anchors never open a URL or a workspace path. Returns whether the
+   * press was an anchor, so the caller skips its own resolution.
+   */
+  const revealAnchor = (url: string): boolean => {
+    if (!isMarkdownAnchorUrl(url)) return false;
+    const ref = textViewRef();
+    const fragment = markdownAnchorFragment(url);
+    if (!ref || fragment === null) return true;
+    const wanted = fragment.toLowerCase();
+    const blocks = document()?.blocks
+      ?? TextView.parse(preparedMarkdown(), STATIC_MARKDOWN_OPTIONS, MARKDOWN_PREVIEW_EXTENSIONS).blocks;
+    const plainText = TextView.plainText({ blocks, footnotes: document()?.footnotes });
+    const anchor = markdownHeadingAnchors(blocks, plainText)
+      .find(candidate => candidate.anchor.toLowerCase() === wanted);
+    if (anchor) ref.revealRange({ start: anchor.start, end: anchor.end });
+    return true;
+  };
+
   return (
     <View
       accessibilityLabel={props.accessibilityLabel}
@@ -1049,6 +1084,7 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
       style={{ alignSelf: "stretch", minWidth: 0 }}
     >
     <TextView
+      ref={value => textViewRef.set(value ?? null)}
       markdown={document() ? null : preparedMarkdown()}
       document={document()}
       selectable={true}
@@ -1087,11 +1123,20 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
       }}
       contextMenu={props.contextMenu}
       onContextMenuSelect={props.onContextMenuSelect}
-      onLinkPress={props.onLinkPress ?? (event => openDefaultMarkdownUrl(event.url, {
-        root: props.mediaOwner?.root ?? props.workspaceRoot,
-        isRemote: props.mediaOwner?.isRemoteWorkspace,
-        pane: props.mediaOwner?.pane,
-      }))}
+      onLinkPress={event => {
+        // In-document anchors scroll to their heading first; every other
+        // link keeps the caller's behaviour (or the workspace default).
+        if (revealAnchor(event.url)) return;
+        if (props.onLinkPress) {
+          props.onLinkPress(event);
+          return;
+        }
+        openDefaultMarkdownUrl(event.url, {
+          root: props.mediaOwner?.root ?? props.workspaceRoot,
+          isRemote: props.mediaOwner?.isRemoteWorkspace,
+          pane: props.mediaOwner?.pane,
+        });
+      }}
       renderCustom={node => {
         if (node.name === "mermaid") {
           return renderMarkdownDiagram(node);
@@ -1539,6 +1584,51 @@ function markdownLineRange(session: RichEditorSession, source: string, line: num
   }
 }
 
+/**
+ * The document position of the heading an in-document anchor (`#fragment`)
+ * names, or `null` when no heading matches. The editor's document is a
+ * ProseMirror tree, so headings are located exactly by their node text: each
+ * heading's GitHub slug (the rule `githubStyleHeadingSlug` derives, with a
+ * `-1`, `-2`, ... suffix per repetition) is compared with the fragment, and
+ * the first match's content start is returned — the position a caret lands on
+ * inside the heading, which `scrollToPosition` scrolls to. Headings nested in
+ * lists or disclosures are walked too, in document order.
+ *
+ * ProseMirror positions: a doc's content starts at 0; every block node opens
+ * with one position, its content follows, and it closes with one more (the
+ * `+ 1` / `+ 1` around the children walk below, mirroring `richNodeSize`).
+ */
+export function markdownHeadingPosition(doc: RichNodeJSON, fragment: string): number | null {
+  const wanted = fragment.toLowerCase();
+  const slugCounts = new Map<string, number>();
+  let position = 0;
+  const walk = (node: RichNodeJSON): number | null => {
+    if (node.type === "heading") {
+      const base = githubStyleHeadingSlug(richNodeText(node));
+      const count = slugCounts.get(base) ?? 0;
+      slugCounts.set(base, count + 1);
+      const slug = count === 0 ? base : `${base}-${count}`;
+      const match = slug.toLowerCase() === wanted;
+      const contentStart = position + 1;
+      position += richNodeSize(node);
+      return match ? contentStart : null;
+    }
+    if (node.type === "text") {
+      position += node.text?.length ?? 0;
+      return null;
+    }
+    const children = node.content ?? [];
+    position = node.type === "doc" ? position : position + 1;
+    for (const child of children) {
+      const found = walk(child);
+      if (found !== null) return found;
+    }
+    if (node.type !== "doc") position += 1;
+    return null;
+  };
+  return walk(doc);
+}
+
 const FILE_SEARCH_HIGHLIGHT = "file-search-line";
 const FILE_SEARCH_HIGHLIGHT_MS = 3000;
 const INLINE_AI_CONTEXT_CHARS = 4500;
@@ -1603,6 +1693,7 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
   const editorLaidOut = signal(false);
   const hasSelection = signal(false);
   const activeLinkHref = signal("");
+  const activeLinkIsAnchor = signal(false);
   const activeBold = signal(false);
   const activeItalic = signal(false);
   const activeStrike = signal(false);
@@ -1698,7 +1789,11 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
     const linkAttrs = session.isActive("link")
       ? (session.getAttributes("link") as { href?: unknown } | null)
       : null;
-    activeLinkHref.set(typeof linkAttrs?.href === "string" ? linkAttrs.href : "");
+    const href = typeof linkAttrs?.href === "string" ? linkAttrs.href : "";
+    activeLinkHref.set(href);
+    // An in-document anchor (`#heading`) scrolls to its heading instead of
+    // opening, so its bubble button says "Go to heading", not "Open".
+    activeLinkIsAnchor.set(isMarkdownAnchorUrl(href));
     if (!empty) {
       activeBold.set(session.isActive("bold"));
       activeItalic.set(session.isActive("italic"));
@@ -1803,9 +1898,28 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
     syncSelectionState(false);
   };
 
+  /**
+   * Scrolls an in-document anchor (`#heading`) to its heading inside the
+   * editor: the caret lands at the heading's start and the editor scrolls it
+   * to the centre of its viewport. A press that matches no heading is a
+   * silent no-op. Returns whether the href was an anchor, so the caller
+   * skips the open path (an anchor never opens a URL or a workspace file).
+   */
+  const revealAnchor = (href: string): boolean => {
+    const fragment = markdownAnchorFragment(href);
+    if (fragment === null) return false;
+    const position = markdownHeadingPosition(session.doc, fragment);
+    if (position === null) return true;
+    if (!session.run(setTextSelection(position))) return true;
+    editorRef?.scrollToPosition(position, { block: "center", animated: false });
+    return true;
+  };
+
   const openActiveLink = () => {
     const href = activeLinkHref();
     if (!href) return;
+    // An in-document anchor scrolls to its heading; it never opens.
+    if (revealAnchor(href)) return;
     if (owner.onLinkPress) {
       owner.onLinkPress(href);
       return;
@@ -2034,11 +2148,11 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
                   <View style={{ width: 1, height: 14, backgroundColor: palette().borderSubtle, marginHorizontal: 2 }} />
                 </If>
                 <Button
-                  label={tr("doc.openLink")}
-                  leadingIcon="external-link"
+                  label={tr(activeLinkIsAnchor() ? "doc.goToHeading" : "doc.openLink")}
+                  leadingIcon={activeLinkIsAnchor() ? "arrow-down" : "external-link"}
                   variant="ghost"
                   size="xs"
-                  accessibilityLabel="doc-open-link"
+                  accessibilityLabel={activeLinkIsAnchor() ? "doc-go-to-heading" : "doc-open-link"}
                   onPress={openActiveLink}
                 />
               </If>

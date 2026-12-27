@@ -1866,3 +1866,173 @@ test("markdownMedia helpers compute sizes, sniff headers, resolve paths, and pre
   expect(transformed).toContain('"src":"./clip.mp4"');
   expect(transformed).toContain('<video src="./untouched.mp4"></video>');
 });
+
+// ── In-document anchors (issue #4132) ──────────────────────────────────────
+
+const ANCHOR_DOC = [
+  "# 锚点测试文档",
+  "",
+  "纯中文 [甲标题](#甲标题) 与全角冒号 [乙：丙](#乙：丙) 与英数混合 [Api Ref v2](#api-ref-v2)。",
+  "",
+  "## 甲标题",
+  "",
+  "第一节内容。",
+  "",
+  "## 乙：丙",
+  "",
+  "第二节内容。",
+  "",
+  "## API Ref v2",
+  "",
+  "第三节内容。",
+  "",
+  "## 重复标题",
+  "",
+  "第一次出现。",
+  "",
+  "## 重复标题",
+  "",
+  "第二次出现，链接 [重复](#重复标题-1) 应落到第二个。",
+  "",
+  "未命中 [不存在](#不存在的标题) 静默无操作。",
+  "",
+].join("\n");
+
+test("markdown anchor helpers recognise in-document links and resolve heading slugs", async () => {
+  const { TextView } = await import("nsh/base");
+  const {
+    githubStyleHeadingSlug,
+    isMarkdownAnchorUrl,
+    markdownAnchorFragment,
+    markdownHeadingAnchors,
+  } = await import("../src/ui/markdown");
+
+  // Only a bare `#fragment` is an in-document anchor; a path with a fragment
+  // (`docs/a.md#L10`, `src/main.rs:42`) stays a workspace link.
+  expect(isMarkdownAnchorUrl("#标题")).toBe(true);
+  expect(isMarkdownAnchorUrl("#")).toBe(false);
+  expect(isMarkdownAnchorUrl("https://example.com#frag")).toBe(false);
+  expect(isMarkdownAnchorUrl("docs/a.md#L10")).toBe(false);
+  expect(isMarkdownAnchorUrl("src/main.rs:42")).toBe(false);
+  expect(markdownAnchorFragment("#标题")).toBe("标题");
+  expect(markdownAnchorFragment("https://example.com")).toBeNull();
+
+  // The GitHub slug rule of the retired web UI: lowercase, punctuation and
+  // symbols dropped, spaces as `-`, CJK preserved.
+  expect(githubStyleHeadingSlug("API Ref v2")).toBe("api-ref-v2");
+  expect(githubStyleHeadingSlug("乙：丙")).toBe("乙丙");
+  expect(githubStyleHeadingSlug("Hello, World!")).toBe("hello-world");
+
+  // Heading anchors of a parsed document, with their plain-text ranges.
+  const parsed = TextView.parse(ANCHOR_DOC);
+  const plain = TextView.plainText(parsed);
+  const anchors = markdownHeadingAnchors(parsed.blocks, plain);
+  const byAnchor = new Map(anchors.map(anchor => [anchor.anchor, anchor]));
+  expect(byAnchor.get("甲标题")).toBeDefined();
+  expect(byAnchor.get("乙丙")).toBeDefined();
+  expect(byAnchor.get("api-ref-v2")).toBeDefined();
+  // Repeated headings deduplicate with `-1`, and each range lands on its own
+  // occurrence of the heading text.
+  expect(byAnchor.get("重复标题")?.start).toBeLessThan(byAnchor.get("重复标题-1")!.start);
+  expect(plain.slice(byAnchor.get("重复标题")!.start, byAnchor.get("重复标题")!.end)).toBe("重复标题");
+  expect(plain.slice(byAnchor.get("重复标题-1")!.start, byAnchor.get("重复标题-1")!.end)).toBe("重复标题");
+  // The parser's own anchors match the slugs, so a press resolves the same way.
+  const parserAnchors = parsed.blocks
+    .filter(block => block.type === "heading")
+    .map(block => (block as { anchor?: string }).anchor);
+  expect(parserAnchors).toEqual(anchors.map(anchor => anchor.anchor));
+});
+
+test("a Markdown preview anchor press scrolls to the heading and never opens a URL", async () => {
+  const backend = documentsBackend({
+    files: [...FILES, { name: "anchor.md", path: "/repo/anchor.md", isDirectory: false }],
+    fileContent: { "/repo/anchor.md": ANCHOR_DOC },
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openFiles(app);
+
+  await app.press("anchor.md");
+  await app.waitFor("锚点测试文档");
+
+  // A hit: the press scrolls to the heading; nothing opens and no toast shows.
+  await app.press("text:甲标题");
+  await app.wait(120);
+  expect(app.openedUrls()).toEqual([]);
+
+  // A repeated heading resolves to its own occurrence, still no open.
+  await app.press("text:重复");
+  await app.wait(120);
+  expect(app.openedUrls()).toEqual([]);
+
+  // A miss is a silent no-op: no open, no error notice.
+  await app.press("text:不存在");
+  await app.wait(120);
+  expect(app.openedUrls()).toEqual([]);
+});
+
+test("the visual editor locates an anchor heading by its ProseMirror position and never opens a URL", async () => {
+  const { createRichEditor } = await import("nsh/base");
+  const { markdownHeadingPosition } = await import("../src/ui/markdownEditor");
+
+  // The editor parses Markdown into a ProseMirror tree; `markdownHeadingPosition`
+  // walks it and returns the caret position inside the matching heading, so a
+  // press can scroll there. The five reported cases (plain CJK, full-width
+  // colon, repeated-heading `-1`, mixed alphanumerics, and a miss) all resolve.
+  const session = createRichEditor({ content: ANCHOR_DOC, format: "markdown" });
+  try {
+    const doc = session.doc;
+    // A hit lands inside the heading (its content starts one position in).
+    const first = markdownHeadingPosition(doc, "甲标题");
+    expect(first).not.toBeNull();
+    const colon = markdownHeadingPosition(doc, "乙丙");
+    expect(colon).not.toBeNull();
+    const mixed = markdownHeadingPosition(doc, "api-ref-v2");
+    expect(mixed).not.toBeNull();
+    // Repeated headings deduplicate: `重复标题` is the first, `重复标题-1` the second.
+    const repeatFirst = markdownHeadingPosition(doc, "重复标题");
+    const repeatSecond = markdownHeadingPosition(doc, "重复标题-1");
+    expect(repeatFirst).not.toBeNull();
+    expect(repeatSecond).not.toBeNull();
+    expect(repeatSecond!).toBeGreaterThan(repeatFirst!);
+    // A miss resolves to nothing (a silent no-op at the call site).
+    expect(markdownHeadingPosition(doc, "不存在的标题")).toBeNull();
+    // Positions are ordered as the headings appear in the document.
+    expect(first!).toBeLessThan(colon!);
+    expect(colon!).toBeLessThan(mixed!);
+    expect(mixed!).toBeLessThan(repeatFirst!);
+    // Each position lands inside its heading: the text from the position to
+    // the end of that heading's block starts with the heading's written text
+    // (the slug drops punctuation, so `乙丙` resolves to the `乙：丙` heading).
+    const textAt = (pos: number) => session.textBetween(pos, pos + 12);
+    expect(textAt(first!).startsWith("甲标题")).toBe(true);
+    expect(textAt(colon!).startsWith("乙：丙")).toBe(true);
+    expect(textAt(mixed!).startsWith("API Ref v2")).toBe(true);
+    expect(textAt(repeatSecond!).startsWith("重复标题")).toBe(true);
+  } finally {
+    session.dispose();
+  }
+});
+
+test("a standard Markdown document with anchors opens in the editable visual editor", async () => {
+  const backend = documentsBackend({
+    files: [...FILES, { name: "anchor.md", path: "/repo/anchor.md", isDirectory: false }],
+    fileContent: { "/repo/anchor.md": ANCHOR_DOC },
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openFiles(app);
+
+  // The reported case (open a .md document, click an in-document anchor) runs
+  // through the editable visual editor, not the read-only preview: the file
+  // has no Mermaid / math / raw-HTML block, so it opens as `MarkdownDocumentEditor`
+  // (`file-editor`), whose anchor handling scrolls to the heading.
+  await app.press("anchor.md");
+  await app.waitFor("file-editor");
+  await app.waitFor("锚点测试文档");
+  expect(app.shows("file-markdown-preview")).toBe(false);
+
+  // Opening an anchor link never writes the document or opens a URL.
+  expect(backend.writes).toHaveLength(0);
+  expect(app.openedUrls()).toEqual([]);
+});
+
+

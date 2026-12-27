@@ -14,6 +14,7 @@ import type {
   DiffViewStyles,
   EditorStyles,
   MarkdownOptions,
+  TextViewBlock,
   TextViewCodeAction,
   TextViewStyles,
 } from "nsh/base";
@@ -962,6 +963,135 @@ function parseLineSuffix(
     return { path: target.slice(0, colonMatch.index), line: start };
   }
   return { path: target };
+}
+
+// ── In-document anchors (`#heading`) ────────────────────────────────────────
+
+/**
+ * Whether a pressed link is an in-document anchor: a bare `#fragment`
+ * (`[文字](#标题)`, `#footnote-<label>`) that stays inside the rendered
+ * document. A path with a fragment (`docs/a.md#L10`, `src/main.rs:42`)
+ * resolves to the workspace through `resolveWorkspaceMarkdownLink` instead.
+ * The shared resolvers already drop a bare `#…` as an ignore; surfaces that
+ * branch on the resolved kind themselves (`openUrl` on external, a reveal on
+ * workspace) need this check first so an anchor never reaches them.
+ */
+export function isMarkdownAnchorUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  return trimmed.startsWith("#") && trimmed.length > 1;
+}
+
+/**
+ * The anchor fragment of a same-document link without its `#`, or `null`
+ * when the URL is not an anchor.
+ */
+export function markdownAnchorFragment(rawUrl: string): string | null {
+  if (!isMarkdownAnchorUrl(rawUrl)) return null;
+  const fragment = rawUrl.trim().slice(1).trim();
+  return fragment || null;
+}
+
+/**
+ * GitHub-style heading slug, mirroring the retired web UI's rule: lowercase,
+ * drop punctuation and symbols (letters, numbers, `-`, `_`, and spaces stay;
+ * CJK is preserved), and turn each remaining space into `-`.
+ */
+export function githubStyleHeadingSlug(value: string): string {
+  return value
+    .toLowerCase()
+    .trim()
+    .replace(/[^\p{L}\p{N}\p{M}\-_ ]+/gu, '')
+    .replace(/ /g, '-');
+}
+
+type HeadingInline = Extract<TextViewBlock, { type: "heading" }>["content"][number];
+
+/** The plain text of inline content: text and inline code join; styled runs contribute their children. */
+export function markdownInlinePlainText(content: readonly HeadingInline[]): string {
+  let text = "";
+  const walk = (inline: HeadingInline): void => {
+    if (inline.type === "text") {
+      text += inline.text;
+      return;
+    }
+    if (inline.type === "code") {
+      text += inline.code;
+      return;
+    }
+    if ("content" in inline && Array.isArray(inline.content)) {
+      for (const child of inline.content) walk(child as HeadingInline);
+    }
+  };
+  for (const part of content) walk(part);
+  return text;
+}
+
+/**
+ * One heading of a parsed Markdown document, as its in-document anchors
+ * resolve: the anchor `TextView` reports when a press lands on it
+ * (`#<anchor>` — the document's own anchor when it carries one, else the
+ * GitHub slug of its text), and the plain-text range of its content inside
+ * `TextView.plainText(document)` (UTF-16 code units), which a caller hands
+ * to `TextViewRef.revealRange` to scroll the heading into view.
+ */
+export interface MarkdownHeadingAnchor {
+  anchor: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * The heading anchors of a parsed Markdown document in document order, with
+ * the plain-text range of each heading's content for `TextViewRef.
+ * revealRange`. A heading's anchor is the one the parser gives it (the same
+ * string a `[文字](#标题)` press reports); a document without anchors falls
+ * back to the GitHub slug rule with `-1`, `-2`, ... suffixes per repetition,
+ * so repeated `## 标题` still resolves. Ranges are located by scanning
+ * `plainText` for each heading's text in order; a heading whose text also
+ * appears earlier resolves to that earlier occurrence, the closest the plain
+ * text allows.
+ */
+export function markdownHeadingAnchors(
+  blocks: readonly TextViewBlock[],
+  plainText: string,
+): MarkdownHeadingAnchor[] {
+  const headings: { anchor: string; text: string }[] = [];
+  const slugCounts = new Map<string, number>();
+  const walk = (block: TextViewBlock): void => {
+    if (block.type === "heading") {
+      const own = "anchor" in block && typeof block.anchor === "string" && block.anchor ? block.anchor : "";
+      const text = markdownInlinePlainText(block.content);
+      if (own) {
+        headings.push({ anchor: own, text });
+        return;
+      }
+      const base = githubStyleHeadingSlug(text);
+      const count = slugCounts.get(base) ?? 0;
+      slugCounts.set(base, count + 1);
+      const slug = count === 0 ? base : `${base}-${count}`;
+      if (slug) headings.push({ anchor: slug, text });
+      return;
+    }
+    if (block.type === "list") {
+      for (const item of block.items) for (const child of item.children) walk(child);
+      return;
+    }
+    if (block.type === "blockquote" || block.type === "details") {
+      for (const child of block.children) walk(child);
+    }
+  };
+  for (const block of blocks) walk(block);
+
+  const anchors: MarkdownHeadingAnchor[] = [];
+  let cursor = 0;
+  for (const heading of headings) {
+    if (!heading.text) continue;
+    const found = plainText.indexOf(heading.text, cursor);
+    if (found < 0) continue;
+    anchors.push({ anchor: heading.anchor, start: found, end: found + heading.text.length });
+    cursor = found + heading.text.length;
+  }
+  return anchors;
 }
 
 /**

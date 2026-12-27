@@ -4990,6 +4990,7 @@ export const enUSMessages = {
   "doc.splitToEdit": "Split to edit",
   "doc.frontmatter": "Frontmatter",
   "doc.openLink": "Open",
+  "doc.goToHeading": "Go to heading",
   "doc.readOnlyHtmlHint": "Read-only preview for raw HTML or special syntax.",
   "doc.readOnlyRichHint": "Diagrams and formulas render in read-only preview.",
   "plan.invalidMetadata": "The plan metadata could not be read. Open the source to edit it.",

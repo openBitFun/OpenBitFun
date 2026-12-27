@@ -25,7 +25,7 @@ import {
 } from "../state";
 import { compactLayout, fontMono, palette, radii, space, textStyle } from "../theme";
 import { ActionCard } from "../ui/ActionCard";
-import { createDiffViewStyles } from "../ui/markdown";
+import { createDiffViewStyles, isMarkdownAnchorUrl } from "../ui/markdown";
 import { MarkdownPreview } from "../ui/markdownEditor";
 import { Spinner, desktopWheelLineHeight } from "../ui/motion";
 import { repositoryRoot } from "../gitRepositories";
@@ -74,6 +74,9 @@ function reviewError(error: unknown, command: string): string {
 }
 
 function openReviewUrl(value: string, base?: string): void {
+  // In-document anchors (`#heading`) stay inside the card: the preview
+  // scrolls to the heading, and this handler never opens them.
+  if (isMarkdownAnchorUrl(value)) return;
   try {
     const url = new URL(value, base || undefined);
     if (url.protocol !== "https:" && url.protocol !== "http:") return;

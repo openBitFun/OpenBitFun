@@ -4989,6 +4989,7 @@ export const zhCNMessages: Record<MessageKey, string> = {
   "doc.splitToEdit": "分栏编辑",
   "doc.frontmatter": "文档属性",
   "doc.openLink": "打开",
+  "doc.goToHeading": "跳转到标题",
   "doc.readOnlyHtmlHint": "此文件包含原始 HTML 或特殊语法，预览模式为只读。",
   "doc.readOnlyRichHint": "图表与公式以只读预览渲染。",
   "plan.invalidMetadata": "无法读取计划的元数据。请打开源码进行编辑。",
