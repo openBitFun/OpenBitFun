@@ -69,19 +69,21 @@ const toastTimers = new Map<string, ToastTimerState>();
 const toastExitTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let toastSeq = 0;
 let toastStackHovered = false;
-/** The stack and its cards, by id: what glides when a notification joins or leaves. */
-const toastViews = new Map<string, ViewRef>();
-const TOAST_STACK = "stack";
+/** Mounted stacks and cards. The same toast can move between overlay hosts. */
+const toastViews = new Set<ViewRef>();
 
 /** Call before the change: the cards that stay move to their new places instead of jumping. */
 function reflowToasts(): void {
   if (motionReduced()) return;
-  for (const view of toastViews.values()) view.animateLayout({ type: "spring", ...MOTION_SPRING.surface });
+  for (const view of toastViews) view.animateLayout({ type: "spring", ...MOTION_SPRING.surface });
 }
 
-function trackToastView(id: string, view: ViewRef | null): void {
-  if (view) toastViews.set(id, view);
-  else toastViews.delete(id);
+function trackToastView(view: ViewRef | null): void {
+  if (!view) return;
+  toastViews.add(view);
+  // NSH refs report mounting. Release this exact view with its owner, even
+  // when a grouped notice is hidden or the stack moves into a dialog.
+  cleanup(() => { toastViews.delete(view); });
 }
 
 function clearToastTimer(id: string): void {
@@ -285,8 +287,7 @@ function ToastCard(props: ToastHostProps & { entry: InternalToastEntry }) {
     }
   });
 
-  const entryId = untracked(() => props.entry.id);
-  return <ToastSurface viewRef={view => trackToastView(entryId, view)} testID={options().testID} accessibilityLabel={options().accessibilityLabel ?? props.entry.message}
+  return <ToastSurface viewRef={trackToastView} testID={options().testID} accessibilityLabel={options().accessibilityLabel ?? props.entry.message}
       title={options().title} message={props.entry.message} tone={props.entry.tone} icon={options().icon}
       compact={props.compact} surfaceColor={props.surfaceColor}
       closeLabel={options().dismissible === false ? undefined : options().dismissLabel ?? `dismiss-${props.entry.id}`}
@@ -353,7 +354,7 @@ export function ToastHost(props: ToastHostProps = {}) {
         }
       >
         <View
-          ref={view => trackToastView(TOAST_STACK, view)}
+          ref={trackToastView}
           onMouseEnter={() => hovered.set(true)}
           onMouseLeave={() => hovered.set(false)}
           style={{
