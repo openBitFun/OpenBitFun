@@ -876,7 +876,12 @@ impl ExecutionEngine {
         self
     }
 
-    fn remember_generation_message(&self, session_id: &str, turn_id: &str, message: &Message) {
+    pub(in crate::agentic) fn remember_generation_message(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        message: &Message,
+    ) {
         self.generation_messages
             .entry((session_id.to_string(), turn_id.to_string()))
             .or_default()
