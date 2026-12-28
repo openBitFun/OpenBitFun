@@ -33,6 +33,7 @@ import {
   RichTableRow,
   selectAll,
   scrollIntoView,
+  setMeta,
   setTextSelection,
   StarterKit,
   TextView,
@@ -101,7 +102,8 @@ import {
   createMarkdownStyles,
   githubStyleHeadingSlug,
   isMarkdownAnchorUrl,
-  markdownAnchorFragment,
+  markdownAnchorFragmentDecoded,
+  markdownAnchorMatchesFragment,
   markdownHeadingAnchors,
   resolveWorkspaceMarkdownLink,
   STATIC_MARKDOWN_OPTIONS,
@@ -1052,8 +1054,11 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
 
   /**
    * Scrolls an in-document anchor (`#heading`, `#footnote-…`) to its heading.
-   * The fragment resolves against the document's heading slugs (the GitHub
-   * rule `markdownHeadingAnchors` derives); the matching heading's
+   * The fragment resolves against the document's heading anchors (the parser's
+   * own when it carries one, else the GitHub slug rule `markdownHeadingAnchors`
+   * derives): the fragment as written, percent-decoded, matches a heading's
+   * anchor directly or through its slug (`#乙：丙` names the `乙丙` heading,
+   * `#%E4%B9%99%EF%BC%9A%E4%B8%99` once decoded). The matching heading's
    * plain-text range is revealed through the TextView ref, which scrolls the
    * scroll views around it. A press that matches no heading is a silent
    * no-op: anchors never open a URL or a workspace path. Returns whether the
@@ -1062,14 +1067,13 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
   const revealAnchor = (url: string): boolean => {
     if (!isMarkdownAnchorUrl(url)) return false;
     const ref = textViewRef();
-    const fragment = markdownAnchorFragment(url);
+    const fragment = markdownAnchorFragmentDecoded(url);
     if (!ref || fragment === null) return true;
-    const wanted = fragment.toLowerCase();
     const blocks = document()?.blocks
       ?? TextView.parse(preparedMarkdown(), STATIC_MARKDOWN_OPTIONS, MARKDOWN_PREVIEW_EXTENSIONS).blocks;
     const plainText = TextView.plainText({ blocks, footnotes: document()?.footnotes });
     const anchor = markdownHeadingAnchors(blocks, plainText)
-      .find(candidate => candidate.anchor.toLowerCase() === wanted);
+      .find(candidate => markdownAnchorMatchesFragment(candidate.anchor, fragment));
     if (anchor) ref.revealRange({ start: anchor.start, end: anchor.end });
     return true;
   };
@@ -1595,8 +1599,11 @@ function markdownLineRange(session: RichEditorSession, source: string, line: num
  * lists or disclosures are walked too, in document order.
  *
  * ProseMirror positions: a doc's content starts at 0; every block node opens
- * with one position, its content follows, and it closes with one more (the
- * `+ 1` / `+ 1` around the children walk below, mirroring `richNodeSize`).
+ * with one position, its content follows, and it closes with one more. The
+ * walk mirrors `richNodeSize`: a leaf node (`image`, `hardBreak`,
+ * `horizontalRule`) contributes exactly one position like any other atomic
+ * node, so a heading after such nodes lands at the right position instead of
+ * drifting one position per node.
  */
 export function markdownHeadingPosition(doc: RichNodeJSON, fragment: string): number | null {
   const wanted = fragment.toLowerCase();
@@ -1613,8 +1620,11 @@ export function markdownHeadingPosition(doc: RichNodeJSON, fragment: string): nu
       position += richNodeSize(node);
       return match ? contentStart : null;
     }
-    if (node.type === "text") {
-      position += node.text?.length ?? 0;
+    // An atomic leaf node (image, hardBreak, horizontalRule, …) occupies
+    // exactly one position, the size `richNodeSize` gives it; walking its
+    // (absent) children would undercount it by one.
+    if (node.text !== undefined || node.type === "image" || node.type === "hardBreak" || node.type === "horizontalRule") {
+      position += richNodeSize(node);
       return null;
     }
     const children = node.content ?? [];
@@ -1901,16 +1911,22 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
   /**
    * Scrolls an in-document anchor (`#heading`) to its heading inside the
    * editor: the caret lands at the heading's start and the editor scrolls it
-   * to the centre of its viewport. A press that matches no heading is a
-   * silent no-op. Returns whether the href was an anchor, so the caller
-   * skips the open path (an anchor never opens a URL or a workspace file).
+   * to the centre of its viewport. The fragment resolves against each
+   * heading's GitHub slug as written and percent-decoded (`#乙：丙` and
+   * `#%E4%B9%99%EF%BC%9A%E4%B8%99` both name the `乙丙` heading). A press
+   * that matches no heading is a silent no-op. Returns whether the href was
+   * an anchor, so the caller skips the open path (an anchor never opens a
+   * URL or a workspace file).
    */
   const revealAnchor = (href: string): boolean => {
-    const fragment = markdownAnchorFragment(href);
+    const fragment = markdownAnchorFragmentDecoded(href);
     if (fragment === null) return false;
     const position = markdownHeadingPosition(session.doc, fragment);
     if (position === null) return true;
-    if (!session.run(setTextSelection(position))) return true;
+    // A navigation-style selection move stays out of the undo history: it
+    // changes no content, and an anchor press should not make Undo step the
+    // caret back through the document.
+    if (!session.run(chain([setMeta("addToHistory", false), setTextSelection(position)]))) return true;
     editorRef?.scrollToPosition(position, { block: "center", animated: false });
     return true;
   };

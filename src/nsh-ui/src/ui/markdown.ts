@@ -16,6 +16,7 @@ import type {
   MarkdownOptions,
   TextViewBlock,
   TextViewCodeAction,
+  TextViewInline,
   TextViewStyles,
 } from "nsh/base";
 import { currentLocale, tr, type AppLocale } from "../i18n";
@@ -992,6 +993,21 @@ export function markdownAnchorFragment(rawUrl: string): string | null {
 }
 
 /**
+ * The anchor fragment with its percent-escapes decoded (`#%E6%A0%87%E9%A2%98`
+ * names the same heading as `#标题`), for comparing a pressed fragment with
+ * heading anchors. An undecodable sequence is kept verbatim.
+ */
+export function markdownAnchorFragmentDecoded(rawUrl: string): string | null {
+  const fragment = markdownAnchorFragment(rawUrl);
+  if (fragment === null) return null;
+  try {
+    return decodeURIComponent(fragment);
+  } catch {
+    return fragment;
+  }
+}
+
+/**
  * GitHub-style heading slug, mirroring the retired web UI's rule: lowercase,
  * drop punctuation and symbols (letters, numbers, `-`, `_`, and spaces stay;
  * CJK is preserved), and turn each remaining space into `-`.
@@ -1004,27 +1020,21 @@ export function githubStyleHeadingSlug(value: string): string {
     .replace(/ /g, '-');
 }
 
-type HeadingInline = Extract<TextViewBlock, { type: "heading" }>["content"][number];
-
-/** The plain text of inline content: text and inline code join; styled runs contribute their children. */
-export function markdownInlinePlainText(content: readonly HeadingInline[]): string {
-  let text = "";
-  const walk = (inline: HeadingInline): void => {
-    if (inline.type === "text") {
-      text += inline.text;
-      return;
-    }
-    if (inline.type === "code") {
-      text += inline.code;
-      return;
-    }
-    if ("content" in inline && Array.isArray(inline.content)) {
-      for (const child of inline.content) walk(child as HeadingInline);
-    }
-  };
-  for (const part of content) walk(part);
-  return text;
+/**
+ * Whether an in-document anchor press names a heading: the fragment as
+ * written (decoded) and the heading's anchor both go through the slug rule,
+ * so `乙：丙` and `#乙：丙` match the `乙丙` heading, a percent-encoded
+ * `#%E4%B9%99%EF%BC%9A%E4%B8%99` matches once decoded, and a fragment that
+ * already is the slug (`#api-ref-v2`) matches as-is.
+ */
+export function markdownAnchorMatchesFragment(anchor: string, fragment: string): boolean {
+  const wanted = fragment.toLowerCase();
+  if (anchor.toLowerCase() === wanted) return true;
+  const slugged = githubStyleHeadingSlug(fragment);
+  return githubStyleHeadingSlug(anchor) === slugged;
 }
+
+type HeadingInline = Extract<TextViewBlock, { type: "heading" }>["content"][number];
 
 /**
  * One heading of a parsed Markdown document, as its in-document anchors
@@ -1041,55 +1051,169 @@ export interface MarkdownHeadingAnchor {
 }
 
 /**
+ * The plain text of inline content, as `TextView.plainText` serialises a
+ * block's content: text, inline code, keyboard and math joins; styled runs
+ * and links contribute their children; an image contributes its alt text; a
+ * break is a line break; a footnote reference is `[<index>]`.
+ */
+export function markdownInlinePlainText(content: readonly HeadingInline[]): string {
+  let text = "";
+  const walk = (inline: HeadingInline): void => {
+    switch (inline.type) {
+      case "text":
+        text += inline.text;
+        return;
+      case "code":
+      case "math":
+        text += inline.type === "code" ? inline.code : inline.tex;
+        return;
+      case "keyboard":
+        text += inline.text;
+        return;
+      case "image":
+        text += inline.alt ?? "";
+        return;
+      case "break":
+        text += "\n";
+        return;
+      case "footnoteReference":
+        text += `[${inline.index}]`;
+        return;
+      default:
+        if ("content" in inline && Array.isArray(inline.content)) {
+          for (const child of inline.content) walk(child as HeadingInline);
+        }
+    }
+  };
+  for (const part of content) walk(part);
+  return text;
+}
+
+/** The plain text of one block, following `TextView.plainText`'s serialisation of it. */
+function markdownBlockPlainText(block: TextViewBlock): string {
+  switch (block.type) {
+    case "paragraph":
+    case "heading":
+      return markdownInlinePlainText(block.content);
+    case "codeBlock":
+      return block.code.replace(/\n+$/, "");
+    case "math":
+      return block.tex;
+    case "table": {
+      const rows: { content: TextViewInline[] }[][] = block.rows ?? [];
+      const head = block.head.length > 0 ? [block.head] : [];
+      return [...head, ...rows]
+        .map(row => row.map(cell => markdownInlinePlainText(cell.content)).join("\t"))
+        .join("\n");
+    }
+    case "rule":
+      return "";
+    case "list":
+      return block.items
+        .map(item => item.children.map(child => markdownBlockPlainText(child)).join("\n"))
+        .join("\n");
+    case "blockquote":
+      return block.children.map(child => markdownBlockPlainText(child)).join("\n\n");
+    case "details": {
+      const summary = markdownInlinePlainText(block.summary);
+      if (block.children.length === 0) return summary;
+      return [summary, ...block.children.map(child => markdownBlockPlainText(child))].filter(Boolean).join("\n\n");
+    }
+    case "custom": {
+      if (block.content && block.content.length > 0) return markdownInlinePlainText(block.content);
+      if (block.children && block.children.length > 0) {
+        return block.children.map(child => markdownBlockPlainText(child)).join("\n\n");
+      }
+      return block.text ?? "";
+    }
+  }
+}
+
+/**
  * The heading anchors of a parsed Markdown document in document order, with
  * the plain-text range of each heading's content for `TextViewRef.
  * revealRange`. A heading's anchor is the one the parser gives it (the same
  * string a `[文字](#标题)` press reports); a document without anchors falls
  * back to the GitHub slug rule with `-1`, `-2`, ... suffixes per repetition,
- * so repeated `## 标题` still resolves. Ranges are located by scanning
- * `plainText` for each heading's text in order; a heading whose text also
- * appears earlier resolves to that earlier occurrence, the closest the plain
- * text allows.
+ * so repeated `## 标题` still resolves.
+ *
+ * Ranges are located by walking the document's blocks and accumulating each
+ * block's plain text — the same serialisation `TextView.plainText` applies
+ * (blocks separated by blank lines, list items and table rows by line
+ * breaks, cells by tabs) — so a heading's range is its own block's position
+ * even when the same text appears earlier as a table-of-contents link or a
+ * paragraph. Each block's accumulated text is verified against `plainText`
+ * at the accumulated offset; a block whose serialisation differs from the
+ * view's (a custom node the view renders differently) stops the walk, so the
+ * anchors of the blocks after it stay unlocated rather than shifted.
  */
 export function markdownHeadingAnchors(
   blocks: readonly TextViewBlock[],
   plainText: string,
 ): MarkdownHeadingAnchor[] {
-  const headings: { anchor: string; text: string }[] = [];
+  const anchors: MarkdownHeadingAnchor[] = [];
   const slugCounts = new Map<string, number>();
-  const walk = (block: TextViewBlock): void => {
-    if (block.type === "heading") {
-      const own = "anchor" in block && typeof block.anchor === "string" && block.anchor ? block.anchor : "";
-      const text = markdownInlinePlainText(block.content);
-      if (own) {
-        headings.push({ anchor: own, text });
-        return;
+  let offset = 0;
+  /** Adds a block's serialised text to the accumulated offset, verifying it lands where the view put it. */
+  const absorb = (text: string): boolean => {
+    if (!text) return true;
+    if (!plainText.startsWith(text, offset)) return false;
+    offset += text.length;
+    return true;
+  };
+  /**
+   * Visits one block and everything inside it, accumulating the plain text
+   * `TextView.plainText` would have written for it: a block joins what came
+   * before with `\n\n` (a list item or table row with `\n`), its children
+   * with the same rule, list items after the first with `\n`. A block whose
+   * serialisation does not land where the accumulated offset says it should
+   * (a custom node the view renders differently) stops the walk, so the
+   * anchors of the blocks after it stay unlocated rather than shifted.
+   */
+  const visit = (block: TextViewBlock, separatorBefore: string): boolean => {
+    offset += separatorBefore.length;
+    switch (block.type) {
+      case "heading": {
+        const text = markdownInlinePlainText(block.content);
+        if (!absorb(text)) return false;
+        const own = typeof block.anchor === "string" && block.anchor ? block.anchor : "";
+        let anchor = own;
+        if (!anchor) {
+          const base = githubStyleHeadingSlug(text);
+          const count = slugCounts.get(base) ?? 0;
+          slugCounts.set(base, count + 1);
+          anchor = count === 0 ? base : `${base}-${count}`;
+        }
+        if (anchor) anchors.push({ anchor, start: offset - text.length, end: offset });
+        return true;
       }
-      const base = githubStyleHeadingSlug(text);
-      const count = slugCounts.get(base) ?? 0;
-      slugCounts.set(base, count + 1);
-      const slug = count === 0 ? base : `${base}-${count}`;
-      if (slug) headings.push({ anchor: slug, text });
-      return;
-    }
-    if (block.type === "list") {
-      for (const item of block.items) for (const child of item.children) walk(child);
-      return;
-    }
-    if (block.type === "blockquote" || block.type === "details") {
-      for (const child of block.children) walk(child);
+      case "list": {
+        for (const [index, item] of block.items.entries()) {
+          for (const [childIndex, child] of item.children.entries()) {
+            if (!visit(child, childIndex === 0 && index === 0 ? "" : "\n")) return false;
+          }
+        }
+        return true;
+      }
+      case "blockquote": {
+        for (const [index, child] of block.children.entries()) {
+          if (!visit(child, index === 0 ? "" : "\n\n")) return false;
+        }
+        return true;
+      }
+      case "details": {
+        if (!absorb(markdownInlinePlainText(block.summary))) return false;
+        for (const [index, child] of block.children.entries()) {
+          if (!visit(child, index === 0 ? (block.children.length === 0 ? "" : "\n\n") : "\n\n")) return false;
+        }
+        return true;
+      }
+      default:
+        return absorb(markdownBlockPlainText(block));
     }
   };
-  for (const block of blocks) walk(block);
-
-  const anchors: MarkdownHeadingAnchor[] = [];
-  let cursor = 0;
-  for (const heading of headings) {
-    if (!heading.text) continue;
-    const found = plainText.indexOf(heading.text, cursor);
-    if (found < 0) continue;
-    anchors.push({ anchor: heading.anchor, start: found, end: found + heading.text.length });
-    cursor = found + heading.text.length;
+  for (const [index, block] of blocks.entries()) {
+    if (!visit(block, index === 0 ? "" : "\n\n")) break;
   }
   return anchors;
 }

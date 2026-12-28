@@ -1904,6 +1904,8 @@ test("markdown anchor helpers recognise in-document links and resolve heading sl
     githubStyleHeadingSlug,
     isMarkdownAnchorUrl,
     markdownAnchorFragment,
+    markdownAnchorFragmentDecoded,
+    markdownAnchorMatchesFragment,
     markdownHeadingAnchors,
   } = await import("../src/ui/markdown");
 
@@ -1917,11 +1919,30 @@ test("markdown anchor helpers recognise in-document links and resolve heading sl
   expect(markdownAnchorFragment("#标题")).toBe("标题");
   expect(markdownAnchorFragment("https://example.com")).toBeNull();
 
+  // A percent-encoded fragment decodes to the heading text it names; an
+  // undecodable sequence is kept verbatim.
+  expect(markdownAnchorFragmentDecoded("#%E6%A0%87%E9%A2%98")).toBe("标题");
+  expect(markdownAnchorFragmentDecoded("#%E4%B9%99%EF%BC%9A%E4%B8%99")).toBe("乙：丙");
+  expect(markdownAnchorFragmentDecoded("#%E6%A0%87")).toBe("标");
+  expect(markdownAnchorFragmentDecoded("#a%2Fb")).toBe("a/b");
+  expect(markdownAnchorFragmentDecoded("#100%25")).toBe("100%");
+  expect(markdownAnchorFragmentDecoded("#%ZZ")).toBe("%ZZ");
+
   // The GitHub slug rule of the retired web UI: lowercase, punctuation and
   // symbols dropped, spaces as `-`, CJK preserved.
   expect(githubStyleHeadingSlug("API Ref v2")).toBe("api-ref-v2");
   expect(githubStyleHeadingSlug("乙：丙")).toBe("乙丙");
   expect(githubStyleHeadingSlug("Hello, World!")).toBe("hello-world");
+
+  // A fragment matches a heading's anchor as written or through its slug:
+  // the full-width-colon case (`#乙：丙` names the `乙丙` heading) and the
+  // decoded form of a percent-encoded fragment both resolve.
+  expect(markdownAnchorMatchesFragment("乙丙", "乙：丙")).toBe(true);
+  expect(markdownAnchorMatchesFragment("乙丙", "乙丙")).toBe(true);
+  expect(markdownAnchorMatchesFragment("乙丙", decodeURIComponent("%E4%B9%99%EF%BC%9A%E4%B8%99"))).toBe(true);
+  expect(markdownAnchorMatchesFragment("api-ref-v2", "api-ref-v2")).toBe(true);
+  expect(markdownAnchorMatchesFragment("api-ref-v2", "API Ref v2")).toBe(true);
+  expect(markdownAnchorMatchesFragment("乙丙", "不存在的标题")).toBe(false);
 
   // Heading anchors of a parsed document, with their plain-text ranges.
   const parsed = TextView.parse(ANCHOR_DOC);
@@ -1943,31 +1964,120 @@ test("markdown anchor helpers recognise in-document links and resolve heading sl
   expect(parserAnchors).toEqual(anchors.map(anchor => anchor.anchor));
 });
 
+test("a heading's anchor range lands on the heading, not an earlier same-text link", async () => {
+  const { TextView } = await import("nsh/base");
+  const { markdownHeadingAnchors } = await import("../src/ui/markdown");
+
+  // A table-of-contents link whose text equals its heading's appears before
+  // the heading: the anchor range must be the heading's own occurrence, not
+  // the link's (issue review P1 — `plainText.indexOf` alone resolved to the
+  // link because the same text came first).
+  const doc = [
+    "# 目录",
+    "",
+    "[甲标题](#甲标题) 与 [乙：丙](#乙：丙)。",
+    "",
+    "## 甲标题",
+    "",
+    "第一节内容。",
+    "",
+    "## 乙：丙",
+    "",
+    "第二节内容。",
+    "",
+  ].join("\n");
+  const parsed = TextView.parse(doc);
+  const plain = TextView.plainText(parsed);
+  const anchors = markdownHeadingAnchors(parsed.blocks, plain);
+  const byAnchor = new Map(anchors.map(anchor => [anchor.anchor, anchor]));
+  // The range starts after the table-of-contents paragraph, on the heading.
+  const tocEnd = plain.indexOf("。") + 1;
+  expect(byAnchor.get("甲标题")!.start).toBeGreaterThan(tocEnd);
+  expect(plain.slice(byAnchor.get("甲标题")!.start, byAnchor.get("甲标题")!.end)).toBe("甲标题");
+  expect(byAnchor.get("乙丙")!.start).toBeGreaterThan(byAnchor.get("甲标题")!.end);
+  expect(plain.slice(byAnchor.get("乙丙")!.start, byAnchor.get("乙丙")!.end)).toBe("乙：丙");
+
+  // The same document rendered through the preview's resolution path finds
+  // each heading through its slug or its written text.
+  const { markdownAnchorMatchesFragment } = await import("../src/ui/markdown");
+  const hit = (fragment: string) =>
+    anchors.find(anchor => markdownAnchorMatchesFragment(anchor.anchor, fragment));
+  expect(hit("甲标题")).toBeDefined();
+  expect(hit("乙：丙")).toBeDefined();
+  expect(hit("乙丙")).toBeDefined();
+  expect(hit("不存在")).toBeUndefined();
+});
+
 test("a Markdown preview anchor press scrolls to the heading and never opens a URL", async () => {
+  // A long document forces the read-only preview (raw HTML is lossy, so the
+  // file opens as `MarkdownPreview`, not the visual editor) and puts the
+  // target headings far below the fold, so a press that scrolls lands them
+  // in the viewport and one that does not leaves them clipped away.
+  const previewDoc = [
+    "# 锚点预览文档",
+    "",
+    "<div>raw html keeps this file in the read-only preview</div>",
+    "",
+    "目录：[甲标题](#甲标题) 与 [重复标题](#重复标题-1)。未命中 [不存在](#不存在的标题) 静默无操作。",
+    "",
+    ...Array.from({ length: 40 }, (_, index) => [` filler paragraph ${index + 1}。`, "" ]).flat(),
+    "## 甲标题",
+    "",
+    "第一节内容。",
+    "",
+    ...Array.from({ length: 40 }, (_, index) => [` middle paragraph ${index + 1}。`, "" ]).flat(),
+    "## 重复标题",
+    "",
+    "第一次出现。",
+    "",
+    ...Array.from({ length: 40 }, (_, index) => [` later paragraph ${index + 1}。`, "" ]).flat(),
+    "## 重复标题",
+    "",
+    "第二次出现。",
+    "",
+  ].join("\n");
   const backend = documentsBackend({
     files: [...FILES, { name: "anchor.md", path: "/repo/anchor.md", isDirectory: false }],
-    fileContent: { "/repo/anchor.md": ANCHOR_DOC },
+    fileContent: { "/repo/anchor.md": previewDoc },
   });
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
   await openFiles(app);
 
   await app.press("anchor.md");
-  await app.waitFor("锚点测试文档");
+  await app.waitFor("file-markdown-preview");
+  await app.waitFor("锚点预览文档");
 
-  // A hit: the press scrolls to the heading; nothing opens and no toast shows.
+  // The target headings start clipped below the fold: the document is tall
+  // enough that the press has somewhere to scroll to, and a text the scroll
+  // view has not reached is reported `clipped` until it is revealed.
+  const clipped = (text: string) => app.layout(`text:${text}`)?.clipped === true;
+  const visible = (text: string) => app.layout(`text:${text}`)?.clipped === false;
+  expect(clipped("第一节内容。")).toBe(true);
+
+  // A hit scrolls the heading into the viewport; nothing opens and no toast shows.
+  await app.waitFor("text:甲标题");
   await app.press("text:甲标题");
-  await app.wait(120);
+  await app.waitUntil(() => visible("第一节内容。"));
   expect(app.openedUrls()).toEqual([]);
 
-  // A repeated heading resolves to its own occurrence, still no open.
-  await app.press("text:重复");
-  await app.wait(120);
+  // The repeated heading resolves to its own (second) occurrence: after the
+  // first press the document is scrolled, so the second heading is clipped
+  // again until its own press reveals it. The link text in the table of
+  // contents is `重复标题`; pressing it resolves `#重复标题-1` to the second
+  // heading.
+  expect(clipped("第二次出现。")).toBe(true);
+  await app.waitFor("text:重复标题");
+  await app.press("text:重复标题");
+  await app.waitUntil(() => visible("第二次出现。"));
   expect(app.openedUrls()).toEqual([]);
 
-  // A miss is a silent no-op: no open, no error notice.
+  // A miss is a silent no-op: no open, no error notice, and the viewport stays put.
+  const before = app.layout("text:第二次出现。")!.y;
+  await app.waitFor("text:不存在");
   await app.press("text:不存在");
   await app.wait(120);
   expect(app.openedUrls()).toEqual([]);
+  expect(app.layout("text:第二次出现。")!.y).toBe(before);
 });
 
 test("the visual editor locates an anchor heading by its ProseMirror position and never opens a URL", async () => {
@@ -2008,6 +2118,49 @@ test("the visual editor locates an anchor heading by its ProseMirror position an
     expect(textAt(colon!).startsWith("乙：丙")).toBe(true);
     expect(textAt(mixed!).startsWith("API Ref v2")).toBe(true);
     expect(textAt(repeatSecond!).startsWith("重复标题")).toBe(true);
+  } finally {
+    session.dispose();
+  }
+});
+
+test("an anchor heading after atomic nodes lands at the right position", async () => {
+  const { createRichEditor } = await import("nsh/base");
+  const { markdownHeadingPosition } = await import("../src/ui/markdownEditor");
+
+  // Atomic leaf nodes (image, hardBreak, horizontalRule) each occupy exactly
+  // one ProseMirror position, the size `richNodeSize` gives them. A heading
+  // after such nodes must resolve to its own position, not drift one position
+  // per node (issue review P1): without the fix each node before the heading
+  // added a stray position, pushing the caret past the heading into later
+  // paragraphs.
+  const doc = [
+    "# 目标标题",
+    "",
+    "![图](./logo.png)",
+    "",
+    "---",
+    "",
+    "## 目标标题",
+    "",
+    "正文段落。",
+    "",
+  ].join("\n");
+  const session = createRichEditor({ content: doc, format: "markdown" });
+  try {
+    // The heading is the second `目标标题` block: its slug deduplicates to
+    // `目标标题-1`, and the position lands inside the heading's own text.
+    const position = markdownHeadingPosition(session.doc, "目标标题-1");
+    expect(position).not.toBeNull();
+    const textAt = session.textBetween(position!, position! + 12);
+    expect(textAt.startsWith("目标标题")).toBe(true);
+    // The text right after the position is the heading's own content, not a
+    // later paragraph: the atomic nodes before it added no stray position.
+    expect(session.textBetween(position!, position! + 4, "\n")).toBe("目标标题");
+    // The first occurrence still resolves to the first heading.
+    const first = markdownHeadingPosition(session.doc, "目标标题");
+    expect(first).not.toBeNull();
+    expect(session.textBetween(first!, first! + 12).startsWith("目标标题")).toBe(true);
+    expect(first!).toBeLessThan(position!);
   } finally {
     session.dispose();
   }
