@@ -80,6 +80,10 @@ async fn raw_request(addr: SocketAddr, request: &[u8]) -> Fetched {
     .await
     .expect("the device closes after answering")
     .unwrap();
+    parse_fetched(&raw)
+}
+
+fn parse_fetched(raw: &[u8]) -> Fetched {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
     let head = std::str::from_utf8(&raw[..split]).unwrap();
     let mut lines = head.split("\r\n");
@@ -294,5 +298,59 @@ async fn write_slots_throttle_file_bodies_without_blocking_mesh_info() {
         fetched.header("Cache-Control"),
         Some("public, max-age=31536000, immutable")
     );
+    server.shutdown();
+}
+
+#[tokio::test]
+async fn write_slots_saturated_past_timeout_return_503_and_release_fetch_slot() {
+    let (server, _dir) =
+        server_with_bundle("ui-desk-write-timeout", "ui-browser-write-timeout", true).await;
+    let addr = server.mesh_addr().unwrap();
+    // Keep every write slot held past the write-slot wait timeout so the queued
+    // request degrades loudly to 503 and releases its fetch permit instead of
+    // blocking past the gateway's read timeout.
+    let held_writes = Arc::clone(&server.ui_fetch_write_slots)
+        .acquire_many_owned(ui_fetch::MAX_CONCURRENT_WRITES as u32)
+        .await
+        .unwrap();
+
+    let (mut client, server_io) = tokio::io::duplex(4096);
+    let serve_task = tokio::spawn(ui_fetch::serve_with_write_wait(
+        Arc::clone(&server),
+        Box::new(server_io),
+        "127.0.0.1:0".parse().unwrap(),
+        std::time::Duration::from_millis(80),
+    ));
+
+    let hash = sha256_hex(APP);
+    let request = format!("GET /obp-ui/v1/{hash} HTTP/1.1\r\nHost: device\r\n\r\n");
+    client.write_all(request.as_bytes()).await.unwrap();
+
+    let mut raw = Vec::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        client.read_to_end(&mut raw),
+    )
+    .await
+    .expect("saturated write slots should answer 503 before gateway read timeout")
+    .unwrap();
+    serve_task.await.unwrap();
+
+    let fetched = parse_fetched(&raw);
+    assert_eq!(fetched.status, 503);
+    assert_eq!(fetched.header("Retry-After"), Some("1"));
+    assert_eq!(fetched.header("Cache-Control"), Some("no-store"));
+    assert_eq!(fetched.body, b"busy; retry\n");
+    assert_eq!(
+        server.ui_fetch_slots.available_permits(),
+        ui_fetch::MAX_CONCURRENT,
+        "fetch permit should be released when write-slot wait times out"
+    );
+    assert_eq!(server.ui_fetch_write_slots.available_permits(), 0);
+
+    // Releasing the write slots restores normal 200 serving.
+    drop(held_writes);
+    let recovered = fetch(addr, &hash).await;
+    assert_eq!((recovered.status, recovered.body.as_slice()), (200, APP));
     server.shutdown();
 }

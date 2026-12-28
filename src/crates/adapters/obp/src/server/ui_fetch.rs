@@ -52,7 +52,11 @@ pub(crate) const MAX_CONCURRENT_WRITES: usize = 2;
 /// bundle asset cannot starve pingpong heartbeats or control RPCs on the
 /// single-threaded Link runtime.
 pub(crate) const WRITE_CHUNK_BYTES: usize = 32 * 1024;
-/// How long a fetch waits for a slot before `503`.
+/// How long a fetch waits for a fetch or write slot before `503`.
+/// Worst-case total queuing across both semaphores is `2 * SLOT_WAIT` (20s),
+/// staying below the gateway's 30s response-head read timeout so saturated
+/// slow links return `503` (triggering retry) instead of timing out as
+/// unreachable.
 const SLOT_WAIT: Duration = Duration::from_secs(10);
 /// Write timeout applied once a response has acquired its write slot.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -237,7 +241,16 @@ pub(crate) async fn write_response(
 }
 
 /// Serves one fetch on an inbound mesh stream, then closes it.
-pub(crate) async fn serve(server: Arc<ObpServer>, mut stream: Box<dyn MeshIo>, peer: SocketAddr) {
+pub(crate) async fn serve(server: Arc<ObpServer>, stream: Box<dyn MeshIo>, peer: SocketAddr) {
+    serve_with_write_wait(server, stream, peer, SLOT_WAIT).await;
+}
+
+pub(crate) async fn serve_with_write_wait(
+    server: Arc<ObpServer>,
+    mut stream: Box<dyn MeshIo>,
+    peer: SocketAddr,
+    write_slot_wait: Duration,
+) {
     let head = match tokio::time::timeout(HANDSHAKE_TIMEOUT, read_head(&mut stream)).await {
         Ok(Ok(Some(head))) => Some(head),
         Ok(Ok(None)) => None,
@@ -272,16 +285,23 @@ pub(crate) async fn serve(server: Arc<ObpServer>, mut stream: Box<dyn MeshIo>, p
             (status, head, body, permit, needs_write_slot)
         }
     };
-    let write_permit = if needs_write_slot {
-        match Arc::clone(&server.ui_fetch_write_slots)
-            .acquire_owned()
-            .await
+    let (status, head, body, fetch_permit, write_permit) = if needs_write_slot {
+        match tokio::time::timeout(
+            write_slot_wait,
+            Arc::clone(&server.ui_fetch_write_slots).acquire_owned(),
+        )
+        .await
         {
-            Ok(permit) => Some(permit),
-            Err(_) => return,
+            Ok(Ok(permit)) => (status, head, body, fetch_permit, Some(permit)),
+            Ok(Err(_)) | Err(_) => {
+                drop(fetch_permit);
+                drop(body);
+                let (busy_head, busy_body) = response(503, None, "busy; retry");
+                (503, busy_head, busy_body, None, None)
+            }
         }
     } else {
-        None
+        (status, head, body, fetch_permit, None)
     };
     let written = write_response(&mut stream, &head, &body);
     match tokio::time::timeout(WRITE_TIMEOUT, written).await {
