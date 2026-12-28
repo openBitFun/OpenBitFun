@@ -7,7 +7,7 @@
 
 import { Buffer } from "buffer";
 import { Clipboard, computed, Picker, signal } from "nsh";
-import { backendConnection, entryDeviceId, fleetActive, invokeCommand, invokeRawCommand, listenEvent, localBinaryFileExport, localStreamFileExport, windowShellId } from "./bridge";
+import { backendConnection, entryDeviceId, fleetActive, invokeCommand, invokeRawCommand, listenEvent, localBinaryFileExport, localStreamFileExport, windowShellId, type InvokeCommandOptions } from "./bridge";
 import { fleetDeviceById } from "./fleetStore";
 import { HostCommandUnavailableError } from "./hostCommands";
 import { holdGitStatusLive } from "./gitStatusLive";
@@ -15,7 +15,7 @@ import { isDesktopLocalShell, isRemotePeerContext } from "./shared/deviceScope";
 import { errorMessageOf, isFileContentTooLarge, isTransferCancelled } from "./shared/errorUtils";
 import { inferCodeLanguage } from "./fileSyntax";
 import { mediaMimeOf, MEDIA_PREVIEW_LIMIT_BYTES } from "./mediaFormats";
-import { invalidateMarkdownMediaCache, resolveMarkdownMediaTarget } from "./ui/markdownMedia";
+import { invalidateMarkdownMediaCache, parseMediaElementBlock, resolveMarkdownMediaTarget } from "./ui/markdownMedia";
 import { readFileWithEncoding, type EditorFileByteIdentity, type EditorFileEncoding } from "./editorFileEncoding";
 import { localizeHostError, tr } from "./i18n";
 import { dismissToast, pushToast } from "./ui/overlays";
@@ -483,6 +483,7 @@ function setDraft(path: string, draft: FileDraft | null): void {
     }
     return { ...current, [path]: draft };
   });
+  invalidateMarkdownMediaIndex();
 }
 
 function setChangedOnDisk(path: string, state: "modified" | "deleted" | null): void {
@@ -514,7 +515,10 @@ function stashActiveDraft(): void {
 
 function ensureTab(path: string): void {
   rememberWorkspaceKey();
-  if (!openFilePaths().includes(path)) openFilePaths.update(tabs => [...tabs, path]);
+  if (!openFilePaths().includes(path)) {
+    openFilePaths.update(tabs => [...tabs, path]);
+    invalidateMarkdownMediaIndex();
+  }
 }
 
 /** Reads one directory into the cache; a failure stays with that directory. */
@@ -734,6 +738,7 @@ export async function reopenWithEncoding(encoding: EditorFileEncoding): Promise<
     setActiveFileEditorOptions({ encoding });
     setChangedOnDisk(file.path, null);
     diskVersions.set(file.path, version);
+    invalidateMarkdownMediaIndex();
     return true;
   } catch (error) {
     if (stillCurrent()) pushToast(localizeHostError(encodingErrorMessage(error)), "error");
@@ -868,6 +873,7 @@ async function readFileForTab(workspaceId: string, path: string, ticket: number,
       openFile.set({ path, name, kind, language: languageOf(path), content: stashed.base, byteIdentity: stashed.byteIdentity, large });
       diskVersions.set(path, stashed.version);
       editingContent.set(stashed.text);
+      invalidateMarkdownMediaIndex();
       if (!result) {
         setChangedOnDisk(path, isWorkspaceFileMissing(readError) ? "deleted" : "modified");
         if (reload) pushToast(localizeHostError(encodingErrorMessage(readError)), "error");
@@ -888,6 +894,7 @@ async function readFileForTab(workspaceId: string, path: string, ticket: number,
     // Code, text, and Markdown open straight into an editable draft (clean until modified);
     // oversized files (> LARGE_FILE_BYTES) stay read-only until the user opts in.
     if (EDIT_ON_OPEN_KINDS.has(kind) && !large) editingContent.set(snapshot.content);
+    invalidateMarkdownMediaIndex();
   });
 }
 
@@ -899,6 +906,7 @@ export async function reloadFromDisk(path: string): Promise<void> {
   confirmingEncodingSave.set(null);
   setChangedOnDisk(path, null);
   invalidateMarkdownMediaCache();
+  invalidateMarkdownMediaIndex();
   await openFileAt(path, true);
 }
 
@@ -919,6 +927,7 @@ export async function keepDraftOverDisk(path: string): Promise<void> {
     diskVersions.set(path, version);
     // A draft equal to the old base would read as clean against the new one.
     if (draft === null) editingContent.set(file.content);
+    invalidateMarkdownMediaIndex();
   } catch (error) {
     if (openFile() !== file || ticket !== openTicket) return;
     if (isWorkspaceFileMissing(error)) {
@@ -1435,6 +1444,7 @@ function movePathState(from: string, to: string): void {
     return next;
   });
   openFilePaths.update(tabs => tabs.map(tab => (isAtOrUnder(tab, from) ? rebase(tab, from, to) : tab)));
+  invalidateMarkdownMediaIndex();
   editorOptionsByPath.update(current => Object.fromEntries(Object.entries(current).map(([path, options]) =>
     [isAtOrUnder(path, from) ? rebase(path, from, to) : path, options])));
   drafts.update(current => {
@@ -1465,6 +1475,7 @@ function dropPathState(path: string): void {
     return next;
   });
   openFilePaths.update(tabs => tabs.filter(tab => !isAtOrUnder(tab, path)));
+  invalidateMarkdownMediaIndex();
   editorOptionsByPath.update(current => Object.fromEntries(Object.entries(current).filter(([key]) => !isAtOrUnder(key, path))));
   drafts.update(current => {
     const next: Record<string, FileDraft> = {};
@@ -2005,6 +2016,7 @@ export function closeTab(path: string): void {
   const index = tabs.indexOf(path);
   const remaining = tabs.filter(item => item !== path);
   openFilePaths.set(remaining);
+  invalidateMarkdownMediaIndex();
   editorOptionsByPath.update(current => {
     if (!current[path]) return current;
     const next = { ...current };
@@ -2087,6 +2099,8 @@ let watchedRoot: WatchedRoot | null = null;
 let watchListenersInstalled = false;
 const pendingDirectories = new Set<string>();
 const pendingFiles = new Map<string, "modify" | "remove">();
+/** Files created since the last flush: media an open document cached as an error may recover (#4368 review). */
+const pendingCreates = new Set<string>();
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingStructureChange = false;
 const workspaceChangeSubscribers = new Set<(structureChanged: boolean) => void>();
@@ -2142,6 +2156,11 @@ function handleFileSystemEvents(payload: unknown): void {
       pendingDirectories.add(parentOf(path));
       if (kind !== "create") {
         pendingFiles.set(path, kind === "remove" || (kind === "rename" && path === event.from) ? "remove" : "modify");
+      } else {
+        // A created file has no disk text to sync, but it may be media an open
+        // document already cached as an error: an image recreated after a delete
+        // must recover (#4368 review).
+        pendingCreates.add(path);
       }
     }
   }
@@ -2158,13 +2177,17 @@ async function flushFileSystemChanges(): Promise<void> {
   pendingStructureChange = false;
   const directories = [...pendingDirectories];
   const files = [...pendingFiles.entries()];
+  const creates = [...pendingCreates];
   pendingDirectories.clear();
   pendingFiles.clear();
+  pendingCreates.clear();
   // Only directories the tree already shows; all of them in one cache write.
   const loaded = dirChildren();
   void loadDirectories(directories.filter(directory => loaded[directory] !== undefined));
   void loadGitStatus({ quiet: true });
-  invalidateMarkdownMediaForChangedFiles(files.map(([path]) => path));
+  // A created file recovers the media cache error an open document recorded for
+  // it (#4368 review): an image recreated after a delete must render again.
+  invalidateMarkdownMediaForChangedFiles([...files.map(([path]) => path), ...creates]);
   if (structureChanged) for (const handler of [...directoryChangeSubscribers]) handler(directories);
   for (const handler of [...workspaceChangeSubscribers]) {
     try {
@@ -2185,29 +2208,81 @@ async function flushFileSystemChanges(): Promise<void> {
  * Drops the cached media bytes of images a disk change touched, so an open
  * preview shows the new file instead of the bytes it cached at open (#4127).
  *
- * Every open Markdown document's embedded media is resolved the way the
- * preview resolves a `src`, and each changed path invalidates the candidates
- * it equals. The invalidation itself decides what to wake: mounted views
- * re-read their images only when a cached entry actually went away, so an
- * unrelated change (another file, a document with no embedded media) costs
- * nothing.
+ * A change invalidates directly by event path (#4368 review): every cache
+ * entry that resolves to the changed path goes, whichever open document owns
+ * it — a background tab's media cache goes stale exactly like the active
+ * tab's, and the tab switched back to re-reads the new bytes. The wake stays
+ * fine-grained through the candidate index: only mounted views whose document
+ * references the changed path (plus the views that read files themselves)
+ * re-read, so a change no open document's media resolves to costs nothing.
  */
 function invalidateMarkdownMediaForChangedFiles(changedPaths: readonly string[]): void {
-  if (changedPaths.length === 0) return;
-  for (const path of openFilePaths()) {
-    if (previewKindOf(path) !== "markdown") continue;
-    for (const candidate of markdownMediaPathsIn(path)) {
-      if (changedPaths.includes(candidate)) invalidateMarkdownMediaCache(candidate);
-    }
+  for (const path of changedPaths) {
+    const shown = markdownMediaIndex().byPath.get(path);
+    if (shown && shown.length > 0) invalidateMarkdownMediaCache(path);
   }
 }
 
-/** The workspace paths an open Markdown document's embedded images and media resolve to. */
-function markdownMediaPathsIn(documentPath: string): string[] {
+/** The markdown texts of every open tab: the active draft or the tab's own content. */
+function markdownTextOf(documentPath: string): string | null {
+  if (openFile()?.path === documentPath) return editingContent() ?? openFile()?.content ?? null;
+  const draft = drafts()[documentPath];
+  if (draft) return draft.text;
   const file = openFile();
-  if (file?.path !== documentPath) return [];
+  if (file?.path === documentPath) return file.content;
+  return null;
+}
+
+interface MarkdownMediaIndex {
+  /** The workspace paths every open document's media resolves to, each once. */
+  candidates: string[];
+  /** The documents that reference a candidate, by candidate path. */
+  byPath: Map<string, string[]>;
+}
+
+let mediaIndex: MarkdownMediaIndex = { candidates: [], byPath: new Map() };
+let mediaIndexDirty = true;
+
+/**
+ * The media paths of every open Markdown document (#4368 review). Background
+ * tabs must count too: their images resolve through the same shared cache, so
+ * their entries go stale exactly like the active tab's. Recomputed on demand
+ * after any change to the open tabs or their texts.
+ */
+function markdownMediaIndex(): MarkdownMediaIndex {
+  if (!mediaIndexDirty) return mediaIndex;
+  mediaIndexDirty = false;
+  const candidates: string[] = [];
+  const byPath = new Map<string, string[]>();
+  for (const documentPath of openFilePaths()) {
+    if (previewKindOf(documentPath) !== "markdown") continue;
+    const markdown = markdownTextOf(documentPath);
+    if (markdown === null) continue;
+    for (const candidate of markdownMediaPathsIn(markdown, documentPath)) {
+      if (!candidates.includes(candidate)) candidates.push(candidate);
+      const documents = byPath.get(candidate);
+      if (documents) documents.push(documentPath);
+      else byPath.set(candidate, [documentPath]);
+    }
+  }
+  mediaIndex = { candidates, byPath };
+  return mediaIndex;
+}
+
+function invalidateMarkdownMediaIndex(): void {
+  mediaIndexDirty = true;
+}
+
+/**
+ * The workspace paths one Markdown document's embedded images and media
+ * resolve to: Markdown images, `<img>`, and the `<video>`/`<audio>` (or
+ * `<source>`) blocks the renderer supports — quoted or unquoted attributes
+ * included, the same parsing the renderer does (#4368 review).
+ */
+function markdownMediaPathsIn(markdown: string, documentPath: string): string[] {
   const paths: string[] = [];
   const visit = (src: string) => {
+    if (!src) return;
     const target = resolveMarkdownMediaTarget(src, { documentPath });
     if (target.kind === "workspace") {
       for (const candidate of target.paths) {
@@ -2215,9 +2290,14 @@ function markdownMediaPathsIn(documentPath: string): string[] {
       }
     }
   };
-  const markdown = editingContent() ?? file.content;
   for (const match of markdown.matchAll(/!\[[^\]]*]\(([^)\s]+)/g)) visit(match[1] ?? "");
-  for (const match of markdown.matchAll(/<(?:img|video|audio)\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']/gi)) visit(match[1] ?? "");
+  for (const match of markdown.matchAll(/<(?:img|video|audio)\b[^>]*?\bsrc\s*=\s*["']?([^\s"'>]+)/gi)) visit(match[1] ?? "");
+  // A `<video>`/`<audio>` block can point at its media through a `<source>`
+  // child instead of its own `src`; the renderer reads that too.
+  for (const match of markdown.matchAll(/<(video|audio)\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
+    const payload = parseMediaElementBlock(match[0]);
+    if (payload) visit(payload.src);
+  }
   return paths;
 }
 
@@ -2230,11 +2310,8 @@ function markdownMediaPathsIn(documentPath: string): string[] {
  */
 function shownFileIs(path: string): boolean {
   if (openFilePaths().includes(path)) return true;
-  for (const documentPath of openFilePaths()) {
-    if (previewKindOf(documentPath) !== "markdown") continue;
-    for (const candidate of markdownMediaPathsIn(documentPath)) {
-      if (candidate === path || parentOf(candidate) === path) return true;
-    }
+  for (const candidate of markdownMediaIndex().candidates) {
+    if (candidate === path || parentOf(candidate) === path) return true;
   }
   return false;
 }
@@ -2279,6 +2356,8 @@ async function syncOpenFileFromDisk(workspaceId: string, path: string, change: "
   diskVersions.set(path, version);
   openFile.set({ ...current, ...snapshot });
   if (editingContent() !== null) editingContent.set(snapshot.content);
+  // The document text changed: a Markdown tab's embedded media index follows it.
+  invalidateMarkdownMediaIndex();
 }
 
 const EDITABLE_VIEW_KINDS = new Set<PreviewKind>(["code", "markdown", "text"]);
@@ -2311,16 +2390,23 @@ function installWatchListeners(): void {
  * pane keeps live-reloading a file it shows wherever it lives. Non-recursive
  * (one folder per document), so browsing past the root never watches a user
  * directory tree.
+ *
+ * The media directories count too (#4368 review): a document outside the root
+ * can reference `./assets/photo.png` or `../images/photo.png`, and the root
+ * watcher never sees those directories — the image would stay stale. Each
+ * media path outside the root contributes its own directory.
  */
 function strayWatchDirectories(): string[] {
   const root = activeWorkspaceRoot();
   const directories: string[] = [];
-  for (const path of openFilePaths()) {
-    if (root && isPathAtOrUnder(path, root, activeIsRemote())) continue;
+  const consider = (path: string) => {
+    if (root && isPathAtOrUnder(path, root, activeIsRemote())) return;
     const directory = dirnameOfPath(path, activeIsRemote());
-    if (!directory || directories.includes(directory)) continue;
+    if (!directory || directories.includes(directory)) return;
     directories.push(directory);
-  }
+  };
+  for (const path of openFilePaths()) consider(path);
+  for (const candidate of markdownMediaIndex().candidates) consider(candidate);
   return directories;
 }
 
@@ -2330,6 +2416,14 @@ function strayWatchDirectories(): string[] {
  * workspace has no watcher on the host, so the state says so (the explorer
  * shows it); the backend keeps its Git status live (`git://status-changed`)
  * with one poll for all clients.
+ *
+ * The registration is incremental (#4368 review): only directories that were
+ * removed are stopped, only directories that were added are started, and
+ * unchanged registrations stay. A full stop-all/start-all let a `start` land
+ * before the matching `stop` — the backend removes per path, so the root could
+ * end up unwatched while the UI still said "live". A path that moves between
+ * watched roots (same device, same workspace) is stopped and then re-started
+ * in that order, serialized, so the backend never sees the start first.
  */
 export function ensureWorkspaceWatch(): void {
   installWatchListeners();
@@ -2343,6 +2437,30 @@ export function ensureWorkspaceWatch(): void {
   if (watchedRoot?.key === key) return;
   const previous = watchedRoot;
   watchedRoot = { key, deviceId, workspaceId: ws.id, root: ws.rootPath, stray };
+  const previousStray = new Set(previous?.stray ?? []);
+  const stopped: string[] = [];
+  const started: string[] = [];
+  if (previous && previous.workspaceId === ws.id) {
+    // Same workspace: stop only what left, start only what arrived, and keep
+    // the registrations both sets share. A path in both (the root moving from
+    // one stray set to another is impossible here; the root path itself can
+    // only change with the workspace, which takes the full path below).
+    const keepRoot = previous.root === ws.rootPath;
+    for (const path of keepRoot ? [...previous.stray] : [previous.root, ...previous.stray]) {
+      if (keepRoot && path === ws.rootPath) continue;
+      if (keepRoot && !previousStray.has(path) && stray.includes(path)) continue;
+      stopped.push(path);
+    }
+    const kept = new Set(stopped);
+    if (keepRoot) {
+      if (!kept.has(ws.rootPath)) started.push(ws.rootPath);
+      for (const path of stray) if (!kept.has(path)) started.push(path);
+    } else {
+      started.push(ws.rootPath, ...stray.filter(path => !kept.has(path)));
+    }
+    void settleStrayWatchChanges(stopped, started, ws.id, routeFor(deviceId), key);
+    return;
+  }
   if (previous) {
     // Route `stop_file_watch` explicitly to the device that owns the previous
     // watched root so switching devices never tears down a watch on the new device.
@@ -2373,6 +2491,40 @@ export function ensureWorkspaceWatch(): void {
       if (watchedRoot?.key !== key) return;
       fileWatchState.set({ kind: "failed", message: errorMessageOf(error) });
     });
+}
+
+function routeFor(deviceId: string): InvokeCommandOptions | undefined {
+  return toolFleetRoute(deviceId);
+}
+
+/**
+ * Stops the retired directories and starts the new ones for a watch set that
+ * changed within one workspace, in that order: the backend removes a path's
+ * registration on `unwatch_path`, so a start landing before its stop would
+ * leave the path unwatched while the UI still said "live" (#4368 review).
+ */
+async function settleStrayWatchChanges(
+  stopped: readonly string[],
+  started: readonly string[],
+  workspaceId: string,
+  route: InvokeCommandOptions | undefined,
+  key: string,
+): Promise<void> {
+  fileWatchState.set({ kind: "idle" });
+  try {
+    for (const path of stopped) {
+      await invokeCommand<unknown>("stop_file_watch", { workspaceId, path }, route).catch(() => undefined);
+    }
+    const registrations: Array<Promise<unknown>> = [];
+    for (const path of started) {
+      registrations.push(invokeCommand<unknown>("start_file_watch", { workspaceId, path, recursive: false }, route));
+    }
+    await Promise.all(registrations);
+    if (watchedRoot?.key === key) fileWatchState.set({ kind: "live" });
+  } catch (error) {
+    if (watchedRoot?.key !== key) return;
+    fileWatchState.set({ kind: "failed", message: errorMessageOf(error) });
+  }
 }
 
 /** Re-registers every watched root after the user fixed what stopped the watcher. */
@@ -2430,6 +2582,7 @@ onWorkspaceChanged(() => {
   openTicket += 1;
   diskVersions.clear();
   openFilePaths.set([]);
+  invalidateMarkdownMediaIndex();
   editorOptionsByPath.set({});
   drafts.set({});
   changedOnDisk.set({});
@@ -2453,6 +2606,7 @@ onWorkspaceChanged(() => {
   if (snapshotKey && restored) {
     workspaceSnapshots.delete(snapshotKey);
     openFilePaths.set(restored.tabs);
+    invalidateMarkdownMediaIndex();
     editorOptionsByPath.set(restored.editorOptions);
     drafts.set(restored.drafts);
     for (const [path, version] of restored.versions) diskVersions.set(path, version);

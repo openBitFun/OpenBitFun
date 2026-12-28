@@ -2081,3 +2081,148 @@ test("a breadcrumb-opened document outside the workspace root live-reloads its i
   await app.press("file-doc-refresh-media");
   await app.waitUntil(() => imageReads().length === 3);
 });
+
+// #4368 review: the media cache of a background tab must not go stale. The
+// earlier cross-document test only asserted the absence of an immediate
+// re-read; this one overwrites the background document's image and switches
+// back to prove the tab shows the new bytes.
+test("a background tab's overwritten image re-reads and re-renders when its tab becomes active again", async () => {
+  const first = makePngHeaderBase64(100, 50);
+  const second = makePngHeaderBase64(400, 100);
+  const backend = documentsBackend({
+    fileContent: {
+      ...TEXT,
+      // Mermaid blocks keep both documents in the read-only preview.
+      "/repo/README.md": "# Project\n\n![Logo](./logo.png)\n\n```mermaid\ngraph TD; A-->B\n```\n",
+      "/repo/guide.md": "# Guide\n\n![Cover](./cover.png)\n\n```mermaid\ngraph TD; C-->D\n```\n",
+      "/repo/cover.png": first,
+    },
+    files: [...FILES, { name: "cover.png", path: "/repo/cover.png", isDirectory: false }],
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openFiles(app);
+  // Open the cover document first so its image caches, then switch to the
+  // README — the cover's tab becomes a background tab holding a cached image.
+  await app.press("guide.md");
+  await app.waitFor("file-markdown-preview");
+  const coverReads = () => backend.calls.filter(call =>
+    call.action === "read_file_content" && call.payload.filePath === "/repo/cover.png" && call.payload.encoding === "base64");
+  await app.waitUntil(() => coverReads().length === 1);
+  await app.waitFor("label:Cover >> nth=1");
+  expect(app.layout("label:Cover >> nth=1")!.width).toBe(100);
+
+  await app.press("README.md");
+  await app.waitFor("file-markdown-preview");
+  await app.waitUntil(() =>
+    backend.calls.some(call => call.action === "read_file_content" && call.payload.filePath === "/repo/logo.png" && call.payload.encoding === "base64"));
+
+  // An external program overwrites the background document's image; the host
+  // watcher reports the change while the README tab is the active one.
+  backend.externalWrite("/repo/cover.png", second);
+  await app.host.send("openbitfun.event", {
+    event: "file-system-changed",
+    payload: [{ path: "/repo/cover.png", kind: "modify", timestamp: 1 }],
+  });
+  await app.wait(400);
+  // The background tab's cache entry was dropped by the invalidation. Switching
+  // back and pressing the refresh re-reads the image with the new bytes.
+  await app.press("guide.md");
+  await app.waitFor("file-markdown-preview");
+  await app.press("file-preview-refresh-media");
+  await app.waitUntil(() => coverReads().length === 2);
+  await app.waitUntil(() => (app.layout("label:Cover >> nth=1")?.width ?? 0) === 400);
+});
+
+// #4368 review: a media path an open document already cached as an error must
+// recover when the file is created on disk — `create` events carry no disk
+// text to sync, so only the media index can drive the recovery.
+test("an image recreated on disk recovers from the error cache on a create event", async () => {
+  // photo.png is deliberately absent from the fixture: the first read fails and
+  // caches an error entry. After `externalWrite` puts it on disk, the create
+  // event must drop the error entry and re-read the new bytes.
+  const backend = documentsBackend({
+    fileContent: {
+      ...TEXT,
+      // Mermaid block keeps the document in the read-only preview.
+      "/repo/README.md": "# Project\n\n![Photo](./photo.png)\n\n```mermaid\ngraph TD; A-->B\n```\n",
+    },
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openFiles(app);
+  await app.press("README.md");
+  await app.waitFor("file-markdown-preview");
+  const photoReads = () => backend.calls.filter(call =>
+    call.action === "read_file_content" && call.payload.filePath === "/repo/photo.png" && call.payload.encoding === "base64");
+  // The first read fails: the image does not exist yet, so the preview caches
+  // an error entry and shows its fallback caption.
+  await app.waitFor("Image not found: Photo");
+  expect(photoReads()).toHaveLength(1);
+  await app.wait(400);
+  expect(photoReads()).toHaveLength(1);
+
+  // An external program recreates the file; the host watcher reports a create.
+  const second = makePngHeaderBase64(400, 100);
+  backend.externalWrite("/repo/photo.png", second);
+  await app.host.send("openbitfun.event", {
+    event: "file-system-changed",
+    payload: [{ path: "/repo/photo.png", kind: "create", timestamp: 1 }],
+  });
+  await app.waitUntil(() => photoReads().length === 2);
+  await app.waitUntil(() => (app.layout("label:Photo >> nth=1")?.width ?? 0) === 400);
+});
+
+// #4368 review: an invalidation that lands while a media read is still in
+// flight must not settle stale bytes over the newer ones. The first read is
+// held open, the modify event invalidates the key mid-read, and the wake's
+// re-read answers with the new bytes; the retired read's result is discarded.
+test("an in-flight media read retired by an invalidation does not settle over the newer bytes", async () => {
+  const first = makePngHeaderBase64(100, 50);
+  const second = makePngHeaderBase64(400, 100);
+  const backend = documentsBackend({
+    fileContent: {
+      ...TEXT,
+      // Mermaid block keeps the document in the read-only preview.
+      "/repo/README.md": "# Project\n\n![Logo](./logo.png)\n\n```mermaid\ngraph TD; A-->B\n```\n",
+      "/repo/logo.png": first,
+    },
+  });
+  // Delay the first base64 read of the image so the modify event lands while
+  // it is still in flight. The delay is short enough that the test's waits
+  // cover it, but long enough that the invalidation retires the read.
+  const invoke = backend.handlers["openbitfun.invoke"];
+  let delayed = false;
+  backend.handlers["openbitfun.invoke"] = async (data: unknown) => {
+    const args = (data ?? {}) as { action?: string; request?: Record<string, unknown> };
+    if (
+      !delayed && args.action === "read_file_content" &&
+      args.request?.filePath === "/repo/logo.png" && args.request?.encoding === "base64"
+    ) {
+      delayed = true;
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    return invoke(data);
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openFiles(app);
+  await app.press("README.md");
+  await app.waitFor("file-markdown-preview");
+  const logoReads = () => backend.calls.filter(call =>
+    call.action === "read_file_content" && call.payload.filePath === "/repo/logo.png" && call.payload.encoding === "base64");
+  // The first read has been issued (the call is recorded) but is still in flight
+  // (the 300ms delay has not elapsed yet).
+  await app.waitUntil(() => logoReads().length === 1);
+
+  // An external program overwrites the image; the host watcher reports the
+  // change while the first read is still pending.
+  backend.externalWrite("/repo/logo.png", second);
+  await app.host.send("openbitfun.event", {
+    event: "file-system-changed",
+    payload: [{ path: "/repo/logo.png", kind: "modify", timestamp: 1 }],
+  });
+  // The debounced flush (150ms) retires the in-flight read; the wake starts
+  // the second read. Wait for both the flush and the delayed first read to
+  // settle, then check the final state.
+  await app.wait(800);
+  // The retired read's result was discarded; the second read's bytes won.
+  await app.waitUntil(() => (app.layout("label:Logo >> nth=1")?.width ?? 0) === 400);
+});

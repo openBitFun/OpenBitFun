@@ -4304,10 +4304,12 @@ export function FilesScene(props: { compact?: boolean } = {}) {
   });
 
   // Live updates: the host watcher for this root, and the Git decorations the
-  // host pushes while this scene is on screen.
+  // host pushes while this scene is on screen. The open tab set is a tracked
+  // read: closing a tab releases its stray directory watch (#4368 review).
   effect(() => {
     deviceContext();
     if (!activeWorkspace()) return;
+    openFilePaths();
     untracked(() => ensureWorkspaceWatch());
   });
   cleanup(holdFilesStatusWatch());
