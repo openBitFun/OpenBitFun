@@ -244,6 +244,59 @@ fn environment_references_fall_back_to_their_default_value() {
 }
 
 #[test]
+fn environment_defaults_cannot_nest_another_reference() {
+    let fixture = Fixture::new();
+    write(
+        fixture.project.join(".mcp.json"),
+        r#"{"mcpServers":{
+          "remote":{
+            "type":"http",
+            "url":"https://docs.example.test/mcp",
+            "headers":{"Authorization":"Bearer ${CLAUDE_MCP_PRIMARY_TOKEN:-${CLAUDE_MCP_SECONDARY_TOKEN}}"}
+          }
+        }}"#,
+    );
+
+    let provider = fixture.provider();
+    let input = fixture.input();
+    let snapshot = provider.discover(&input).unwrap();
+    let server = &snapshot.servers[0];
+    assert!(matches!(
+        server.static_status,
+        ExternalMcpStaticStatus::Unsupported { .. }
+    ));
+    assert!(provider
+        .prepare_server(&input, &server.id, &server.behavior_version)
+        .is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn environment_defaults_do_not_replace_a_non_unicode_value() {
+    use std::os::unix::ffi::OsStrExt;
+
+    std::env::set_var(
+        "CLAUDE_MCP_NON_UNICODE_LEVEL",
+        std::ffi::OsStr::from_bytes(b"\xff"),
+    );
+    let fixture = Fixture::new();
+    write(
+        fixture.project.join(".mcp.json"),
+        r#"{"mcpServers":{
+          "local":{"command":"docs-mcp","env":{"LEVEL":"${CLAUDE_MCP_NON_UNICODE_LEVEL:-info}"}}
+        }}"#,
+    );
+
+    let provider = fixture.provider();
+    let input = fixture.input();
+    let snapshot = provider.discover(&input).unwrap();
+    let server = &snapshot.servers[0];
+    let result = provider.prepare_server(&input, &server.id, &server.behavior_version);
+    std::env::remove_var("CLAUDE_MCP_NON_UNICODE_LEVEL");
+    assert!(result.is_err());
+}
+
+#[test]
 fn safe_servers_have_a_native_import_projection_and_unsafe_fields_require_setup() {
     let fixture = Fixture::new();
     write(

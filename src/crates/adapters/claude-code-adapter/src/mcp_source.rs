@@ -1144,6 +1144,13 @@ fn replace_environment_references(
                 false,
             ));
         }
+        if default.is_some_and(|default| default.contains("${")) {
+            return Err(provider_error(
+                "variable_invalid",
+                "Claude Code environment reference default cannot contain another reference",
+                false,
+            ));
+        }
         output.push_str(&resolve(name, default)?);
         remainder = &after[end + 1..];
     }
@@ -1153,15 +1160,15 @@ fn replace_environment_references(
 
 fn expand_environment_references(value: &str) -> Result<String, ExternalSourceProviderError> {
     replace_environment_references(value, |name, default| {
-        std::env::var(name).or_else(|_| {
-            default.map(str::to_string).ok_or_else(|| {
-                provider_error(
-                    "environment_missing",
-                    &format!("Required environment variable '{name}' is not available"),
-                    true,
-                )
-            })
-        })
+        match (std::env::var(name), default) {
+            (Ok(value), _) => Ok(value),
+            (Err(std::env::VarError::NotPresent), Some(default)) => Ok(default.to_string()),
+            (Err(_), _) => Err(provider_error(
+                "environment_missing",
+                &format!("Required environment variable '{name}' is not available"),
+                true,
+            )),
+        }
     })
 }
 
