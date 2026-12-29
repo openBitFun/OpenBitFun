@@ -850,8 +850,18 @@ fn prepare_transport(
             environment_refs,
             working_directory,
         } => {
+            // Like Codex, forward only the listed variables that are set; an
+            // unset one is left out rather than failing the launch.
             for (key, reference) in environment_refs {
-                environment.insert(key, resolve_environment(&reference)?);
+                match std::env::var(&reference) {
+                    Ok(value) => {
+                        environment.insert(key, value);
+                    }
+                    Err(std::env::VarError::NotPresent) => {}
+                    Err(std::env::VarError::NotUnicode(_)) => {
+                        environment.insert(key, resolve_environment(&reference)?);
+                    }
+                }
             }
             let environment = environment
                 .into_iter()
