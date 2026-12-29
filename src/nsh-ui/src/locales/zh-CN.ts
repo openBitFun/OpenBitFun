@@ -4087,6 +4087,7 @@ export const zhCNMessages: Record<MessageKey, string> = {
   "browser.untitledPage": "无标题页面",
   "browser.loadFailed": "页面未能加载",
   "browser.pageFailed": "页面未能加载：{{error}}",
+  "browser.pageHung": "页面无响应，已重新加载。",
   "browser.hostOutdated": "请更新 OpenBitFun 以使用内置浏览器。",
   "browser.unsupportedScheme": "这里只能打开 http 和 https 地址。",
   "browser.unavailableTitle": "当前环境无法使用浏览器",

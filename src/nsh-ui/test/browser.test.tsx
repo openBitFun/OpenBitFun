@@ -812,3 +812,35 @@ test("medium-width inspector sheet browser edge handle resizes wider and narrowe
   expect(app.shows("aux-pane-sheet")).toBe(true);
   expect(app.shows(`browser-page-${create.label}`)).toBe(true);
 });
+
+test("a page pinned by a synchronous script is detected and its web view recreated (#4394)", async () => {
+  const wire = browserBackendHost();
+  const app = await open("./fixtures/browserApp.tsx", { ...DESKTOP, host: { handlers: wire.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.waitUntil(() => wire.invokes.some(call => call.command === "host_shell_attach"));
+
+  const agent = "embedded-browser-panel-view-builtin-browser-open-1-1";
+  const [created] = await ask(app, wire, [
+    {
+      op: "browser.create",
+      args: { label: agent, url: "https://example.com/", conversationId: "session-1", width: 1024, height: 768 },
+    },
+  ]);
+  expect(created.ok).toBe(true);
+  await app.waitUntil(() => reports(wire, agent).some(report => report.event === "finished"));
+
+  // The script never returns and pins the page's main thread. The deadline
+  // passes, a probe confirms the page is still unresponsive, and its web view
+  // is recreated — the only thing that can end the running script (#4394).
+  const [hung] = await ask(app, wire, [
+    { op: "browser.evaluate", args: { label: agent, script: "pinPage(); while (true) {}", timeoutMs: 50 } },
+  ]);
+  expect(hung.value).toMatchObject({ ok: false, code: "ERR_NSH_WEBVIEW_HUNG" });
+
+  // The recreation reloads the page; once it is back, scripts answer again.
+  await app.waitUntil(() => reports(wire, agent).filter(report => report.event === "finished").length >= 2);
+  const [recovered] = await ask(app, wire, [
+    { op: "browser.evaluate", args: { label: agent, script: "document.title" } },
+  ]);
+  expect(recovered.value).toEqual({ ok: true, value: "Fake example.com" });
+});

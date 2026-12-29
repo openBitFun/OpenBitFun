@@ -4087,6 +4087,7 @@ export const zhTWMessages: Record<MessageKey, string> = {
   "browser.untitledPage": "未命名頁面",
   "browser.loadFailed": "頁面未能載入",
   "browser.pageFailed": "頁面未能載入：{{error}}",
+  "browser.pageHung": "頁面无回應，已重新載入。",
   "browser.hostOutdated": "請更新 OpenBitFun 以使用內建瀏覽器。",
   "browser.unsupportedScheme": "這裡只能開啟 http 和 https 網址。",
   "browser.unavailableTitle": "目前環境無法使用瀏覽器",

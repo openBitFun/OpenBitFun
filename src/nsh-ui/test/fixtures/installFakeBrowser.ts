@@ -14,6 +14,7 @@ installBrowserViewDriver({
   createHandle(label: string, initialUrl: string, events: BrowserPageEvents) {
     let history = [initialUrl];
     let index = 0;
+    let hung = false;
     const facts = (loading: boolean) => ({
       url: history[index],
       title: loading ? "" : titleOf(history[index]),
@@ -50,6 +51,17 @@ installBrowserViewDriver({
       stopLoading: () => report("stop"),
       evaluate: async (script, options) => {
         report("evaluate", { script, timeout: options?.timeout });
+        if (script.includes("pinPage")) hung = true;
+        if (hung) {
+          // A synchronous loop pinned this page's main thread; nothing answers
+          // until the web view is recreated (#4394).
+          return new Promise((_, reject) => {
+            setTimeout(
+              () => reject(Object.assign(new Error("the page did not answer"), { code: "ETIMEDOUT" })),
+              options?.timeout ?? 0,
+            );
+          });
+        }
         if (script.includes("__openbitfunPicker")) {
           return { value: { tagName: "button", path: "main > button.primary", text: "Sign in", url: history[index] } };
         }

@@ -61,6 +61,12 @@ const USER_LABEL_PREFIX = "embedded-browser-view-";
 const AGENT_LABEL_PREFIX = "embedded-browser-panel-view-";
 const HANDLE_WAIT_MS = 8_000;
 const DEFAULT_SCRIPT_TIMEOUT_MS = 30_000;
+// `evaluateJavaScript` cannot interrupt a script that is already running, so a
+// synchronous loop keeps a page's main thread pinned past its deadline (#4394).
+// After a timeout the page is probed, and a still-pinned page gets its web view
+// recreated; that is the only operation that ends an uninterruptible script.
+const HUNG_PROBE_TIMEOUT_MS = 2_000;
+const RESPONSIVE_PROBE = "1+1";
 
 /** Last activity timestamp per page label for LRU eviction of idle off-screen WebViews. */
 const pageLastActive = new Map<string, number>();
@@ -185,6 +191,8 @@ export interface BrowserViewDriver {
 
 export interface BrowserPage {
   label: string;
+  /** Bumped to recreate a page's web view when a script pins its main thread (#4394). */
+  generation: number;
   /** The URL the web view was created with; later loads go through its ref. */
   initialUrl: string;
   url: string;
@@ -311,6 +319,15 @@ export function registerBrowserHandle(label: string, handle: BrowserViewHandle |
   for (const resolve of waiters) resolve(handle);
 }
 
+/**
+ * Unregisters a page's handle only while it is still the label's current one.
+ * A hung page's recovery remount (#4394) mounts the new view before the old
+ * view's cleanup runs, so an unconditional delete could drop the new handle.
+ */
+export function unregisterBrowserHandle(label: string, handle: BrowserViewHandle): void {
+  if (handles.get(label) === handle) handles.delete(label);
+}
+
 function waitForHandle(label: string): Promise<BrowserViewHandle> {
   const ready = handles.get(label);
   if (ready) return Promise.resolve(ready);
@@ -358,10 +375,10 @@ function evaluationScript(script: string): string {
 })()`;
 }
 
-async function evaluateInPage(
+async function runEvaluation(
   label: string,
   handle: BrowserViewHandle,
-  script: string,
+  wrappedScript: string,
   timeout: number,
 ): Promise<EvaluationReply> {
   let cancel!: (reply: EvaluationReply) => void;
@@ -369,7 +386,7 @@ async function evaluateInPage(
   const pending = { label, resolve: cancel };
   pendingEvaluations.add(pending);
   try {
-    const result = handle.evaluate(evaluationScript(script), { timeout });
+    const result = handle.evaluate(wrappedScript, { timeout });
     return await Promise.race([cancelled, result.then(({ value }) => ({ ok: true as const, value }))]);
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code;
@@ -377,6 +394,34 @@ async function evaluateInPage(
   } finally {
     pendingEvaluations.delete(pending);
   }
+}
+
+async function evaluateInPage(
+  label: string,
+  handle: BrowserViewHandle,
+  script: string,
+  timeout: number,
+): Promise<EvaluationReply> {
+  const reply = await runEvaluation(label, handle, evaluationScript(script), timeout);
+  if (reply.ok || reply.code !== "ETIMEDOUT") return reply;
+  // The deadline passed, but the page may still be running the script: a
+  // synchronous loop pins its main thread and `evaluateJavaScript` cannot
+  // interrupt it. Probe the page; a still-pinned page gets its web view
+  // recreated, which is the only way to end the running script (#4394).
+  const probe = await runEvaluation(label, handle, evaluationScript(RESPONSIVE_PROBE), HUNG_PROBE_TIMEOUT_MS);
+  if (probe.ok || !pageOf(label)) return reply;
+  return recoverHungPage(label);
+}
+
+function recoverHungPage(label: string): EvaluationReply {
+  const page = pageOf(label);
+  if (page) updatePage(label, { generation: page.generation + 1 });
+  browserNotice.set(tr("browser.pageHung"));
+  return {
+    ok: false,
+    code: "ERR_NSH_WEBVIEW_HUNG",
+    message: "The page stopped answering scripts and was reloaded.",
+  };
 }
 
 function pageIsOnScreen(label: string): boolean {
@@ -457,6 +502,7 @@ export const BROWSER_SHELL_OPERATIONS: Record<string, (args: Record<string, unkn
         ...browserPages(),
         {
           label,
+          generation: 0,
           initialUrl: url,
           url,
           title: "",
