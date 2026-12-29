@@ -28,6 +28,7 @@ installBrowserViewDriver({
     };
     const report = (action: string, data: Record<string, unknown> = {}) =>
       host.post("openbitfun.fakeBrowser", { label, action, ...data });
+    report("created");
     setTimeout(visit, 0);
     return {
       load: ({ src }) => {

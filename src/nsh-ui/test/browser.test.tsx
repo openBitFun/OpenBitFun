@@ -844,3 +844,63 @@ test("a page pinned by a synchronous script is detected and its web view recreat
   ]);
   expect(recovered.value).toEqual({ ok: true, value: "Fake example.com" });
 });
+
+test("a navigation that cancels the hung probe keeps the web view (#4397)", async () => {
+  const wire = browserBackendHost();
+  const app = await open("./fixtures/browserApp.tsx", { ...DESKTOP, host: { handlers: wire.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.waitUntil(() => wire.invokes.some(call => call.command === "host_shell_attach"));
+
+  const agent = "embedded-browser-panel-view-builtin-browser-open-1-1";
+  await ask(app, wire, [
+    {
+      op: "browser.create",
+      args: { label: agent, url: "https://example.com/", conversationId: "session-1", width: 1024, height: 768 },
+    },
+  ]);
+  await app.waitUntil(() => reports(wire, agent).some(report => report.event === "finished"));
+
+  // The pinned page times out and its probe waits. Mid-probe the page
+  // navigates, which cancels the probe: the navigation is legitimate, so the
+  // web view stays and the evaluation keeps its timeout reply.
+  const pending = ask(app, wire, [
+    { op: "browser.evaluate", args: { label: agent, script: "pinPage(); while (true) {}", timeoutMs: 50 } },
+  ]);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  await ask(app, wire, [
+    { op: "browser.navigate", args: { label: agent, url: "https://example.org/" } },
+  ]);
+  const [cancelled] = await pending;
+  expect(cancelled.value).toMatchObject({ ok: false, code: "ETIMEDOUT" });
+  expect(wire.fake.filter(entry => entry.label === agent && entry.action === "created").length).toBe(1);
+});
+
+test("a stale hung probe does not recreate the replacement web view (#4397)", async () => {
+  const wire = browserBackendHost();
+  const app = await open("./fixtures/browserApp.tsx", { ...DESKTOP, host: { handlers: wire.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.waitUntil(() => wire.invokes.some(call => call.command === "host_shell_attach"));
+
+  const agent = "embedded-browser-panel-view-builtin-browser-open-1-1";
+  await ask(app, wire, [
+    {
+      op: "browser.create",
+      args: { label: agent, url: "https://example.com/", conversationId: "session-1", width: 1024, height: 768 },
+    },
+  ]);
+  await app.waitUntil(() => reports(wire, agent).some(report => report.event === "finished"));
+
+  // Two evaluations time out on the same pinned page; their probes overlap.
+  // The first recovery replaces the web view; the second probe began under
+  // the old generation and must leave the replacement alone.
+  const first = ask(app, wire, [
+    { op: "browser.evaluate", args: { label: agent, script: "pinPage(); while (true) {}", timeoutMs: 50 } },
+  ]);
+  const second = ask(app, wire, [
+    { op: "browser.evaluate", args: { label: agent, script: "pinPage(); while (true) {}", timeoutMs: 50 } },
+  ]);
+  const replies = await Promise.all([first, second]);
+  expect(replies[0][0].value).toMatchObject({ ok: false, code: "ERR_NSH_WEBVIEW_HUNG" });
+  expect(replies[1][0].value).toMatchObject({ ok: false, code: "ETIMEDOUT" });
+  expect(wire.fake.filter(entry => entry.label === agent && entry.action === "created").length).toBe(2);
+});

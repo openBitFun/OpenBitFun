@@ -402,6 +402,7 @@ async function evaluateInPage(
   script: string,
   timeout: number,
 ): Promise<EvaluationReply> {
+  const generationAtStart = pageOf(label)?.generation ?? -1;
   const reply = await runEvaluation(label, handle, evaluationScript(script), timeout);
   if (reply.ok || reply.code !== "ETIMEDOUT") return reply;
   // The deadline passed, but the page may still be running the script: a
@@ -409,7 +410,13 @@ async function evaluateInPage(
   // interrupt it. Probe the page; a still-pinned page gets its web view
   // recreated, which is the only way to end the running script (#4394).
   const probe = await runEvaluation(label, handle, evaluationScript(RESPONSIVE_PROBE), HUNG_PROBE_TIMEOUT_MS);
-  if (probe.ok || !pageOf(label)) return reply;
+  // Only a timed-out probe proves the main thread is pinned: a navigation
+  // cancels the probe (ERR_NSH_WEBVIEW_ABORTED), and other failures say
+  // nothing about the page (#4397 review P1).
+  if (probe.ok || probe.code !== "ETIMEDOUT" || !pageOf(label)) return reply;
+  // A probe that began under an earlier generation must not recreate the
+  // replacement web view again: the page moved on under it (#4397 review P2).
+  if (pageOf(label)?.generation !== generationAtStart) return reply;
   return recoverHungPage(label);
 }
 
