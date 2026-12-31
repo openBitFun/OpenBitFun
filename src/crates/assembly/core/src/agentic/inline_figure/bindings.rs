@@ -55,14 +55,21 @@ fn recorded_write<'a>(receipt: &Receipt<'a>) -> Option<&'a str> {
     .then_some(text)
 }
 
+/// Receipt paths can be persisted in the model-facing session-relative spelling
+/// or in the legacy internal-URI spelling. Normalize before comparing so both
+/// receipt generations match the canonical published figure URI.
+fn receipt_path_matches(receipt: &Receipt<'_>, key: &str, uri: &str) -> bool {
+    receipt
+        .result
+        .get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|value| super::canonical_figure_write_path(value) == uri)
+}
+
 fn is_revision(receipt: &Receipt<'_>, uri: &str) -> bool {
     matches!(receipt.name, "Write" | "Edit")
-        && (receipt
-            .result
-            .get("visualization_uri")
-            .and_then(Value::as_str)
-            == Some(uri)
-            || receipt.result.get("file_path").and_then(Value::as_str) == Some(uri))
+        && (receipt_path_matches(receipt, "visualization_uri", uri)
+            || receipt_path_matches(receipt, "file_path", uri))
 }
 
 fn proves_source(receipt: &Receipt<'_>, snapshot: &PublishedFigure) -> bool {
@@ -136,7 +143,10 @@ fn project_value(binding: &Value, recorded: &[Receipt<'_>], uri: &str) -> Option
                 format!("openbitfun://current-session/artifacts/library/{id}")
             };
             let write = recorded.iter().rev().find(|call| {
-                call.name == "Write" && call.result["file_path"].as_str() == Some(path.as_str())
+                call.name == "Write"
+                    && call.result["file_path"]
+                        .as_str()
+                        .is_some_and(|value| super::canonical_figure_write_path(value) == path)
             })?;
             let text = recorded_write(write).filter(|text| text.len() <= MAX_FILE_BYTES)?;
             let name = path.rsplit_once('/')?.1;
@@ -286,4 +296,100 @@ pub(crate) fn sealed_figure_bindings(
         && bindings.len() <= 8
         && serde_json::to_vec(&bindings).ok()?.len() <= remaining)
         .then_some(bindings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sealed_figure_bindings;
+    use openbitfun_services_core::session::{DialogTurnData, PublishedFigure, UserMessageData};
+    use serde_json::json;
+
+    const URI: &str = "openbitfun://current-session/artifacts/visualizations/v2/panel.html";
+    const MODEL_PATH: &str = "artifacts/visualizations/v2/panel.html";
+    const DATA_URI: &str = "openbitfun://current-session/artifacts/visualizations/v2/data.json";
+    const DATA_MODEL_PATH: &str = "artifacts/visualizations/v2/data.json";
+
+    fn figure_body() -> String {
+        format!(
+            "<!-- vis-bindings\n{}\n-->\n<figure>panel</figure>",
+            json!({
+                "liveClock": {"type": "tool", "tool": "GetTime", "arguments": {}},
+                "rows": {"type": "file", "path": "./data.json"}
+            })
+        )
+    }
+
+    fn snapshot(body: &str) -> PublishedFigure {
+        PublishedFigure {
+            inspection_deferred: false,
+            bindings: None,
+            source: body.to_owned(),
+            content_bytes: body.len(),
+        }
+    }
+
+    /// Persist one turn with a GetTime receipt, a companion data write, and the
+    /// figure Write whose receipt paths are recorded under the supplied spelling.
+    fn turn_with_receipt_paths(figure_path: &str, data_path: &str, body: &str) -> DialogTurnData {
+        let data = "[1, 2, 3]";
+        let mut turn = DialogTurnData::new(
+            "turn-1".into(),
+            0,
+            "session".into(),
+            UserMessageData {
+                id: "u-1".into(),
+                content: "draw".into(),
+                timestamp: 0,
+                metadata: None,
+            },
+        );
+        turn.model_rounds
+            .push(
+                serde_json::from_value(json!({
+                    "id": "r-0", "turnId": "turn-1", "roundIndex": 0, "timestamp": 0, "startTime": 0, "status": "completed",
+                    "toolItems": [
+                        {"id": "tc-time", "toolName": "GetTime", "toolCall": {"id": "call-time", "input": {}},
+                         "toolResult": {"success": true, "result": {"time": "12:34"}},
+                         "status": "completed", "startTime": 100, "endTime": 200},
+                        {"id": "tc-data", "toolName": "Write",
+                         "toolCall": {"id": "call-data", "input": {"payload": format!("+++ {data_path}\n{data}")}},
+                         "toolResult": {"success": true, "result": {"file_path": data_path, "content_bytes": data.len()}},
+                         "status": "completed", "startTime": 300, "endTime": 400},
+                        {"id": "tc-figure", "toolName": "Write",
+                         "toolCall": {"id": "call-figure", "input": {"payload": format!("+++ {figure_path}\n{body}")}},
+                         "toolResult": {"success": true, "result": {
+                             "file_path": figure_path, "visualization_uri": figure_path, "content_bytes": body.len()}},
+                         "status": "completed", "startTime": 1000, "endTime": 1100}
+                    ]
+                }))
+                .unwrap(),
+            );
+        turn
+    }
+
+    fn assert_recovered(bindings: &serde_json::Map<String, serde_json::Value>) {
+        assert_eq!(bindings["liveClock"]["kind"], "json");
+        assert_eq!(bindings["liveClock"]["value"], json!({"time": "12:34"}));
+        assert_eq!(bindings["rows"]["kind"], "file");
+        assert_eq!(bindings["rows"]["value"]["name"], "data.json");
+        assert_eq!(bindings["rows"]["value"]["text"], json!("[1, 2, 3]"));
+    }
+
+    #[test]
+    fn sealed_bindings_recover_from_model_facing_receipt_paths() {
+        let body = figure_body();
+        let turn = turn_with_receipt_paths(MODEL_PATH, DATA_MODEL_PATH, &body);
+        let bindings = sealed_figure_bindings(&turn, URI, &snapshot(&body))
+            .expect("masked receipt paths must recover bindings");
+        assert_recovered(&bindings);
+    }
+
+    #[test]
+    fn sealed_bindings_recover_from_legacy_internal_uri_receipts() {
+        let body = figure_body();
+        let turn = turn_with_receipt_paths(URI, DATA_URI, &body);
+        let bindings = sealed_figure_bindings(&turn, URI, &snapshot(&body))
+            .expect("legacy internal-URI receipt paths must recover bindings");
+        assert_recovered(&bindings);
+    }
 }
