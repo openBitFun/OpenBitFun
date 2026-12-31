@@ -5306,6 +5306,7 @@ const KNOWN_PROVIDER_HOST_LABELS: Record<string, string> = {
   "generativelanguage.googleapis.com": "Google Gemini",
   "api.deepseek.com": "DeepSeek",
   "openrouter.ai": "OpenRouter",
+  "api.trustedrouter.com": "TrustedRouter",
   "api.groq.com": "Groq",
   "api.mistral.ai": "Mistral",
   "api.x.ai": "xAI",

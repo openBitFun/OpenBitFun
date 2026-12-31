@@ -634,7 +634,7 @@ mod tests {
     #[test]
     fn overlay_is_valid_and_keeps_product_endpoint_decisions() {
         let overlay = parse_overlay().expect("valid overlay");
-        assert_eq!(overlay.providers.len(), 18);
+        assert_eq!(overlay.providers.len(), 19);
         let magpie = overlay
             .providers
             .iter()
@@ -921,7 +921,7 @@ mod tests {
             "bundle".to_string(),
             ProviderCatalogSource::Bundle,
         );
-        assert_eq!(resolved.providers.len(), 18);
+        assert_eq!(resolved.providers.len(), 19);
         let magpie = resolved
             .providers
             .iter()
@@ -936,6 +936,15 @@ mod tests {
         assert!(
             !go.models.is_empty(),
             "Go must have an offline model catalog"
+        );
+        let trustedrouter = resolved
+            .providers
+            .iter()
+            .find(|provider| provider.id == "trustedrouter")
+            .expect("bundled TrustedRouter provider");
+        assert!(
+            !trustedrouter.models.is_empty(),
+            "TrustedRouter must have an offline model catalog"
         );
         let zen = resolved
             .providers
