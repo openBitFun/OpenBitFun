@@ -19,11 +19,15 @@ const CHANNELS = {
   },
 };
 
-// Like the first Preview, this exact candidate follows GitHub Latest.
-export const PREVIEW_VERSION = '2.0.0-preview.2';
+// Only reviewed Preview tags follow Latest and carry the 1.x migration packages.
+// Keep previous tags available for recovery without admitting future candidates.
+export function isPreviewVersion(version) {
+  return version === '2.0.0-preview.2' || version === '2.0.0-preview.3';
+}
 
 export function isDesktopRecoveryTag(tag) {
-  return tag === `v${PREVIEW_VERSION}` || /^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(tag);
+  if (typeof tag !== 'string' || !tag.startsWith('v')) return false;
+  return isPreviewVersion(tag.slice(1)) || /^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(tag);
 }
 
 export function resolveReleaseChannel(value = 'stable') {
@@ -48,7 +52,7 @@ export function validateReleaseVersion(channelValue, versionValue) {
   // The 1.0 launch keeps its beta spelling but is a public Latest release.
   // Numbered beta candidates still require the prerelease channel.
   const valid = channel === 'stable'
-    ? (stablePattern.test(version) || version === '1.0.0-beta' || version === PREVIEW_VERSION)
+    ? (stablePattern.test(version) || version === '1.0.0-beta' || isPreviewVersion(version))
     : channel === 'beta'
       ? betaPattern.test(version)
       : nightlyPattern.test(version);

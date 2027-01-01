@@ -4,6 +4,7 @@ use super::super::{
     append_skill_agent_listing_diff_reminders, merge_prepended_messages_for_turn,
     plan_skill_agent_listing_update,
 };
+use crate::agentic::coordinator::WrapUserInputParams;
 use crate::agentic::core::{
     InternalReminderKind, Message, MessageContent, SessionConfig, SessionKind,
 };
@@ -304,7 +305,15 @@ async fn whiteboard_skill_reaches_the_first_listing_and_updates_an_older_baselin
         &Default::default(),
     );
     let first = coordinator
-        .wrap_user_input("chat", 0, "Standard", None, "Hello".into(), true, &context)
+        .wrap_user_input(WrapUserInputParams {
+            session_id: "chat",
+            turn_index: 0,
+            agent_type: "Standard",
+            previous_agent_type: None,
+            user_input: "Hello".into(),
+            enable_tools: true,
+            turn_tool_context: &context,
+        })
         .await
         .unwrap();
     let sections =
@@ -338,7 +347,15 @@ async fn whiteboard_skill_reaches_the_first_listing_and_updates_an_older_baselin
         &Default::default(),
     );
     let without_board = coordinator
-        .wrap_user_input("other", 0, "Standard", None, "Hello".into(), true, &other)
+        .wrap_user_input(WrapUserInputParams {
+            session_id: "other",
+            turn_index: 0,
+            agent_type: "Standard",
+            previous_agent_type: None,
+            user_input: "Hello".into(),
+            enable_tools: true,
+            turn_tool_context: &other,
+        })
         .await
         .unwrap()
         .skill_agent_snapshot;
@@ -355,15 +372,15 @@ async fn whiteboard_skill_reaches_the_first_listing_and_updates_an_older_baselin
         .remember_turn_skill_agent_snapshot("chat", 0, without_board.clone())
         .await;
     let next = coordinator
-        .wrap_user_input(
-            "chat",
-            1,
-            "Standard",
-            Some("Standard"),
-            "Slides".into(),
-            true,
-            &context,
-        )
+        .wrap_user_input(WrapUserInputParams {
+            session_id: "chat",
+            turn_index: 1,
+            agent_type: "Standard",
+            previous_agent_type: Some("Standard"),
+            user_input: "Slides".into(),
+            enable_tools: true,
+            turn_tool_context: &context,
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -377,15 +394,15 @@ async fn whiteboard_skill_reaches_the_first_listing_and_updates_an_older_baselin
         .remember_turn_skill_agent_snapshot("chat", 1, next.skill_agent_snapshot)
         .await;
     let unchanged = coordinator
-        .wrap_user_input(
-            "chat",
-            2,
-            "Standard",
-            Some("Standard"),
-            "Continue".into(),
-            true,
-            &context,
-        )
+        .wrap_user_input(WrapUserInputParams {
+            session_id: "chat",
+            turn_index: 2,
+            agent_type: "Standard",
+            previous_agent_type: Some("Standard"),
+            user_input: "Continue".into(),
+            enable_tools: true,
+            turn_tool_context: &context,
+        })
         .await
         .unwrap();
     assert_eq!(

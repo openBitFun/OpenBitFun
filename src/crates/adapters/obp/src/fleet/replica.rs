@@ -49,6 +49,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{watch, Notify};
 use tokio::task::JoinHandle;
 
+use openbitfun_product_domains::fleet::account_records::{is_retired_record, SETTINGS_COLLECTION};
 use openbitfun_product_domains::fleet::FleetHostKind;
 
 use super::sync::FleetPeerTransport;
@@ -122,7 +123,7 @@ pub struct CollectionPolicy {
 
 /// Account settings: a few hundred small values.
 pub const SETTINGS_COLLECTION_POLICY: CollectionPolicy = CollectionPolicy {
-    name: "settings",
+    name: SETTINGS_COLLECTION,
     max_records: 256,
     max_bytes: 256 * 1024,
     max_value_bytes: 32 * 1024,
@@ -414,6 +415,7 @@ impl AccountReplica {
     /// never deleted. Settings are declared from the start.
     pub fn open(device_id: impl Into<String>, path: Option<PathBuf>) -> Arc<Self> {
         let device_id = device_id.into();
+        let mut migrated = false;
         let mut inner = Inner {
             records: BTreeMap::new(),
             undelivered: BTreeSet::new(),
@@ -430,9 +432,16 @@ impl AccountReplica {
                 Ok(bytes) => match serde_json::from_slice::<ReplicaFile>(&bytes) {
                     Ok(file) if file.device_id == device_id || file.device_id.is_empty() => {
                         let horizon = now_ms().saturating_sub(TOMBSTONE_TTL.as_millis() as u64);
-                        for record in file.records {
+                        if file.last_clock > inner.last_clock {
+                            inner.last_clock = file.last_clock;
+                        }
+                        for mut record in file.records {
                             if record.is_tombstone() && record.hlc.wall_ms < horizon {
                                 continue;
+                            }
+                            if Self::retire_record(&mut inner, &device_id, &mut record) {
+                                inner.undelivered.insert(record.key());
+                                migrated = true;
                             }
                             let size = encoded_len(&record);
                             inner.bytes += size;
@@ -441,19 +450,16 @@ impl AccountReplica {
                             usage.bytes += size;
                             inner.records.insert(record.key(), record);
                         }
-                        inner.undelivered = file
-                            .undelivered
-                            .into_iter()
-                            .filter(|key| inner.records.contains_key(key))
-                            .collect();
+                        inner.undelivered.extend(
+                            file.undelivered
+                                .into_iter()
+                                .filter(|key| inner.records.contains_key(key)),
+                        );
                         inner.pinned = file
                             .pinned
                             .into_iter()
                             .filter(|hash| valid_hash(hash))
                             .collect();
-                        if file.last_clock > inner.last_clock {
-                            inner.last_clock = file.last_clock;
-                        }
                     }
                     Ok(_) => {
                         log::warn!("Account replica file belongs to another device; starting empty")
@@ -482,6 +488,10 @@ impl AccountReplica {
         // Every account-record collection has its budget before the first
         // exchange merges anything into it.
         replica.declare_account_collections();
+        if migrated {
+            replica.persist(&replica.lock());
+            replica.update_status(|_| {});
+        }
         replica
     }
 
@@ -583,6 +593,24 @@ impl AccountReplica {
         inner.last_clock.clone()
     }
 
+    /// Supersede a legacy value before it can be persisted or forwarded.
+    /// A newer tombstone lets older peers converge without changing their
+    /// local configuration. Replaying a tombstone must not mint a new clock.
+    fn retire_record(inner: &mut Inner, device_id: &str, record: &mut ReplicaRecord) -> bool {
+        if !is_retired_record(&record.collection, &record.id)
+            || (record.is_tombstone() && record.blobs.is_empty())
+        {
+            return false;
+        }
+        if record.hlc > inner.last_clock {
+            inner.last_clock = record.hlc.clone();
+        }
+        record.hlc = Self::tick(inner, device_id);
+        record.value = None;
+        record.blobs.clear();
+        true
+    }
+
     fn store(&self, inner: &mut Inner, record: ReplicaRecord) -> Result<(), ReplicaError> {
         let policy = self.policy(&record.collection);
         let size = encoded_len(&record);
@@ -631,6 +659,9 @@ impl AccountReplica {
     ) -> Result<Option<ReplicaRecord>, ReplicaError> {
         if !valid_name(collection) || !valid_name(id) {
             return Err(ReplicaError::InvalidKey);
+        }
+        if value.is_some() && is_retired_record(collection, id) {
+            return Err(ReplicaError::Forbidden(format!("{collection}/{id}")));
         }
         if blobs.iter().any(|blob| !valid_hash(&blob.hash)) {
             return Err(ReplicaError::InvalidKey);
@@ -819,6 +850,7 @@ impl AccountReplica {
         let horizon = now_ms().saturating_sub(TOMBSTONE_TTL.as_millis() as u64);
         let ceiling = now_ms().saturating_add(MAX_CLOCK_SKEW_MS);
         let mut changed = Vec::new();
+        let mut migrated = false;
         {
             let mut inner = self.lock();
             for mut record in incoming {
@@ -871,6 +903,7 @@ impl AccountReplica {
                         device_id: self.device_id.clone(),
                     };
                 }
+                let retired = Self::retire_record(&mut inner, &self.device_id, &mut record);
                 if let Err(error) = self.store(&mut inner, record.clone()) {
                     log::warn!(
                         "Account replica record not merged: collection={}, error={error}",
@@ -878,8 +911,13 @@ impl AccountReplica {
                     );
                     continue;
                 }
-                // A newer remote write replaces a local one not yet delivered.
-                inner.undelivered.remove(&key);
+                if retired {
+                    inner.undelivered.insert(key);
+                    migrated = true;
+                } else {
+                    // A newer remote write replaces a local one not yet delivered.
+                    inner.undelivered.remove(&key);
+                }
                 changed.push(record);
             }
             if !changed.is_empty() {
@@ -888,6 +926,9 @@ impl AccountReplica {
         }
         if !changed.is_empty() {
             self.changes.send_modify(|seq| *seq += 1);
+            if migrated {
+                self.local.notify_one();
+            }
             self.update_status(|_| {});
         }
         changed

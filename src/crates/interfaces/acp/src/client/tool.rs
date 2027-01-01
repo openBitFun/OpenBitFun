@@ -1,3 +1,4 @@
+use crate::client::manager::PromptDirectToolParams;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -337,13 +338,13 @@ impl Tool for AcpAgentTool {
             };
             tokio::select! {
                 result = self.service.prompt_direct_tool(
-                    client_id,
+                    PromptDirectToolParams { client_id,
                     prompt,
                     workspace_path,
-                    remote_connection.map(str::to_owned),
-                    openbitfun_session_id,
+                    remote_connection_id: remote_connection.map(str::to_owned),
+                    session_id: openbitfun_session_id,
                     deadline,
-                    selection,
+                    selection },
                 ) => result?,
                 _ = wait_cancelled => {
                     return Err(OpenBitFunError::Cancelled(

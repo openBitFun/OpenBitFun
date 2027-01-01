@@ -27,12 +27,13 @@ import { workbenchLayout } from "../../../design-system/packages/nsh-ui/src/work
 import type { LibraryIconName } from "../../../design-system/packages/nsh-ui/src/iconArtwork";
 import { designTokens } from "./generated/designTokens";
 import { currentLocale } from "./i18n";
-import { createSkinIconResolver } from "./skinIcons";
+import { createSkinIconResolver, mergeSkinIcons } from "./skinIcons";
 
 import {
   type UiSurfaceRole, type UiSurfaceState, type UiSurfacePaint,
   lineBoxHeight,
   selectedRowFontWeight,
+  surfaceInk,
   uiFontWeight,
 } from "../../../design-system/packages/nsh-ui/src/appearance";
 export { lineBoxHeight, selectedRowFontWeight, uiFontWeight };
@@ -965,13 +966,16 @@ const projectedThemes = new WeakMap<CustomTheme, AppearancePreset>();
 export const appearancePresets = computed<readonly AppearancePreset[]>(() => {
   const themes = customThemes();
   if (!themes?.length) return APPEARANCE_PRESETS;
-  return [...APPEARANCE_PRESETS, ...themes.map(theme => {
-    const cached = projectedThemes.get(theme);
-    if (cached) return cached;
-    const preset = { ...theme, palette: { ...(theme.isLight ? defaultLightPalette : defaultDarkPalette), ...theme.palette } };
-    projectedThemes.set(theme, preset);
-    return preset;
-  })];
+  return [
+    ...themes.map(theme => {
+      const cached = projectedThemes.get(theme);
+      if (cached) return cached;
+      const preset = { ...theme, palette: { ...(theme.isLight ? defaultLightPalette : defaultDarkPalette), ...theme.palette } };
+      projectedThemes.set(theme, preset);
+      return preset;
+    }),
+    ...APPEARANCE_PRESETS,
+  ];
 });
 const presetMap = computed(() => new Map<string, AppearancePreset>(appearancePresets().map(preset => [preset.id, preset])));
 
@@ -1134,7 +1138,7 @@ const controlSkin = byRegion((region): Skin | undefined => {
     controls: base.controls, shape: base.shape, buttonShape: base.buttonShape, cardShape: base.cardShape,
     font: base.font, iconStyle: base.iconStyle, outline: base.outline, glow: base.glow, glass: base.glass,
     ...pane,
-    icons: base.icons && pane.icons ? { ...base.icons, ...pane.icons } : pane.icons ?? base.icons,
+    icons: mergeSkinIcons(base.icons, pane.icons),
   };
 });
 export function activeSkin(): Skin | undefined { return controlSkin(); }
@@ -1349,6 +1353,7 @@ export const componentAppearance = byRegion(region => {
   return {
     surfacePaint: regionPainter(region),
     iconArtwork: skinIconArtwork(region),
+    iconStrokeWidth: skin?.iconStyle === "thin" ? 1.25 : skin?.iconStyle === "bold" ? 2.5 : undefined,
     shapeStyle: skin ? (role: keyof typeof shapes) => shapes[role] : undefined,
     tokens: { ...designTokens.componentTokens, ...tokens,
       "radius.md": String(defaultRadii.md), "radius.lg": String(defaultRadii.lg),
@@ -1939,7 +1944,7 @@ export function textStyle(role: TextRole, opts?: TextStyleOptions): TextStyle {
   const uppercase = Boolean(opts?.uppercase);
   const tabular = opts?.tabular || spec.tabular ? (["tabular-nums"] as TextStyle["fontVariant"]) : undefined;
   const style: TextStyle = {
-    color: opts?.color ?? spec.color(palette()),
+    color: opts?.color ?? surfaceInk() ?? spec.color(palette()),
     fontSize,
     fontWeight: spec.mono ? token.weight : uiFontWeight(token.weight),
     lineHeight: textLineHeight(token.size,

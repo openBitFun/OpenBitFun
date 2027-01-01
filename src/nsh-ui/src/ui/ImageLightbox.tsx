@@ -1,9 +1,12 @@
-// Frameless full-viewport image preview lightbox + shared ImageViewerStage /
-// ImageViewerToolbar reused by both the session image lightbox and FilesScene
-// image preview. The file viewer keeps its zoom and rotation when expanded,
-// and exports the original workspace bytes through the controller shell.
+// FilesScene and the session lightbox share ImageViewerSurface. The file viewer
+// keeps its zoom, pan and rotation when expanded, and exports the original
+// workspace bytes through the controller shell.
 
-import { Animated, Canvas, Clipboard, Image, PanResponder, Scroll, Text, View, cleanup, computed, createAnimatedValue, effect, signal, untracked, windowSize, type AnimatedNode, type ImageProps, type ViewRef, type ViewStyle } from "nsh";
+import {
+  Animated, Canvas, Clipboard, Image, PanResponder, Text, View, cleanup, computed, createAnimatedValue,
+  effect, signal, untracked, windowSize, type AnimatedNode, type ImageProps, type Point, type Size,
+  type ViewRef, type ViewStyle, type WheelEvent,
+} from "nsh";
 import { Dialog } from "nsh/base";
 import { isAvailable as desktopMenusAvailable, Menu } from "nsh/desktop";
 import { localBinaryFileExport } from "../bridge";
@@ -50,10 +53,39 @@ export type ImageZoomState = "fit" | number;
 type ImageRotation = 0 | 90 | 180 | 270;
 
 export function createImageViewState() {
-  return { zoom: signal<ImageZoomState>("fit"), rotation: signal<ImageRotation>(0) };
+  const zoom = signal<ImageZoomState>("fit");
+  const rotation = signal<ImageRotation>(0);
+  // -1 and 1 are the two edges, so a corner stays visible through zoom and fullscreen changes.
+  const pan = signal({ x: 0, y: 0 });
+  const shift = (value: number, delta: number, limit: number) =>
+    limit > 0 ? Math.max(-1, Math.min(1, value + delta / limit)) : value;
+  return {
+    zoom,
+    rotation,
+    pan,
+    setZoom(next: ImageZoomState) {
+      if (next === "fit") pan.set({ x: 0, y: 0 });
+      zoom.set(next);
+    },
+    rotate() {
+      pan.update(({ x, y }) => ({ x: -y, y: x }));
+      rotation.set(((rotation() + 90) % 360) as ImageRotation);
+    },
+    panBy(dx: number, dy: number, limit: Point) {
+      const { x, y } = pan();
+      const nextX = shift(x, dx, limit.x);
+      const nextY = shift(y, dy, limit.y);
+      if (x !== nextX || y !== nextY) pan.set({ x: nextX, y: nextY });
+    },
+  };
 }
 
 type ImageViewState = ReturnType<typeof createImageViewState>;
+
+export function imagePanLimits(image: Size | null, stage: Size | null): Point {
+  if (!image || !stage) return { x: 0, y: 0 };
+  return { x: Math.max(0, (image.width - stage.width) / 2), y: Math.max(0, (image.height - stage.height) / 2) };
+}
 
 const ZOOM_STEP = 0.25;
 const ZOOM_MIN = 0.25;
@@ -87,10 +119,7 @@ export function closeImageLightbox(): void {
 }
 
 /** Computes the fit scale (<= 1 for small images, proportional shrink for large ones). */
-export function computeImageFitScale(
-  natural: { width: number; height: number } | null,
-  stage: { width: number; height: number } | null,
-): number {
+export function computeImageFitScale(natural: Size | null, stage: Size | null): number {
   if (!natural || natural.width <= 0 || natural.height <= 0) return 1;
   if (!stage || stage.width <= 0 || stage.height <= 0) return 1;
   return Math.min(1, stage.width / natural.width, stage.height / natural.height);
@@ -385,8 +414,8 @@ export interface ImageViewerSurfaceProps {
 /** Files docks the controls above the image. Session previews use the floating toolbar. */
 export function ImageViewerSurface(props: ImageViewerSurfaceProps) {
   const ViewerImage = props.live ? LiveImage : Image;
-  const naturalSize = signal<{ width: number; height: number } | null>(null);
-  const stageSize = signal<{ width: number; height: number } | null>(null);
+  const naturalSize = signal<Size | null>(null);
+  const stageSize = signal<Size | null>(null);
   const loadFailed = signal(false);
   let expandButton: ViewRef | null = null;
   let imageBox: ViewRef | null = null;
@@ -399,14 +428,14 @@ export function ImageViewerSurface(props: ImageViewerSurfaceProps) {
   });
 
   const isSideways = () => props.view.rotation() === 90 || props.view.rotation() === 270;
-  const imageBounds = (size: { width: number; height: number } | null) =>
+  const imageBounds = (size: Size | null) =>
     size && isSideways() ? { width: size.height, height: size.width } : size;
   const fitScale = computed(() => computeImageFitScale(imageBounds(naturalSize()), stageSize()));
   const effectiveScale = computed(() => {
     const z = props.view.zoom();
     return z === "fit" ? fitScale() : z;
   });
-  const displayDimensions = computed<{ width: number; height: number } | null>(() => {
+  const displayDimensions = computed<Size | null>(() => {
     const nat = naturalSize();
     if (!nat || nat.width <= 0 || nat.height <= 0) return null;
     const scale = effectiveScale();
@@ -416,6 +445,22 @@ export function ImageViewerSurface(props: ImageViewerSurfaceProps) {
     };
   });
   const displayBounds = computed(() => imageBounds(displayDimensions()));
+  const panLimits = computed(() => imagePanLimits(displayBounds(), stageSize()));
+  const canPan = () => !loadFailed() && props.view.zoom() !== "fit" && (panLimits().x > 0 || panLimits().y > 0);
+  const dragging = signal(false);
+  let pointer = { id: 0, x: 0, y: 0 };
+  const wheel = (event: WheelEvent) => {
+    const step = event.deltaMode === "lines" ? desktopWheelLineHeight() : 1;
+    const { x, y } = event.delta;
+    const limit = panLimits();
+    // A vertical mouse wheel can still explore a wide image in a narrow inspector.
+    if (x === 0 && limit.x > 0 && (event.modifiers.shift || limit.y === 0)) {
+      props.view.panBy(-y * step, 0, limit);
+    } else {
+      props.view.panBy(-x * step, -y * step, limit);
+    }
+  };
+
   // The image has its final place once both its own size and the stage's are known.
   effect(() => {
     const motion = props.motion;
@@ -447,8 +492,8 @@ export function ImageViewerSurface(props: ImageViewerSurfaceProps) {
     zoom={props.view.zoom}
     effectiveScale={effectiveScale}
     src={props.src}
-    onZoomChange={props.view.zoom.set}
-    onRotate={() => props.view.rotation.set(((props.view.rotation() + 90) % 360) as ImageRotation)}
+    onZoomChange={props.view.setZoom}
+    onRotate={props.view.rotate}
     fileName={props.fileName}
     exportTitle={props.exportTitle}
     canExport={!loadFailed() && !!props.src()}
@@ -501,6 +546,23 @@ export function ImageViewerSurface(props: ImageViewerSurfaceProps) {
       <View
         accessibilityLabel="image-lightbox-stage"
         onPress={props.onBackdropPress}
+        onStartShouldSetResponder={canPan}
+        onResponderGrant={event => {
+          pointer = { id: event.identifier, x: event.pageX, y: event.pageY };
+          dragging.set(true);
+          return true;
+        }}
+        onResponderMove={event => {
+          if (event.identifier !== pointer.id) return;
+          // Consume each delta even at an edge, so reversing direction moves immediately.
+          props.view.panBy(event.pageX - pointer.x, event.pageY - pointer.y, panLimits());
+          pointer.x = event.pageX;
+          pointer.y = event.pageY;
+        }}
+        onResponderTerminationRequest={() => false}
+        onResponderRelease={() => dragging.set(false)}
+        onResponderTerminate={() => dragging.set(false)}
+        onWheel={canPan() ? wheel : undefined}
         onLayout={event => {
           const w = Math.floor(event.bounds.size.width);
           const h = Math.floor(event.bounds.size.height);
@@ -517,6 +579,8 @@ export function ImageViewerSurface(props: ImageViewerSurfaceProps) {
           alignItems: "center",
           justifyContent: "center",
           overflow: "hidden",
+          cursor: canPan() ? (dragging() ? "grabbing" : "grab") : undefined,
+          userSelect: "none",
           transform: props.motion?.stageTransform(),
         }}
       >
@@ -547,45 +611,31 @@ export function ImageViewerSurface(props: ImageViewerSurfaceProps) {
             </View>
           }
         >
-          <Scroll
-            wheelLineHeight={desktopWheelLineHeight()}
-            smoothWheel
-            horizontal={false}
-            scrollable={props.view.zoom() !== "fit"}
-            scrollbar={props.view.zoom() !== "fit"}
-            style={{ flex: 1, width: "100%", minHeight: 0 }}
-            contentStyle={{ flexGrow: 1, alignItems: "center", justifyContent: "center" }}
-          >
-            <Scroll
-              wheelLineHeight={desktopWheelLineHeight()}
-              smoothWheel
-              horizontal
-              scrollable={props.view.zoom() !== "fit"}
-              scrollbar={props.view.zoom() !== "fit"}
-              style={{ flex: 1, minWidth: 0 }}
-              contentStyle={{ flexGrow: 1, alignItems: "center", justifyContent: "center" }}
+          <View style={{ flexShrink: 0, transform: [
+            { translateX: props.view.pan().x * panLimits().x },
+            { translateY: props.view.pan().y * panLimits().y },
+          ] }}>
+            <View
+              ref={node => { imageBox = node; }}
+              onPress={() => undefined}
+              onContextMenu={event => {
+                // Desktops only: the toolbar's copy button is the same action elsewhere.
+                if (!desktopMenusAvailable) return;
+                void Menu.popup(
+                  [{ label: tr("sessions.copyImage"), onSelect: () => void copyViaContextMenu() }],
+                  event.pagePosition,
+                );
+              }}
+              style={{
+                width: displayBounds()?.width ?? stageSize()?.width ?? "100%",
+                height: displayBounds()?.height ?? stageSize()?.height ?? "100%",
+                alignItems: "center",
+                justifyContent: "center",
+                ...props.motion?.cropStyle(),
+              }}
             >
-              <View
-                ref={node => { imageBox = node; }}
-                onPress={() => undefined}
-                onContextMenu={event => {
-                  // Desktops only: the toolbar's copy button is the same action elsewhere.
-                  if (!desktopMenusAvailable) return;
-                  void Menu.popup(
-                    [{ label: tr("sessions.copyImage"), onSelect: () => void copyViaContextMenu() }],
-                    event.pagePosition,
-                  );
-                }}
-                style={{
-                  width: displayBounds()?.width ?? stageSize()?.width ?? "100%",
-                  height: displayBounds()?.height ?? stageSize()?.height ?? "100%",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  ...props.motion?.cropStyle(),
-                }}
-              >
-                <View style={{ alignItems: "center", justifyContent: "center", width: "100%", height: "100%",
-                  transform: props.motion?.uncropTransform() }}>
+              <View style={{ alignItems: "center", justifyContent: "center", width: "100%", height: "100%",
+                transform: props.motion?.uncropTransform() }}>
                 <ViewerImage
                   src={props.src()}
                   accessibilityLabel={props.imageAccessibilityLabel?.() ?? "image-lightbox-img"}
@@ -602,15 +652,15 @@ export function ImageViewerSurface(props: ImageViewerSurfaceProps) {
                   style={{
                     width: displayDimensions()?.width ?? "100%",
                     height: displayDimensions()?.height ?? "100%",
+                    flexShrink: 0,
                     objectFit: "contain",
-                    borderRadius: radii.md,
+                    borderRadius: props.view.zoom() === "fit" ? radii.md : 0,
                     transform: [{ rotate: `${props.view.rotation()}deg` }],
                   }}
                 />
-                </View>
               </View>
-            </Scroll>
-          </Scroll>
+            </View>
+          </View>
         </If>
       </View>
 

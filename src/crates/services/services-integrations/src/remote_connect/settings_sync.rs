@@ -13,7 +13,7 @@
 //! This module binds the replica to the host's config:
 //!
 //! - **What syncs** is [`SYNCED_SETTINGS`], a fixed list of config paths
-//!   (record id = config path). Models, credentials, device switches
+//!   (record id = config path). Themes, models, credentials, device switches
 //!   (`superagent.*`), paths and hardware choices stay on the device.
 //! - **Local edits** (a config value that differs from what this device last
 //!   wrote or applied) become replica writes.
@@ -37,23 +37,16 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
+pub use openbitfun_product_domains::fleet::account_records::SETTINGS_COLLECTION;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{watch, Mutex};
 
-/// The replica collection of the synced settings.
-pub const SETTINGS_COLLECTION: &str = "settings";
 /// Quiet time after the last local change before it is written.
 pub const LOCAL_DEBOUNCE: Duration = Duration::from_millis(500);
 /// How often the binder checks replica delivery state while an exchange is
 /// actively in progress (`SyncPhase::Syncing`); idle phases do not poll.
 const ACTIVE_STATUS_POLL: Duration = Duration::from_secs(2);
-const THEME_CATALOG: &str = "appearance.generated_themes";
-const THEME_SELECTION: &str = "appearance.selection";
-
-fn custom_selection(key: &str, value: &Value) -> bool {
-    key == THEME_SELECTION && value.as_str().is_some_and(|id| id.starts_with("custom-"))
-}
 
 /// The group a synced setting belongs to (what the UI names).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -87,12 +80,10 @@ const fn permission(key: &'static str) -> SyncedSetting {
 /// Everything that syncs. Preferences are the Settings › Preferences pages
 /// (General, Appearance, Input, Shortcuts) minus what belongs to the machine
 /// (keeping it awake, the microphone); permissions are the mode and rules.
+/// Theme selection and custom themes stay with their media on the device.
 /// The Super Agent device switches stay per device.
 pub const SYNCED_SETTINGS: &[SyncedSetting] = &[
     preference("app.language"),
-    // Publish the catalog first. A custom selection depends on that write.
-    preference(THEME_CATALOG),
-    preference(THEME_SELECTION),
     preference("appearance.content_width"),
     preference("appearance.sidebar_pinned_items"),
     preference("font"),
@@ -355,11 +346,27 @@ pub struct SyncStatus {
     /// Whether the "Synced with your account" caption applies (the backend
     /// decides): sync is on and the device takes part.
     pub active: bool,
+    /// Older hosts omit this flag and may still sync the theme catalog.
+    pub themes_device_local: bool,
     /// The groups that sync.
     pub groups: Vec<SyncedGroup>,
 }
 
 impl SyncStatus {
+    /// Before the host starts its settings binder, no group is active.
+    pub fn inactive(enabled: bool) -> Self {
+        let phase = if enabled {
+            SyncPhase::Offline
+        } else {
+            SyncPhase::Off
+        };
+        Self {
+            active: false,
+            groups: Vec::new(),
+            ..Self::of(enabled, phase, None)
+        }
+    }
+
     fn of(enabled: bool, phase: SyncPhase, replica: Option<&ReplicaState>) -> Self {
         let replica = replica.cloned().unwrap_or_default();
         Self {
@@ -369,6 +376,7 @@ impl SyncStatus {
             last_synced_at_ms: replica.last_exchange_ms,
             peers: replica.peers,
             peers_online: replica.peers_online,
+            themes_device_local: true,
             active: enabled
                 && matches!(
                     phase,
@@ -481,18 +489,13 @@ impl SettingsSync {
 
     /// Offers this device's non-default values once per account.
     async fn seed(&self, replica: &dyn SettingsReplica, state: &mut SyncState) {
-        let mut catalog_failed = false;
         for setting in SYNCED_SETTINGS {
-            // A failed catalog offer must remain an offer on retry. Do not
-            // re-seed unrelated keys or promote the failed offer to a put.
+            // An older build may have persisted a partially seeded account.
             if state.keys.contains_key(setting.key) {
                 continue;
             }
             let current = self.local_value(setting.key).await;
             if let Some(value) = current.as_ref() {
-                if catalog_failed && custom_selection(setting.key, value) {
-                    continue;
-                }
                 let default = self.local.default_value(setting.key).await;
                 if default.as_ref() != Some(value) {
                     if let Err(error) = replica.seed(setting.key, value.clone()) {
@@ -500,10 +503,6 @@ impl SettingsSync {
                             "Synced setting not offered: key={}, error={error:#}",
                             setting.key
                         );
-                        if setting.key == THEME_CATALOG {
-                            catalog_failed = true;
-                            continue;
-                        }
                     }
                 }
             }
@@ -515,7 +514,7 @@ impl SettingsSync {
                 },
             );
         }
-        state.seeded = !catalog_failed;
+        state.seeded = true;
     }
 
     /// One pass over the synced keys: local edits become writes, account
@@ -549,25 +548,18 @@ impl SettingsSync {
         }
         let state = slot.as_mut().expect("state was just set");
         let before = state.clone();
+        // Keep old local digests. An older host reusing this profile would
+        // otherwise publish an unchanged setting as a new edit on downgrade.
         if !state.seeded {
             self.seed(replica.as_ref(), state).await;
         }
 
         // Local edits first: a value changed here since this device last
         // wrote or applied it is the newest write.
-        let mut catalog_failed = !state.seeded;
-        let mut selection_deferred = false;
         for setting in SYNCED_SETTINGS {
-            if catalog_failed && setting.key == THEME_CATALOG {
-                continue;
-            }
             let Some(value) = self.local_value(setting.key).await else {
                 continue;
             };
-            if catalog_failed && custom_selection(setting.key, &value) {
-                selection_deferred = true;
-                continue;
-            }
             let digest = value_digest(&value);
             let known = state.keys.get(setting.key).cloned().unwrap_or_default();
             if known.digest == digest {
@@ -604,28 +596,14 @@ impl SettingsSync {
                         "Synced setting not written: key={}, error={error:#}",
                         setting.key
                     );
-                    if setting.key == THEME_CATALOG {
-                        catalog_failed = true;
-                    }
                 }
             }
         }
 
         // Account values that changed since this device last saw them.
         let mut applied = Vec::new();
-        // Theme selection is validated against the receiving host's catalog.
-        // The replica may deliver records in any order or in separate batches.
-        let mut entries = replica.entries();
-        entries.sort_by_key(|entry| entry.key == THEME_SELECTION);
-        for entry in entries {
+        for entry in replica.entries() {
             if !is_synced_key(&entry.key) {
-                continue;
-            }
-            // Do not overwrite a pending local catalog or its corresponding
-            // choice with stale records while the replica refuses the write.
-            if (catalog_failed && entry.key == THEME_CATALOG)
-                || (selection_deferred && entry.key == THEME_SELECTION)
-            {
                 continue;
             }
             let known = state.keys.get(&entry.key).cloned().unwrap_or_default();
@@ -647,12 +625,6 @@ impl SettingsSync {
             if current.as_ref().map(value_digest) != Some(value_digest(value)) {
                 match self.local.apply(&entry.key, value).await {
                     Ok(()) => applied.push(entry.key.clone()),
-                    Err(error) if custom_selection(&entry.key, value) => {
-                        log::warn!(
-                            "Custom theme selection not applied, keeping it pending: {error:#}"
-                        );
-                        continue;
-                    }
                     Err(error) => log::warn!(
                         "Account setting not applied: key={}, error={error:#}",
                         entry.key

@@ -776,7 +776,6 @@ function Thread(props: { height: number }) {
           paddingHorizontal: gutter(),
           paddingTop: space.lg,
           paddingBottom: space.lg,
-          backgroundColor: palette().canvas,
           flexShrink: 0,
         }}
       >
@@ -798,7 +797,7 @@ export function OpenBitFunScene() {
   return (
     <View
       testID="openbitfun-scene"
-      style={{ flex: 1, minHeight: 0, backgroundColor: palette().canvas }}
+      style={{ flex: 1, minHeight: 0 }}
       onLayout={event => height.set(event.bounds.size.height)}
     >
       <If when={activeConversationId() ?? ""} else={<NewConversation height={height()} />}>

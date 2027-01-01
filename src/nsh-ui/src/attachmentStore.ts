@@ -9,14 +9,14 @@ import { fleetDeviceById } from "./fleetStore";
 import { basename, formatBytes } from "./format";
 import { isCommandUnavailable } from "./hostCommands";
 import { tr } from "./i18n";
-import { MEDIA_PREVIEW_LIMIT_BYTES, mediaMimeOf } from "./mediaFormats";
+import { mediaMimeOf } from "./mediaFormats";
 import { promptReferenceParts } from "./promptReferences";
 import { activeSessionDevice, activeSessionId, activeWorkspace, activeWorkspaceId, activeWorkspaceRoot, deviceContext } from "./state";
 import { mergeSessionReferences, messageWithSessionReferences, sessionReferenceKey, type SessionReferenceCandidate } from "./sessionReferences";
 import { isRemoteWorkspace } from "./shared/workspaceUtils";
 import { isDesktopLocalShell, isDeviceOnThisMachine } from "./shared/deviceScope";
 import { resolveOpenBitFunFileUri } from "./ui/markdown";
-import { binaryFileHash, writeWorkspaceBinary } from "./workspaceBinaryFile";
+import { binaryFileHash, readWorkspaceBinaryPreview, writeWorkspaceBinary } from "./workspaceBinaryFile";
 import { Clipboard, Picker, signal, untracked } from "nsh";
 
 /**
@@ -31,7 +31,7 @@ export interface AttachmentOwner {
 }
 
 export function isLocalAttachmentPathAllowed(owner?: AttachmentOwner): boolean {
-  if (controllerPort()) return false;
+  if (!isDesktopLocalShell()) return false;
   if (fleetActive()) {
     const targetDevice = owner ? owner.deviceId : activeSessionDevice() || deviceContext();
     if (
@@ -1127,25 +1127,11 @@ function ensureAttachmentImageLoaded(
   attachmentPreviewPending.add(key);
   void (async () => {
     try {
-      try {
-        const meta = await invokeCommand<{ size?: number } | null>("get_file_metadata", {
-          ...(workspaceId ? { workspaceId } : {}),
-          path: filePath,
-        }, route);
-        const size = Number(meta?.size ?? Number.NaN);
-        if (Number.isFinite(size) && size > MEDIA_PREVIEW_LIMIT_BYTES) {
-          setAttachmentPreviewCacheEntry(key, { status: "error" });
-          return;
-        }
-      } catch {
-        // Metadata check is best-effort; proceed to read_file_content.
-      }
-      if (connection !== backendConnection() || viaFleet !== fleetActive()) return;
-      const encoded = await invokeCommand<string>("read_file_content", {
-        ...(workspaceId ? { workspaceId } : {}),
-        filePath,
-        encoding: "base64",
-      }, route);
+      const current = () => connection === backendConnection() && viaFleet === fleetActive();
+      const encoded = await readWorkspaceBinaryPreview(
+        { ...(workspaceId ? { workspaceId } : {}), filePath }, route, { current },
+      );
+      if (!current()) return;
       if (!encoded) {
         setAttachmentPreviewCacheEntry(key, { status: "error" });
         return;
@@ -1198,7 +1184,7 @@ export function sessionToolImagePreview(path: string, owner: AttachmentPreviewOw
  * NSH's `<Image>` refuses `file://` URLs (`access.allows_media`), so path-only
  * attachments (pasted local files, persisted runtime snapshots, and
  * `openbitfun://runtime/...` URIs across local, remote, and peer hosts) are
- * hydrated into `data:` URLs via `read_file_content(..., "base64")`.
+ * hydrated into `data:` URLs through the bounded workspace preview reader.
  */
 export function attachmentPreviewSrc(
   entry: { dataUrl?: string; imagePath?: string; mimeType?: string },

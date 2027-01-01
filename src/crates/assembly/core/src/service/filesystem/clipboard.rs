@@ -580,16 +580,30 @@ async fn stream_peer_file_into(
     Ok(offset)
 }
 
-async fn copy_peer_item_into_destination(
-    host: &dyn FleetControlHost,
-    destination: &Destination<'_>,
+/// Arguments of [`copy_peer_item_into_destination`].
+struct CopyPeerItemIntoDestinationParams<'a> {
+    host: &'a dyn FleetControlHost,
+    destination: &'a Destination<'a>,
     target_is_remote: bool,
-    source_peer: &str,
-    source_workspace_id: Option<&str>,
-    source_path: &str,
-    parent: &str,
+    source_peer: &'a str,
+    source_workspace_id: Option<&'a str>,
+    source_path: &'a str,
+    parent: &'a str,
+}
+
+async fn copy_peer_item_into_destination(
+    params: CopyPeerItemIntoDestinationParams<'_>,
     mut progress: impl FnMut(u64, u64) + Send,
 ) -> Result<bool> {
+    let CopyPeerItemIntoDestinationParams {
+        host,
+        destination,
+        target_is_remote,
+        source_peer,
+        source_workspace_id,
+        source_path,
+        parent,
+    } = params;
     let selection =
         collect_peer_source_tree(host, source_peer, source_workspace_id, source_path).await?;
     let total = selection.total_bytes;
@@ -767,13 +781,15 @@ pub async fn paste_files_with_fleet(
     for (index, source_path) in request.source_paths.iter().enumerate() {
         progress(index, 0, 0);
         match copy_peer_item_into_destination(
-            host,
-            &destination,
-            target_is_remote,
-            peer_id,
-            source_workspace_id,
-            source_path,
-            &request.target_directory,
+            CopyPeerItemIntoDestinationParams {
+                host,
+                destination: &destination,
+                target_is_remote,
+                source_peer: peer_id,
+                source_workspace_id,
+                source_path,
+                parent: &request.target_directory,
+            },
             |done, total| progress(index, done, total),
         )
         .await

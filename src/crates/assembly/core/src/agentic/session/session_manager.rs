@@ -529,17 +529,31 @@ struct TransientSessionHistory {
     context_snapshots: BTreeMap<usize, Vec<Message>>,
 }
 
-fn clear_session_runtime_stores(
-    session_id: &str,
-    context_store: &SessionContextStore,
-    transient_turns: &DashMap<String, TransientSessionHistory>,
-    prompt_cache_store: &SessionPromptCacheStore,
-    token_anchor_store: &TokenAnchorStore,
-    turn_skill_agent_snapshot_store: &TurnSkillAgentSnapshotStore,
-    skill_agent_baseline_override_snapshot_store: &DashMap<String, TurnSkillAgentSnapshot>,
-    review_read_receipt_store: &ReviewReadReceiptStore,
-    evidence_ledger: &SessionEvidenceLedger,
-) {
+/// Arguments of [`clear_session_runtime_stores`].
+struct ClearSessionRuntimeStoresParams<'a> {
+    session_id: &'a str,
+    context_store: &'a SessionContextStore,
+    transient_turns: &'a DashMap<String, TransientSessionHistory>,
+    prompt_cache_store: &'a SessionPromptCacheStore,
+    token_anchor_store: &'a TokenAnchorStore,
+    turn_skill_agent_snapshot_store: &'a TurnSkillAgentSnapshotStore,
+    skill_agent_baseline_override_snapshot_store: &'a DashMap<String, TurnSkillAgentSnapshot>,
+    review_read_receipt_store: &'a ReviewReadReceiptStore,
+    evidence_ledger: &'a SessionEvidenceLedger,
+}
+
+fn clear_session_runtime_stores(params: ClearSessionRuntimeStoresParams<'_>) {
+    let ClearSessionRuntimeStoresParams {
+        session_id,
+        context_store,
+        transient_turns,
+        prompt_cache_store,
+        token_anchor_store,
+        turn_skill_agent_snapshot_store,
+        skill_agent_baseline_override_snapshot_store,
+        review_read_receipt_store,
+        evidence_ledger,
+    } = params;
     context_store.delete_session(session_id);
     transient_turns.remove(session_id);
     prompt_cache_store.delete_session(session_id);
@@ -621,17 +635,19 @@ impl SessionUnloadEffects for SessionManager {
     fn clear_stores(&self, session_id: &str) {
         self.restored_at.remove(session_id);
         self.active_turn_permission_modes.remove(session_id);
-        clear_session_runtime_stores(
+        clear_session_runtime_stores(ClearSessionRuntimeStoresParams {
             session_id,
-            self.context_store.as_ref(),
-            self.transient_turns.as_ref(),
-            self.prompt_cache_store.as_ref(),
-            self.token_anchor_store.as_ref(),
-            self.turn_skill_agent_snapshot_store.as_ref(),
-            self.skill_agent_baseline_override_snapshot_store.as_ref(),
-            self.review_read_receipt_store.as_ref(),
-            self.evidence_ledger.as_ref(),
-        );
+            context_store: self.context_store.as_ref(),
+            transient_turns: self.transient_turns.as_ref(),
+            prompt_cache_store: self.prompt_cache_store.as_ref(),
+            token_anchor_store: self.token_anchor_store.as_ref(),
+            turn_skill_agent_snapshot_store: self.turn_skill_agent_snapshot_store.as_ref(),
+            skill_agent_baseline_override_snapshot_store: self
+                .skill_agent_baseline_override_snapshot_store
+                .as_ref(),
+            review_read_receipt_store: self.review_read_receipt_store.as_ref(),
+            evidence_ledger: self.evidence_ledger.as_ref(),
+        });
         self.edit_constraints_store.remove(session_id);
         cleanup_evicted_or_deleted_session_external_state(
             session_id,
@@ -641,6 +657,62 @@ impl SessionUnloadEffects for SessionManager {
 }
 
 mod native_tool_recovery;
+
+/// Arguments of [`SessionManager::create_session_with_id_and_details_internal`].
+struct CreateSessionWithIdAndDetailsInternalParams {
+    session_id: Option<String>,
+    session_name: String,
+    agent_type: String,
+    config: SessionConfig,
+    created_by: Option<String>,
+    kind: SessionKind,
+    transient: bool,
+}
+
+/// Arguments of [`SessionManager::update_session_model_selection_in_storage_with_routing`].
+#[cfg(test)]
+pub(crate) struct UpdateSessionModelSelectionInStorageWithRoutingParams<'a> {
+    pub(crate) storage_path: Option<&'a Path>,
+    pub(crate) session_id: &'a str,
+    pub(crate) model_id: &'a str,
+    pub(crate) reasoning_preset: Option<&'a str>,
+    pub(crate) routing_mode: Option<&'a str>,
+    pub(crate) include_internal: bool,
+}
+
+/// Arguments of [`SessionManager::start_dialog_turn_with_prepended_messages`].
+pub struct StartDialogTurnWithPrependedMessagesParams<'a> {
+    pub session_id: &'a str,
+    pub agent_type: String,
+    pub user_input: String,
+    pub turn_id: Option<String>,
+    pub image_contexts: Option<Vec<ImageContextData>>,
+    pub prepended_messages: Vec<Message>,
+    pub user_message_metadata: Option<serde_json::Value>,
+}
+
+/// Arguments of [`SessionManager::complete_dialog_turn`].
+pub struct CompleteDialogTurnParams<'a> {
+    pub session_id: &'a str,
+    pub turn_id: &'a str,
+    pub final_response: String,
+    pub new_messages: &'a [Message],
+    pub stats: TurnStats,
+    pub finish_reason: Option<String>,
+    pub has_final_response: Option<bool>,
+}
+
+/// Arguments of [`SessionManager::complete_recovered_dialog_turn`].
+pub struct CompleteRecoveredDialogTurnParams<'a> {
+    pub session_id: &'a str,
+    pub turn_id: &'a str,
+    pub execution_generation: u32,
+    pub final_response: String,
+    pub new_messages: &'a [Message],
+    pub stats: TurnStats,
+    pub finish_reason: Option<String>,
+    pub has_final_response: Option<bool>,
+}
 
 impl SessionManager {
     async fn lock_session_mutation(&self, session_id: &str) -> KeyedAsyncLockGuard {
@@ -946,15 +1018,12 @@ impl SessionManager {
         if session.config.model_binding_policy == SessionModelBindingPolicy::Pool {
             return None;
         }
-        let Some(preset_id) = session
+        let preset_id = session
             .config
             .reasoning_preset
             .as_deref()
             .map(str::trim)
-            .filter(|preset_id| !preset_id.is_empty() && !preset_id.eq_ignore_ascii_case("auto"))
-        else {
-            return None;
-        };
+            .filter(|preset_id| !preset_id.is_empty() && !preset_id.eq_ignore_ascii_case("auto"))?;
         let Some(model) = concrete_model_for_session_selection(ai_config, session) else {
             // Model reconciliation owns unavailable model selectors. Do not
             // erase the preset while the concrete model is unresolved.
@@ -2768,13 +2837,15 @@ impl SessionManager {
         kind: SessionKind,
     ) -> OpenBitFunResult<Session> {
         self.create_session_with_id_and_details_internal(
-            session_id,
-            session_name,
-            agent_type,
-            config,
-            created_by,
-            kind,
-            false,
+            CreateSessionWithIdAndDetailsInternalParams {
+                session_id,
+                session_name,
+                agent_type,
+                config,
+                created_by,
+                kind,
+                transient: false,
+            },
         )
         .await
     }
@@ -2789,13 +2860,15 @@ impl SessionManager {
         kind: SessionKind,
     ) -> OpenBitFunResult<Session> {
         self.create_session_with_id_and_details_internal(
-            session_id,
-            session_name,
-            agent_type,
-            config,
-            created_by,
-            kind,
-            true,
+            CreateSessionWithIdAndDetailsInternalParams {
+                session_id,
+                session_name,
+                agent_type,
+                config,
+                created_by,
+                kind,
+                transient: true,
+            },
         )
         .await
     }
@@ -2822,14 +2895,17 @@ impl SessionManager {
 
     async fn create_session_with_id_and_details_internal(
         &self,
-        session_id: Option<String>,
-        session_name: String,
-        agent_type: String,
-        config: SessionConfig,
-        created_by: Option<String>,
-        kind: SessionKind,
-        transient: bool,
+        params: CreateSessionWithIdAndDetailsInternalParams,
     ) -> OpenBitFunResult<Session> {
+        let CreateSessionWithIdAndDetailsInternalParams {
+            session_id,
+            session_name,
+            agent_type,
+            config,
+            created_by,
+            kind,
+            transient,
+        } = params;
         let mut config = config;
         if openbitfun_agent_tools::framework::is_personal_whiteboard_session(created_by.as_deref())
         {
@@ -4630,12 +4706,14 @@ impl SessionManager {
         validate_binding: impl FnOnce(&Session) -> OpenBitFunResult<()>,
     ) -> OpenBitFunResult<Session> {
         self.update_session_model_selection_in_storage_with_routing(
-            storage_path,
-            session_id,
-            model_id,
-            reasoning_preset,
-            None,
-            include_internal,
+            UpdateSessionModelSelectionInStorageWithRoutingParams {
+                storage_path,
+                session_id,
+                model_id,
+                reasoning_preset,
+                routing_mode: None,
+                include_internal,
+            },
             validate_binding,
         )
         .await
@@ -4644,14 +4722,17 @@ impl SessionManager {
     #[cfg(test)]
     pub(crate) async fn update_session_model_selection_in_storage_with_routing(
         &self,
-        storage_path: Option<&Path>,
-        session_id: &str,
-        model_id: &str,
-        reasoning_preset: Option<&str>,
-        routing_mode: Option<&str>,
-        include_internal: bool,
+        params: UpdateSessionModelSelectionInStorageWithRoutingParams<'_>,
         validate_binding: impl FnOnce(&Session) -> OpenBitFunResult<()>,
     ) -> OpenBitFunResult<Session> {
+        let UpdateSessionModelSelectionInStorageWithRoutingParams {
+            storage_path,
+            session_id,
+            model_id,
+            reasoning_preset,
+            routing_mode,
+            include_internal,
+        } = params;
         self.update_session_model_selection_in_storage_with_options(
             storage_path,
             session_id,
@@ -5705,17 +5786,19 @@ impl SessionManager {
         )
         .await;
         self.active_turn_permission_modes.remove(session_id);
-        clear_session_runtime_stores(
+        clear_session_runtime_stores(ClearSessionRuntimeStoresParams {
             session_id,
-            self.context_store.as_ref(),
-            self.transient_turns.as_ref(),
-            self.prompt_cache_store.as_ref(),
-            self.token_anchor_store.as_ref(),
-            self.turn_skill_agent_snapshot_store.as_ref(),
-            self.skill_agent_baseline_override_snapshot_store.as_ref(),
-            self.review_read_receipt_store.as_ref(),
-            self.evidence_ledger.as_ref(),
-        );
+            context_store: self.context_store.as_ref(),
+            transient_turns: self.transient_turns.as_ref(),
+            prompt_cache_store: self.prompt_cache_store.as_ref(),
+            token_anchor_store: self.token_anchor_store.as_ref(),
+            turn_skill_agent_snapshot_store: self.turn_skill_agent_snapshot_store.as_ref(),
+            skill_agent_baseline_override_snapshot_store: self
+                .skill_agent_baseline_override_snapshot_store
+                .as_ref(),
+            review_read_receipt_store: self.review_read_receipt_store.as_ref(),
+            evidence_ledger: self.evidence_ledger.as_ref(),
+        });
         self.edit_constraints_store.remove(session_id);
         cleanup_evicted_or_deleted_session_external_state(
             session_id,
@@ -6922,17 +7005,19 @@ impl SessionManager {
 
         // 3. Publish the recovered runtime context only after migrations are durable.
         if session_already_in_memory {
-            clear_session_runtime_stores(
+            clear_session_runtime_stores(ClearSessionRuntimeStoresParams {
                 session_id,
-                self.context_store.as_ref(),
-                self.transient_turns.as_ref(),
-                self.prompt_cache_store.as_ref(),
-                self.token_anchor_store.as_ref(),
-                self.turn_skill_agent_snapshot_store.as_ref(),
-                self.skill_agent_baseline_override_snapshot_store.as_ref(),
-                self.review_read_receipt_store.as_ref(),
-                self.evidence_ledger.as_ref(),
-            );
+                context_store: self.context_store.as_ref(),
+                transient_turns: self.transient_turns.as_ref(),
+                prompt_cache_store: self.prompt_cache_store.as_ref(),
+                token_anchor_store: self.token_anchor_store.as_ref(),
+                turn_skill_agent_snapshot_store: self.turn_skill_agent_snapshot_store.as_ref(),
+                skill_agent_baseline_override_snapshot_store: self
+                    .skill_agent_baseline_override_snapshot_store
+                    .as_ref(),
+                review_read_receipt_store: self.review_read_receipt_store.as_ref(),
+                evidence_ledger: self.evidence_ledger.as_ref(),
+            });
         }
         self.evidence_ledger
             .replace_session(session_id, restored_evidence_events)
@@ -8021,14 +8106,17 @@ impl SessionManager {
 
     pub async fn start_dialog_turn_with_prepended_messages(
         &self,
-        session_id: &str,
-        agent_type: String,
-        user_input: String,
-        turn_id: Option<String>,
-        image_contexts: Option<Vec<ImageContextData>>,
-        prepended_messages: Vec<Message>,
-        user_message_metadata: Option<serde_json::Value>,
+        params: StartDialogTurnWithPrependedMessagesParams<'_>,
     ) -> OpenBitFunResult<String> {
+        let StartDialogTurnWithPrependedMessagesParams {
+            session_id,
+            agent_type,
+            user_input,
+            turn_id,
+            image_contexts,
+            prepended_messages,
+            user_message_metadata,
+        } = params;
         let user_message =
             if let Some(images) = image_contexts.as_ref().filter(|v| !v.is_empty()).cloned() {
                 Message::user_multimodal(user_input.clone(), images)
@@ -8269,8 +8357,11 @@ impl SessionManager {
         turn.end_time = Some(timestamp);
         turn.duration_ms = Some(0);
         turn.status = TurnStatus::Completed;
-        turn.model_rounds =
-            Self::build_model_rounds_from_messages(&[assistant.clone()], exchange_id, timestamp);
+        turn.model_rounds = Self::build_model_rounds_from_messages(
+            std::slice::from_ref(&assistant),
+            exchange_id,
+            timestamp,
+        );
         let persist = self.config.enable_persistence && self.should_persist_session(&session);
         // A failed write leaves the in-memory ledger untouched and can be retried.
         if persist {
@@ -8753,14 +8844,17 @@ impl SessionManager {
     /// Complete a dialog turn in its history owner.
     pub async fn complete_dialog_turn(
         &self,
-        session_id: &str,
-        turn_id: &str,
-        final_response: String,
-        new_messages: &[Message],
-        stats: TurnStats,
-        finish_reason: Option<String>,
-        has_final_response: Option<bool>,
+        params: CompleteDialogTurnParams<'_>,
     ) -> OpenBitFunResult<()> {
+        let CompleteDialogTurnParams {
+            session_id,
+            turn_id,
+            final_response,
+            new_messages,
+            stats,
+            finish_reason,
+            has_final_response,
+        } = params;
         if !self.should_persist_session_id(session_id)
             && !self.transient_turns.contains_key(session_id)
         {
@@ -9208,15 +9302,18 @@ impl SessionManager {
     /// produced by the current execution generation.
     pub async fn complete_recovered_dialog_turn(
         &self,
-        session_id: &str,
-        turn_id: &str,
-        execution_generation: u32,
-        final_response: String,
-        new_messages: &[Message],
-        stats: TurnStats,
-        finish_reason: Option<String>,
-        has_final_response: Option<bool>,
+        params: CompleteRecoveredDialogTurnParams<'_>,
     ) -> OpenBitFunResult<()> {
+        let CompleteRecoveredDialogTurnParams {
+            session_id,
+            turn_id,
+            execution_generation,
+            final_response,
+            new_messages,
+            stats,
+            finish_reason,
+            has_final_response,
+        } = params;
         let token_usage = self.load_turn_token_usage(session_id, turn_id).await?;
         let _mutation_guard = self.acquire_session_mutation(session_id).await?;
         let workspace_path = self
@@ -9942,11 +10039,13 @@ impl SessionManager {
                     metadata.get(INTERRUPTED_TURN_REASONING_PRESET_METADATA_KEY)
                 }) {
                     Some(serde_json::Value::Null) => None,
-                    Some(serde_json::Value::String(value)) => value
-                        .trim()
-                        .is_empty()
-                        .then_some(None)
-                        .unwrap_or_else(|| Some(value.trim().to_string())),
+                    Some(serde_json::Value::String(value)) => {
+                        if value.trim().is_empty() {
+                            None
+                        } else {
+                            Some(value.trim().to_string())
+                        }
+                    }
                     _ => return Err(OpenBitFunError::Validation(
                         "Interrupted turn has no frozen reasoning preset; start a new turn instead"
                             .to_string(),
@@ -9970,11 +10069,13 @@ impl SessionManager {
                 metadata.get(INTERRUPTED_TURN_REASONING_SELECTION_METADATA_KEY)
             }) {
                 Some(serde_json::Value::Null) => None,
-                Some(serde_json::Value::String(value)) => value
-                    .trim()
-                    .is_empty()
-                    .then_some(None)
-                    .unwrap_or_else(|| Some(value.trim().to_string())),
+                Some(serde_json::Value::String(value)) => {
+                    if value.trim().is_empty() {
+                        None
+                    } else {
+                        Some(value.trim().to_string())
+                    }
+                }
                 _ => return Err(OpenBitFunError::Validation(
                     "Interrupted turn has no frozen reasoning selection; start a new turn instead"
                         .to_string(),

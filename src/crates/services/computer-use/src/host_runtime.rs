@@ -37,6 +37,7 @@ fn platform_availability() -> Result<(), String> {
         fn CGSessionCopyCurrentDictionary() -> *const std::ffi::c_void;
     }
     // Copy follows the CF ownership rule. No capture or permission prompting.
+    // SAFETY: takes no arguments and returns null or a +1 dictionary.
     let session = unsafe { CGSessionCopyCurrentDictionary() };
     if session.is_null() {
         return Err(
@@ -44,6 +45,7 @@ fn platform_availability() -> Result<(), String> {
                 .into(),
         );
     }
+    // SAFETY: `session` was null-checked and is the +1 reference from the copy.
     unsafe { CFRelease(session) };
     Ok(())
 }
@@ -99,6 +101,8 @@ pub fn join<T: Send + 'static>(worker: JoinHandle<T>) -> std::thread::Result<T> 
             ) -> i32;
         }
         while !worker.is_finished() {
+            // SAFETY: the mode is a constant of CoreFoundation, and the call runs the loop of the
+            // current thread only.
             unsafe {
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
             }
@@ -116,7 +120,11 @@ pub fn initialize() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     dispatch::Queue::main().exec_sync(|| {
         let app: *mut objc2::runtime::AnyObject =
+            // SAFETY: `sharedApplication` takes no arguments, and this closure runs on the main
+            // queue as AppKit requires.
             unsafe { objc2::msg_send![objc2::class!(NSApplication), sharedApplication] };
+        // SAFETY: `app` is the shared application, and the policy is passed as an `NSInteger`; this
+        // closure runs on the main queue.
         let _: bool = unsafe { objc2::msg_send![app, setActivationPolicy: 2isize] };
     });
     Ok(())

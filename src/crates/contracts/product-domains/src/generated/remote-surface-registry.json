@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "fnv1a64:c3df67390bba74cf",
+  "digest": "fnv1a64:d7aa57340dc49d12",
   "capabilities": {
     "ids": [
       "model_routing_v1",
@@ -21,6 +21,7 @@
       "control_conversation_reset_v1",
       "targeted_session_rollback",
       "token_usage_statistics",
+      "editor_ai_usage_v1",
       "model_channel_routing_v1",
       "responses_websocket_v1",
       "miniapp_agent_context_files_v1",
@@ -90,6 +91,7 @@
       "control_conversation_reset_v1",
       "targeted_session_rollback",
       "token_usage_statistics",
+      "editor_ai_usage_v1",
       "model_channel_routing_v1",
       "responses_websocket_v1",
       "miniapp_agent_context_files_v1",
@@ -158,6 +160,7 @@
       "btw_model_defaults_v1",
       "targeted_session_rollback",
       "token_usage_statistics",
+      "editor_ai_usage_v1",
       "model_channel_routing_v1",
       "responses_websocket_v1",
       "product_control_v1",
@@ -884,6 +887,17 @@
       "id": "btw_cancel",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "build_search_tree",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "proxied"
       },
@@ -3105,6 +3119,17 @@
       }
     },
     {
+      "id": "get_directory_chains",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
       "id": "get_directory_children",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
@@ -3119,6 +3144,17 @@
       "id": "get_directory_children_paginated",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "get_document_outline",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "proxied"
       },
@@ -4150,6 +4186,17 @@
       }
     },
     {
+      "id": "git_commit_and_push",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
       "id": "git_create_branch",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
@@ -4184,6 +4231,17 @@
     },
     {
       "id": "git_get_branches",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "git_get_change_overview",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
       "peer": {
@@ -4293,6 +4351,17 @@
       }
     },
     {
+      "id": "git_get_stash_files",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
       "id": "git_get_status",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
@@ -4316,6 +4385,17 @@
     },
     {
       "id": "git_is_repository",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "git_list_stashes",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
       "peer": {
@@ -4404,6 +4484,50 @@
     },
     {
       "id": "git_resolve_revision",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "git_stage_lines",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "git_stash_apply",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "git_stash_drop",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "git_stash_push",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
       "peer": {
@@ -9898,6 +10022,12 @@
       }
     },
     {
+      "id": "build_search_tree",
+      "route": {
+        "kind": "by_target"
+      }
+    },
+    {
       "id": "cancel_acp_dialog_turn",
       "route": {
         "kind": "by_owner",
@@ -10871,6 +11001,14 @@
       }
     },
     {
+      "id": "get_directory_chains",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
       "id": "get_directory_children",
       "route": {
         "kind": "by_owner",
@@ -10884,6 +11022,12 @@
         "kind": "by_owner",
         "entity": "workspace",
         "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "get_document_outline",
+      "route": {
+        "kind": "by_target"
       }
     },
     {
@@ -11523,6 +11667,14 @@
       }
     },
     {
+      "id": "git_commit_and_push",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
       "id": "git_create_branch",
       "route": {
         "kind": "by_owner",
@@ -11548,6 +11700,14 @@
     },
     {
       "id": "git_get_branches",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "git_get_change_overview",
       "route": {
         "kind": "by_owner",
         "entity": "workspace",
@@ -11627,6 +11787,14 @@
       }
     },
     {
+      "id": "git_get_stash_files",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
       "id": "git_get_status",
       "route": {
         "kind": "by_owner",
@@ -11644,6 +11812,14 @@
     },
     {
       "id": "git_is_repository",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "git_list_stashes",
       "route": {
         "kind": "by_owner",
         "entity": "workspace",
@@ -11708,6 +11884,38 @@
     },
     {
       "id": "git_resolve_revision",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "git_stage_lines",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "git_stash_apply",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "git_stash_drop",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "git_stash_push",
       "route": {
         "kind": "by_owner",
         "entity": "workspace",

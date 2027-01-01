@@ -16,7 +16,7 @@ export function ModelFilterField(props: SearchFieldProps & { onEscapeActive?: (a
       // NSH web can also send Dialog.onCancel for this same key. Keep the
       // enclosing dialog's Escape handler suspended until dispatch finishes.
       clear = setTimeout(() => props.onChange(""), 0);
-    });
+    }, { occludesNativeSurface: false });
     return () => {
       if (clear !== undefined) clearTimeout(clear);
       unregister();

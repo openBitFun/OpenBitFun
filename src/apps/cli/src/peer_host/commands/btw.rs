@@ -5,6 +5,7 @@
 //! a side question on a Desktop host. Peer ownership follows the dialog turn
 //! contract: it is registered before submission and released if that fails.
 
+use openbitfun_core::agentic::StartBtwTurnParams;
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
@@ -225,21 +226,23 @@ pub(crate) async fn btw_ask_stream(state: &PeerHostState, args: &Value) -> Resul
     let parent_session_id = request.session_id.clone();
     let generation = start_owned_turn(&state.turns, &turn, || async move {
         submit
-            .start_btw_turn(
-                &request_id,
-                &parent_session_id,
-                &child,
-                request.child_session_name.as_deref(),
-                &request.question,
-                DialogSubmissionPolicy::for_source(DialogTriggerSource::DesktopUi),
-                request.model_id.as_deref(),
-                request.image_contexts,
-                request.parent_dialog_turn_id.as_deref(),
-                request.parent_turn_index,
-                metadata,
-                request.initial_model_selection,
-                request.initial_model_target,
-            )
+            .start_btw_turn(StartBtwTurnParams {
+                request_id: &request_id,
+                parent_session_id: &parent_session_id,
+                child_session_id: &child,
+                child_session_name: request.child_session_name.as_deref(),
+                question: &request.question,
+                submission_policy: DialogSubmissionPolicy::for_source(
+                    DialogTriggerSource::DesktopUi,
+                ),
+                model_id: request.model_id.as_deref(),
+                image_contexts: request.image_contexts,
+                parent_dialog_turn_id: request.parent_dialog_turn_id.as_deref(),
+                parent_turn_index: request.parent_turn_index,
+                user_message_metadata: metadata,
+                initial_model_selection: request.initial_model_selection,
+                initial_model_target: request.initial_model_target,
+            })
             .await
             .map(|_| ())
             .map_err(|error| error.to_string())

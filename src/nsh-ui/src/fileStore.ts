@@ -12,7 +12,7 @@ import { fleetDeviceById } from "./fleetStore";
 import { HostCommandUnavailableError } from "./hostCommands";
 import { holdGitStatusLive } from "./gitStatusLive";
 import { isDesktopLocalShell, isRemotePeerContext } from "./shared/deviceScope";
-import { errorMessageOf, isTransferCancelled } from "./shared/errorUtils";
+import { errorMessageOf, isFileContentTooLarge, isTransferCancelled } from "./shared/errorUtils";
 import { inferCodeLanguage } from "./fileSyntax";
 import { mediaMimeOf, MEDIA_PREVIEW_LIMIT_BYTES } from "./mediaFormats";
 import { invalidateMarkdownMediaCache } from "./ui/markdownMedia";
@@ -20,7 +20,7 @@ import { readFileWithEncoding, type EditorFileByteIdentity, type EditorFileEncod
 import { localizeHostError, tr } from "./i18n";
 import { dismissToast, pushToast } from "./ui/overlays";
 import { rendererAssets } from "./documentRenderers";
-import { binaryFileHash, exportWorkspaceBinary, writeWorkspaceBinary } from "./workspaceBinaryFile";
+import { binaryFileHash, exportWorkspaceBinary, isWorkspaceFileMissing, PreviewTooLarge, readWorkspaceBinaryPreview, writeWorkspaceBinary } from "./workspaceBinaryFile";
 import {
   dirnameOfPath,
   fileUrlToPath,
@@ -40,6 +40,7 @@ import {
   getGitStatus,
   pasteFleetWorkspaceFiles,
   pasteWorkspaceFiles,
+  pinnedFileRoute,
   readFileContent,
   renameWorkspaceFile,
   sameGitStatus,
@@ -52,6 +53,7 @@ import {
   toolDeviceId as deviceContext,
   toolDeviceScopeKey as currentDeviceScopeKey,
   toolFleetRoute,
+  toolScopeSignature,
   toolWorkspace as activeWorkspace,
   toolWorkspaceId as activeWorkspaceId,
   toolWorkspaceRoot as activeWorkspaceRoot,
@@ -103,6 +105,20 @@ export interface SearchHit {
 }
 
 export const dirChildren = signal<Record<string, WorkspaceEntry[]>>({});
+export const directoryChains = signal<Readonly<Record<string, readonly string[]>>>({});
+/** A compact row can name a folder that neither it nor its parent has listed. */
+export const knownDirectoryPaths = computed(() => {
+  const chains = directoryChains();
+  const directories = new Set<string>();
+  for (const entries of Object.values(dirChildren())) {
+    for (const entry of entries) {
+      if (!entry.isDirectory) continue;
+      directories.add(entry.path);
+      for (const path of chains[entry.path] ?? []) directories.add(path);
+    }
+  }
+  return directories;
+});
 export const expandedDirs = signal<string[]>([]);
 export const selectedPath = signal<string | null>(null);
 export const openFile = signal<OpenFile | null>(null);
@@ -227,7 +243,7 @@ export interface FileDraft {
 
 /** Disk identity read through `get_file_metadata` (local and remote alike). */
 export interface DiskVersion {
-  modified: number;
+  modified?: number;
   size: number;
 }
 
@@ -404,16 +420,18 @@ function parentOf(path: string): string {
   return dirnameOf(path) || activeWorkspaceRoot();
 }
 
-/** The disk identity of `path`, or null when the host cannot say (older peer, deleted file). */
-async function readDiskVersion(workspaceId: string, path: string): Promise<DiskVersion | null> {
+/** A host without metadata can still enforce the read limit in read_file_content. */
+async function readDiskVersion(workspaceId: string, path: string, route = toolFleetRoute()): Promise<DiskVersion | null> {
   try {
-    const raw = await invokeCommand<Record<string, unknown> | null>("get_file_metadata", { workspaceId, path }, toolFleetRoute());
+    const raw = await invokeCommand<Record<string, unknown> | null>("get_file_metadata", { workspaceId, path }, route);
+    // Some owners report a size without an mtime. It still bounds a whole-file read.
+    const size = Number(raw?.size ?? Number.NaN);
+    if (!Number.isFinite(size) || size < 0) return null;
     const modified = Number(raw?.modified ?? raw?.lastModified ?? Number.NaN);
-    if (!Number.isFinite(modified)) return null;
-    const size = Number(raw?.size ?? 0);
-    return { modified, size: Number.isFinite(size) ? size : 0 };
-  } catch {
-    return null;
+    return Number.isFinite(modified) ? { modified, size } : { size };
+  } catch (error) {
+    if (error instanceof HostCommandUnavailableError && error.command === "get_file_metadata") return null;
+    throw error;
   }
 }
 
@@ -504,6 +522,16 @@ export async function loadDirectory(path: string): Promise<void> {
   await loadDirectories([path]);
 }
 
+/** Keep multi-step explorer actions on their original connection, device and root. */
+export function pinDirectoryRoute() {
+  const scope = toolScopeSignature();
+  const route = pinnedFileRoute(toolFleetRoute());
+  return {
+    ...route,
+    isCurrent: () => toolScopeSignature() === scope && (route.isCurrent?.() ?? true),
+  };
+}
+
 function sameEntries(left: ReadonlyArray<WorkspaceEntry> | undefined, right: ReadonlyArray<WorkspaceEntry>): boolean {
   if (!left || left.length !== right.length) return false;
   for (let index = 0; index < right.length; index += 1) {
@@ -523,12 +551,12 @@ function sameEntries(left: ReadonlyArray<WorkspaceEntry> | undefined, right: Rea
 export async function loadDirectories(paths: ReadonlyArray<string>): Promise<void> {
   const workspaceId = activeWorkspaceId();
   if (!workspaceId || paths.length === 0) return;
-  const scope = currentWorkspaceKey();
+  const route = pinDirectoryRoute();
   const unique = [...new Set(paths)];
   const results = await Promise.all(
     unique.map(async path => {
       try {
-        const entries = await getDirectoryChildren(workspaceId, path, toolFleetRoute());
+        const entries = await getDirectoryChildren(workspaceId, path, route);
         return { path, entries: sortEntries(Array.isArray(entries) ? entries : []), error: null as unknown };
       } catch (error) {
         return { path, entries: null, error };
@@ -536,7 +564,7 @@ export async function loadDirectories(paths: ReadonlyArray<string>): Promise<voi
     }),
   );
   // The workspace changed while reading: its tree is no longer on screen.
-  if (currentWorkspaceKey() !== scope) return;
+  if (!route.isCurrent()) return;
   const current = dirChildren();
   let next: Record<string, WorkspaceEntry[]> | null = null;
   for (const result of results) {
@@ -649,19 +677,36 @@ export const LARGE_FILE_BYTES = 1024 * 1024;
  */
 const INLINE_TEXT_HARD_LIMIT_BYTES = 10 * 1024 * 1024;
 
+class EditorSizeError extends Error {}
+
+function editorReadTooLarge(error: unknown): boolean {
+  return error instanceof EditorSizeError || isFileContentTooLarge(error);
+}
+
+/** Preflight every full read, including a previously small file that grew on disk. */
 async function readEditorText(workspaceId: string, path: string, encoding?: EditorFileEncoding) {
-  if (encoding) return readFileWithEncoding(workspaceId, path, encoding, deviceContext());
-  return { content: (await readFileContent(workspaceId, path, undefined, toolFleetRoute())) ?? "", byteIdentity: undefined };
+  const ticket = openTicket;
+  const route = pinnedFileRoute(toolFleetRoute());
+  const version = await readDiskVersion(workspaceId, path, route);
+  if (ticket !== openTicket) return null;
+  const size = version?.size ?? knownSizeOf(path);
+  if (size !== undefined && size > INLINE_TEXT_HARD_LIMIT_BYTES) throw new EditorSizeError(previewSizeNotice(size));
+  const snapshot = encoding
+    ? await readFileWithEncoding(workspaceId, path, encoding, INLINE_TEXT_HARD_LIMIT_BYTES, route)
+    : { content: (await readFileContent(workspaceId, path, INLINE_TEXT_HARD_LIMIT_BYTES, route)) ?? "", byteIdentity: undefined };
+  return { snapshot, version };
 }
 
 export const canReopenWithEncoding = computed(() => {
   const file = openFile();
-  return Boolean(file && file.kind !== "diff" && EDITABLE_VIEW_KINDS.has(previewKindOf(file.path)));
+  return Boolean(file && file.kind !== "diff" && !(file.kind === "binary" && file.large) &&
+    EDITABLE_VIEW_KINDS.has(previewKindOf(file.path)));
 });
 
 let encodingReadTicket = 0;
 
 function encodingErrorMessage(error: unknown): string {
+  if (isFileContentTooLarge(error)) return tr("files.contentTooLarge");
   const message = errorMessageOf(error);
   if (message.includes("FILE_ENCODING_UNSUPPORTED")) return tr("files.encodingUnsupported");
   if (message.includes("FILE_ENCODING_INVALID")) return tr("files.encodingInvalid");
@@ -678,11 +723,9 @@ export async function reopenWithEncoding(encoding: EditorFileEncoding): Promise<
   const stillCurrent = () => ticket === openTicket && request === encodingReadTicket && openFile() === file &&
     !hasUnsavedEdit() && !fileSaving();
   try {
-    const [snapshot, version] = await Promise.all([
-      readFileWithEncoding(workspaceId, file.path, encoding, deviceContext()),
-      readDiskVersion(workspaceId, file.path),
-    ]);
-    if (!stillCurrent()) return false;
+    const result = await readEditorText(workspaceId, file.path, encoding);
+    if (!result || !stillCurrent()) return false;
+    const { snapshot, version } = result;
     const kind = previewKindOf(file.path);
     const large = (version?.size ?? knownSizeOf(file.path) ?? snapshot.content.length) > LARGE_FILE_BYTES;
     const wasEditing = editingContent() !== null;
@@ -700,13 +743,13 @@ export async function reopenWithEncoding(encoding: EditorFileEncoding): Promise<
 
 let openingFile: { path: string; ticket: number; promise: Promise<void> } | null = null;
 
-export async function openFileAt(path: string): Promise<void> {
+export async function openFileAt(path: string, reload = false): Promise<void> {
   const workspaceId = activeWorkspaceId() ?? "";
   const isAbsolute = path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
   if (!workspaceId && !isAbsolute) return;
   if (openingFile?.path === path && openingFile.ticket === openTicket) return openingFile.promise;
   const ticket = ++openTicket;
-  const promise = readFileForTab(workspaceId, path, ticket);
+  const promise = readFileForTab(workspaceId, path, ticket, reload);
   openingFile = { path, ticket, promise };
   try {
     await promise;
@@ -715,80 +758,36 @@ export async function openFileAt(path: string): Promise<void> {
   }
 }
 
-async function readFileForTab(workspaceId: string, path: string, ticket: number): Promise<void> {
+async function readFileForTab(workspaceId: string, path: string, ticket: number, reload: boolean): Promise<void> {
   stashActiveDraft();
   selectedPath.set(path);
   ensureTab(path);
   const kind = previewKindOf(path);
   const name = basename(path);
-  if (kind === "image" || kind === "video" || kind === "audio") {
-    // Media travels as base64 inside the command result, so always enforce the
-    // byte limit even when the file was opened outside a cached directory listing.
+  if (kind === "pdf" && !pdfPreviewSupported()) {
+    openFile.set({ path, name, kind, language: "", content: "" });
+    return;
+  }
+  if (kind === "image" || kind === "video" || kind === "audio" || kind === "pdf") {
+    const route = toolFleetRoute();
     await runStep(async () => {
       try {
-        let size = knownSizeOf(path);
-        if (size === undefined) {
-          const meta = await invokeCommand<{ size?: number }>("get_file_metadata", { workspaceId, path }, toolFleetRoute());
-          if (ticket !== openTicket) return;
-          size = meta?.size;
-        }
-        if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
-          throw new Error(tr("files.mediaSizeUnknown"));
-        }
-        if (size > MEDIA_PREVIEW_LIMIT_BYTES) throw new Error(previewSizeNotice(size));
-        const encoded = await readFileContent(workspaceId, path, "base64", toolFleetRoute());
+        const size = knownSizeOf(path);
+        if (size !== undefined && size > MEDIA_PREVIEW_LIMIT_BYTES) throw new PreviewTooLarge(size);
+        const encoded = await readWorkspaceBinaryPreview(
+          { ...(workspaceId ? { workspaceId } : {}), filePath: path }, route, { current: () => ticket === openTicket },
+        );
         if (ticket !== openTicket) return;
-        if (!encoded) throw new Error(tr("files.emptyMedia"));
-        const bytes = encoded.length / 4 * 3 - (encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0);
-        if (bytes > MEDIA_PREVIEW_LIMIT_BYTES) throw new Error(previewSizeNotice(bytes));
+        if (!encoded && kind !== "pdf") throw new Error(tr("files.emptyMedia"));
         openFile.set({
-          path,
-          name,
-          kind,
-          language: "",
-          content: `data:${mediaMimeOf(path)};base64,${encoded}`,
+          path, name, kind, language: "",
+          content: kind === "pdf" ? encoded : `data:${mediaMimeOf(path)};base64,${encoded}`,
           previewRevision: ticket,
         });
       } catch (error) {
         if (ticket !== openTicket) return;
-        const message = errorMessageOf(error);
-        openFile.set({ path, name, kind: "binary", language: "", content: "", note: message });
-      }
-    });
-    return;
-  }
-  if (kind === "pdf") {
-    if (!pdfPreviewSupported()) {
-      openFile.set({ path, name, kind, language: "", content: "" });
-      return;
-    }
-    let size = knownSizeOf(path);
-    if (size === undefined) {
-      const meta = await readDiskVersion(workspaceId, path);
-      if (ticket !== openTicket) return;
-      size = meta?.size;
-    }
-    if (size !== undefined && size > MEDIA_PREVIEW_LIMIT_BYTES) {
-      openFile.set({
-        path,
-        name,
-        kind: "binary",
-        language: "",
-        content: "",
-        note: previewSizeNotice(size),
-      });
-      return;
-    }
-    // Read through the host as base64, so a remote workspace's PDF shows too.
-    await runStep(async () => {
-      try {
-        const encoded = await readFileContent(workspaceId, path, "base64", toolFleetRoute());
-        if (ticket !== openTicket) return;
-        openFile.set({ path, name, kind, language: "", content: encoded ?? "", previewRevision: ticket });
-      } catch (error) {
-        if (ticket !== openTicket) return;
-        const message = error instanceof Error ? error.message : String(error);
-        openFile.set({ path, name, kind: "binary", language: "", content: "", note: message });
+        const note = error instanceof PreviewTooLarge ? previewSizeNotice(error.size) : localizeHostError(error);
+        openFile.set({ path, name, kind: "binary", language: "", content: "", note });
       }
     });
     return;
@@ -796,7 +795,7 @@ async function readFileForTab(workspaceId: string, path: string, ticket: number)
   if (kind === "document" || kind === "archive") {
     let size = knownSizeOf(path);
     if (size === undefined) {
-      const meta = await readDiskVersion(workspaceId, path);
+      const meta = await readDiskVersion(workspaceId, path).catch(() => null);
       if (ticket !== openTicket) return;
       size = meta?.size;
     }
@@ -847,80 +846,45 @@ async function readFileForTab(workspaceId: string, path: string, ticket: number)
   await runStep(async () => {
     const stashed = drafts()[path];
     const encoding = editorOptionsByPath()[path]?.encoding;
-    let content: string | null = null;
-    let byteIdentity: EditorFileByteIdentity | undefined;
+    let result: Awaited<ReturnType<typeof readEditorText>> = null;
     let readError: unknown = null;
-    let version: DiskVersion | null = null;
-    if (!stashed) {
-      const preSize = knownSizeOf(path);
-      if (preSize !== undefined && preSize > INLINE_TEXT_HARD_LIMIT_BYTES) {
-        openFile.set({
-          path,
-          name,
-          kind: "binary",
-          language: "",
-          content: "",
-          note: previewSizeNotice(preSize),
-        });
-        return;
+    try {
+      const cachedSize = knownSizeOf(path);
+      if (!stashed && !reload && cachedSize !== undefined && cachedSize > INLINE_TEXT_HARD_LIMIT_BYTES) {
+        throw new EditorSizeError(previewSizeNotice(cachedSize));
       }
-      version = await readDiskVersion(workspaceId, path);
-      if (ticket !== openTicket) return;
-      if (version && version.size > INLINE_TEXT_HARD_LIMIT_BYTES) {
-        openFile.set({
-          path,
-          name,
-          kind: "binary",
-          language: "",
-          content: "",
-          note: previewSizeNotice(version.size),
-        });
-        return;
-      }
-      try {
-        const snapshot = await readEditorText(workspaceId, path, encoding);
-        ({ content, byteIdentity } = snapshot);
-      } catch (error) {
-        readError = error;
-      }
-    } else {
-      try {
-        const [snapshot, diskVersion] = await Promise.all([
-          readEditorText(workspaceId, path, encoding),
-          readDiskVersion(workspaceId, path),
-        ]);
-        ({ content, byteIdentity } = snapshot);
-        version = diskVersion;
-      } catch (error) {
-        readError = error;
-      }
+      result = await readEditorText(workspaceId, path, encoding);
+    } catch (error) {
+      readError = error;
     }
     if (ticket !== openTicket) return;
-    const size = version?.size ?? knownSizeOf(path) ?? (content ?? "").length;
-    const large = size > LARGE_FILE_BYTES;
-    if (stashed) {
-      // The draft wins: it is reopened over the disk text it was typed against,
-      // and a disk copy that moved on meanwhile is flagged, never merged silently.
-      setDraft(path, null);
+    if (stashed) setDraft(path, null);
+    if (stashed && (!reload || !result)) {
+      // Keep the draft and its original base until a requested reload succeeds.
+      const large = (stashed.version?.size ?? stashed.base.length) > LARGE_FILE_BYTES;
       openFile.set({ path, name, kind, language: languageOf(path), content: stashed.base, byteIdentity: stashed.byteIdentity, large });
       diskVersions.set(path, stashed.version);
       editingContent.set(stashed.text);
-      if (readError) setChangedOnDisk(path, version || errorMessageOf(readError).includes("FILE_ENCODING_") ? "modified" : "deleted");
-      else if (content !== null && (!sameDiskText(content, stashed.base) ||
-        byteIdentity?.sha256 !== stashed.byteIdentity?.sha256)) setChangedOnDisk(path, "modified");
+      if (!result) {
+        setChangedOnDisk(path, isWorkspaceFileMissing(readError) ? "deleted" : "modified");
+        if (reload) pushToast(localizeHostError(encodingErrorMessage(readError)), "error");
+      } else if (!sameDiskText(result.snapshot.content, stashed.base) ||
+        result.snapshot.byteIdentity?.sha256 !== stashed.byteIdentity?.sha256) setChangedOnDisk(path, "modified");
       return;
     }
-    if (readError) {
-      const message = encodingErrorMessage(readError);
-      openFile.set({ path, name, kind: "binary", language: "", content: "", note: message });
+    if (!result) {
+      openFile.set({ path, name, kind: "binary", language: "", content: "",
+        large: editorReadTooLarge(readError), note: encodingErrorMessage(readError) });
       return;
     }
+    const { snapshot, version } = result;
+    const large = (version?.size ?? knownSizeOf(path) ?? snapshot.content.length) > LARGE_FILE_BYTES;
     diskVersions.set(path, version);
     setChangedOnDisk(path, null);
-    openFile.set({ path, name, kind, language: languageOf(path), content: content ?? "", byteIdentity, large });
+    openFile.set({ path, name, kind, language: languageOf(path), ...snapshot, large });
     // Code, text, and Markdown open straight into an editable draft (clean until modified);
     // oversized files (> LARGE_FILE_BYTES) stay read-only until the user opts in.
-    if (EDIT_ON_OPEN_KINDS.has(kind) && !large) editingContent.set(content ?? "");
+    if (EDIT_ON_OPEN_KINDS.has(kind) && !large) editingContent.set(snapshot.content);
   });
 }
 
@@ -931,51 +895,41 @@ export async function reloadFromDisk(path: string): Promise<void> {
   saveConflict.set(null);
   confirmingEncodingSave.set(null);
   setChangedOnDisk(path, null);
-  setDraft(path, null);
   invalidateMarkdownMediaCache();
-  if (openFile()?.path === path) editingContent.set(null);
-  await openFileAt(path);
+  await openFileAt(path, true);
 }
 
 /** Keeps the draft and adopts the current disk copy as its base, so the next save overwrites it. */
 export async function keepDraftOverDisk(path: string): Promise<void> {
   const workspaceId = activeWorkspaceId();
-  setChangedOnDisk(path, null);
   if (!workspaceId) return;
   const file = openFile();
   if (file?.path !== path) return;
   const ticket = openTicket;
   try {
-    const [snapshot, version] = await Promise.all([
-      readEditorText(workspaceId, path, file.byteIdentity?.encoding),
-      readDiskVersion(workspaceId, path),
-    ]);
-    if (openFile() !== file || ticket !== openTicket) return;
+    const result = await readEditorText(workspaceId, path, file.byteIdentity?.encoding);
+    if (!result || openFile() !== file || ticket !== openTicket) return;
+    const { snapshot, version } = result;
+    setChangedOnDisk(path, null);
     const draft = editingContent();
     openFile.set({ ...file, ...snapshot });
     diskVersions.set(path, version);
     // A draft equal to the old base would read as clean against the new one.
     if (draft === null) editingContent.set(file.content);
-  } catch {
-    // The file is gone: saving recreates it from the draft.
-    if (openFile() === file && ticket === openTicket) diskVersions.set(path, null);
+  } catch (error) {
+    if (openFile() !== file || ticket !== openTicket) return;
+    if (isWorkspaceFileMissing(error)) {
+      setChangedOnDisk(path, null);
+      diskVersions.set(path, null);
+    } else {
+      pushToast(localizeHostError(encodingErrorMessage(error)), "error");
+    }
   }
 }
 
-/**
- * True when `path` is known to be a directory — either already expanded in
- * `dirChildren()`, equal to the workspace root, or listed with
- * `isDirectory: true` inside its parent directory's cached children. Checking
- * only `dirChildren()[path]` misclassifies unexpanded directories as files.
- */
+/** File actions use the same directory identities as the tree, even before expansion. */
 function isKnownDirectory(path: string | null): boolean {
-  if (!path) return false;
-  if (path === activeWorkspaceRoot()) return true;
-  if (dirChildren()[path] !== undefined) return true;
-  const parent = parentOf(path);
-  const siblings = dirChildren()[parent];
-  if (!Array.isArray(siblings)) return false;
-  return siblings.some(entry => entry.path === path && entry.isDirectory === true);
+  return path !== null && (path === activeWorkspaceRoot() || dirChildren()[path] !== undefined || knownDirectoryPaths().has(path));
 }
 
 export function startCreate(mode: "file" | "directory"): void {
@@ -1007,8 +961,7 @@ export async function commitEdit(value: string): Promise<void> {
   if (!edit || !workspaceId) return;
   const name = value.trim();
   if (!name) return;
-  const scope = currentWorkspaceKey();
-  const route = toolFleetRoute();
+  const route = pinDirectoryRoute();
   const path = joinPath(edit.mode === "rename" ? parentOf(edit.base) : edit.base, name);
   pendingEdit.set(null);
   await runStep(async () => {
@@ -1022,23 +975,26 @@ export async function commitEdit(value: string): Promise<void> {
         await createWorkspaceDirectory(workspaceId, path, route);
       }
     } catch (error) {
-      if (currentWorkspaceKey() !== scope) return;
+      if (!route.isCurrent()) return;
       if (!errorMessageOf(error).includes("FILE_ALREADY_EXISTS")) throw error;
       const message = tr("files.entryExists", { name });
       if (pendingEdit()) pushToast(message, "warning");
       else pendingEdit.set({ ...edit, value, error: message });
       return;
     }
-    if (currentWorkspaceKey() !== scope) return;
+    if (!route.isCurrent()) return;
     if (edit.mode === "rename") {
       movePathState(edit.base, path);
       await refreshDirectory(parentOf(edit.base));
+      if (!route.isCurrent()) return;
       void loadGitStatus();
       pushToast(localizeHostError(`Renamed to ${name}`), "success");
       return;
     }
     await setExpanded(edit.base, true);
+    if (!route.isCurrent()) return;
     await refreshDirectory(edit.base);
+    if (!route.isCurrent()) return;
     void loadGitStatus();
     selectedPath.set(path);
     pushToast(localizeHostError(`Created ${name}`), "success");
@@ -1526,22 +1482,26 @@ function dropPathState(path: string): void {
 export async function removeSelected(target: string): Promise<void> {
   const workspaceId = activeWorkspaceId();
   if (!target || !workspaceId) return;
+  const route = pinDirectoryRoute();
   const isDirectory = isKnownDirectory(target);
   await runStep(async () => {
     if (isDirectory) {
-      await deleteWorkspaceDirectory(workspaceId, target, true, toolFleetRoute());
+      await deleteWorkspaceDirectory(workspaceId, target, true, route);
     } else {
-      await deleteWorkspaceFile(workspaceId, target, toolFleetRoute());
+      await deleteWorkspaceFile(workspaceId, target, route);
     }
+    if (!route.isCurrent()) return;
     dropPathState(target);
     selectedPath.set(null);
     await refreshDirectory(parentOf(target));
+    if (!route.isCurrent()) return;
     void loadGitStatus();
     pushToast(localizeHostError(`Deleted ${basename(target)}`), "success");
   });
 }
 
 export async function refreshDirectory(path: string): Promise<void> {
+  for (const handler of [...directoryChangeSubscribers]) handler([path]);
   const cached = dirChildren()[path];
   if (!cached) return;
   await loadDirectory(path);
@@ -1600,11 +1560,12 @@ export async function runFileSearch(): Promise<void> {
       const raw = record.path ?? record.filePath ?? record.file ?? record.name;
       if (typeof raw !== "string" || !raw) continue;
       const path = raw.startsWith("/") || /^[A-Za-z]:[\\/]/.test(raw) ? raw : joinPath(root, raw);
-      const line = typeof record.line_number === "number" ? record.line_number : undefined;
-      const previewSource = record.preview_inside ?? record.matched_content;
-      const preview = typeof previewSource === "string" ? previewSource : undefined;
-      const before = typeof record.preview_before === "string" ? record.preview_before : undefined;
-      const after = typeof record.preview_after === "string" ? record.preview_after : undefined;
+      // OBP projects camelCase fields. Older hosts may send the raw snake_case result.
+      const lineNumber = record.lineNumber ?? record.line_number;
+      const line = typeof lineNumber === "number" ? lineNumber : undefined;
+      const preview = record.previewInside ?? record.preview_inside ?? record.matchedContent ?? record.matched_content;
+      const before = record.previewBefore ?? record.preview_before;
+      const after = record.previewAfter ?? record.preview_after;
       // One row per match: a file can match on several lines.
       const id = line === undefined ? path : `${path}:${line}`;
       if (seen.has(id)) continue;
@@ -1613,9 +1574,9 @@ export async function runFileSearch(): Promise<void> {
         path,
         name: basename(path),
         ...(line === undefined ? {} : { line }),
-        ...(preview ? { preview: before === undefined ? preview.trim() : preview } : {}),
-        ...(before !== undefined ? { previewBefore: before.trimStart() } : {}),
-        ...(after !== undefined ? { previewAfter: after.trimEnd() } : {}),
+        ...(typeof preview === "string" ? { preview: typeof before === "string" ? preview : preview.trim() } : {}),
+        ...(typeof before === "string" ? { previewBefore: before.trimStart() } : {}),
+        ...(typeof after === "string" ? { previewAfter: after.trimEnd() } : {}),
       });
     }
     searchTruncated.set(Array.isArray(rows) && rows.length >= SEARCH_MAX_RESULTS);
@@ -1966,7 +1927,7 @@ export async function saveEditedFile(options: { force?: boolean; convertEncoding
         throw error;
       }
       if (workspaceKey !== currentWorkspaceKey() || request !== fileSaveRequest) return;
-      const version = await readDiskVersion(workspaceId, file.path);
+      const version = await readDiskVersion(workspaceId, file.path).catch(() => null);
       const savedHash = !needsConversion && file.byteIdentity ? await contentHash(diskContent) : null;
       if (workspaceKey !== currentWorkspaceKey() || request !== fileSaveRequest) return;
       const byteIdentity = savedHash && file.byteIdentity ? { ...file.byteIdentity, sha256: savedHash } : undefined;
@@ -2133,6 +2094,19 @@ export function subscribeWorkspaceFileChanges(handler: (structureChanged: boolea
   };
 }
 
+const directoryChangeSubscribers = new Set<(directories: readonly string[]) => void>();
+
+/**
+ * Hears which directories gained, lost or renamed an entry, those the tree has
+ * not listed included: from the watcher, and from a refresh after an own change.
+ */
+export function subscribeDirectoryChanges(handler: (directories: readonly string[]) => void): () => void {
+  directoryChangeSubscribers.add(handler);
+  return () => {
+    directoryChangeSubscribers.delete(handler);
+  };
+}
+
 interface FsEventRecord {
   path?: unknown;
   kind?: unknown;
@@ -2183,6 +2157,7 @@ async function flushFileSystemChanges(): Promise<void> {
   const loaded = dirChildren();
   void loadDirectories(directories.filter(directory => loaded[directory] !== undefined));
   void loadGitStatus({ quiet: true });
+  if (structureChanged) for (const handler of [...directoryChangeSubscribers]) handler(directories);
   for (const handler of [...workspaceChangeSubscribers]) {
     try {
       handler(structureChanged);
@@ -2210,25 +2185,31 @@ async function syncOpenFileFromDisk(workspaceId: string, path: string, change: "
   }
   if (!EDITABLE_VIEW_KINDS.has(active.kind)) return;
   const ticket = openTicket;
-  let snapshot: Awaited<ReturnType<typeof readEditorText>> | null = null;
+  let result: Awaited<ReturnType<typeof readEditorText>>;
   try {
-    snapshot = await readEditorText(workspaceId, path, active.byteIdentity?.encoding);
-  } catch {
-    // An edited file may no longer decode with the selected encoding.
-  }
-  const current = openFile();
-  if (!current || current !== active || ticket !== openTicket) return;
-  if (!snapshot) {
-    setChangedOnDisk(path, active.byteIdentity && change === "modify" ? "modified" : "deleted");
+    result = await readEditorText(workspaceId, path, active.byteIdentity?.encoding);
+  } catch (error) {
+    if (openFile() !== active || ticket !== openTicket) return;
+    if (!editorReadTooLarge(error)) {
+      setChangedOnDisk(path, change === "remove" || isWorkspaceFileMissing(error) ? "deleted" : "modified");
+    } else if (hasUnsavedEdit()) {
+      setChangedOnDisk(path, "modified");
+    } else {
+      editingContent.set(null);
+      setChangedOnDisk(path, null);
+      openFile.set({ path, name: active.name, kind: "binary", language: "", content: "",
+        large: true, note: encodingErrorMessage(error) });
+    }
     return;
   }
+  const current = openFile();
+  if (!result || current !== active || ticket !== openTicket) return;
+  const { snapshot, version } = result;
   if (sameDiskText(snapshot.content, current.content) && snapshot.byteIdentity?.sha256 === current.byteIdentity?.sha256) return;
   if (hasUnsavedEdit()) {
     setChangedOnDisk(path, "modified");
     return;
   }
-  const version = await readDiskVersion(workspaceId, path);
-  if (openFile() !== current || ticket !== openTicket || hasUnsavedEdit()) return;
   diskVersions.set(path, version);
   openFile.set({ ...current, ...snapshot });
   if (editingContent() !== null) editingContent.set(snapshot.content);
@@ -2361,6 +2342,7 @@ onWorkspaceChanged(() => {
   confirmingCloseTab.set(null);
   confirmingEncodingSave.set(null);
   dirChildren.set({});
+  directoryChains.set({});
   expandedDirs.set([]);
   selectedPath.set(null);
   openFile.set(null);

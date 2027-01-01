@@ -17,7 +17,7 @@ async fn load_user_instruction_files(workspace_root: &Path) -> (Vec<LocalInstruc
     {
         let files =
             crate::instruction_sources::load_local_user_instruction_files(workspace_root).await;
-        return (files.files, files.cacheable);
+        (files.files, files.cacheable)
     }
     #[cfg(not(feature = "external-sources"))]
     {
@@ -29,7 +29,7 @@ async fn load_user_instruction_files(workspace_root: &Path) -> (Vec<LocalInstruc
 async fn load_user_conditional_instruction_files() -> Vec<LocalInstructionFile> {
     #[cfg(feature = "external-sources")]
     {
-        return crate::instruction_sources::load_local_user_conditional_instruction_sources().await;
+        crate::instruction_sources::load_local_user_conditional_instruction_sources().await
     }
     #[cfg(not(feature = "external-sources"))]
     {
@@ -170,12 +170,12 @@ pub(crate) async fn load_workspace_conditional_instruction_files_with_fs(
     fs: &dyn WorkspaceFileSystem,
     workspace_root: &str,
 ) -> OpenBitFunResult<Vec<WorkspaceInstructionFile>> {
-    Ok(openbitfun_services_core::workspace_instructions::read_workspace_conditional_instruction_sources_with_fs(
+    openbitfun_services_core::workspace_instructions::read_workspace_conditional_instruction_sources_with_fs(
             fs,
             workspace_root,
         )
         .await
-        .map_err(OpenBitFunError::service)?)
+        .map_err(OpenBitFunError::service)
 }
 
 pub(crate) async fn build_workspace_instruction_files_context_with_fs(
@@ -256,7 +256,7 @@ mod tests {
     #[cfg(feature = "external-sources")]
     #[tokio::test]
     async fn local_user_instructions_precede_workspace_instructions_by_ecosystem_priority() {
-        let _environment = lock_environment();
+        let _environment = lock_environment().await;
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace = temp.path().join("workspace");
         let xdg = temp.path().join("xdg");
@@ -299,7 +299,7 @@ mod tests {
     #[cfg(feature = "external-sources")]
     #[tokio::test]
     async fn workspace_instruction_family_priority_applies_to_context_and_conditional_sources() {
-        let _environment = lock_environment();
+        let _environment = lock_environment().await;
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace = temp.path().join("workspace");
         let xdg = temp.path().join("xdg");
@@ -368,7 +368,7 @@ mod tests {
     #[cfg(feature = "external-sources")]
     #[tokio::test]
     async fn openbitfun_user_instructions_replace_codex_with_missing_and_blank_fallbacks() {
-        let _environment = lock_environment();
+        let _environment = lock_environment().await;
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace = temp.path().join("workspace");
         let native = temp.path().join("openbitfun");
@@ -459,7 +459,7 @@ mod tests {
     #[cfg(feature = "external-sources")]
     #[tokio::test]
     async fn invalid_openbitfun_user_instructions_preserve_workspace_and_retry_without_codex() {
-        let _environment = lock_environment();
+        let _environment = lock_environment().await;
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace = temp.path().join("workspace");
         let native = temp.path().join("openbitfun");
@@ -504,7 +504,7 @@ mod tests {
     #[cfg(feature = "external-sources")]
     #[tokio::test]
     async fn conditional_instructions_keep_user_then_workspace_precedence() {
-        let _environment = lock_environment();
+        let _environment = lock_environment().await;
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace = temp.path().join("workspace");
         let xdg = temp.path().join("xdg");
@@ -550,7 +550,7 @@ mod tests {
     #[cfg(feature = "external-sources")]
     #[tokio::test]
     async fn invalid_user_rule_does_not_hide_project_conditional_instructions() {
-        let _environment = lock_environment();
+        let _environment = lock_environment().await;
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace = temp.path().join("workspace");
         let xdg = temp.path().join("xdg");
@@ -591,7 +591,7 @@ mod tests {
     #[cfg(feature = "external-sources")]
     #[tokio::test]
     async fn opencode_global_config_resolves_relative_instructions_in_the_local_workspace() {
-        let _environment = lock_environment();
+        let _environment = lock_environment().await;
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace = temp.path().join("workspace");
         let xdg = temp.path().join("xdg");
@@ -631,7 +631,7 @@ mod tests {
     #[cfg(feature = "external-sources")]
     #[tokio::test]
     async fn invalid_user_source_does_not_hide_workspace_instructions() {
-        let _environment = lock_environment();
+        let _environment = lock_environment().await;
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace = temp.path().join("workspace");
         let xdg = temp.path().join("xdg");
@@ -665,7 +665,7 @@ mod tests {
     #[cfg(feature = "external-sources")]
     #[tokio::test]
     async fn a_user_configured_workspace_file_is_not_rendered_again_as_a_project_source() {
-        let _environment = lock_environment();
+        let _environment = lock_environment().await;
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace = temp.path().join("workspace");
         let xdg = temp.path().join("xdg");
@@ -699,7 +699,7 @@ mod tests {
     #[cfg(feature = "external-sources")]
     #[tokio::test]
     async fn port_backed_workspace_never_falls_back_to_local_user_sources() {
-        let _environment = lock_environment();
+        let _environment = lock_environment().await;
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace = temp.path().join("workspace");
         let xdg = temp.path().join("xdg");

@@ -292,71 +292,6 @@ pub(crate) fn whiteboard_filename(id: &str) -> String {
     name
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{WorkspaceBackend, WorkspaceBinding};
-    use crate::service::workspace_runtime::WorkspaceRuntimeService;
-    use openbitfun_core_types::{
-        SessionExecutionTarget, SessionExecutionTargetKind, WorktreeLifecycle,
-    };
-    use openbitfun_services_core::workspace_identity::workspace_session_identity;
-    use std::path::PathBuf;
-
-    #[test]
-    fn remote_workspace_binding_uses_session_identity_storage_dir() {
-        let session_identity = workspace_session_identity(
-            "/home/wsp/projects/test",
-            Some("conn-1"),
-            Some("127.0.0.1"),
-        )
-        .expect("remote identity should resolve");
-        let binding = WorkspaceBinding::new_remote(
-            Some("workspace-1".to_string()),
-            PathBuf::from("/home/wsp/projects/test"),
-            "conn-1".to_string(),
-            "Localhost".to_string(),
-            session_identity,
-        );
-
-        assert!(matches!(binding.backend, WorkspaceBackend::Remote { .. }));
-        assert_eq!(
-            binding.session_storage_dir(),
-            WorkspaceRuntimeService::new(crate::infrastructure::get_path_manager_arc())
-                .context_for_remote_workspace("127.0.0.1", "/home/wsp/projects/test")
-                .sessions_dir
-        );
-    }
-
-    #[test]
-    fn worktree_binding_executes_in_worktree_but_persists_in_project() {
-        let project_root = PathBuf::from("/tmp/openbitfun-project");
-        let worktree_root = PathBuf::from("/tmp/openbitfun-worktrees/wt-1");
-        let execution_target = SessionExecutionTarget {
-            kind: SessionExecutionTargetKind::ManagedWorktree,
-            worktree_id: Some("wt-1".to_string()),
-            root_path: worktree_root.to_string_lossy().to_string(),
-            base_ref: Some("HEAD".to_string()),
-            base_commit: Some("0123456789abcdef".to_string()),
-            branch: None,
-            lifecycle: Some(WorktreeLifecycle::Managed),
-        };
-        let binding = WorkspaceBinding::new(None, worktree_root.clone())
-            .with_project_root_path(project_root.clone())
-            .with_execution_target(Some(execution_target.clone()));
-        let runtime = WorkspaceRuntimeService::new(crate::infrastructure::get_path_manager_arc());
-
-        assert_eq!(binding.root_path(), worktree_root);
-        assert_eq!(binding.project_root_path(), project_root);
-        assert_eq!(binding.execution_target, Some(execution_target));
-        assert_eq!(
-            binding.session_storage_dir(),
-            runtime
-                .context_for_local_workspace(&project_root)
-                .sessions_dir
-        );
-    }
-}
-
 // Workspace-level I/O contracts are owned by openbitfun-runtime-ports and the
 // concrete providers are re-exported from their service owner crates above.
 
@@ -502,4 +437,69 @@ pub(crate) fn reject_session_storage_root(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WorkspaceBackend, WorkspaceBinding};
+    use crate::service::workspace_runtime::WorkspaceRuntimeService;
+    use openbitfun_core_types::{
+        SessionExecutionTarget, SessionExecutionTargetKind, WorktreeLifecycle,
+    };
+    use openbitfun_services_core::workspace_identity::workspace_session_identity;
+    use std::path::PathBuf;
+
+    #[test]
+    fn remote_workspace_binding_uses_session_identity_storage_dir() {
+        let session_identity = workspace_session_identity(
+            "/home/wsp/projects/test",
+            Some("conn-1"),
+            Some("127.0.0.1"),
+        )
+        .expect("remote identity should resolve");
+        let binding = WorkspaceBinding::new_remote(
+            Some("workspace-1".to_string()),
+            PathBuf::from("/home/wsp/projects/test"),
+            "conn-1".to_string(),
+            "Localhost".to_string(),
+            session_identity,
+        );
+
+        assert!(matches!(binding.backend, WorkspaceBackend::Remote { .. }));
+        assert_eq!(
+            binding.session_storage_dir(),
+            WorkspaceRuntimeService::new(crate::infrastructure::get_path_manager_arc())
+                .context_for_remote_workspace("127.0.0.1", "/home/wsp/projects/test")
+                .sessions_dir
+        );
+    }
+
+    #[test]
+    fn worktree_binding_executes_in_worktree_but_persists_in_project() {
+        let project_root = PathBuf::from("/tmp/openbitfun-project");
+        let worktree_root = PathBuf::from("/tmp/openbitfun-worktrees/wt-1");
+        let execution_target = SessionExecutionTarget {
+            kind: SessionExecutionTargetKind::ManagedWorktree,
+            worktree_id: Some("wt-1".to_string()),
+            root_path: worktree_root.to_string_lossy().to_string(),
+            base_ref: Some("HEAD".to_string()),
+            base_commit: Some("0123456789abcdef".to_string()),
+            branch: None,
+            lifecycle: Some(WorktreeLifecycle::Managed),
+        };
+        let binding = WorkspaceBinding::new(None, worktree_root.clone())
+            .with_project_root_path(project_root.clone())
+            .with_execution_target(Some(execution_target.clone()));
+        let runtime = WorkspaceRuntimeService::new(crate::infrastructure::get_path_manager_arc());
+
+        assert_eq!(binding.root_path(), worktree_root);
+        assert_eq!(binding.project_root_path(), project_root);
+        assert_eq!(binding.execution_target, Some(execution_target));
+        assert_eq!(
+            binding.session_storage_dir(),
+            runtime
+                .context_for_local_workspace(&project_root)
+                .sessions_dir
+        );
+    }
 }

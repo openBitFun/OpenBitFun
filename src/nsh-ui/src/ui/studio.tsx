@@ -116,7 +116,6 @@ export function StudioHeader(props: StudioHeaderProps) {
         paddingHorizontal: studioGutter(),
         paddingBottom: studioCompact() ? space.lg : space.xl,
         gap: space.lg,
-        backgroundColor: palette().canvas,
       }, props.style]}
     >
       <View

@@ -172,9 +172,11 @@ async function messageItems(query: string, ws: WorkspaceRecord, activeId: string
 async function fileItems(query: string): Promise<SearchItem[]> {
   const workspaceId = activeWorkspaceId();
   if (!workspaceId || !query.trim()) return [];
-  const rows = await searchWorkspaceFiles(workspaceId, query);
+  const rows = await searchWorkspaceFiles(workspaceId, query, { includeDirectories: false });
   return (Array.isArray(rows) ? rows : [])
     .filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object")
+    // Older hosts may ignore includeDirectories. This picker can only open files.
+    .filter(row => row.isDirectory !== true && row.is_directory !== true)
     .slice(0, 8)
     .map(row => ({
       id: `file:${String(row.path ?? "")}`,
@@ -199,7 +201,7 @@ async function runGlobalSearch(text: string): Promise<void> {
   const targets = [
     ...(active ? [active] : []),
     ...workspaces().filter(ws => ws.id !== active?.id),
-  ].slice(0, 6);
+  ];
   const messages: SearchItem[][] = targets.map(() => []);
   let files: SearchItem[] = [];
   const publish = async (read: Promise<SearchItem[]>, assign: (rows: SearchItem[]) => void) => {
@@ -212,8 +214,17 @@ async function runGlobalSearch(text: string): Promise<void> {
       failures.push(error instanceof Error ? error.message : String(error));
     }
   };
+  // Keep the active workspace first and bound concurrent reads, not the set of
+  // searchable workspaces. A superseded query must not start more reads.
+  let next = 0;
+  const readMessages = async () => {
+    while (ticket === runTicket && next < targets.length) {
+      const index = next++;
+      await publish(messageItems(text, targets[index]!, active?.id ?? null), rows => { messages[index] = rows; });
+    }
+  };
   await Promise.all([
-    ...targets.map((ws, index) => publish(messageItems(text, ws, active?.id ?? null), rows => { messages[index] = rows; })),
+    ...Array.from({ length: Math.min(6, targets.length) }, readMessages),
     publish(fileItems(text), rows => { files = rows; }),
   ]);
   if (ticket !== runTicket) return;

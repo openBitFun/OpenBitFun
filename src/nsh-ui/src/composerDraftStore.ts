@@ -2,7 +2,7 @@ import { computed, signal, untracked, type Signal } from "nsh";
 import type { ImageAttachment, FileAttachment } from "./attachmentStore";
 import type { BackendConnection } from "./backendConnection";
 import { backendConnection } from "./bridge";
-import { activeSessionKey, secondarySessionKey } from "./sessionIdentity";
+import { activeSessionKey, companionSessionKey, secondarySessionKey } from "./sessionIdentity";
 import type { SessionReferenceCandidate } from "./sessionReferences";
 import type { AcpHandoffDraft } from "./acpHandoff";
 
@@ -56,9 +56,10 @@ function evictExcessDrafts(store: ConnectionDraftStore, keepKey: string | symbol
   if (store.entries.size <= MAX_CONNECTION_DRAFTS) return;
   const active = untracked(activeSessionKey);
   const secondary = untracked(secondarySessionKey);
+  const companion = untracked(companionSessionKey);
   for (const [key, entry] of store.entries) {
     if (store.entries.size <= MAX_CONNECTION_DRAFTS) break;
-    if (key === keepKey || key === active || key === secondary) continue;
+    if (key === keepKey || key === active || key === secondary || key === companion) continue;
     entry.retired = true;
     store.entries.delete(key);
     entry.value.set(emptyDraft());
@@ -142,7 +143,10 @@ function captureDraft(session: string | symbol, visible: () => boolean): Compose
 }
 
 export function captureSessionDraft(session: string): ComposerDraftTarget {
-  return captureDraft(session, () => activeSessionKey() === session || secondarySessionKey() === session);
+  return captureDraft(
+    session,
+    () => activeSessionKey() === session || secondarySessionKey() === session || companionSessionKey() === session,
+  );
 }
 
 function composerFor(readSession: () => string | null) {
@@ -176,6 +180,7 @@ function composerFor(readSession: () => string | null) {
 
 export const primaryComposerDraft = composerFor(activeSessionKey);
 export const secondaryComposerDraft = composerFor(secondarySessionKey);
+export const companionComposerDraft = composerFor(companionSessionKey);
 
 /** Apply an optimistic draft change. A later edit invalidates its recovery snapshot. */
 export function stageComposerChange(target: ComposerDraftTarget, patch: Partial<ComposerDraft>): () => void {

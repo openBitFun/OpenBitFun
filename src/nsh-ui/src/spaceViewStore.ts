@@ -25,12 +25,25 @@ import { tr } from "./i18n";
 import { isDesktopLocalShell, isRemotePeerContext } from "./shared/deviceScope";
 import { isRemoteWorkspace } from "./shared/workspaceUtils";
 import { toolDeviceId, toolWorkspace } from "./auxScope";
-import { activeWorkspace, auxPaneOpen, auxPaneTab, deviceContext, navigateScene, openInAuxPane, openLibrary } from "./state";
+import {
+  activeWorkspace,
+  auxPaneOpen,
+  auxPaneTab,
+  companionChatOpen,
+  companionSessionDevice,
+  companionSessionId,
+  companionWorkspaceId,
+  deviceContext,
+  navigateScene,
+  openInAuxPane,
+  openLibrary,
+  selectSession,
+} from "./state";
 import { resolvedScheme } from "./theme";
 import { pushToast } from "./ui/overlays";
 import { SpaceFrameSession, spaceDeliverScript } from "./spaceFrame";
 import { spacesView } from "./miniAppMarketStore";
-import { closeCompactChat, compactChatOpen, createNormalSessionChatHooks } from "./miniAppChatBridge";
+import { closeMiniAppCompanionChat, createNormalSessionChatHooks } from "./miniAppChatBridge";
 
 export interface CatalogDevice {
   deviceId: string;
@@ -186,18 +199,25 @@ export function openSpacePage(input: {
   devices?: string[];
   needsDevice?: boolean;
   hostMode?: "page" | "aux";
+  /** The originating native window owns this binding, including a deliberate null. */
+  transferredWorkspacePath?: string | null;
+  scopeId?: string;
 }): SpaceFrameSession {
   const nextHostMode = input.hostMode ?? "page";
   const deviceId = input.deviceId ?? (nextHostMode === "aux" ? toolDeviceId() : deviceContext());
   const current = openSpace();
   const existing = spaceSession();
-  if (existing && current && current.appId === input.appId && current.deviceId === deviceId && existing.status() !== "closed") {
+  if (input.transferredWorkspacePath === undefined && existing && current && current.appId === input.appId
+      && current.deviceId === deviceId && existing.status() !== "closed") {
     if (nextHostMode === "page" && auxPaneOpen() && auxPaneTab() === "space") {
       auxPaneOpen.set(false);
     }
     if (spaceHostMode() !== nextHostMode) {
       spaceHostMode.set(nextHostMode);
       existing.sendEvent("chat:hostModeChange", { mode: nextHostMode === "aux" ? "sidebar" : "standalone" });
+    }
+    if (input.scopeId) {
+      existing.sendEvent("chat:openScope", { scopeId: input.scopeId });
     }
     return existing;
   }
@@ -206,7 +226,9 @@ export function openSpacePage(input: {
     auxPaneOpen.set(false);
   }
   const devices = input.devices && input.devices.length > 0 ? input.devices : deviceId ? [deviceId] : [];
-  const workspacePath = workspaceForDevice(deviceId, nextHostMode);
+  const workspacePath = input.transferredWorkspacePath !== undefined
+    ? input.transferredWorkspacePath
+    : workspaceForDevice(deviceId, nextHostMode);
   spaceHostMode.set(nextHostMode);
   openSpace.set({
     appId: input.appId,
@@ -225,6 +247,7 @@ export function openSpacePage(input: {
     getSession: () => sessionRef,
   });
   const session = new SpaceFrameSession(input.appId, workspacePath, {
+    deviceId,
     invoke: (method, params) => invokeCommand<unknown>("miniapp_inline", { method, params }, route(deviceId)),
     deliver,
     openUrl: url => void openUrl(url).catch(() => undefined),
@@ -243,7 +266,11 @@ export function openSpacePage(input: {
   });
   sessionRef = session;
   spaceSession.set(session);
-  void session.open(resolvedScheme());
+  void session.open(resolvedScheme()).then(() => {
+    if (input.scopeId && spaceSession() === session) {
+      session.sendEvent("chat:openScope", { scopeId: input.scopeId });
+    }
+  });
   void loadSpaceVersions();
   return session;
 }
@@ -255,19 +282,31 @@ export function openSpaceInAuxPane(input: {
   deviceId?: string;
   devices?: string[];
   needsDevice?: boolean;
+  scopeId?: string;
 }): SpaceFrameSession {
-  if (compactChatOpen()) closeCompactChat({ restoreMain: false });
+  if (companionChatOpen()) closeMiniAppCompanionChat();
   const session = openSpacePage({ ...input, hostMode: "aux" });
   openInAuxPane("space");
   navigateScene("sessions");
   return session;
 }
 
-/** Moves the currently open full-screen Space into the right `auxPane` beside the normal session. */
+/**
+ * Moves the currently open full-screen Space into the right `auxPane` beside
+ * the normal session. If the user already started a companion session for this
+ * Space, opens that exact session on the left so the conversation continues
+ * seamlessly side-by-side; otherwise preserves the main window's session.
+ */
 export function dockOpenSpaceInAuxPane(): void {
   const current = openSpace();
   if (!current) return;
-  if (compactChatOpen()) closeCompactChat({ restoreMain: false });
+  const companionSid = companionSessionId();
+  const companionDev = companionSessionDevice();
+  const companionWs = companionWorkspaceId();
+  if (companionChatOpen()) closeMiniAppCompanionChat();
+  if (companionSid) {
+    selectSession(companionSid, companionDev || undefined, companionWs || undefined);
+  }
   spaceHostMode.set("aux");
   spaceSession()?.sendEvent("chat:hostModeChange", { mode: "sidebar" });
   openInAuxPane("space");

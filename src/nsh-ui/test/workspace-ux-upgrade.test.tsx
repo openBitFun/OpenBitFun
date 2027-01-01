@@ -1351,14 +1351,16 @@ test("narrow right AuxPane keeps collapse and header controls inside bounds acro
     expect(dock.x + dock.width).toBeLessThanOrEqual(expand.x);
     expect(expand.x + expand.width).toBeLessThanOrEqual(close.x);
     expect(close.x + close.width).toBeLessThanOrEqual(header.x + header.width);
-    if (app.shows("id:aux-tab-picker")) {
-      const picker = app.layout("id:aux-tab-picker")!;
-      expect(picker.x).toBeGreaterThanOrEqual(header.x);
-      expect(picker.x + picker.width).toBeLessThanOrEqual(dock.x);
-    } else if (app.shows("aux-tab-space")) {
-      const lastTab = app.layout("aux-tab-space")!;
-      expect(lastTab.x + lastTab.width).toBeLessThanOrEqual(dock.x);
+    // Tabs without room are behind "⋯", which comes last; the selected one never is.
+    let right = header.x;
+    for (const id of [...["git", "files", "terminal", "browser", "whiteboard", "space"].map(tab => `aux-tab-${tab}`), "id:aux-tab-more"]) {
+      if (!app.shows(id)) continue;
+      const box = app.layout(id)!;
+      expect(box.x).toBeGreaterThanOrEqual(right);
+      right = box.x + box.width;
     }
+    expect(right).toBeGreaterThan(header.x);
+    expect(right).toBeLessThanOrEqual(dock.x);
     if (app.shows("id:aux-scope-switcher")) {
       const scope = app.layout("id:aux-scope-switcher")!;
       expect(scope.x + scope.width).toBeLessThanOrEqual(dock.x);
@@ -1378,7 +1380,7 @@ test("narrow right AuxPane keeps collapse and header controls inside bounds acro
   await openSession(zhApp, "NSH skeleton");
   await zhApp.press("id:session-tools-toggle");
   await zhApp.waitFor("id:aux-pane-header");
-  await zhApp.waitFor("id:aux-tab-picker");
+  await zhApp.waitFor("id:aux-tab-more");
   assertControlsInsideHeader(zhApp);
   await zhApp.press("aux-close");
   await zhApp.waitFor("id:aux-pane-header", { state: "gone" });
@@ -1395,13 +1397,14 @@ test("narrow right AuxPane keeps collapse and header controls inside bounds acro
   });
   await openSession(enApp, "NSH skeleton");
   await enApp.press("id:session-tools-toggle");
-  await enApp.waitFor("id:aux-tab-picker");
-  await enApp.press("id:aux-tab-picker");
-  await enApp.press("role:listbox >> label:Whiteboard");
-  await enApp.waitFor("id:aux-tab-picker >> text:Whiteboard");
+  await enApp.waitFor("id:aux-tab-more");
+  expect(enApp.shows("aux-tab-whiteboard")).toBe(false);
+  await enApp.press("id:aux-tab-more");
+  await enApp.press("aux-tab-more-whiteboard");
+  await enApp.waitFor("label:aux-tab-whiteboard >> text:Whiteboard");
   assertControlsInsideHeader(enApp);
 
-  // Widen just past the Tier 2 threshold (~390 px) -> compact pill tabs fit without clipping or pushing controls out.
+  // Widen to ~390 px -> every tab fits as an icon without clipping or pushing controls out.
   await enApp.drag("aux-split-handle-right", { x: -90 });
   await enApp.waitFor("aux-tab-whiteboard");
   assertControlsInsideHeader(enApp);
@@ -1416,15 +1419,15 @@ test("narrow right AuxPane keeps collapse and header controls inside bounds acro
   await enApp.waitFor("label:aux-tab-git >> text:Changes");
   assertControlsInsideHeader(enApp);
 
-  // Drag back down to minimum 300 px -> switches cleanly to picker and keeps aux-close clickable.
+  // Drag back down to minimum 300 px -> folds the last tabs again and keeps aux-close clickable.
   await enApp.drag("aux-split-handle-right", { x: 420 });
-  await enApp.waitFor("id:aux-tab-picker");
+  await enApp.waitFor("id:aux-tab-more");
   assertControlsInsideHeader(enApp);
 
   // Narrow viewport degrades right AuxPane to a 300 px sheet -> controls stay inside bounds.
   await enApp.setViewport(960, 800);
   await enApp.waitFor("aux-pane-sheet");
-  await enApp.waitFor("id:aux-tab-picker");
+  await enApp.waitFor("id:aux-tab-more");
   assertControlsInsideHeader(enApp);
   await enApp.press("aux-close");
   await enApp.waitFor("id:aux-pane-header", { state: "gone" });

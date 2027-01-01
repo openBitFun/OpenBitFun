@@ -4,8 +4,8 @@
   "title": "OpenBitFun Playbook",
   "origin": "https://playbook.openbitfun.com",
   "source": "src/shared/interactive-capabilities/catalog.json",
-  "digest": "2d86d71058ee7ed4306eb559c9979ae32409e8aa9b4fab2c2311378d4bba3c1e",
-  "ownerDigest": "82d91507f8fa5a7a688ace700774274e8d97412cf12a4253b025de293fa0e985",
+  "digest": "fd78bf068ce3adff9e38e7a1d453cc590de54b2959dde2e5e49a2db9b653b27b",
+  "ownerDigest": "2ffa6325fb00682579056836fa4fdc8bf6755e76e97656675d921915117d555f",
   "searchAcceptance": [
     {
       "id": "native-office-generation",
@@ -190,10 +190,10 @@
     "features": 24,
     "settings": 24,
     "userFacing": 48,
-    "documentedItems": 363,
+    "documentedItems": 364,
     "controlCoverage": {
       "direct": 142,
-      "delegated": 69,
+      "delegated": 70,
       "interactive": 152,
       "unsupported": 0
     }
@@ -5031,6 +5031,7 @@
         "status-diff",
         "trust-worktrees",
         "stage-reset",
+        "stash",
         "commit",
         "branches",
         "sync",
@@ -5173,6 +5174,51 @@
       "capabilityId": "feature.git",
       "itemIds": [
         "stage-reset"
+      ],
+      "kind": "delegate",
+      "risk": "execute",
+      "executionHost": "workspaceHost",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": true
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": true
+        }
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "delegateTools": [
+        "ExecCommand"
+      ],
+      "presentationTarget": {
+        "kind": "scene",
+        "sceneId": "git"
+      }
+    },
+    {
+      "id": "feature.git:delegate:stash",
+      "capabilityId": "feature.git",
+      "itemIds": [
+        "stash"
       ],
       "kind": "delegate",
       "risk": "execute",
@@ -16916,7 +16962,7 @@
                         "type": "string"
                       },
                       "src": {
-                        "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. This URL is saved and can sync to other devices. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
+                        "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. The executing device stores this URL with the theme. Each connected client controls whether to load it. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
                         "maxLength": 2048,
                         "type": "string"
                       }
@@ -18031,7 +18077,7 @@
                     "type": "string"
                   },
                   "src": {
-                    "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. This URL is saved and can sync to other devices. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
+                    "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. The executing device stores this URL with the theme. Each connected client controls whether to load it. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
                     "maxLength": 2048,
                     "type": "string"
                   }
@@ -18278,7 +18324,7 @@
                         "type": "string"
                       },
                       "src": {
-                        "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. This URL is saved and can sync to other devices. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
+                        "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. The executing device stores this URL with the theme. Each connected client controls whether to load it. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
                         "maxLength": 2048,
                         "type": "string"
                       }
@@ -18404,7 +18450,7 @@
                     "type": "string"
                   },
                   "src": {
-                    "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. This URL is saved and can sync to other devices. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
+                    "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. The executing device stores this URL with the theme. Each connected client controls whether to load it. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
                     "maxLength": 2048,
                     "type": "string"
                   }
@@ -18490,7 +18536,7 @@
                 "type": "string"
               },
               "src": {
-                "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. This URL is saved and can sync to other devices. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
+                "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. The executing device stores this URL with the theme. Each connected client controls whether to load it. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
                 "maxLength": 2048,
                 "type": "string"
               }
@@ -18817,6 +18863,63 @@
       },
       "valueSource": {
         "kind": "localeCatalog"
+      },
+      "presentationTarget": {
+        "kind": "settings",
+        "pageId": "application.appearance"
+      }
+    },
+    {
+      "id": "setting.application.appearance:operation:capture-preview",
+      "capabilityId": "setting.application.appearance",
+      "itemIds": [
+        "custom-theme"
+      ],
+      "kind": "operation",
+      "risk": "read",
+      "executionHost": "productHost",
+      "availability": {
+        "desktop": {
+          "available": true
+        },
+        "cli": {
+          "available": false,
+          "reason": "This command requires a native product-host provider"
+        },
+        "peer": {
+          "available": true,
+          "requiredCapabilities": [
+            "product_control_v1",
+            "product_control_native_v1"
+          ]
+        },
+        "remoteControl": {
+          "available": true
+        },
+        "detachedDispatch": {
+          "available": false,
+          "reason": "This command requires a native product-host provider"
+        }
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "maxDimension": {
+            "description": "Maximum width or height in pixels for the captured PNG preview (defaults to 1440).",
+            "maximum": 1920,
+            "minimum": 320,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "valueSource": {
+        "kind": "provider",
+        "providerId": "appearance-ui-preview"
       },
       "presentationTarget": {
         "kind": "settings",
@@ -32300,6 +32403,27 @@
           }
         },
         {
+          "id": "stash",
+          "titleZh": "储藏未提交的改动，稍后恢复或删除",
+          "titleEn": "Stash uncommitted changes, then restore or drop them later",
+          "descriptionZh": "可以带说明储藏全部或选中的文件（含未跟踪文件），查看每条储藏改了什么；恢复时如有冲突，储藏会保留。",
+          "descriptionEn": "Stash everything or selected files with a message, untracked files included, and inspect what each stash changed; a stash that conflicts when restored is kept.",
+          "control": {
+            "kind": "delegate",
+            "tools": [
+              "ExecCommand"
+            ],
+            "workflowZh": [
+              "通过 ExecCommand 运行 git stash push、git stash list 或 git stash show",
+              "用 git stash apply 或 git stash pop 恢复；git stash drop 会丢失改动，需先确认"
+            ],
+            "workflowEn": [
+              "Run git stash push, git stash list, or git stash show through ExecCommand",
+              "Restore with git stash apply or git stash pop; git stash drop loses the changes, so confirm first"
+            ]
+          }
+        },
+        {
           "id": "commit",
           "titleZh": "结合真实改动自动拟定规范提交说明并创建 Git Commit",
           "titleEn": "Generate clear commit messages from actual diffs and create commits after your review",
@@ -32507,6 +32631,8 @@
         "Manage repository trust and create, bind, promote, recreate, or clean up isolated Git worktrees",
         "按文件精准暂存（Stage）、取消暂存或安全重置到指定提交",
         "Stage selected files, unstage changes, or reset to a chosen commit with safety checks",
+        "储藏未提交的改动，稍后恢复或删除",
+        "Stash uncommitted changes, then restore or drop them later",
         "结合真实改动自动拟定规范提交说明并创建 Git Commit",
         "Generate clear commit messages from actual diffs and create commits after your review",
         "查看本地与远端跟踪分支，新建特性分支、切换分支或清理已合并分支",
@@ -32534,6 +32660,10 @@
         "完成暂存、取消暂存和选定提交重置；危险参数仍经过权限与安全检查",
         "Run git add, git restore, or git reset through ExecCommand",
         "Stage, unstage, or reset to a selected commit; risky arguments still pass permission and safety checks",
+        "通过 ExecCommand 运行 git stash push、git stash list 或 git stash show",
+        "用 git stash apply 或 git stash pop 恢复；git stash drop 会丢失改动，需先确认",
+        "Run git stash push, git stash list, or git stash show through ExecCommand",
+        "Restore with git stash apply or git stash pop; git stash drop loses the changes, so confirm first",
         "通过 ExecCommand 先运行 git status 与 git diff",
         "再运行 git commit 创建经用户确认的提交",
         "Run git status and git diff through ExecCommand first",
@@ -37332,12 +37462,12 @@
       ],
       "tipsZh": [
         "2.0 升级兼容说明：从 1.x 升级可无缝保留现有会话、工作区与设置；但远程控制与多设备互联需两端均为 2.0（1.x 中继与旧版 Mobile Web 已下线）。",
-        "统一登录方式：GitHub 与邮箱验证码属于两套独立账号，多设备互联请确保各端使用同一种方式登录同一账号；如想同步主题、快捷键等非密钥偏好，可在「设置 → 账号 → 个人资料」开启账号配置同步。",
+        "统一登录方式：GitHub 与邮箱验证码属于两套独立账号，多设备互联请确保各端使用同一种方式登录同一账号；如想同步语言、快捷键等偏好，可在「设置 → 账号 → 个人资料」开启账号配置同步。",
         "保持被控主机在线且安全：会话与文件始终存在目标机本地，建议在被控桌面端「偏好设置 → 通用」开启「阻止电脑睡眠」；若不想被其他设备访问，可在设备页关闭「本机可被控制」或随时关停「允许被远程桌面控制」。"
       ],
       "tipsEn": [
         "2.0 upgrade compatibility: 1.x sessions, workspaces, and settings carry over cleanly, while remote control and multi-device Link require 2.0 on both ends (the legacy 1.x relay and Mobile Web are retired).",
-        "Use one sign-in method: GitHub and email verification codes create separate accounts—sign in the same way on every device. Toggle secret-free preference sync in Settings → Account → Profile.",
+        "Use one sign-in method: GitHub and email verification codes create separate accounts—sign in the same way on every device. Sync preferences such as language and shortcuts in Settings → Account → Profile.",
         "Stay reachable and in control: sessions and files stay on your machines; enable Keep the computer awake under Preferences → General on hosts you reach remotely, and toggle off inbound control or Remote Desktop anytime."
       ],
       "relatedIds": [
@@ -40624,7 +40754,9 @@
           "descriptionEn": "Style menus and menu items, pickers and options, tab bars and tabs, dialogs, fields, badges, tooltips, toasts and toolbars separately. Choose cut corners, outlines, glow, glass, grids, hazard stripes or motion. Use an uploaded or public HTTPS image or video as the background.",
           "control": {
             "kind": "direct",
-            "operations": [],
+            "operations": [
+              "capture-preview"
+            ],
             "options": [
               {
                 "id": "custom-theme"
@@ -40759,7 +40891,7 @@
         "把外观主题改成跟随系统",
         "把界面语言切成英文",
         "帮我删除之前创建的深海主题",
-        "把我上传的 MP4 设为当前主题的会话背景",
+        "把我上传的 MP4 设为当前主题的主区域背景",
         "为当前主题画一个纸飞机发送图标，把左侧栏的设置图标换成我上传的 SVG"
       ],
       "agentExamplesEn": [
@@ -40770,18 +40902,18 @@
         "Set the theme to follow system appearance",
         "Change the interface language to English",
         "Delete the custom Deep Ocean theme",
-        "Use my uploaded MP4 as the chat background for the current theme",
+        "Use my uploaded MP4 as the main pane background for the current theme",
         "Draw a paper plane for the send icon and use my SVG for Settings in the navigation pane"
       ],
       "tipsZh": [
         "如果在外观页没找到「界面语言」下拉框：它位于「偏好设置 → 通用」最上方，也可以直接让智能体替你切换。",
         "调整这里的「界面字号」不会改变代码编辑区字体大小；想单独放大代码字号请前往「设置 → 设备 → 编辑器」。",
-        "可先让 Claw 只给设计方案。同名更新会替换原主题。上传的壁纸保存在执行设备，限 PNG、JPEG 或 WebP，最大 4 MiB、1,200 万像素。外部媒体地址会随设置同步，每个客户端允许后才加载。系统开启减弱动效时暂停动态背景。"
+        "可先让 Claw 只给设计方案。同名更新会替换原主题。主题选择、自定义主题、背景和图标由各设备单独保存，不随账号同步。外部媒体需经各客户端允许后才加载。系统开启减弱动效时暂停动态背景。"
       ],
       "tipsEn": [
         "Looking for the UI Language dropdown? It lives at the top of Preferences → General, or you can ask the Agent to switch it directly.",
         "UI Font Size scales menus and chat without altering code buffers—tune code font size independently under Settings → Device → Editor.",
-        "Ask Claw for a design first if you want to review it. Reusing a name updates that theme. Uploaded wallpapers stay on the executing device (PNG, JPEG or WebP, up to 4 MiB and 12 megapixels). External media URLs can sync with settings and load only after you allow them on each client. Reduced motion pauses animated backgrounds."
+        "Ask Claw for a design first if you want to review it. Reusing a name updates that theme. Each device keeps its own theme selection, custom themes, backgrounds and icons. External media loads only after you allow it on each client. Reduced motion pauses animated backgrounds."
       ],
       "relatedIds": [
         "setting.application.general",
@@ -40792,7 +40924,28 @@
         "kind": "settings",
         "pageId": "application.appearance"
       },
-      "operations": [],
+      "operations": [
+        {
+          "id": "capture-preview",
+          "titleZh": "静默捕获当前界面预览图",
+          "titleEn": "Silently capture a preview of the current OpenBitFun UI",
+          "descriptionZh": "从当前已附着的桌面主窗口静默抓取一张渲染后的 PNG 预览图，供助理核对主题配色、对比度、控件形状和壁纸实际效果。不启动电脑操作，不弹出悬浮窗，也无需系统录屏权限；在无桌面窗口的 CLI、远端无界面主机或窗口隐藏/最小化时明确返回不可用。",
+          "descriptionEn": "Silently capture a rendered PNG snapshot of the attached OpenBitFun desktop main window so the assistant can inspect actual theme colors, contrast, control shapes, and wallpaper rendering. Does not launch Computer Use, shows no floating overlay, and requires no OS screen-recording permission; returns an explicit unavailable error on headless CLI hosts or when the main window is hidden or minimized.",
+          "risk": "read",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "maxDimension": {
+                "description": "Maximum width or height in pixels for the captured PNG preview (defaults to 1440).",
+                "maximum": 1920,
+                "minimum": 320,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        }
+      ],
       "options": [
         {
           "id": "theme",
@@ -41093,7 +41246,7 @@
                             "type": "string"
                           },
                           "src": {
-                            "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. This URL is saved and can sync to other devices. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
+                            "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. The executing device stores this URL with the theme. Each connected client controls whether to load it. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
                             "maxLength": 2048,
                             "type": "string"
                           }
@@ -42208,7 +42361,7 @@
                         "type": "string"
                       },
                       "src": {
-                        "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. This URL is saved and can sync to other devices. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
+                        "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. The executing device stores this URL with the theme. Each connected client controls whether to load it. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
                         "maxLength": 2048,
                         "type": "string"
                       }
@@ -42455,7 +42608,7 @@
                             "type": "string"
                           },
                           "src": {
-                            "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. This URL is saved and can sync to other devices. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
+                            "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. The executing device stores this URL with the theme. Each connected client controls whether to load it. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
                             "maxLength": 2048,
                             "type": "string"
                           }
@@ -42581,7 +42734,7 @@
                         "type": "string"
                       },
                       "src": {
-                        "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. This URL is saved and can sync to other devices. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
+                        "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. The executing device stores this URL with the theme. Each connected client controls whether to load it. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
                         "maxLength": 2048,
                         "type": "string"
                       }
@@ -42609,8 +42762,8 @@
           "id": "theme-media",
           "titleZh": "更换或移除主题背景",
           "titleEn": "Change or remove a theme background",
-          "descriptionZh": "使用全局背景让一张图片或一个视频连续铺满三个区域，或单独修改某一区域。支持本机 MP4、WebM 视频及 WebP、PNG、JPEG 图片。在 value_object 中传入 customThemes 中的准确 id、region 和 media，设置全局背景时使用 workspace，移除时用 clear=true 代替 media 即可恢复分区背景。",
-          "descriptionEn": "Span the workspace with one continuous background or change a single region of a custom theme. Supports local MP4, WebM, WebP, PNG and JPEG files. In value_object use the exact id from customThemes, region and media. Use workspace for one continuous background. Clear it with clear=true instead of media to restore region backgrounds.",
+          "descriptionZh": "在 value_object 中传入 customThemes 中的准确 id、region 和 media。region 选 workspace 时，一张图片或一个视频横跨三栏。session 指会话、资料库和设置等标签页共用的主区域，navigation 指导航栏，auxiliary 指工具面板。支持本机 MP4、WebM 视频及 WebP、PNG、JPEG 图片。移除背景时用 clear=true 代替 media，移除全局背景后恢复各区背景。",
+          "descriptionEn": "In value_object send the exact id from customThemes, region and media. Use workspace for one continuous background across all panes, session for the main pane shared by chat, Library, Settings and other tabs, navigation for the sidebar or auxiliary for the tools pane. Supports local MP4, WebM, WebP, PNG and JPEG files. Replace media with clear=true to remove a background. Clearing workspace restores individual pane backgrounds.",
           "valueSchema": {
             "type": "object",
             "properties": {
@@ -42633,7 +42786,7 @@
                     "type": "string"
                   },
                   "src": {
-                    "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. This URL is saved and can sync to other devices. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
+                    "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. The executing device stores this URL with the theme. Each connected client controls whether to load it. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs.",
                     "maxLength": 2048,
                     "type": "string"
                   }
@@ -42991,7 +43144,7 @@
         "把外观主题改成跟随系统",
         "把界面语言切成英文",
         "帮我删除之前创建的深海主题",
-        "把我上传的 MP4 设为当前主题的会话背景",
+        "把我上传的 MP4 设为当前主题的主区域背景",
         "为当前主题画一个纸飞机发送图标，把左侧栏的设置图标换成我上传的 SVG",
         "Use a graphite sidebar with a yellow cut-corner selection and a frosted tool panel with hazard stripes",
         "Create and apply an industrial skin with yellow accents, cut corners on buttons and the composer, a fine grid, hazard stripes, and a slow scan",
@@ -43000,7 +43153,7 @@
         "Set the theme to follow system appearance",
         "Change the interface language to English",
         "Delete the custom Deep Ocean theme",
-        "Use my uploaded MP4 as the chat background for the current theme",
+        "Use my uploaded MP4 as the main pane background for the current theme",
         "Draw a paper plane for the send icon and use my SVG for Settings in the navigation pane"
       ],
       "docsUrl": "https://playbook.openbitfun.com/capabilities/setting.application.appearance/"

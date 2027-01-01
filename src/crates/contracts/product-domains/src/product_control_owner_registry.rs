@@ -70,7 +70,7 @@ fn skin_media() -> Value {
             "kind": {"type": "string", "enum": ["image", "video"]},
             "src": {
                 "type": "string", "maxLength": 2048,
-                "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. This URL is saved and can sync to other devices. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs."
+                "description": "User-provided public HTTPS media URL without credentials, query, fragment, IP literal or custom port. The executing device stores this URL with the theme. Each connected client controls whether to load it. On the executing device use an exact uploaded image reference, view_image source_image_reference or staged MP4/WebM attachment URI (openbitfun://runtime/...). PNG, JPEG, WebP, MP4 and WebM are supported. Video playback depends on client codec support. Reuse only returned skin-image: or skin-video: IDs. Never invent paths or IDs."
             }
         }
     })
@@ -2118,6 +2118,25 @@ pub fn owner_definitions() -> Vec<ProductControlOwnerDefinition> {
             "language",
             string(),
             Language,
+        ),
+        operation(
+            "setting.application.appearance",
+            "capture-preview",
+            Read,
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "maxDimension": {
+                        "type": "integer",
+                        "minimum": 320,
+                        "maximum": 1920,
+                        "description": "Maximum width or height in pixels for the captured PNG preview (defaults to 1440)."
+                    }
+                }
+            }),
+            &[],
+            operation_provider("appearance-ui-preview", "capture"),
         ),
         option(
             "setting.application.pet",

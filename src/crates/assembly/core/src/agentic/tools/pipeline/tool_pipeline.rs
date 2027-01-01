@@ -16,6 +16,8 @@ use crate::agentic::tools::tool_context_runtime::ToolUseContext;
 use crate::agentic::tools::tool_result_storage;
 #[cfg(feature = "opencode-plugin-host")]
 use crate::agentic::WorkspaceBinding;
+#[cfg(feature = "opencode-plugin-host")]
+use crate::native_hooks::DispatchPluginToolAfterParams;
 use crate::native_hooks::{self, NativeHookSessionFacts};
 use crate::util::elapsed_ms_u64;
 use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
@@ -1326,7 +1328,7 @@ impl ToolPipeline {
         }
         #[cfg(feature = "external-sources")]
         {
-            return crate::external_tools::resolve_external_tool_for_context(tool, context);
+            crate::external_tools::resolve_external_tool_for_context(tool, context)
         }
         #[cfg(not(feature = "external-sources"))]
         {
@@ -2088,17 +2090,17 @@ impl ToolPipeline {
             .and_then(local_plugin_workspace_scope)
         {
             let presentation = plugin_after_presentation(tool_name, tool_result);
-            match native_hooks::dispatch_plugin_tool_after(
-                &workspace_scope,
+            match native_hooks::dispatch_plugin_tool_after(DispatchPluginToolAfterParams {
+                workspace_scope: &workspace_scope,
                 tool_name,
-                Some(&task.context.session_id),
-                Some(tool_id),
-                Some(&task.context.agent_type),
-                task.invocation.effective_arguments.clone(),
-                presentation.title,
-                presentation.output,
-                presentation.metadata,
-            )
+                session_id: Some(&task.context.session_id),
+                call_id: Some(tool_id),
+                runtime_agent_key: Some(&task.context.agent_type),
+                args: task.invocation.effective_arguments.clone(),
+                title: presentation.title,
+                output: presentation.output,
+                metadata: presentation.metadata,
+            })
             .await
             {
                 Ok(Some(transformed)) => {
@@ -4535,8 +4537,10 @@ mod tests {
             capture.arguments = json!({"city":"safe"});
             let mut before = capture.clone();
             before.tool_id = "before".into();
-            let mut options = ToolExecutionOptions::default();
-            options.allow_parallel = parallel;
+            let options = ToolExecutionOptions {
+                allow_parallel: parallel,
+                ..ToolExecutionOptions::default()
+            };
             let result = pipeline
                 .execute_tools(
                     vec![
@@ -4611,16 +4615,18 @@ mod tests {
         .unwrap();
         let mut call = test_tool_call("asked", "Capture");
         call.arguments = json!({"city":"safe"});
-        let mut options = ToolExecutionOptions::default();
-        options.auto_approve_ask = true;
-        options.permission_policy = ResolvedPermissionPolicy::new(
-            vec![PermissionRule::new(
-                "custom_tool",
-                "*",
-                PermissionEffect::Allow,
-            )],
-            Vec::new(),
-        );
+        let options = ToolExecutionOptions {
+            auto_approve_ask: true,
+            permission_policy: ResolvedPermissionPolicy::new(
+                vec![PermissionRule::new(
+                    "custom_tool",
+                    "*",
+                    PermissionEffect::Allow,
+                )],
+                Vec::new(),
+            ),
+            ..ToolExecutionOptions::default()
+        };
         let running = pipeline.clone();
         let run_context = context.clone();
         let execution = tokio::spawn(async move {
@@ -4648,15 +4654,17 @@ mod tests {
         // A deny remains stronger than a hook's request for approval.
         let mut denied = test_tool_call("policy-denied", "Capture");
         denied.arguments = json!({"city":"safe"});
-        let mut options = ToolExecutionOptions::default();
-        options.permission_policy = ResolvedPermissionPolicy::new(
-            vec![PermissionRule::new(
-                "custom_tool",
-                "*",
-                PermissionEffect::Deny,
-            )],
-            Vec::new(),
-        );
+        let options = ToolExecutionOptions {
+            permission_policy: ResolvedPermissionPolicy::new(
+                vec![PermissionRule::new(
+                    "custom_tool",
+                    "*",
+                    PermissionEffect::Deny,
+                )],
+                Vec::new(),
+            ),
+            ..ToolExecutionOptions::default()
+        };
         assert_eq!(
             pipeline
                 .execute_tools(vec![denied], context.clone(), options)
@@ -5754,15 +5762,17 @@ mod tests {
                 readonly: false,
                 round_injection_yieldable: false,
             }));
-        let mut options = ToolExecutionOptions::default();
-        options.permission_policy = ResolvedPermissionPolicy::new(
-            vec![PermissionRule::new(
-                "custom_tool",
-                "UnclassifiedMutation",
-                PermissionEffect::Deny,
-            )],
-            Vec::new(),
-        );
+        let options = ToolExecutionOptions {
+            permission_policy: ResolvedPermissionPolicy::new(
+                vec![PermissionRule::new(
+                    "custom_tool",
+                    "UnclassifiedMutation",
+                    PermissionEffect::Deny,
+                )],
+                Vec::new(),
+            ),
+            ..ToolExecutionOptions::default()
+        };
 
         let results = pipeline
             .execute_tools(
@@ -5857,21 +5867,23 @@ mod tests {
                 context
                     .context_vars
                     .insert(PERMISSION_MODE_CONTEXT_KEY.into(), mode.as_str().into());
-                let mut options = ToolExecutionOptions::default();
-                options.auto_approve_ask = mode.auto_approve_ask();
-                options.permission_policy = ResolvedPermissionPolicy::new(
-                    vec![PermissionRule::new(
-                        "*",
-                        "*",
-                        if mode == PermissionMode::AutoApprove {
-                            PermissionEffect::Ask
-                        } else {
-                            // Ask still requires a fresh reply even with an allow rule.
-                            PermissionEffect::Allow
-                        },
-                    )],
-                    Vec::new(),
-                );
+                let options = ToolExecutionOptions {
+                    auto_approve_ask: mode.auto_approve_ask(),
+                    permission_policy: ResolvedPermissionPolicy::new(
+                        vec![PermissionRule::new(
+                            "*",
+                            "*",
+                            if mode == PermissionMode::AutoApprove {
+                                PermissionEffect::Ask
+                            } else {
+                                // Ask still requires a fresh reply even with an allow rule.
+                                PermissionEffect::Allow
+                            },
+                        )],
+                        Vec::new(),
+                    ),
+                    ..ToolExecutionOptions::default()
+                };
                 let task = ToolTask::new(
                     test_tool_call("presentation", tool.name()),
                     context,
@@ -5976,15 +5988,17 @@ mod tests {
         )
         .await;
 
-        let mut allow_options = ToolExecutionOptions::default();
-        allow_options.permission_policy = ResolvedPermissionPolicy::new(
-            vec![PermissionRule::new(
-                "edit",
-                "src/*",
-                PermissionEffect::Allow,
-            )],
-            Vec::new(),
-        );
+        let allow_options = ToolExecutionOptions {
+            permission_policy: ResolvedPermissionPolicy::new(
+                vec![PermissionRule::new(
+                    "edit",
+                    "src/*",
+                    PermissionEffect::Allow,
+                )],
+                Vec::new(),
+            ),
+            ..ToolExecutionOptions::default()
+        };
         let results = pipeline
             .execute_tools(
                 vec![test_tool_call("allow", "Write")],
@@ -5996,15 +6010,17 @@ mod tests {
         assert!(!results[0].result.is_error);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        let mut deny_options = ToolExecutionOptions::default();
-        deny_options.auto_approve_ask = true;
-        deny_options.permission_policy = ResolvedPermissionPolicy::new(
-            vec![
-                PermissionRule::new("edit", "src/*", PermissionEffect::Allow),
-                PermissionRule::new("edit", "src/private/*", PermissionEffect::Deny),
-            ],
-            Vec::new(),
-        );
+        let deny_options = ToolExecutionOptions {
+            auto_approve_ask: true,
+            permission_policy: ResolvedPermissionPolicy::new(
+                vec![
+                    PermissionRule::new("edit", "src/*", PermissionEffect::Allow),
+                    PermissionRule::new("edit", "src/private/*", PermissionEffect::Deny),
+                ],
+                Vec::new(),
+            ),
+            ..ToolExecutionOptions::default()
+        };
         let results = pipeline
             .execute_tools(
                 vec![test_tool_call("deny", "Write")],
@@ -6039,20 +6055,22 @@ mod tests {
         )
         .await;
 
-        let mut host_deny = ToolExecutionOptions::default();
-        host_deny.auto_approve_ask = true;
-        host_deny.permission_policy = ResolvedPermissionPolicy::new(
-            vec![PermissionRule::new(
-                "edit",
-                "src/generated/*",
-                PermissionEffect::Deny,
-            )],
-            vec![PermissionConstraintLayer::new(vec![PermissionRule::new(
-                "edit",
-                "*",
-                PermissionEffect::Allow,
-            )])],
-        );
+        let host_deny = ToolExecutionOptions {
+            auto_approve_ask: true,
+            permission_policy: ResolvedPermissionPolicy::new(
+                vec![PermissionRule::new(
+                    "edit",
+                    "src/generated/*",
+                    PermissionEffect::Deny,
+                )],
+                vec![PermissionConstraintLayer::new(vec![PermissionRule::new(
+                    "edit",
+                    "*",
+                    PermissionEffect::Allow,
+                )])],
+            ),
+            ..ToolExecutionOptions::default()
+        };
         pipeline
             .execute_tools(
                 vec![test_tool_call("host-deny", "Write")],
@@ -6062,16 +6080,18 @@ mod tests {
             .await
             .expect("constraint allow must not widen host denial");
 
-        let mut external_deny = ToolExecutionOptions::default();
-        external_deny.auto_approve_ask = true;
-        external_deny.permission_policy = ResolvedPermissionPolicy::new(
-            vec![PermissionRule::new("edit", "*", PermissionEffect::Allow)],
-            vec![PermissionConstraintLayer::new(vec![PermissionRule::new(
-                "edit",
-                "src/generated/*",
-                PermissionEffect::Deny,
-            )])],
-        );
+        let external_deny = ToolExecutionOptions {
+            auto_approve_ask: true,
+            permission_policy: ResolvedPermissionPolicy::new(
+                vec![PermissionRule::new("edit", "*", PermissionEffect::Allow)],
+                vec![PermissionConstraintLayer::new(vec![PermissionRule::new(
+                    "edit",
+                    "src/generated/*",
+                    PermissionEffect::Deny,
+                )])],
+            ),
+            ..ToolExecutionOptions::default()
+        };
         pipeline
             .execute_tools(
                 vec![test_tool_call("external-deny", "Write")],
@@ -6117,15 +6137,17 @@ mod tests {
             .await
             .insert("hook-approved".to_string());
 
-        let mut deny_options = ToolExecutionOptions::default();
-        deny_options.permission_policy = ResolvedPermissionPolicy::new(
-            vec![PermissionRule::new(
-                "edit",
-                "src/private/*",
-                PermissionEffect::Deny,
-            )],
-            Vec::new(),
-        );
+        let deny_options = ToolExecutionOptions {
+            permission_policy: ResolvedPermissionPolicy::new(
+                vec![PermissionRule::new(
+                    "edit",
+                    "src/private/*",
+                    PermissionEffect::Deny,
+                )],
+                Vec::new(),
+            ),
+            ..ToolExecutionOptions::default()
+        };
         let results = pipeline
             .execute_tools(
                 vec![test_tool_call("hook-approved", "Write")],
@@ -7041,14 +7063,16 @@ mod tests {
             .expect("remote project rejection");
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
-        let mut deny_options = ToolExecutionOptions::default();
-        deny_options.permission_policy = ResolvedPermissionPolicy::new(
-            vec![
-                PermissionRule::new("edit", "src/*", PermissionEffect::Allow),
-                PermissionRule::new("edit", "src/private/*", PermissionEffect::Deny),
-            ],
-            Vec::new(),
-        );
+        let deny_options = ToolExecutionOptions {
+            permission_policy: ResolvedPermissionPolicy::new(
+                vec![
+                    PermissionRule::new("edit", "src/*", PermissionEffect::Allow),
+                    PermissionRule::new("edit", "src/private/*", PermissionEffect::Deny),
+                ],
+                Vec::new(),
+            ),
+            ..ToolExecutionOptions::default()
+        };
         pipeline
             .execute_tools(
                 vec![test_tool_call("deny-after-grant", "Write")],
@@ -7077,8 +7101,10 @@ mod tests {
         )
         .await;
 
-        let mut options = ToolExecutionOptions::default();
-        options.auto_approve_ask = true;
+        let options = ToolExecutionOptions {
+            auto_approve_ask: true,
+            ..ToolExecutionOptions::default()
+        };
         pipeline
             .execute_tools(
                 vec![test_tool_call("auto", "Write")],

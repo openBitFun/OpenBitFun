@@ -1,4 +1,4 @@
-import { entryDeviceId, fleetActive, fleetDeviceContext, invokeCommand, transportKind } from "./bridge";
+import { entryDeviceId, fleetActive, fleetDeviceContext, invokeCommand, transportKind, type InvokeCommandOptions } from "./bridge";
 import { fleetDeviceById } from "./fleetStore";
 
 export const editorFileEncodings = {
@@ -23,17 +23,17 @@ export async function readFileWithEncoding(
   workspaceId: string,
   filePath: string,
   encoding: EditorFileEncoding,
-  deviceId?: string | null,
+  maxBytes: number,
+  route: InvokeCommandOptions,
 ): Promise<{ content: string; byteIdentity: EditorFileByteIdentity }> {
-  const owner = deviceId || fleetDeviceContext();
+  const owner = route.target || fleetDeviceContext();
   if (fleetActive()) {
     const localNative = transportKind() === "native" && owner === entryDeviceId();
     if (!localNative && !fleetDeviceById(owner)?.hostCapabilities?.includes("file_text_encoding_v1")) {
       throw new Error("FILE_ENCODING_UNSUPPORTED");
     }
   }
-  const route = fleetActive() && owner ? { target: owner } : undefined;
-  const reply = await invokeCommand<unknown>("read_file_content", { workspaceId, filePath, textEncoding: encoding }, route);
+  const reply = await invokeCommand<unknown>("read_file_content", { workspaceId, filePath, textEncoding: encoding, maxBytes }, route);
   const snapshot = reply as Record<string, unknown> | null;
   if (!snapshot || typeof snapshot !== "object" || snapshot.encoding !== encoding ||
       typeof snapshot.content !== "string" || typeof snapshot.hasBom !== "boolean" ||

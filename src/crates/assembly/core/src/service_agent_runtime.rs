@@ -963,7 +963,7 @@ fn merge_remote_model_defaults(
     let is_known_model = |model_id: &str| ai_config.models.iter().any(|model| model.id == model_id);
     let patched =
         |slot: &str, requested: Option<Option<&str>>, current: &Option<String>| match requested {
-            Some(model_id) => resolve_remote_model_default_slot(slot, model_id, &is_known_model),
+            Some(model_id) => resolve_remote_model_default_slot(slot, model_id, is_known_model),
             None => Ok(current.clone()),
         };
     let current = &ai_config.default_models;
@@ -1245,12 +1245,16 @@ pub async fn is_prompt_suggestion_enabled() -> bool {
     }
 }
 
+/// Reads the pixels of a recorded image, or `None` when it is no longer available.
+#[cfg(feature = "remote-connect")]
+type ImagePixelReader<'a> = dyn Fn(&str) -> Option<Vec<u8>> + 'a;
+
 /// `read_image_pixels` is `Some` for mobile history (attachments become
 /// thumbnails); `None` keeps them as recorded for the transcript view.
 #[cfg(feature = "remote-connect")]
 fn remote_chat_history_turn_from_core_turn(
     turn: &DialogTurnData,
-    read_image_pixels: Option<&dyn Fn(&str) -> Option<Vec<u8>>>,
+    read_image_pixels: Option<&ImagePixelReader<'_>>,
 ) -> RemoteChatHistoryTurn {
     use crate::service::session::types::{DialogTurnKind, DialogTurnRecoveryStatus};
     use openbitfun_services_integrations::remote_connect::{
@@ -1565,7 +1569,8 @@ fn agent_input_attachment_from_image_context(context: ImageContextData) -> Agent
     ))
 }
 
-fn core_agent_runtime_builder(
+/// Arguments of [`core_agent_runtime_builder`].
+struct CoreAgentRuntimeBuilderParams {
     submission: Arc<dyn AgentSubmissionPort>,
     session_management: Arc<dyn AgentSessionManagementPort>,
     workspace_references: Arc<dyn AgentWorkspaceReferencePort>,
@@ -1580,7 +1585,27 @@ fn core_agent_runtime_builder(
     cancellation: Arc<dyn AgentTurnCancellationPort>,
     interaction_response: Arc<dyn AgentInteractionResponsePort>,
     hook_registry: openbitfun_agent_runtime::native_hooks::RuntimeHookRegistry,
+}
+
+fn core_agent_runtime_builder(
+    params: CoreAgentRuntimeBuilderParams,
 ) -> Result<AgentRuntimeBuilder, String> {
+    let CoreAgentRuntimeBuilderParams {
+        submission,
+        session_management,
+        workspace_references,
+        session_mode,
+        session_model,
+        session_compaction,
+        session_restore,
+        local_command_turn,
+        user_shell_command,
+        transcript_reader,
+        thread_goal_management,
+        cancellation,
+        interaction_response,
+        hook_registry,
+    } = params;
     let agent_registry: Arc<dyn openbitfun_agent_runtime::sdk::RuntimeAgentRegistry> =
         crate::agentic::agents::get_agent_registry();
     let mode_catalog: Arc<dyn AgentModeCatalogPort> = Arc::new(CoreAgentModeCatalogPort);
@@ -2319,6 +2344,31 @@ fn bot_agent_choice(
 
 pub(crate) struct CoreServiceAgentRuntime;
 
+/// Arguments of [`CoreServiceAgentRuntime::product_agent_runtime`].
+pub(crate) struct ProductAgentRuntimeParams {
+    pub(crate) coordinator: Arc<ConversationCoordinator>,
+    pub(crate) scheduler: Arc<DialogScheduler>,
+    pub(crate) event_source: Option<AgentEventSource>,
+    pub(crate) session_fork: Arc<dyn AgentSessionForkPort>,
+    pub(crate) session_usage: Arc<dyn AgentSessionUsagePort>,
+    pub(crate) turn_settlement: Arc<dyn AgentTurnSettlementPort>,
+    pub(crate) session_lineage: Arc<dyn AgentSessionLineagePort>,
+    pub(crate) services: openbitfun_runtime_services::RuntimeServices,
+}
+
+/// Arguments of [`CoreServiceAgentRuntime::product_agent_runtime_with_dialog_turn`].
+struct ProductAgentRuntimeWithDialogTurnParams {
+    coordinator: Arc<ConversationCoordinator>,
+    scheduler: Arc<DialogScheduler>,
+    dialog_turn: Arc<dyn AgentDialogTurnPort>,
+    event_source: Option<AgentEventSource>,
+    session_fork: Option<Arc<dyn AgentSessionForkPort>>,
+    session_usage: Option<Arc<dyn AgentSessionUsagePort>>,
+    turn_settlement: Option<Arc<dyn AgentTurnSettlementPort>>,
+    session_lineage: Option<Arc<dyn AgentSessionLineagePort>>,
+    services: openbitfun_runtime_services::RuntimeServices,
+}
+
 impl CoreServiceAgentRuntime {
     async fn resolve_session_workspace_binding(session_id: &str) -> Option<WorkspaceBinding> {
         let coordinator = get_global_coordinator()?;
@@ -2482,8 +2532,8 @@ impl CoreServiceAgentRuntime {
 
     /// Resolve an explicit file workspace. The workspace ID is authoritative:
     /// the record's kind and saved connection route the IO. `workspace_path`
-    /// + `remote_connection_id` is the legacy projection for pre-ID
-    /// controllers and is only consulted when no ID is supplied.
+    /// and `remote_connection_id` are the legacy projection for pre-ID
+    /// controllers and are only consulted when no ID is supplied.
     #[cfg(feature = "remote-connect")]
     pub(crate) async fn scoped_remote_file_target_with_identity(
         path: &str,
@@ -3030,7 +3080,7 @@ impl CoreServiceAgentRuntime {
         let session_compaction: Arc<dyn AgentSessionCompactionPort> = coordinator.clone();
         let hook_registry = coordinator.hook_registry().clone();
         let interaction_response: Arc<dyn AgentInteractionResponsePort> = coordinator;
-        core_agent_runtime_builder(
+        core_agent_runtime_builder(CoreAgentRuntimeBuilderParams {
             submission,
             session_management,
             workspace_references,
@@ -3045,7 +3095,7 @@ impl CoreServiceAgentRuntime {
             cancellation,
             interaction_response,
             hook_registry,
-        )?
+        })?
         .build()
         .map_err(|error| error.to_string())
     }
@@ -3075,7 +3125,7 @@ impl CoreServiceAgentRuntime {
         let dialog_turn =
             configured_plugin_dialog_turn_port(coordinator.clone(), scheduler.clone());
         let lifecycle_delivery: Arc<dyn AgentLifecycleDeliveryPort> = scheduler;
-        core_agent_runtime_builder(
+        core_agent_runtime_builder(CoreAgentRuntimeBuilderParams {
             submission,
             session_management,
             workspace_references,
@@ -3090,7 +3140,7 @@ impl CoreServiceAgentRuntime {
             cancellation,
             interaction_response,
             hook_registry,
-        )?
+        })?
         .with_session_close_port(session_close)
         .with_session_revert_port(session_revert)
         .with_dialog_turn_port(dialog_turn)
@@ -3121,7 +3171,7 @@ impl CoreServiceAgentRuntime {
         let hook_registry = coordinator.hook_registry().clone();
         let interaction_response: Arc<dyn AgentInteractionResponsePort> = coordinator;
         let lifecycle_delivery: Arc<dyn AgentLifecycleDeliveryPort> = scheduler;
-        core_agent_runtime_builder(
+        core_agent_runtime_builder(CoreAgentRuntimeBuilderParams {
             submission,
             session_management,
             workspace_references,
@@ -3136,7 +3186,7 @@ impl CoreServiceAgentRuntime {
             cancellation,
             interaction_response,
             hook_registry,
-        )?
+        })?
         .with_session_revert_port(session_revert)
         .with_lifecycle_delivery_port(lifecycle_delivery)
         .build()
@@ -3214,7 +3264,7 @@ impl CoreServiceAgentRuntime {
         let dialog_turn =
             configured_plugin_dialog_turn_port(coordinator.clone(), scheduler.clone());
         let lifecycle_delivery: Arc<dyn AgentLifecycleDeliveryPort> = scheduler;
-        core_agent_runtime_builder(
+        core_agent_runtime_builder(CoreAgentRuntimeBuilderParams {
             submission,
             session_management,
             workspace_references,
@@ -3229,7 +3279,7 @@ impl CoreServiceAgentRuntime {
             cancellation,
             interaction_response,
             hook_registry,
-        )?
+        })?
         .with_session_revert_port(session_revert)
         .with_dialog_turn_port(dialog_turn)
         .with_lifecycle_delivery_port(lifecycle_delivery)
@@ -3238,27 +3288,30 @@ impl CoreServiceAgentRuntime {
     }
 
     pub(crate) fn product_agent_runtime(
-        coordinator: Arc<ConversationCoordinator>,
-        scheduler: Arc<DialogScheduler>,
-        event_source: Option<AgentEventSource>,
-        session_fork: Arc<dyn AgentSessionForkPort>,
-        session_usage: Arc<dyn AgentSessionUsagePort>,
-        turn_settlement: Arc<dyn AgentTurnSettlementPort>,
-        session_lineage: Arc<dyn AgentSessionLineagePort>,
-        services: openbitfun_runtime_services::RuntimeServices,
+        params: ProductAgentRuntimeParams,
     ) -> Result<AgentRuntime, String> {
+        let ProductAgentRuntimeParams {
+            coordinator,
+            scheduler,
+            event_source,
+            session_fork,
+            session_usage,
+            turn_settlement,
+            session_lineage,
+            services,
+        } = params;
         let dialog_turn: Arc<dyn AgentDialogTurnPort> = scheduler.clone();
-        Self::product_agent_runtime_with_dialog_turn(
+        Self::product_agent_runtime_with_dialog_turn(ProductAgentRuntimeWithDialogTurnParams {
             coordinator,
             scheduler,
             dialog_turn,
             event_source,
-            Some(session_fork),
-            Some(session_usage),
-            Some(turn_settlement),
-            Some(session_lineage),
+            session_fork: Some(session_fork),
+            session_usage: Some(session_usage),
+            turn_settlement: Some(turn_settlement),
+            session_lineage: Some(session_lineage),
             services,
-        )
+        })
     }
 
     pub(crate) fn acp_product_agent_runtime(
@@ -3269,17 +3322,17 @@ impl CoreServiceAgentRuntime {
     ) -> Result<AgentRuntime, String> {
         let dialog_turn: Arc<dyn AgentDialogTurnPort> =
             Arc::new(RejectBusyAgentDialogTurnPort(scheduler.clone()));
-        Self::product_agent_runtime_with_dialog_turn(
+        Self::product_agent_runtime_with_dialog_turn(ProductAgentRuntimeWithDialogTurnParams {
             coordinator,
             scheduler,
             dialog_turn,
-            Some(event_source),
-            None,
-            None,
-            None,
-            None,
+            event_source: Some(event_source),
+            session_fork: None,
+            session_usage: None,
+            turn_settlement: None,
+            session_lineage: None,
             services,
-        )
+        })
     }
 
     pub(crate) fn sdk_host_product_agent_runtime(
@@ -3292,30 +3345,33 @@ impl CoreServiceAgentRuntime {
         services: openbitfun_runtime_services::RuntimeServices,
     ) -> Result<AgentRuntime, String> {
         let dialog_turn: Arc<dyn AgentDialogTurnPort> = scheduler.clone();
-        Self::product_agent_runtime_with_dialog_turn(
+        Self::product_agent_runtime_with_dialog_turn(ProductAgentRuntimeWithDialogTurnParams {
             coordinator,
             scheduler,
             dialog_turn,
-            Some(event_source),
-            Some(session_fork),
-            Some(session_usage),
-            Some(turn_settlement),
-            None,
+            event_source: Some(event_source),
+            session_fork: Some(session_fork),
+            session_usage: Some(session_usage),
+            turn_settlement: Some(turn_settlement),
+            session_lineage: None,
             services,
-        )
+        })
     }
 
     fn product_agent_runtime_with_dialog_turn(
-        coordinator: Arc<ConversationCoordinator>,
-        scheduler: Arc<DialogScheduler>,
-        dialog_turn: Arc<dyn AgentDialogTurnPort>,
-        event_source: Option<AgentEventSource>,
-        session_fork: Option<Arc<dyn AgentSessionForkPort>>,
-        session_usage: Option<Arc<dyn AgentSessionUsagePort>>,
-        turn_settlement: Option<Arc<dyn AgentTurnSettlementPort>>,
-        session_lineage: Option<Arc<dyn AgentSessionLineagePort>>,
-        services: openbitfun_runtime_services::RuntimeServices,
+        params: ProductAgentRuntimeWithDialogTurnParams,
     ) -> Result<AgentRuntime, String> {
+        let ProductAgentRuntimeWithDialogTurnParams {
+            coordinator,
+            scheduler,
+            dialog_turn,
+            event_source,
+            session_fork,
+            session_usage,
+            turn_settlement,
+            session_lineage,
+            services,
+        } = params;
         let dialog_turn = configured_plugin_dialog_turn_port(coordinator.clone(), dialog_turn);
         let submission = configured_plugin_submission_port(coordinator.clone());
         let session_management =
@@ -3337,7 +3393,7 @@ impl CoreServiceAgentRuntime {
         let cancellation: Arc<dyn AgentTurnCancellationPort> = scheduler.clone();
         let lifecycle_delivery: Arc<dyn AgentLifecycleDeliveryPort> = scheduler;
 
-        let builder = core_agent_runtime_builder(
+        let builder = core_agent_runtime_builder(CoreAgentRuntimeBuilderParams {
             submission,
             session_management,
             workspace_references,
@@ -3352,7 +3408,7 @@ impl CoreServiceAgentRuntime {
             cancellation,
             interaction_response,
             hook_registry,
-        )?
+        })?
         .with_session_close_port(session_close)
         .with_session_revert_port(session_revert)
         .with_dialog_turn_port(dialog_turn)
@@ -5010,31 +5066,32 @@ mod tests {
     }
 
     fn device_default_model_catalog() -> GlobalConfig {
-        let mut config = GlobalConfig::default();
-        config.ai = serde_json::from_value(serde_json::json!({
-            "models": [
-                {"id": "text-1", "name": "Text", "provider": "openai", "enabled": true,
-                 "capabilities": ["text_chat"]},
-                {"id": "vision-1", "name": "Vision", "provider": "openai", "enabled": true,
-                 "capabilities": ["image_understanding"]},
-                {"id": "retired-fast", "name": "Retired", "provider": "openai", "enabled": false,
-                 "capabilities": ["text_chat"]},
-                {"id": "search-1", "name": "Search", "provider": "openai", "enabled": true,
-                 "capabilities": ["search"]},
-                {"id": "image-1", "name": "Image", "provider": "openai", "enabled": true,
-                 "capabilities": ["image_generation"]},
-                {"id": "speech-1", "name": "Speech", "provider": "openai", "enabled": true,
-                 "capabilities": ["speech_recognition"]}
-            ],
-            "default_models": {
-                "primary": "text-1",
-                "search": "search-1",
-                "image_generation": "image-1",
-                "speech_recognition": "speech-1"
-            }
-        }))
-        .expect("device model catalog fixture");
-        config
+        GlobalConfig {
+            ai: serde_json::from_value(serde_json::json!({
+                "models": [
+                    {"id": "text-1", "name": "Text", "provider": "openai", "enabled": true,
+                     "capabilities": ["text_chat"]},
+                    {"id": "vision-1", "name": "Vision", "provider": "openai", "enabled": true,
+                     "capabilities": ["image_understanding"]},
+                    {"id": "retired-fast", "name": "Retired", "provider": "openai", "enabled": false,
+                     "capabilities": ["text_chat"]},
+                    {"id": "search-1", "name": "Search", "provider": "openai", "enabled": true,
+                     "capabilities": ["search"]},
+                    {"id": "image-1", "name": "Image", "provider": "openai", "enabled": true,
+                     "capabilities": ["image_generation"]},
+                    {"id": "speech-1", "name": "Speech", "provider": "openai", "enabled": true,
+                     "capabilities": ["speech_recognition"]}
+                ],
+                "default_models": {
+                    "primary": "text-1",
+                    "search": "search-1",
+                    "image_generation": "image-1",
+                    "speech_recognition": "speech-1"
+                }
+            }))
+            .expect("device model catalog fixture"),
+            ..GlobalConfig::default()
+        }
     }
 
     #[test]
@@ -5679,7 +5736,12 @@ mod tests {
         // Read a serialized old payload as well as the current in-memory shape.
         let record = serde_json::to_value(&turn).unwrap();
         let legacy: DialogTurnData = serde_json::from_value(record.clone()).unwrap();
-        let view = session_transcript_view_from_turns("session-1", &[legacy.clone()], None, false);
+        let view = session_transcript_view_from_turns(
+            "session-1",
+            std::slice::from_ref(&legacy),
+            None,
+            false,
+        );
         let shown = view.turns[0]
             .items
             .iter()
@@ -5691,7 +5753,8 @@ mod tests {
         assert!(shown.contains("参考[原文](https://example.org/paper)"));
         assert!(!shown.contains("[1](<https://example.org/paper>)"));
         assert!(!shown.contains("[["));
-        let mobile = remote_chat_messages_from_turns(&[legacy.clone()], &no_host_image_pixels);
+        let mobile =
+            remote_chat_messages_from_turns(std::slice::from_ref(&legacy), &no_host_image_pixels);
         assert!(mobile.iter().any(|message| message
             .content
             .contains("参考[原文](https://example.org/paper)")));

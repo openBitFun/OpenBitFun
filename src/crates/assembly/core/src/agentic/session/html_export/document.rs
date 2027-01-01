@@ -265,7 +265,7 @@ impl Document<'_> {
 
     fn tool(&mut self, tool: &ToolItemData) -> io::Result<()> {
         let result = tool.tool_result.as_ref();
-        let status = tool.status.as_deref().unwrap_or_else(|| match result {
+        let status = tool.status.as_deref().unwrap_or(match result {
             Some(r) if r.success => "completed",
             Some(_) => "failed",
             None => "—",

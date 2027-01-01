@@ -16,8 +16,8 @@ const swatch = "appearance-swatch-" + theme.id;
 const remove = "id:appearance-delete-" + theme.id;
 const edit = "id:appearance-media-" + theme.id;
 
-async function settings(client: "gateway" | "lan" | "phone", cached: string = theme.id) {
-  const backend = createBackend({ configs: { appearance: { selection: theme.id, custom_themes: [theme] } } });
+async function settings(client: "gateway" | "lan" | "phone", cached: string = theme.id, entrySelection: string = theme.id) {
+  const backend = createBackend({ configs: { appearance: { selection: entrySelection, custom_themes: [theme] } } });
   const host = fleetObpHost(backend, {
     fleet: { protocol: 1, cursorState: {}, deviceId: "dev-a" },
     navigator: { revision: 1, full: true, removedDeviceIds: [],
@@ -79,6 +79,14 @@ test("gateway restores a browser's built-in preset without reading the device th
 });
 
 for (const client of ["lan", "phone"] as const) {
+  test(`${client} never copies a cached preset onto an entry following the system`, async () => {
+    const { app, themeCalls } = await settings(client, "openbitfun-midnight", "system");
+    const wrote = () => themeCalls().some(call => call.action === "set_config");
+    await app.waitUntil(() => wrote() || app.storage()[APPEARANCE_STORAGE_KEY] === "system");
+    expect(wrote()).toBe(false);
+    expect(app.accessibility("appearance-follow-system")?.checked).toBe("true");
+  });
+
   test(`${client} retains the device's custom theme, management actions and selection writes`, async () => {
     const { app, themeCalls } = await settings(client);
     await app.waitFor(swatch);
@@ -89,6 +97,9 @@ for (const client of ["lan", "phone"] as const) {
     expect(app.accessibility(swatch)?.selected).toBe(true);
     expect(app.shows(edit)).toBe(true);
     expect(app.shows(remove)).toBe(true);
+    await app.press(remove);
+    await app.waitFor("This will delete “Device theme” from Studio only.");
+    await app.press("id:appearance-delete-cancel");
     await app.press("appearance-swatch-openbitfun-light");
     await app.waitUntil(() => themeCalls().some(call => call.action === "set_config"));
     expect(themeCalls().map(call => call.request)).toContainEqual({ path: selection, value: "openbitfun-light" });

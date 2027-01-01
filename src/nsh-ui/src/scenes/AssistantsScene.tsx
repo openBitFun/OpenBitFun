@@ -68,6 +68,7 @@ import {
   selectedAssistantId,
   selectedAssistantRoot,
   sendQuickPromptToAssistant,
+  setAssistantQuickPrompt,
   setPersonaDraftText,
   setPrimaryAssistant,
   submitCustomAvatar,
@@ -440,7 +441,6 @@ function CompanionsRail(props: { enter: ReturnType<typeof createGroupEntrance>; 
         minHeight: 0,
         borderRightWidth: studioCompact() ? 0 : 1,
         borderColor: palette().borderSubtle,
-        backgroundColor: palette().canvas,
       }}
     >
       <View
@@ -1081,7 +1081,7 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
     { value: "source" as MarkdownDocumentMode, label: tr("doc.source"), accessibilityLabel: "persona-source" },
   ];
   return (
-    <View style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: palette().canvas }}>
+    <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
       <If
         when={selectedAssistant()}
         else={
@@ -1207,7 +1207,6 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
                         paddingHorizontal: studioGutter(),
                         paddingTop: space.lg,
                         paddingBottom: space.sm,
-                        backgroundColor: palette().canvas,
                         alignItems: "center",
                       }}
                     >
@@ -1301,7 +1300,6 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
                         style={{
                           paddingHorizontal: studioGutter(),
                           paddingBottom: space.sm,
-                          backgroundColor: palette().canvas,
                           alignItems: "center",
                         }}
                       >
@@ -1326,17 +1324,8 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
                         </If>
                       )}
                     </If>
-                    <If when={personaError()}>
-                      {err => (
-                        <FloatingNotice
-                          tone="danger"
-                          message={localizeHostError(err())}
-                        />
-                      )}
-                    </If>
-
                     {/* Flush-aligned Editor & Preview Canvas */}
-                    <View style={{ flex: 1, minHeight: 0, backgroundColor: palette().canvas }}>
+                    <View style={{ flex: 1, minHeight: 0 }}>
                       <If
                         when={personaDocumentMode() === "preview"}
                         else={
@@ -1480,6 +1469,9 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
               <AssistantSessionsPane assistant={assistant()} />
             </If>
 
+            <If when={personaError()}>
+              {err => <FloatingNotice tone="danger" message={localizeHostError(err())} />}
+            </If>
             {/* Quick message: one quiet field on the canvas. */}
             <View
               style={{
@@ -1525,7 +1517,7 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
                     fontSize: compactLayout() ? Math.max(16, textSize(14)) : textSize(14),
                     lineHeight: textLineHeight(14, 1.45),
                   }}
-                  onChange={event => assistantQuickPrompt.set(event.value)}
+                  onChange={event => setAssistantQuickPrompt(event.value)}
                   onSubmit={() => void sendQuickPromptToAssistant()}
                 />
                 <LibraryActionButton
@@ -1663,8 +1655,9 @@ export function AssistantsScene(props: { embedded?: boolean; artwork: ArtworkFli
 
   return (
     <View
+      testID="assistants-scene"
       onLayout={trackStudioWidth}
-      style={{ flex: 1, minHeight: 0, flexDirection: "row", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minHeight: 0, flexDirection: "row" }}
     >
       {/* Regular: list rail beside the studio. Compact: the list is the landing, the studio replaces it. */}
       <If when={!listDetailFlow() || !compactDetailOpen() || !selectedAssistant()}>

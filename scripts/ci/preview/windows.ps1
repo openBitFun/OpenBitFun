@@ -1,7 +1,9 @@
 # Exercise the exact legacy supervisor command on a signed 1.0.13 installation.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$stem = 'OpenBitFun-Desktop-2.0.0-preview.2-windows-x64'
+$version = $env:RELEASE_VERSION
+if ($version -cnotmatch '^2\.0\.0-preview\.[1-9][0-9]*$') { throw 'Expected a numbered Preview version' }
+$stem = "OpenBitFun-Desktop-$version-windows-x64"
 $source = @(Get-ChildItem release-assets -Recurse -File -Filter "$stem.exe")
 if ($source.Count -ne 1) { throw 'Expected one Preview installer' }
 & ./scripts/ci/sign-windows.ps1 -Path $source[0].FullName -VerifyOnly
@@ -13,7 +15,7 @@ if (!(Test-Path $compiler)) {
     choco install nsis -y --no-progress
     if ($LASTEXITCODE) { throw 'Cannot install NSIS' }
 }
-& $compiler /V2 preview-assets\legacy.nsi
+& $compiler /V2 "/DRELEASE_VERSION=$version" preview-assets\legacy.nsi
 if ($LASTEXITCODE) { throw 'Cannot build the legacy update installer' }
 $bridge = (Resolve-Path "preview-assets\$stem-from-v1.exe").Path
 & ./scripts/ci/sign-windows.ps1 -Path $bridge
@@ -35,7 +37,7 @@ function Install-MigrationPackage([string] $File, [string] $Parameters) {
 }
 Install-MigrationPackage $old "/S /D=$dir"
 Install-MigrationPackage $bridge "/S /UPDATE /D=$dir"
-if ((Get-Content "$dir\openbitfun-package.json" -Raw | ConvertFrom-Json).version -ne '2.0.0-preview.2') {
+if ((Get-Content "$dir\openbitfun-package.json" -Raw | ConvertFrom-Json).version -cne $version) {
     throw 'Wrong installed version'
 }
 & ./scripts/ci/sign-windows.ps1 -Path "$dir\openbitfun-desktop.exe" -VerifyOnly

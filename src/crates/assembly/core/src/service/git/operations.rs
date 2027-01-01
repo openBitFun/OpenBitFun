@@ -1,9 +1,13 @@
 //! Workspace-scoped Git operations for local and SSH repositories.
 
 use crate::infrastructure::storage::StorageOptions;
+use crate::service::git::change_overview::{self, GitChangeOverview};
 use crate::service::git::compound::{
-    self, GitCommandRunner, GitCommitAndCheckoutParams, GitPushPlan, LocalGitRunner,
+    self, GitCommandRunner, GitCommitAndCheckoutParams, GitCommitAndPushParams, GitPushPlan,
+    LocalGitRunner,
 };
+use crate::service::git::partial_stage::{self, GitStageLinesParams};
+use crate::service::git::stash::{self, GitStashEntry, GitStashFiles, GitStashPushParams};
 use crate::service::git::status_watch::{
     get_global_git_status_monitor, GitStatusReader, GitStatusWatchSnapshot, GitStatusWatchTarget,
 };
@@ -2242,6 +2246,35 @@ impl GitCommandRunner for RemoteGitRunner {
             exit_code,
         })
     }
+
+    async fn run_with_input(
+        &self,
+        args: &[String],
+        input: &[u8],
+    ) -> Result<GitCommandOutput, GitError> {
+        let command = build_remote_git_command(&self.target.repository_path, args);
+        let output = self
+            .manager
+            .execute_command_with_input(
+                &self.target.connection_id,
+                &command,
+                input.to_vec(),
+                SSHCommandOptions {
+                    timeout_ms: Some(60_000),
+                    cancellation_token: None,
+                },
+            )
+            .await
+            .map_err(|error| GitError::CommandFailed(error.to_string()))?;
+        if output.timed_out {
+            return Err(GitError::CommandFailed("Command timed out".to_string()));
+        }
+        Ok(GitCommandOutput {
+            stdout: output.stdout,
+            stderr: output.stderr,
+            exit_code: output.exit_code,
+        })
+    }
 }
 
 /// The runner for a resolved request: the SSH host of a remote workspace, or
@@ -2380,6 +2413,274 @@ pub async fn git_commit_and_checkout(
     compound::commit_and_checkout(runner.as_ref(), request.params)
         .await
         .map_err(|error| compound_error("Failed to commit and switch", remote.as_ref(), error))
+}
+
+// MARK: Change trees, partial staging and stashes
+
+/// The working-copy changes as directory trees with line counts.
+pub async fn git_get_change_overview(
+    service: &WorkspaceService,
+    mut request: GitRepositoryRequest,
+) -> Result<GitChangeOverview, String> {
+    resolve_git_request(
+        service,
+        &mut request.workspace_id,
+        &mut request.repository_path,
+        request.repository_id.as_deref(),
+    )
+    .await?;
+    let workspace_id = request.workspace_id.as_deref().expect("resolved workspace");
+    let (runner, remote) = git_runner_for(service, workspace_id, &request.repository_path).await?;
+    let status = match &remote {
+        Some(target) => {
+            let manager = ssh_manager().await?;
+            RemoteStatusReader(RemoteGitRunner {
+                manager,
+                target: target.clone(),
+            })
+            .read_status()
+            .await?
+        }
+        None => {
+            LocalStatusReader(request.repository_path.clone())
+                .read_status()
+                .await?
+        }
+    };
+    change_overview::change_overview(runner.as_ref(), &status)
+        .await
+        .map_err(|error| compound_error("Failed to read changes", remote.as_ref(), error))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStageLinesRequest {
+    #[serde(default)]
+    #[serde(alias = "workspace_id")]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    #[serde(alias = "repository_path")]
+    pub repository_path: String,
+    #[serde(default, alias = "repository_id")]
+    pub repository_id: Option<String>,
+    #[serde(flatten)]
+    pub params: GitStageLinesParams,
+}
+
+/// Stages or unstages the hunks and lines the caller was shown. Refuses with
+/// `GIT_DIFF_STALE` when the file changed since.
+pub async fn git_stage_lines(
+    service: &WorkspaceService,
+    mut request: GitStageLinesRequest,
+) -> Result<GitOperationResult, String> {
+    resolve_git_request(
+        service,
+        &mut request.workspace_id,
+        &mut request.repository_path,
+        request.repository_id.as_deref(),
+    )
+    .await?;
+    let _poke = GitStatusPoke::new(&request.workspace_id, &request.repository_path);
+    let (runner, remote) = git_runner_for(
+        service,
+        request.workspace_id.as_deref().expect("resolved workspace"),
+        &request.repository_path,
+    )
+    .await?;
+    partial_stage::stage_lines(runner.as_ref(), request.params)
+        .await
+        .map_err(|error| compound_error("Failed to stage lines", remote.as_ref(), error))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommitAndPushRequest {
+    #[serde(default)]
+    #[serde(alias = "workspace_id")]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    #[serde(alias = "repository_path")]
+    pub repository_path: String,
+    #[serde(default, alias = "repository_id")]
+    pub repository_id: Option<String>,
+    #[serde(flatten)]
+    pub params: GitCommitAndPushParams,
+}
+
+/// Commit & push as one operation. A push that fails after the commit reports
+/// `success: false` with `data.committed`.
+pub async fn git_commit_and_push(
+    service: &WorkspaceService,
+    mut request: GitCommitAndPushRequest,
+) -> Result<GitOperationResult, String> {
+    resolve_git_request(
+        service,
+        &mut request.workspace_id,
+        &mut request.repository_path,
+        request.repository_id.as_deref(),
+    )
+    .await?;
+    let _poke = GitStatusPoke::new(&request.workspace_id, &request.repository_path);
+    let (runner, remote) = git_runner_for(
+        service,
+        request.workspace_id.as_deref().expect("resolved workspace"),
+        &request.repository_path,
+    )
+    .await?;
+    // The same limit as `git_push`.
+    let timeout = remote.is_none().then(|| std::time::Duration::from_secs(30));
+    compound::commit_and_push(runner.as_ref(), request.params, timeout)
+        .await
+        .map_err(|error| compound_error("Failed to commit", remote.as_ref(), error))
+}
+
+pub async fn git_list_stashes(
+    service: &WorkspaceService,
+    mut request: GitRepositoryRequest,
+) -> Result<Vec<GitStashEntry>, String> {
+    resolve_git_request(
+        service,
+        &mut request.workspace_id,
+        &mut request.repository_path,
+        request.repository_id.as_deref(),
+    )
+    .await?;
+    let (runner, remote) = git_runner_for(
+        service,
+        request.workspace_id.as_deref().expect("resolved workspace"),
+        &request.repository_path,
+    )
+    .await?;
+    stash::list_stashes(runner.as_ref())
+        .await
+        .map_err(|error| compound_error("Failed to list stashes", remote.as_ref(), error))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStashRequest {
+    #[serde(default)]
+    #[serde(alias = "workspace_id")]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    #[serde(alias = "repository_path")]
+    pub repository_path: String,
+    #[serde(default, alias = "repository_id")]
+    pub repository_id: Option<String>,
+    /// The stash's commit id, as `git_list_stashes` reports it.
+    #[serde(alias = "stash_id")]
+    pub stash_id: String,
+    /// `git_stash_apply` only: drop the stash once it applied cleanly.
+    #[serde(default)]
+    pub pop: bool,
+}
+
+/// The files of a stash as trees, with the revisions their diffs compare.
+pub async fn git_get_stash_files(
+    service: &WorkspaceService,
+    mut request: GitStashRequest,
+) -> Result<GitStashFiles, String> {
+    resolve_git_request(
+        service,
+        &mut request.workspace_id,
+        &mut request.repository_path,
+        request.repository_id.as_deref(),
+    )
+    .await?;
+    let (runner, remote) = git_runner_for(
+        service,
+        request.workspace_id.as_deref().expect("resolved workspace"),
+        &request.repository_path,
+    )
+    .await?;
+    stash::stash_files(runner.as_ref(), &request.stash_id)
+        .await
+        .map_err(|error| compound_error("Failed to read the stash", remote.as_ref(), error))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStashPushRequest {
+    #[serde(default)]
+    #[serde(alias = "workspace_id")]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    #[serde(alias = "repository_path")]
+    pub repository_path: String,
+    #[serde(default, alias = "repository_id")]
+    pub repository_id: Option<String>,
+    #[serde(flatten)]
+    pub params: GitStashPushParams,
+}
+
+pub async fn git_stash_push(
+    service: &WorkspaceService,
+    mut request: GitStashPushRequest,
+) -> Result<GitOperationResult, String> {
+    resolve_git_request(
+        service,
+        &mut request.workspace_id,
+        &mut request.repository_path,
+        request.repository_id.as_deref(),
+    )
+    .await?;
+    let _poke = GitStatusPoke::new(&request.workspace_id, &request.repository_path);
+    let (runner, remote) = git_runner_for(
+        service,
+        request.workspace_id.as_deref().expect("resolved workspace"),
+        &request.repository_path,
+    )
+    .await?;
+    stash::stash_push(runner.as_ref(), request.params)
+        .await
+        .map_err(|error| compound_error("Failed to stash changes", remote.as_ref(), error))
+}
+
+/// Applies a stash. A conflict keeps it and reports `data.conflicts`.
+pub async fn git_stash_apply(
+    service: &WorkspaceService,
+    mut request: GitStashRequest,
+) -> Result<GitOperationResult, String> {
+    resolve_git_request(
+        service,
+        &mut request.workspace_id,
+        &mut request.repository_path,
+        request.repository_id.as_deref(),
+    )
+    .await?;
+    let _poke = GitStatusPoke::new(&request.workspace_id, &request.repository_path);
+    let (runner, remote) = git_runner_for(
+        service,
+        request.workspace_id.as_deref().expect("resolved workspace"),
+        &request.repository_path,
+    )
+    .await?;
+    stash::stash_apply(runner.as_ref(), &request.stash_id, request.pop)
+        .await
+        .map_err(|error| compound_error("Failed to apply the stash", remote.as_ref(), error))
+}
+
+pub async fn git_stash_drop(
+    service: &WorkspaceService,
+    mut request: GitStashRequest,
+) -> Result<GitOperationResult, String> {
+    resolve_git_request(
+        service,
+        &mut request.workspace_id,
+        &mut request.repository_path,
+        request.repository_id.as_deref(),
+    )
+    .await?;
+    let _poke = GitStatusPoke::new(&request.workspace_id, &request.repository_path);
+    let (runner, remote) = git_runner_for(
+        service,
+        request.workspace_id.as_deref().expect("resolved workspace"),
+        &request.repository_path,
+    )
+    .await?;
+    stash::stash_drop(runner.as_ref(), &request.stash_id)
+        .await
+        .map_err(|error| compound_error("Failed to drop the stash", remote.as_ref(), error))
 }
 
 struct LocalStatusReader(String);

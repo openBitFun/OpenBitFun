@@ -1,5 +1,6 @@
 //! Custom agent, subagent, and agent profile HostInvoke handlers for CLI Peer Host.
 
+use openbitfun_core::agentic::agents::UpdateCustomSubagentDefinitionParams;
 use std::collections::{HashMap, HashSet};
 
 use openbitfun_core::agentic::agents::{
@@ -694,15 +695,15 @@ pub(crate) async fn update_subagent(state: &PeerHostState, args: &Value) -> Resu
     .await?;
     reject_external_agent_mutation(&request.subagent_id, workspace.as_deref())?;
     get_agent_registry()
-        .update_custom_subagent_definition(
-            &request.subagent_id,
-            workspace.as_deref(),
-            request.description.trim().to_string(),
-            request.prompt.trim().to_string(),
-            request.tools,
-            request.readonly,
-            request.review,
-        )
+        .update_custom_subagent_definition(UpdateCustomSubagentDefinitionParams {
+            agent_id: &request.subagent_id,
+            workspace_id: workspace.as_deref(),
+            description: request.description.trim().to_string(),
+            prompt: request.prompt.trim().to_string(),
+            tools: request.tools,
+            readonly: request.readonly,
+            review: request.review,
+        })
         .await
         .map_err(|error| error.to_string())?;
     Ok(Value::Null)

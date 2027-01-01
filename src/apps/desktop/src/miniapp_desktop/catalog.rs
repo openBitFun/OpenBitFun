@@ -87,7 +87,7 @@ impl InstallRecord {
 
     fn from_meta(meta: &MiniAppMeta, device_id: &str) -> Self {
         let badges = meta.permissions.badges();
-        let profile = serde_json::to_value(&meta.runtime_profile)
+        let profile = serde_json::to_value(meta.runtime_profile)
             .ok()
             .and_then(|value| value.as_str().map(str::to_owned))
             .unwrap_or_default();

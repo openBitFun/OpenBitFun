@@ -13,6 +13,8 @@ use super::macos;
 #[cfg(target_os = "windows")]
 use super::windows_input;
 use super::{InputReadiness, NativeComputerUseHost, PointerMap};
+#[cfg(target_os = "macos")]
+use crate::computer_use::macos_bg_input::BgDragParams;
 #[cfg(not(target_os = "windows"))]
 use enigo::Coordinate;
 use enigo::{Axis, Button, Direction, Enigo, Key, Keyboard, Mouse, Settings};
@@ -1055,20 +1057,20 @@ impl NativeComputerUseHost {
                         macos::catch_objc(|| {
                             let wid = crate::computer_use::macos_capture::bound_window_id(pid)
                                 .map_err(OpenBitFunError::tool)?;
-                            crate::computer_use::macos_bg_input::bg_drag(
+                            crate::computer_use::macos_bg_input::bg_drag(BgDragParams {
                                 pid,
-                                fx,
-                                fy,
-                                tx,
-                                ty,
-                                None,
-                                None,
-                                Some(wid),
+                                from_x: fx,
+                                from_y: fy,
+                                to_x: tx,
+                                to_y: ty,
+                                from_local: None,
+                                to_local: None,
+                                wid: Some(wid),
                                 duration_ms,
-                                DRAG_STEPS,
-                                &[],
-                                bg_button,
-                            )
+                                steps: DRAG_STEPS,
+                                modifiers: &[],
+                                button: bg_button,
+                            })
                         })
                     })
                     .await

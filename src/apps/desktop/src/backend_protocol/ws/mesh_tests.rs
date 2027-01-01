@@ -848,7 +848,7 @@ async fn peer_link_e2e_streams_live_tokens_over_the_relay_node() {
         .events
         .iter()
         .filter_map(|event| event["seq"].as_u64())
-        .last();
+        .next_back();
     let publisher = {
         let hub = Arc::clone(&target_hub);
         tokio::spawn(async move {

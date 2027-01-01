@@ -251,19 +251,29 @@ async fn ssh_delegation_roundtrip() -> OpenBitFunResult<()> {
                 } else {
                     "fleet-main"
                 };
-                host.admit_dialog_turn(session, turn, id, "test", "test", None, None)
-                    .await
-                    .map_err(OpenBitFunError::service)?;
+                host.admit_dialog_turn(AdmitDialogTurnParams {
+                    session,
+                    turn,
+                    client: id,
+                    input: "test",
+                    original_input: "test",
+                    metadata: None,
+                    storage: None,
+                })
+                .await
+                .map_err(OpenBitFunError::service)?;
                 let mut answer = String::new();
                 host.prompt_agent_stream(
-                    id,
-                    "test".into(),
-                    Some(project.clone()),
-                    Some(connection.clone()),
-                    session.into(),
-                    Some(turn),
-                    None,
-                    Some(60),
+                    PromptAgentStreamParams {
+                        client_id: id,
+                        prompt: "test".into(),
+                        workspace_path: Some(project.clone()),
+                        remote_connection_id: Some(connection.clone()),
+                        openbitfun_session_id: session.into(),
+                        admitted_turn: Some(turn),
+                        session_storage_path: None,
+                        timeout_seconds: Some(60),
+                    },
                     |event| {
                         if let AcpClientStreamEvent::AgentText(text) = event {
                             answer.push_str(&text);

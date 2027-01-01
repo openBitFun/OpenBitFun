@@ -229,7 +229,7 @@ pub(super) fn queue_peer_update_restart() -> Result<()> {
         // SAFETY: getuid has no preconditions.
         let uid = unsafe { libc::getuid() };
         let target = format!("gui/{uid}/{LAUNCH_AGENT_LABEL}");
-        return ensure_success("launchctl", &["kickstart", "-k", &target]);
+        ensure_success("launchctl", &["kickstart", "-k", &target])
     }
     #[cfg(not(unix))]
     Err(anyhow!("No installed CLI daemon service on this platform"))
@@ -329,6 +329,7 @@ fn install_platform_service(executable: &Path) -> Result<String> {
     std::fs::write(&plist_path, render_launch_agent(executable))
         .with_context(|| format!("write LaunchAgent {}", plist_path.display()))?;
 
+    // SAFETY: getuid has no preconditions and does not dereference pointers.
     let uid = unsafe { libc::getuid() };
     let domain = format!("gui/{uid}");
     // Best-effort bootout first so reinstall is idempotent.
@@ -382,6 +383,7 @@ fn uninstall_platform_service() -> Result<String> {
     if !plist_path.exists() {
         return Ok("Auto-start service is not installed.".to_string());
     }
+    // SAFETY: getuid has no preconditions and does not dereference pointers.
     let uid = unsafe { libc::getuid() };
     let stopped = run_command(
         "launchctl",
@@ -423,6 +425,7 @@ fn systemd_activity(success: bool, stdout: &[u8]) -> Option<bool> {
 
 #[cfg(target_os = "macos")]
 fn platform_service_active() -> Option<bool> {
+    // SAFETY: getuid has no preconditions and does not dereference pointers.
     let uid = unsafe { libc::getuid() };
     let output = run_command(
         "launchctl",

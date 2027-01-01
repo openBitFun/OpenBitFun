@@ -304,7 +304,7 @@ impl HttpRoundModelRouter {
             trace.begin_queue();
         }
         let admission = self.admission.acquire_for(root_session_id, deadline).await;
-        if let Some(trace) = trace.as_deref_mut() {
+        if let Some(trace) = trace {
             trace.record_queue_wait(started.elapsed(), admission.is_ok());
         }
         let _permit = admission?;

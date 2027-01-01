@@ -483,9 +483,7 @@ impl dyn MeshConnector {
             .probe_port(target.virtual_ip, MESH_OBP_PORT_FIRST)
             .await
         {
-            Ok(info) if info.device_id == target.device_id => {
-                return Ok((MESH_OBP_PORT_FIRST, info));
-            }
+            Ok(info) if info.device_id == target.device_id => Ok((MESH_OBP_PORT_FIRST, info)),
             Ok(info) => {
                 let first_error = format!(
                     "mesh port {MESH_OBP_PORT_FIRST} at {} belongs to device {}",
@@ -508,7 +506,7 @@ impl dyn MeshConnector {
                     )
                     .await;
             }
-            Err(error) => return Err(error.message()),
+            Err(error) => Err(error.message()),
         }
     }
 

@@ -1,5 +1,6 @@
 //! App Server management adapter over the existing product owners.
 
+use openbitfun_core::external_sources::ExpandExternalPromptCommandParams;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -391,11 +392,11 @@ fn secret_update_value(
     update: Option<SecretUpdate>,
     existing: Option<String>,
 ) -> AppManagementResult<String> {
-    Ok(match update.unwrap_or(SecretUpdate::Preserve) {
+    match update.unwrap_or(SecretUpdate::Preserve) {
         SecretUpdate::Preserve => Ok(existing.unwrap_or_default()),
         SecretUpdate::Replace(value) => Ok(value),
         SecretUpdate::Clear => Ok(String::new()),
-    }?)
+    }
 }
 
 fn headers_update(
@@ -834,7 +835,7 @@ impl AppManagementService {
             .account_runtime(ACCOUNT_CAPABILITY)?
             .login_with_identity()
             .await
-            .map_err(|error| internal_account_error(error))?;
+            .map_err(internal_account_error)?;
         let status_message = account_login_status_message(&result);
         Ok(AccountLoginResponse {
             user_id: result.user_id,
@@ -1136,22 +1137,24 @@ impl AppManagementService {
         validate_external_operation(&request.operation_id)?;
         let operation_id = request.operation_id.clone();
         openbitfun_core::external_sources::expand_external_prompt_command(
-            Some(
-                &resolve_management_workspace(
-                    request.workspace_id.as_deref(),
-                    &request.workspace_path,
-                )
-                .await?
-                .id,
-            ),
-            &request.command_name,
-            &request.arguments,
-            request.native_commands,
-            request.candidate_id.as_deref(),
-            request.content_version.as_deref(),
-            request.native_conflict_key.as_deref(),
-            request.expected_preference_revision,
-            request.shell_review_decision.as_ref(),
+            ExpandExternalPromptCommandParams {
+                workspace_id: Some(
+                    &resolve_management_workspace(
+                        request.workspace_id.as_deref(),
+                        &request.workspace_path,
+                    )
+                    .await?
+                    .id,
+                ),
+                name: &request.command_name,
+                arguments: &request.arguments,
+                native_commands: request.native_commands,
+                expected_candidate_id: request.candidate_id.as_deref(),
+                expected_content_version: request.content_version.as_deref(),
+                expected_native_conflict_key: request.native_conflict_key.as_deref(),
+                expected_preference_revision: request.expected_preference_revision,
+                shell_review_decision: request.shell_review_decision.as_ref(),
+            },
         )
         .await
         .map(ExpandExternalCommandResponse)
@@ -1597,8 +1600,8 @@ impl AppManagementService {
                 .find(|source| source.record.key == entry.definition.id.source)
                 .map(|source| source.record.display_name.clone())
                 .unwrap_or_else(|| "External AI app".to_string());
-            let action = external_mcp_action(&entry, &external);
-            let status = external_mcp_status(&entry, manager.as_ref()).await;
+            let action = external_mcp_action(entry, &external);
+            let status = external_mcp_status(entry, manager.as_ref()).await;
             let tool_count = entry.runtime_id.as_deref().map_or(0, |runtime_id| {
                 let prefix = format!("mcp_{runtime_id}_");
                 tools
@@ -1614,7 +1617,7 @@ impl AppManagementService {
                 tool_count,
                 source_label,
                 external: true,
-                detail: external_mcp_detail(&entry),
+                detail: external_mcp_detail(entry),
                 action,
             });
         }
@@ -1820,6 +1823,20 @@ fn bounded_error(message: String) -> String {
         .filter(|character| !character.is_control())
         .take(500)
         .collect()
+}
+
+/// Old wire references are converted at ingress, then only the record ID is used.
+async fn resolve_management_workspace(
+    workspace_id: Option<&str>,
+    legacy_path: &str,
+) -> AppManagementResult<openbitfun_core::service::workspace::WorkspaceInfo> {
+    let service = openbitfun_core::service::workspace::get_global_workspace_service()
+        .ok_or_else(|| AppManagementError::invalid_request("Workspace service is unavailable"))?;
+    service
+        .resolve_legacy_workspace_reference(workspace_id, legacy_path, None, None)
+        .await
+        .map_err(|error| AppManagementError::invalid_request(error.to_string()))?
+        .ok_or_else(|| AppManagementError::invalid_request("Unknown workspace reference"))
 }
 
 #[cfg(test)]
@@ -2091,18 +2108,4 @@ mod tests {
             assert!(!detail.contains(secret), "detail leaked {secret}");
         }
     }
-}
-
-/// Old wire references are converted at ingress, then only the record ID is used.
-async fn resolve_management_workspace(
-    workspace_id: Option<&str>,
-    legacy_path: &str,
-) -> AppManagementResult<openbitfun_core::service::workspace::WorkspaceInfo> {
-    let service = openbitfun_core::service::workspace::get_global_workspace_service()
-        .ok_or_else(|| AppManagementError::invalid_request("Workspace service is unavailable"))?;
-    service
-        .resolve_legacy_workspace_reference(workspace_id, legacy_path, None, None)
-        .await
-        .map_err(|error| AppManagementError::invalid_request(error.to_string()))?
-        .ok_or_else(|| AppManagementError::invalid_request("Unknown workspace reference"))
 }

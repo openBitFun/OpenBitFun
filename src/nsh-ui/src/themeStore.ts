@@ -8,8 +8,8 @@
 import { Storage, batch, effect, setColorScheme, signal, untracked } from "nsh";
 import { retryFailedSkinIcons } from "./skinIcons";
 import { reuseRows, sameRecord } from "./rowReuse";
-import { deleteEntryTheme, getEntryConfig, setEntryConfig, setEntryThemeIcon, setEntryThemeMedia } from "./api";
-import { backendConnection, entryDeviceId, windowShellId } from "./bridge";
+import { deleteEntryTheme, getEntryConfig, setEntryConfig, setEntryThemeMedia } from "./api";
+import { backendConnection, entryDeviceId, localDesktopSettingsAvailable, windowShellId } from "./bridge";
 import { controllerPort } from "./controller/controllerPort";
 import {
   APPEARANCE_ID_STORAGE_KEY,
@@ -26,14 +26,12 @@ import {
   type CustomTheme,
   type Skin,
   type SkinMediaRegion,
-  type SkinRegion,
   resolvedAppearanceId,
 } from "./theme";
 
 /**
- * The host keeps the appearance as `appearance.selection` (a preset id or
- * `system`), which account settings sync carries to the account's other
- * devices. The two plain schemes are the default presets of each scheme.
+ * The entry keeps its own selection and saved themes. Every connected
+ * surface using that entry reads its selection, including `system`.
  */
 const HOST_SELECTION_PATH = "appearance.selection";
 const HOST_THEMES_PATH = "appearance.custom_themes";
@@ -132,7 +130,7 @@ async function readCustomThemes(): Promise<CustomTheme[]> {
     typeof theme.label === "string" && typeof theme.isLight === "boolean" &&
     theme.palette && typeof theme.palette === "object" && !Array.isArray(theme.palette) && renderableSkin(theme.skin)
   )) throw new Error("The host returned an unsupported appearance collection.");
-  // A committed Claw edit can arrive again through account sync. Keep
+  // A committed Claw edit can be read again after reconnecting. Keep
   // unchanged rows (including an open background editor's draft) by identity.
   // The ID describes the seed, not the host's projected colors or capabilities.
   return reuseRows<CustomTheme>(customThemes(), themes, theme => theme.id, (held, fresh) => {
@@ -182,10 +180,9 @@ export async function applyAppearanceEffect(selection: string, optionId?: string
 }
 
 /**
- * Shows the host's selection when it differs from this surface's (account
- * settings sync changed it on another device). On the first read after an
- * upgrade the host may still hold the untouched default while this surface
- * remembers a choice: the choice is written to the host instead.
+ * Refresh the entry's selection and catalog after an edit or reconnect.
+ * Only a local host can inherit a pre-upgrade choice from this surface.
+ * A phone or browser may have cached a different device's preset.
  */
 export async function syncAppearanceFromHost(options: { initial?: boolean } = {}): Promise<void> {
   if (browserLocalAppearance()) return;
@@ -207,7 +204,7 @@ export async function syncAppearanceFromHost(options: { initial?: boolean } = {}
   if (read !== latestHostRead || revision !== appearanceRevision ||
       backendConnection() !== connection || (entry && entry !== entryDeviceId())) return;
   if (typeof selection !== "string" || !selection.trim()) return;
-  // During account sync the two records may arrive in either order.
+  // The two reads can straddle an edit. Keep the last complete theme.
   if (selection.startsWith("custom-") && !themes?.some(theme => theme.id === selection)) return;
   batch(() => {
     const previous = customThemes();
@@ -215,7 +212,8 @@ export async function syncAppearanceFromHost(options: { initial?: boolean } = {}
     const local = currentAppearanceSelection();
     if (selection === local && (!selection.startsWith("custom-") ||
         previous?.find(row => row.id === selection) === themes?.find(row => row.id === selection))) return;
-    if (options.initial && revision === 0 && selection === "system" && !cachedCustomSelection && !local.startsWith("custom-")) {
+    if (options.initial && revision === 0 && selection === "system" && localDesktopSettingsAvailable()
+        && !cachedCustomSelection && !local.startsWith("custom-")) {
       storeOnHost(local);
       return;
     }
@@ -251,30 +249,13 @@ export async function deleteCustomTheme(theme: CustomTheme): Promise<void> {
 }
 
 export function canImportLocalThemeMedia(theme: CustomTheme): boolean {
-  return !!theme.canImportLocalMedia && !controllerPort() &&
-    windowShellId() === "nsh-desktop" && backendConnection().kind === "native";
+  return !!theme.canImportLocalMedia && windowShellId() === "nsh-desktop" && localDesktopSettingsAvailable();
 }
 
 /** Only an in-process desktop can read the loopback URL granted by that same host. */
 export function useLocalSkinMedia(): boolean {
   const theme = customThemes()?.find(item => item.id === resolvedAppearanceId());
   return !!theme && canImportLocalThemeMedia(theme);
-}
-
-export async function setCustomThemeIcon(theme: CustomTheme, region: SkinRegion, name: string, path: string | null): Promise<void> {
-  const connection = backendConnection();
-  const entry = entryDeviceId();
-  const sameHost = () => connection === backendConnection() && entry === entryDeviceId();
-  await waitForAppearanceWrite();
-  if (!sameHost() || !theme.canSetIcons || !canImportLocalThemeMedia(theme) || !customThemes()?.includes(theme)) {
-    throw new Error("The saved theme changed before the icon edit.");
-  }
-  const result = await setEntryThemeIcon(theme.id, region, name, path, sameHost);
-  const id = result?.effectiveValue?.themeId;
-  if (!sameHost() || !result?.configured || !id) throw new Error("The settings host did not confirm the icon edit.");
-  if (!customThemes()?.some(item => item.id === id)) await syncAppearanceFromHost();
-  if (!sameHost() || !customThemes()?.some(item => item.id === id)) throw new Error("Could not verify the updated theme.");
-  if (path && id === theme.id) retryFailedSkinIcons();
 }
 
 export async function setCustomThemeMedia(

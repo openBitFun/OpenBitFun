@@ -7,9 +7,11 @@ use openbitfun_core::agentic::tools::workspace_paths::{
 };
 use openbitfun_core::infrastructure::get_path_manager_arc;
 use openbitfun_core::infrastructure::FileOperationOptions;
+use openbitfun_core::service::filesystem::path_operations;
 use openbitfun_core::service::remote_ssh::workspace_state::remote_workspace_runtime_root;
 use openbitfun_core::service::remote_ssh::{normalize_remote_workspace_path, RemoteWorkspaceEntry};
 use openbitfun_core::service::workspace::{WorkspaceInfo, WorkspaceKind};
+use openbitfun_obp::OBP_MAX_MESSAGE_BYTES;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -331,6 +333,7 @@ pub async fn read_text_file(
     raw_path: &str,
     encoding: Option<&str>,
     text_encoding: Option<openbitfun_services_core::file_text_encoding::TextFileEncoding>,
+    max_bytes: Option<u64>,
     preferred_remote_connection_id: Option<&str>,
     workspace_id: Option<&str>,
 ) -> Result<ReadFileContent, String> {
@@ -341,28 +344,24 @@ pub async fn read_text_file(
         workspace_id,
     )
     .await?;
-    match &target {
+    let base64 = text_encoding.is_none()
+        && encoding.is_some_and(|value| value.eq_ignore_ascii_case("base64"));
+    let budget = path_operations::FileContentBudget::new(OBP_MAX_MESSAGE_BYTES, base64, max_bytes);
+    let bytes = match &target {
         DesktopPathTarget::Local { resolved_path, .. } => {
-            if text_encoding.is_some()
-                || encoding.is_some_and(|value| value.eq_ignore_ascii_case("base64"))
-            {
-                let bytes = app_state
+            let path = resolved_path.to_string_lossy();
+            if text_encoding.is_none() && !base64 {
+                // Preserve desktop inference for binary and non-UTF-8 files.
+                let result = app_state
                     .filesystem_service
-                    .read_file_bytes(&resolved_path.to_string_lossy())
+                    .read_file_limited(&path, budget.input_bytes)
                     .await
-                    .map_err(|e| format!("Failed to read file content: {}", e))?;
-                return match text_encoding {
-                    Some(codec) => codec.decode(&bytes).map(ReadFileContent::Decoded),
-                    None => Ok(ReadFileContent::Text(BASE64.encode(bytes))),
-                };
+                    .map_err(|e| format!("Failed to read file content: {e}"))?;
+                budget.check_text(&result.content)?;
+                return Ok(ReadFileContent::Text(result.content));
             }
-
-            let result = app_state
-                .filesystem_service
-                .read_file(&resolved_path.to_string_lossy())
-                .await
-                .map_err(|e| format!("Failed to read file content: {}", e))?;
-            Ok(ReadFileContent::Text(result.content))
+            path_operations::read_content_bytes(&app_state.filesystem_service, &path, None, budget)
+                .await?
         }
         DesktopPathTarget::Remote {
             requested_path,
@@ -371,17 +370,22 @@ pub async fn read_text_file(
             let remote_fs = app_state
                 .get_remote_file_service_async()
                 .await
-                .map_err(|e| format!("Remote file service not available: {}", e))?;
-            let bytes = remote_fs
-                .read_file(&entry.connection_id, requested_path)
-                .await
-                .map_err(|e| format!("Failed to read remote file: {}", e))?;
-            match text_encoding {
-                Some(codec) => codec.decode(&bytes).map(ReadFileContent::Decoded),
-                None => encode_remote_file_bytes(bytes, encoding).map(ReadFileContent::Text),
-            }
+                .map_err(|e| format!("Remote file service not available: {e}"))?;
+            path_operations::read_remote_content_bytes(
+                &remote_fs,
+                &entry.connection_id,
+                requested_path,
+                budget,
+            )
+            .await?
         }
+    };
+    if let Some(codec) = text_encoding {
+        let decoded = codec.decode(&bytes)?;
+        budget.check_text(&decoded.content)?;
+        return Ok(ReadFileContent::Decoded(decoded));
     }
+    encode_file_bytes(bytes, base64, budget).map(ReadFileContent::Text)
 }
 
 /// Reads a bounded base64-encoded byte range from a local, runtime-URI, or
@@ -408,7 +412,12 @@ pub async fn read_file_chunk_target(
             resolved_path,
             ..
         } => {
-            openbitfun_core::service::filesystem::path_operations::read_local_chunk(
+            app_state
+                .filesystem_service
+                .validate_read_access(resolved_path)
+                .await
+                .map_err(|e| e.to_string())?;
+            path_operations::read_local_chunk(
                 requested_path,
                 resolved_path,
                 offset,
@@ -463,12 +472,18 @@ pub async fn read_file_bytes(
     }
 }
 
-fn encode_remote_file_bytes(bytes: Vec<u8>, encoding: Option<&str>) -> Result<String, String> {
-    if encoding.is_some_and(|value| value.eq_ignore_ascii_case("base64")) {
+fn encode_file_bytes(
+    bytes: Vec<u8>,
+    base64: bool,
+    budget: path_operations::FileContentBudget,
+) -> Result<String, String> {
+    if base64 {
         return Ok(BASE64.encode(bytes));
     }
 
-    String::from_utf8(bytes).map_err(|e| format!("File is not valid UTF-8: {}", e))
+    let text = String::from_utf8(bytes).map_err(|e| format!("File is not valid UTF-8: {e}"))?;
+    budget.check_text(&text)?;
+    Ok(text)
 }
 
 pub async fn write_text_file(
@@ -894,7 +909,14 @@ pub async fn create_directory(
 
 #[cfg(test)]
 mod tests {
-    use super::encode_remote_file_bytes;
+    fn encode_file_bytes(bytes: Vec<u8>, base64: bool) -> Result<String, String> {
+        let budget = super::path_operations::FileContentBudget::new(
+            super::OBP_MAX_MESSAGE_BYTES,
+            base64,
+            None,
+        );
+        super::encode_file_bytes(bytes, base64, budget)
+    }
 
     #[test]
     fn workspace_search_target_uses_record_kind_even_for_identical_roots() {
@@ -926,7 +948,7 @@ mod tests {
     fn remote_file_bytes_support_explicit_base64_encoding() {
         let png_header = vec![0x89, b'P', b'N', b'G'];
         assert_eq!(
-            encode_remote_file_bytes(png_header, Some("base64")).expect("base64 should encode"),
+            encode_file_bytes(png_header, true).expect("base64 should encode"),
             "iVBORw=="
         );
     }
@@ -934,10 +956,22 @@ mod tests {
     #[test]
     fn remote_file_bytes_preserve_text_default() {
         assert_eq!(
-            encode_remote_file_bytes(b"hello".to_vec(), None).expect("text should decode"),
+            encode_file_bytes(b"hello".to_vec(), false).expect("text should decode"),
             "hello"
         );
-        assert!(encode_remote_file_bytes(vec![0xff], None).is_err());
+        assert!(encode_file_bytes(vec![0xff], false).is_err());
+    }
+
+    #[test]
+    fn remote_text_rejects_excessive_json_escaping_but_preserves_large_plain_text() {
+        let size = 6 * 1024 * 1024;
+        assert!(encode_file_bytes(vec![0; size], false)
+            .unwrap_err()
+            .contains("FILE_CONTENT_TOO_LARGE"));
+        assert_eq!(
+            encode_file_bytes(vec![b'a'; size], false).unwrap().len(),
+            size
+        );
     }
 
     #[test]

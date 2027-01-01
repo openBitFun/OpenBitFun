@@ -868,9 +868,8 @@ impl SkillRegistry {
 
     fn get_project_skill_roots(workspace_path: &Path) -> Vec<SkillRootEntry> {
         let mut entries = Vec::new();
-        let mut priority = 0usize;
 
-        for spec in PROJECT_SKILL_ROOTS {
+        for (priority, spec) in PROJECT_SKILL_ROOTS.iter().enumerate() {
             let path = workspace_path.join(spec.parent).join(spec.subdir);
             entries.push(SkillRootEntry {
                 path,
@@ -881,7 +880,6 @@ impl SkillRegistry {
                 priority,
                 is_builtin: false,
             });
-            priority += 1;
         }
         entries
     }
@@ -1191,14 +1189,14 @@ impl SkillRegistry {
                 let path = canonical_candidate_path(candidate);
                 !existing_paths.contains(&path) && configured_paths.insert(path)
             });
-            return SkillCandidateScan {
+            SkillCandidateScan {
                 candidates: Self::merge_configured_opencode_candidates(
                     standard,
                     configured,
                     workspace_root.is_some(),
                 ),
                 diagnostics,
-            };
+            }
         }
 
         #[cfg(not(feature = "external-sources"))]
@@ -1228,25 +1226,30 @@ impl SkillRegistry {
             .iter()
             .position(|root| root.source_id == "opencode")
             .expect("OpenCode project Skill root is registered");
-        let user_anchor = has_workspace
-            .then_some(PROJECT_SKILL_ROOTS.len())
-            .unwrap_or_default()
-            .saturating_add(
-                USER_HOME_SKILL_ROOTS
-                    .iter()
-                    .position(|root| root.source_id == "opencode")
-                    .expect("OpenCode user Skill root is registered")
-                    + 1,
-            );
+        let project_root_count = if has_workspace {
+            PROJECT_SKILL_ROOTS.len()
+        } else {
+            0
+        };
+        let user_anchor = project_root_count
+            + USER_HOME_SKILL_ROOTS
+                .iter()
+                .position(|root| root.source_id == "opencode")
+                .expect("OpenCode user Skill root is registered")
+            + 1;
 
         for candidate in &mut standard {
             let original_priority = candidate.priority;
-            let project_shift = (has_project && original_priority >= project_anchor)
-                .then_some(OPENCODE_CONFIGURED_PRIORITY_BAND)
-                .unwrap_or_default();
-            let user_shift = (has_user && original_priority >= user_anchor)
-                .then_some(OPENCODE_CONFIGURED_PRIORITY_BAND)
-                .unwrap_or_default();
+            let project_shift = if has_project && original_priority >= project_anchor {
+                OPENCODE_CONFIGURED_PRIORITY_BAND
+            } else {
+                Default::default()
+            };
+            let user_shift = if has_user && original_priority >= user_anchor {
+                OPENCODE_CONFIGURED_PRIORITY_BAND
+            } else {
+                Default::default()
+            };
             candidate.priority = original_priority
                 .saturating_add(project_shift)
                 .saturating_add(user_shift);
@@ -1254,11 +1257,11 @@ impl SkillRegistry {
         for candidate in &mut configured {
             let anchor = match candidate.info.level {
                 SkillLocation::Project => project_anchor,
-                SkillLocation::User => user_anchor.saturating_add(
-                    has_project
-                        .then_some(OPENCODE_CONFIGURED_PRIORITY_BAND)
-                        .unwrap_or_default(),
-                ),
+                SkillLocation::User => user_anchor.saturating_add(if has_project {
+                    OPENCODE_CONFIGURED_PRIORITY_BAND
+                } else {
+                    Default::default()
+                }),
             };
             candidate.priority = candidate.priority.saturating_add(anchor);
         }

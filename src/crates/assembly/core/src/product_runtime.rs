@@ -10,6 +10,8 @@ pub mod archived_sessions;
 pub mod embedded;
 mod runtime_services;
 
+use crate::agentic::persistence::manager::LoadSessionTurnsPageParams;
+use crate::service_agent_runtime::ProductAgentRuntimeParams;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -637,10 +639,13 @@ pub fn load_whiteboard_runtime_script() -> Result<String, String> {
     Err("Whiteboard runtime assets are unavailable on this host".to_string())
 }
 
-/// Lists pending permission requests for `session_id` as `(request_id, agent_id, action, resources)`.
+/// A pending permission request as `(request_id, agent_id, action, resources)`.
+pub type PendingExternalPermission = (String, String, String, Vec<String>);
+
+/// Lists pending permission requests for `session_id`.
 pub fn list_pending_external_permissions(
     session_id: &str,
-) -> Result<Vec<(String, String, String, Vec<String>)>, String> {
+) -> Result<Vec<PendingExternalPermission>, String> {
     let manager = core_permission_request_manager()?;
     Ok(manager
         .pending_requests()
@@ -886,15 +891,15 @@ async fn load_visible_persisted_session_turns(
     limit: Option<usize>,
 ) -> OpenBitFunResult<Vec<DialogTurnData>> {
     let page = persistence
-        .load_session_turns_page(
-            storage_path,
+        .load_session_turns_page(LoadSessionTurnsPageParams {
+            workspace_path: storage_path,
             session_id,
             visible_turn_end,
-            None,
+            before_turn_index: None,
             limit,
-            false,
-            false,
-        )
+            transcript_visible_only: false,
+            for_display: false,
+        })
         .await?;
     Ok(page.turns)
 }
@@ -1265,16 +1270,16 @@ impl CoreProductAgentRuntime {
             scheduler.clone(),
             token_usage_service,
         ));
-        CoreServiceAgentRuntime::product_agent_runtime(
+        CoreServiceAgentRuntime::product_agent_runtime(ProductAgentRuntimeParams {
             coordinator,
             scheduler,
             event_source,
-            session_operations.clone(),
-            session_operations.clone(),
-            session_operations.clone(),
-            session_operations,
+            session_fork: session_operations.clone(),
+            session_usage: session_operations.clone(),
+            turn_settlement: session_operations.clone(),
+            session_lineage: session_operations,
             services,
-        )
+        })
     }
 
     /// Build the ACP surface with its protocol requirement that a session
@@ -1332,6 +1337,17 @@ pub struct CoreAgentRuntimeCompatibility {
     coordinator: Arc<ConversationCoordinator>,
     scheduler: Arc<DialogScheduler>,
     persistence: Arc<PersistenceManager>,
+}
+
+/// Arguments of [`CoreAgentRuntimeCompatibility::list_persisted_sessions_page_with_activity_and_query`].
+pub struct ListPersistedSessionsPageWithActivityAndQueryParams<'a> {
+    pub runtime: &'a AgentRuntime,
+    pub workspace_path: &'a Path,
+    pub cursor: Option<&'a str>,
+    pub limit: usize,
+    pub session_ids: Option<&'a [String]>,
+    pub query: Option<&'a openbitfun_services_core::session::page::SessionCatalogQuery>,
+    pub refresh_external_discovery: bool,
 }
 
 impl CoreAgentRuntimeCompatibility {
@@ -1492,7 +1508,7 @@ impl CoreAgentRuntimeCompatibility {
         validate_persisted_session_id(session_id)?;
 
         crate::agentic::coordination::reload_loaded_session_context(
-            &self.coordinator.get_session_manager(),
+            self.coordinator.get_session_manager(),
             session_id,
             request.target,
         )
@@ -2208,27 +2224,32 @@ impl CoreAgentRuntimeCompatibility {
         session_ids: Option<&[String]>,
     ) -> OpenBitFunResult<SessionMetadataPage> {
         self.list_persisted_sessions_page_with_activity_and_query(
-            runtime,
-            workspace_path,
-            cursor,
-            limit,
-            session_ids,
-            None,
-            false,
+            ListPersistedSessionsPageWithActivityAndQueryParams {
+                runtime,
+                workspace_path,
+                cursor,
+                limit,
+                session_ids,
+                query: None,
+                refresh_external_discovery: false,
+            },
         )
         .await
     }
 
     pub async fn list_persisted_sessions_page_with_activity_and_query(
         &self,
-        runtime: &AgentRuntime,
-        workspace_path: &Path,
-        cursor: Option<&str>,
-        limit: usize,
-        session_ids: Option<&[String]>,
-        query: Option<&openbitfun_services_core::session::page::SessionCatalogQuery>,
-        refresh_external_discovery: bool,
+        params: ListPersistedSessionsPageWithActivityAndQueryParams<'_>,
     ) -> OpenBitFunResult<SessionMetadataPage> {
+        let ListPersistedSessionsPageWithActivityAndQueryParams {
+            runtime,
+            workspace_path,
+            cursor,
+            limit,
+            session_ids,
+            query,
+            refresh_external_discovery,
+        } = params;
         use openbitfun_services_core::session::page::empty_session_metadata_page;
 
         if let Some(ids) = session_ids {
@@ -3221,15 +3242,15 @@ impl CoreAgentRuntimeCompatibility {
             .begin_persisted_session_read(storage_path, session_id)
             .await?;
         self.persistence
-            .load_session_turns_page(
-                storage_path,
+            .load_session_turns_page(LoadSessionTurnsPageParams {
+                workspace_path: storage_path,
                 session_id,
-                read.visible_turn_end(),
+                visible_turn_end: read.visible_turn_end(),
                 before_turn_index,
                 limit,
-                true,
-                true,
-            )
+                transcript_visible_only: true,
+                for_display: true,
+            })
             .await
     }
 
@@ -4435,6 +4456,7 @@ fn persisted_turn_settlement_result(
 
 #[cfg(test)]
 mod tests {
+    use crate::agentic::CompleteDialogTurnParams;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
@@ -5956,15 +5978,15 @@ mod tests {
                     .unwrap();
                 match index {
                     0 => session_manager
-                        .complete_dialog_turn(
-                            &temporary.session_id,
-                            &turn_id,
-                            format!("Answer {index}"),
-                            &messages,
-                            crate::agentic::core::TurnStats::default(),
-                            Some("stop".to_string()),
-                            Some(true),
-                        )
+                        .complete_dialog_turn(CompleteDialogTurnParams {
+                            session_id: &temporary.session_id,
+                            turn_id: &turn_id,
+                            final_response: format!("Answer {index}"),
+                            new_messages: &messages,
+                            stats: crate::agentic::core::TurnStats::default(),
+                            finish_reason: Some("stop".to_string()),
+                            has_final_response: Some(true),
+                        })
                         .await
                         .unwrap(),
                     1 => session_manager

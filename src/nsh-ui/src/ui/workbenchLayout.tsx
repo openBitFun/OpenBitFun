@@ -8,7 +8,7 @@ import { compactLayout, layout, palette, radii, space, textStyle, uiFontWeight }
 import { Icon } from "./icons";
 import { MOTION_DURATION, pressTransition, tactileActiveStyle } from "./motion";
 import { focusRingStyle } from "./primitives";
-import { toolCanvas, toolRowStyle } from "./skinStyle";
+import { toolRowStyle } from "./skinStyle";
 
 /** Below this laid-out scene width a workbench scene stacks its panes. */
 export const WORKBENCH_STACK_WIDTH = 600;
@@ -22,7 +22,8 @@ export function toolBarStyle(): ViewStyle {
     flexDirection: "row", alignItems: "center", flexShrink: 0, minWidth: 0,
     minHeight: compactLayout() ? layout.touchTarget : layout.topBarHeight,
     paddingHorizontal: space.sm, paddingVertical: compactLayout() ? 0 : space.xs, gap: space.xs,
-    backgroundColor: toolCanvas(), borderBottomWidth: 0,
+    // Override Toolbar's raised default. Explicit toolbar paint still takes precedence.
+    backgroundColor: "transparent", borderBottomWidth: 0,
   };
 }
 

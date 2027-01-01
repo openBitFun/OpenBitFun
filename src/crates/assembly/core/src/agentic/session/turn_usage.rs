@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn turn_usage_keeps_legacy_unknown_cache_and_roundtrips_existing_shape() {
         let legacy = legacy_record(5000);
-        assert!(aggregate_turn_usage(&[legacy.clone()], "turn").is_none());
+        assert!(aggregate_turn_usage(std::slice::from_ref(&legacy), "turn").is_none());
         let first = native_record(97);
         let mut second = native_record(237);
         second.cached_tokens_available = true;

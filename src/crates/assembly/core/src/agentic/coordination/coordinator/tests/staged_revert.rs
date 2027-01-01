@@ -2,6 +2,7 @@ use super::super::test_support::{test_coordinator, test_persistent_coordinator};
 use super::super::SessionRelationshipKind;
 use crate::agentic::core::{Message, SessionConfig, SessionKind, TurnStats};
 use crate::agentic::session::SessionManager;
+use crate::agentic::CompleteDialogTurnParams;
 use crate::service::session::{SessionMetadata, SessionRelationship};
 use openbitfun_runtime_ports::{AgentLocalCommandTurnPort, AgentLocalCommandTurnRecordRequest};
 use std::path::PathBuf;
@@ -39,15 +40,15 @@ async fn create_two_turn_session(
             .await
             .expect("start persisted turn");
         session_manager
-            .complete_dialog_turn(
+            .complete_dialog_turn(CompleteDialogTurnParams {
                 session_id,
                 turn_id,
-                format!("reply to {prompt}"),
-                &[],
-                TurnStats::default(),
-                Some("complete".to_string()),
-                Some(true),
-            )
+                final_response: format!("reply to {prompt}"),
+                new_messages: &[],
+                stats: TurnStats::default(),
+                finish_reason: Some("complete".to_string()),
+                has_final_response: Some(true),
+            })
             .await
             .expect("complete persisted turn");
         session_manager.reset_session_state_if_processing(session_id, turn_id);

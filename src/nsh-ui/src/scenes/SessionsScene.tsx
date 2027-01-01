@@ -49,10 +49,11 @@ import {
   type NativeSlashItem,
 } from "../externalSlashCommands";
 import { createMcpPromptCatalog, mcpPromptsFor, mcpPromptSlug, type McpPromptEntry } from "../mcpPromptsStore";
-import { primaryExternalHistory, secondaryExternalHistory } from "../externalSessionHistory";
+import { companionExternalHistory, primaryExternalHistory, secondaryExternalHistory } from "../externalSessionHistory";
 import { ExternalHistoryBanner } from "../ui/ExternalHistoryBanner";
 import { ExternalSlashDialogs } from "../ui/ExternalSlashDialogs";
 import {
+  companionLiveTurn,
   getLiveRoundThinking,
   getSecondaryLiveRoundThinking,
   hasLiveContent,
@@ -113,13 +114,56 @@ import {
 import { permissionMode, permissionModeControl } from "../permissionPolicyStore";
 import { newSessionHere } from "../deviceTree";
 import {
-  activeMiniAppChat,
-  compactChatMode,
+  activeCompanionMiniAppClaim,
   compactChatOpen,
+  companionChatOpen,
+  companionMissingSessionNotice,
   detachMiniAppChat,
-  miniAppChatDetached,
+  isMiniAppChatDetached,
+  openMiniAppCompanionChat,
   reattachMiniAppChat,
+  sidebarMiniAppLinkState,
 } from "../miniAppChatBridge";
+import {
+  canLoadCompanionEarlierTurnsNow,
+  companionComposerText,
+  companionFileAttachments,
+  companionHasEarlierTurns,
+  companionImageAttachments,
+  companionLoadingEarlierTurns,
+  companionPendingTurnState,
+  companionRunningTurnId,
+  companionSendNotice,
+  companionSessionReferences,
+  companionSessionSummary,
+  companionSessionTitle,
+  companionTranscriptNotice,
+  companionTurnError,
+  companionTurns,
+  companionTurnsLoading,
+  companionWorkspaceName,
+  companionWorkspaceRecord,
+  companionWorkspaceRoot,
+  loadCompanionEarlierTurns,
+  loadCompanionTurns,
+  registerCompanionAutoBackfillGuard,
+  removeCompanionFileAttachment,
+  removeCompanionImageAttachment,
+  removeCompanionSessionReference,
+  resumeCompanionAutoBackfill,
+  selectCompanionSession,
+  sendCompanionTurn,
+  stopCompanionTurn,
+} from "../companionSessionStore";
+import { companionComposerDraft } from "../composerDraftStore";
+import {
+  companionSessionDevice,
+  companionSessionId,
+  companionSessionKey,
+  companionWorkspaceId,
+  requestComposerFocus,
+} from "../state";
+import { openSpace, openSpaceInAuxPane, spaceHostMode } from "../spaceViewStore";
 import { transcriptPlanArtifact } from "../planToolArtifact";
 import { TURN_JUMP_RAIL_EXTENT, TurnJumpRail, type TurnJumpPreviewData } from "../ui/TurnJumpRail";
 import { PlanArtifactCard, type PlanArtifactOwner } from "../ui/PlanArtifactCard";
@@ -667,6 +711,7 @@ import {
   sideQuestionTarget,
   sideQuestionUnsupported,
   type SideQuestion,
+  type SideQuestionContext,
   type SideQuestionTarget,
 } from "../btwStore";
 import { AcpHandoffPreview } from "../ui/AcpHandoffPreview";
@@ -734,7 +779,7 @@ import {
   splitDragging,
 } from "../ui/primitives";
 
-type SessionPaneId = "primary" | "secondary" | "btw";
+type SessionPaneId = "primary" | "secondary" | "btw" | "companion";
 
 interface SessionPaneIds {
   paneTestID: string;
@@ -982,6 +1027,63 @@ const BTW_PANE_IDS: SessionPaneIds = {
   acpSteerTestID: "btw-acp-steer",
 };
 
+const COMPANION_PANE_IDS: SessionPaneIds = {
+  paneTestID: "companion-session-pane",
+  accessibilityLabel: "companion-session-pane",
+  headerTestID: "companion-session-header",
+  titleTestID: "companion-session-title",
+  focusLabel: "companion-pane-focus",
+  deviationLabel: "companion-session-permission-deviation",
+  threadActionsTrigger: "companion-thread-actions-trigger",
+  swapPanesLabel: "companion-swap-panes",
+  renameInputLabel: "companion-session-rename",
+  searchToggleLabel: "companion-transcript-search-toggle",
+  searchInputLabel: "companion-transcript-search-input",
+  searchPrevLabel: "companion-search-prev",
+  searchNextLabel: "companion-search-next",
+  searchCloseLabel: "companion-close-transcript-search",
+  copyTranscriptLabel: "companion-copy-transcript",
+  reviewLaunchLabel: "companion-review-launch-open",
+  deleteMenuItemId: "companion-session-delete",
+  deleteTriggerLabel: "companion-session-delete-trigger",
+  deleteCancelLabel: "companion-session-delete-cancel",
+  deleteConfirmLabel: "companion-session-delete-confirm",
+  stageTestID: "companion-transcript-stage",
+  railLabel: "companion-turn-jump-rail",
+  railTickPrefix: "companion-turn-jump-",
+  latestLabel: "companion-jump-latest",
+  loadEarlierLabel: "companion-load-earlier",
+  offlineNoticeLabel: "companion-session-offline-notice",
+  goalPrefix: "companion-",
+  queuedPanelLabel: "companion-queued-panel",
+  queuedToggleLabel: "companion-queued-panel-toggle",
+  queuedClearLabel: "companion-queued-panel-clear",
+  queuedLeadingIconTestID: "companion-queued-panel-leading-icon",
+  queuedItemIndexPrefix: "companion-queued-item-index-",
+  queuedReferencePrefix: "companion-queued-prompt-reference",
+  queueHostNoticeLabel: "companion-queue-host-update",
+  composerInputLabel: "companion-composer-input",
+  composerSendLabel: "companion-composer-send",
+  composerStopLabel: "companion-composer-stop",
+  composerPlusLabel: "companion-composer-plus",
+  composerAgentLabel: "companion-agent-picker",
+  composerModelLabel: "companion-bot-capsule-trigger",
+  composerReasoningLabel: "companion-reasoning-picker",
+  composerPermissionLabel: "companion-permission-mode-pill",
+  composerPermissionWarningLabel: "companion-permission-mode-warning",
+  composerContextLabel: "companion-context-usage",
+  attachmentIdPrefix: "companion-",
+  plusWhiteboardLabel: "companion-composer-open-whiteboard",
+  plusAttachFileLabel: "companion-attach-file",
+  plusAttachImageLabel: "companion-attach-image-file",
+  plusReferenceLabel: "companion-reference",
+  plusAcpLabel: "companion-composer-acp",
+  plusActionsLabel: "companion-actions",
+  plusNewSessionLabel: "companion-composer-plus-new-session",
+  acceptSuggestionLabel: "companion-accept-prompt-suggestion",
+  acpSteerTestID: "companion-acp-steer",
+};
+
 interface PaneTranscriptSearchSnapshot {
   open: boolean;
   query: string;
@@ -1012,6 +1114,7 @@ interface PaneTransferSnapshot {
   scroll: TranscriptScrollSnapshot;
   activeRailKey: string;
   queueCollapsed: boolean;
+  rename: string | null;
   search: PaneTranscriptSearchSnapshot;
 }
 
@@ -1085,6 +1188,7 @@ const permissionModeTarget = signal<{
   workspacePath?: string | null;
   turnId?: string | null;
   btw?: boolean;
+  paneId?: SessionPaneId;
 } | null>(null);
 const anyRightSplitOpen = computed(() => !compactLayout() && (splitPaneOpen() || sideQuestionOpen()));
 const quickActionMenuOpen = signal(false);
@@ -1097,7 +1201,7 @@ const mentionHitIndex = computed(() => {
 });
 
 type AgentPickerTarget = {
-  pane: 0 | 1 | "btw";
+  pane: 0 | 1 | "btw" | "companion";
   paneId: SessionPaneId;
   sessionId: () => string | null;
   deviceId?: () => string;
@@ -1128,8 +1232,8 @@ function bindComposerTrigger(anchor: Signal<ViewRef | null>) {
   };
 }
 
-function composerPaneId(pane: 0 | 1 | "btw"): SessionPaneId {
-  return pane === "btw" ? "btw" : pane === 1 ? "secondary" : "primary";
+function composerPaneId(pane: 0 | 1 | "btw" | "companion"): SessionPaneId {
+  return pane === "companion" ? "companion" : pane === "btw" ? "btw" : pane === 1 ? "secondary" : "primary";
 }
 
 const mentionPlacement = signal<Placement>("top");
@@ -1694,7 +1798,7 @@ function TranscriptSearchBar(props: { search: PaneTranscriptSearch; model: Sessi
   // A search can stay visible in a background pane. Keep its query there,
   // but release its keyboard focus and Escape handler on pane switches.
   effect(() => {
-    if (focusedSessionPaneId() === model.id) return registerEscapeDismiss(search.closeSearch);
+    if (focusedSessionPaneId() === model.id) return registerEscapeDismiss(search.closeSearch, { occludesNativeSurface: false });
     if (focused()) search.inputRef()?.blur();
   });
   effect(() => {
@@ -1997,6 +2101,7 @@ function SessionBreadcrumb(props: {
   device: () => AttentionDevice | null;
   deviceId: () => string;
   workspaceName: () => string;
+  hasLeadingTitle?: () => boolean;
   deviceTestID?: string;
   workspaceAccessibilityLabel?: string;
   compact?: () => boolean;
@@ -2045,7 +2150,7 @@ function SessionBreadcrumb(props: {
             <If when={visibleDevice()}>
               <Icon name="chevron-right" size={isCompact() ? 10 : 12} color={palette().textMuted} />
             </If>
-            <If when={!visibleDevice() && !isCompact()}>
+            <If when={!visibleDevice() && !isCompact() && Boolean(props.hasLeadingTitle ? props.hasLeadingTitle() : true)}>
               <Text style={textStyle("caption", { color: palette().textMuted })}>/</Text>
             </If>
             <View
@@ -2208,7 +2313,6 @@ function SessionHeaderBar(props: {
         paddingBottom: toolbarBottomPadding(),
         justifyContent: "center",
         gap: space.hair,
-        backgroundColor: activeSkin() ? tintedInk(palette().canvas, 0.62) : palette().canvas,
         borderBottomWidth: layout.chromeBorderWidth,
         borderColor: props.bordered?.() ? palette().borderSubtle : "transparent",
         flexShrink: 0,
@@ -3694,7 +3798,7 @@ function renderFoldedThinking(
   };
   return (
     <ThinkingBlock
-      pane={typeof pane === "function" ? 1 : pane}
+      pane={typeof pane === "function" || pane === 2 ? 1 : pane}
       sessionKey={sessionKey()}
       partKey={`${prefix}${item().key}`}
       text={text}
@@ -4161,12 +4265,13 @@ function interruptedRecoveryOf(turn: unknown): { generation: number } | null {
 }
 
 const resumingTurns = signal<ReadonlySet<string>>(new Set());
+const retryingTurns = signal<ReadonlySet<string>>(new Set());
 
-function recoveryTarget(pane: 0 | 1) {
-  const sessionId = pane === 1 ? secondarySessionId() : activeSessionId();
-  const deviceId = pane === 1 ? secondarySessionDevice() : activeSessionDevice();
-  const workspaceId = (pane === 1 ? secondaryWorkspaceId() : activeSession()?.workspaceId ?? activeWorkspaceId()) ?? undefined;
-  const workspace = pane === 1 ? secondaryWorkspaceRecord() : activeWorkspace();
+function recoveryTarget(slot: RegularSessionSlot) {
+  const sessionId = slot.sessionId();
+  const deviceId = slot.deviceId();
+  const workspaceId = (slot.id === "primary" ? slot.sessionSummary()?.workspaceId : null) ?? slot.workspaceId() ?? undefined;
+  const workspace = slot.workspace();
   if (!sessionId || (workspace && workspace.id === workspaceId && isRemoteWorkspace(workspace))) return null;
   return { sessionId, deviceId, workspaceId, workspacePath: workspace && workspace.id === workspaceId ? workspace.rootPath : undefined };
 }
@@ -4175,14 +4280,14 @@ function recoveryKey(target: ReturnType<typeof recoveryTarget>, turn: unknown): 
   return target ? JSON.stringify([sessionKey(target.sessionId, target.deviceId), turnKeyOf(turn)]) : "";
 }
 
-async function resumeInterruptedTurn(turn: unknown, pane: 0 | 1): Promise<void> {
-  const target = recoveryTarget(pane);
+async function resumeInterruptedTurn(turn: unknown, slot: RegularSessionSlot): Promise<void> {
+  const target = recoveryTarget(slot);
   const turnId = turnKeyOf(turn);
   const recovery = interruptedRecoveryOf(turn);
   const key = recoveryKey(target, turn);
   if (!target || !turnId || !recovery || resumingTurns().has(key)) return;
   resumingTurns.update(current => new Set([...current, key]));
-  const isCurrent = () => recoveryKey(recoveryTarget(pane), turn) === key;
+  const isCurrent = () => recoveryKey(recoveryTarget(slot), turn) === key;
   try {
     await recoverInterruptedDialogTurn({
       sessionId: target.sessionId,
@@ -4191,9 +4296,9 @@ async function resumeInterruptedTurn(turn: unknown, pane: 0 | 1): Promise<void> 
       ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
       ...(target.workspacePath ? { workspacePath: target.workspacePath } : {}),
     }, target.deviceId ? { target: target.deviceId } : undefined);
-    if (isCurrent()) paneRuntimeFor(pane === 1 ? "secondary" : "primary")?.jumpToEnd(false);
+    if (isCurrent()) paneRuntimeFor(slot.id)?.jumpToEnd(false);
   } catch (error) {
-    if (isCurrent()) (pane === 1 ? secondaryTurnError : turnError).set(localizeHostError(error));
+    if (isCurrent()) slot.turnError.set(localizeHostError(error));
   } finally {
     resumingTurns.update(current => {
       const remaining = new Set(current);
@@ -4204,11 +4309,13 @@ async function resumeInterruptedTurn(turn: unknown, pane: 0 | 1): Promise<void> 
 }
 
 /** Why a settled turn stopped and which recovery actions this session can offer. */
-function TurnFailureNotice(props: { turn: unknown; failure: TurnFailure; pane?: 0 | 1; ephemeral?: boolean }) {
-  const isSecondary = props.pane === 1;
+function TurnFailureNotice(props: { turn: unknown; failure: TurnFailure; paneId: SessionPaneId }) {
+  // The companion and split share a layout index but own independent sessions.
+  const slot = props.paneId === "btw" ? null : REGULAR_SESSION_SLOTS[props.paneId];
+  const prefix = props.paneId === "primary" ? "" : props.paneId + "-";
   const reviewTarget = computed(() => {
-    if (props.ephemeral) return null;
-    const target = reviewParentTarget(props.pane ?? 0);
+    if (!slot || slot.isCompanion) return null;
+    const target = reviewParentTarget(slot.paneIndex);
     return target && agentTypeOf(target.sessionId, target.deviceId) === "DeepReview" ? target : null;
   });
   const guidance = computed(() => reviewTarget() ? reviewRecoveryPresentation(props.failure) : null);
@@ -4219,23 +4326,24 @@ function TurnFailureNotice(props: { turn: unknown; failure: TurnFailure; pane?: 
   const title = computed(() => {
     const reason = guidance()?.reason;
     if (reason) return tr("session.turnStopped", { reason });
-    if (props.ephemeral && cancelled()) return tr("btw.stopped");
+    if (!slot && cancelled()) return tr("btw.stopped");
     return tr(cancelled() ? "chat.turnInterrupted" : "chat.turnFailed");
   });
   const summary = computed(() => !guidance() && !cancelled() ? localizeHostError(props.failure.message) : "");
   const facts = computed(() => failureDetailLines(props.failure));
   const showDetails = () => !guidance()?.diagnostic && !cancelled() && Boolean(props.failure.message || facts().length);
-  const isBusy = () =>
-    props.ephemeral
-      ? sideQuestion()?.state === "running"
-      : Boolean(isSecondary ? secondaryRunningTurnId() : runningTurnId());
+  const retryKey = () => JSON.stringify([slot?.sessionKey(), turnKeyOf(props.turn)]);
+  const isBusy = () => slot
+    ? Boolean(slot.runningTurnId() || slot.pendingTurnState() || retryingTurns().has(retryKey()))
+    : sideQuestion()?.state === "running";
+  const resuming = () => Boolean(slot && resumingTurns().has(recoveryKey(recoveryTarget(slot), props.turn)));
   const hasModelAction = computed(() => Boolean(guidance()?.modelAction));
   const hasGuidanceDiagnostic = computed(() => Boolean(guidance()?.diagnostic));
   const canResume = computed(() =>
-    !props.ephemeral && Boolean(interruptedRecoveryOf(props.turn)) && Boolean(recoveryTarget(props.pane ?? 0)) && !isBusy(),
+    Boolean(slot && interruptedRecoveryOf(props.turn) && recoveryTarget(slot)) && !isBusy(),
   );
   const canRetry = computed(() =>
-    Boolean(prompt() || promptImages().length > 0 || referenceDraft()?.references.length) && !isBusy(),
+    Boolean(prompt() || promptImages().length > 0 || referenceDraft()?.references.length) && !isBusy() && !resuming(),
   );
   const hasActions = computed(() =>
     hasModelAction() || hasGuidanceDiagnostic() || canResume() || canRetry(),
@@ -4259,11 +4367,11 @@ function TurnFailureNotice(props: { turn: unknown; failure: TurnFailure; pane?: 
       title={title()}
       summary={summary()}
       tone={cancelled() ? "muted" : "danger"}
-      testID={`${isSecondary ? "secondary-" : ""}turn-notice-${turnKeyOf(props.turn)}`}
+      testID={`${prefix}turn-notice-${turnKeyOf(props.turn)}`}
       detailsLabel={showDetails() ? tr("common.details") : undefined}
       facts={facts()}
       diagnostic={props.failure.message}
-      diagnosticAction={<CopyChip partKey={`failure-${isSecondary ? "sec-" : ""}${turnKeyOf(props.turn)}`} text={raw()} />}
+      diagnosticAction={<CopyChip partKey={`failure-${prefix}${turnKeyOf(props.turn)}`} text={raw()} />}
       actions={hasActions() ? (
         <>
           <If when={guidance()?.modelAction}>
@@ -4299,9 +4407,11 @@ function TurnFailureNotice(props: { turn: unknown; failure: TurnFailure; pane?: 
                 borderRadius: radii.sm,
                 borderWidth: 0,
               }}
-              loading={resumingTurns().has(recoveryKey(recoveryTarget(props.pane ?? 0), props.turn))}
-              accessibilityLabel={`${isSecondary ? "secondary-" : ""}resume-turn-${turnKeyOf(props.turn)}`}
-              onPress={() => void resumeInterruptedTurn(props.turn, props.pane ?? 0)}
+              loading={resuming()}
+              accessibilityLabel={`${prefix}resume-turn-${turnKeyOf(props.turn)}`}
+              onPress={() => {
+                if (slot && canResume()) void resumeInterruptedTurn(props.turn, slot);
+              }}
             />
           </If>
           <If when={canRetry()}>
@@ -4316,25 +4426,28 @@ function TurnFailureNotice(props: { turn: unknown; failure: TurnFailure; pane?: 
                 borderRadius: radii.sm,
                 borderWidth: 0,
               }}
-              accessibilityLabel={`${props.ephemeral ? "btw-" : isSecondary ? "secondary-" : ""}retry-turn-${turnKeyOf(props.turn)}`}
+              accessibilityLabel={`${prefix}retry-turn-${turnKeyOf(props.turn)}`}
               onPress={() => {
+                if (!canRetry()) return;
                 const preserved = userImagesToAttachments(promptImages());
                 const references = referenceDraft()?.references;
-                if (props.ephemeral) {
+                if (!slot) {
                   focusPane(1);
-                  for (const img of preserved) addSideQuestionImageAttachment(img);
-                  for (const ref of references ?? []) addSideQuestionSessionReference(ref);
-                  submitSideQuestionPrompt(prompt());
+                  submitSideQuestionPrompt(prompt(), { images: preserved, references: references ?? [] });
                   return;
                 }
-                if (isSecondary) {
-                  focusPane(1);
-                  paneRuntimeFor("secondary")?.jumpToEnd(false);
-                  void sendSecondaryTurn(prompt(), undefined, { attachments: preserved, references: references ?? [] });
-                  return;
-                }
-                paneRuntimeFor("primary")?.jumpToEnd(false);
-                void sendTurn(prompt(), undefined, { attachments: preserved, files: [], references: references ?? [] });
+                if (slot.id === "secondary") focusPane(1);
+                paneRuntimeFor(slot.id)?.jumpToEnd(false);
+                // A MiniApp can hold this retry before any pending bubble exists.
+                // Keep the guard with the failed turn even if its pane moves.
+                const key = retryKey();
+                retryingTurns.update(current => new Set([...current, key]));
+                void slot.sendTurn(prompt(), undefined, { attachments: preserved, files: [], references: references ?? [] })
+                  .finally(() => retryingTurns.update(current => {
+                    const remaining = new Set(current);
+                    remaining.delete(key);
+                    return remaining;
+                  }));
               }}
             />
           </If>
@@ -4673,6 +4786,7 @@ function TranscriptTextRow(props: {
 function TranscriptBlockCell(props: {
   footerPreferences: TurnFooterReader;
   row: () => TranscriptBlockRow;
+  paneId: SessionPaneId;
   pane?: 0 | 1;
   livePane?: LivePane;
   ephemeral?: boolean;
@@ -4854,7 +4968,7 @@ function TranscriptBlockCell(props: {
         <If when={failureRow()}>
           {r => (
             <View accessibilityLabel={props.ephemeral ? "side-question-state" : undefined} style={settleEnter?.style}>
-              <TurnFailureNotice turn={r().turn} failure={r().failure} pane={props.pane} ephemeral={props.ephemeral} />
+              <TurnFailureNotice turn={r().turn} failure={r().failure} paneId={props.paneId} />
             </View>
           )}
         </If>
@@ -5306,6 +5420,7 @@ function SessionTranscriptList(props: SessionTranscriptListProps) {
                   <TranscriptBlockCell
                     footerPreferences={footerPreferences}
                     row={row}
+                    paneId={composer.id}
                     pane={props.pane}
                     livePane={props.livePane}
                     ephemeral={props.ephemeral}
@@ -5825,9 +5940,21 @@ function createComposerSlash(pane: ComposerSlashPane) {
         await runModelSlashCommand(args, pane);
         return;
       }
-      if (command.id === "goal" || command.id === "btw") {
+      if (command.id === "goal") {
         pane.draft.set("");
         runExtrasCommand([command.command, args].filter(Boolean).join(" "), invoking);
+        return;
+      }
+      if (command.id === "btw") {
+        // Replacing a running side conversation may wait for cancellation or
+        // confirmation. Consume only the initiating draft after the pane accepts it.
+        const draft = key && !pane.isBtw ? captureSessionDraft(key) : null;
+        const before = draft?.read();
+        const current = currentDraft();
+        runExtrasCommand([command.command, args].filter(Boolean).join(" "), invoking, () => {
+          if (draft) draft.update(value => value === before ? { ...value, text: "" } : value);
+          else if (current()) pane.draft.set("");
+        });
         return;
       }
       if (command.id === "review") {
@@ -6027,8 +6154,8 @@ function createComposerSlash(pane: ComposerSlashPane) {
   }
 
   async function submit(policy?: "immediate" | "queue", choice?: NativeSlashItem["descriptor"]): Promise<void> {
-    if (insertSelectedMention(pane.id)) return;
-    if (!pane.sessionId() || externalSlashDialog()?.current()) return;
+    if (pane.id !== "companion" && insertSelectedMention(pane.id)) return;
+    if ((!pane.sessionId() && pane.id !== "companion") || externalSlashDialog()?.current()) return;
     if (externalSlashDialog()) dismissExternalSlashDialog();
     if (!choice && visible() && inlineToken()) {
       const row = rows()[Math.min(selectedIndex(), rows().length - 1)];
@@ -6177,19 +6304,10 @@ function createComposerSlash(pane: ComposerSlashPane) {
   return { pane, sections, rows, visible, dismiss, cancel, unsupported, selectedIndex, placement, handleKey, select, submit, mount, setCaret };
 }
 
-function submitSideQuestionPrompt(rawText?: string): void {
+function submitSideQuestionPrompt(text: string, explicit?: SideQuestionContext): void {
   const parent = currentSideQuestionParent();
   if (!parent || sideQuestionClosing() || sideQuestionStopping() || sideQuestionUnsupported()) return;
   if (sideQuestion()?.state === "running") return;
-  const text = rawText !== undefined ? rawText : sideQuestionDraft();
-  if (
-    !text.trim() &&
-    sideQuestionImageAttachments().length === 0 &&
-    sideQuestionFileAttachments().length === 0 &&
-    sideQuestionSessionReferences().length === 0
-  ) {
-    return;
-  }
   const hasReasoningOverride = sideQuestionReasoningOverride() !== undefined;
   const explicitModel = sideQuestionModelOverride();
   const contextOverride = sideQuestionContextLengthOverride(btwEffectiveModelId());
@@ -6205,6 +6323,7 @@ function submitSideQuestionPrompt(rawText?: string): void {
         : undefined),
     },
     text,
+    explicit,
   );
 }
 
@@ -6605,7 +6724,7 @@ function permissionModeTint(mode: "ask" | "auto" | "full_access", neutral: strin
 function ComposerPermissionShield(props: {
   anchor: Signal<ViewRef | null>;
   deviceId?: () => string;
-  pane: 0 | 1 | "btw";
+  pane: 0 | 1 | "btw" | "companion";
   sessionId: () => string | null;
   compact?: () => boolean;
   embedded?: boolean;
@@ -6806,7 +6925,7 @@ function PermissionModeSurface(props: { placement: Placement; align: "start" | "
 const contextTargetSessionId = signal<string | null>(null);
 const contextTargetDeviceId = signal<string>("");
 const contextTargetIsBtw = signal(false);
-const contextTargetPane = signal<0 | 1 | "btw">(0);
+const contextTargetPane = signal<0 | 1 | "btw" | "companion">(0);
 
 const CONTEXT_COMPACT_COMMAND: SlashCommand = {
   id: "compact",
@@ -6820,7 +6939,7 @@ const CONTEXT_COMPACT_COMMAND: SlashCommand = {
 
 function resolveContextTarget(pane = contextTargetPane(), sessionIdOverride?: string | null, deviceIdOverride?: string, btwOverride?: boolean) {
   const isBtw = btwOverride ?? contextTargetIsBtw();
-  const paneId: SessionPaneId = isBtw ? "btw" : pane === 1 ? "secondary" : "primary";
+  const paneId: SessionPaneId = isBtw ? "btw" : composerPaneId(pane);
   const runtime = paneRuntimeFor(paneId);
   const sessionId = sessionIdOverride !== undefined ? sessionIdOverride : (contextTargetSessionId() ?? runtime?.model.contextSessionId() ?? activeSessionId());
   const deviceId = deviceIdOverride !== undefined ? deviceIdOverride : (contextTargetDeviceId() || runtime?.model.deviceId() || activeSessionDevice());
@@ -6865,7 +6984,7 @@ function closeContextPopover(): void {
 }
 
 function openContextPopoverFor(options: {
-  pane: 0 | 1 | "btw";
+  pane: 0 | 1 | "btw" | "companion";
   sessionId: string | null;
   deviceId: string;
   btw: boolean;
@@ -6921,7 +7040,7 @@ const popoverContextUsage = computed(() => {
 /** How full the context window is, with details on hover, focus or press. */
 function ContextUsageRing(props: {
   anchor: Signal<ViewRef | null>;
-  pane?: 0 | 1 | "btw";
+  pane?: 0 | 1 | "btw" | "companion";
   sessionId?: () => string | null;
   deviceId?: () => string;
   btw?: boolean;
@@ -6942,7 +7061,7 @@ function ContextUsageRing(props: {
       ? contextUsageFor(props.sessionId(), props.deviceId?.(), Boolean(props.btw))
       : activeContextUsage(),
   );
-  const paneId = (): 0 | 1 | "btw" => props.pane ?? (props.btw ? "btw" : 0);
+  const paneId = (): 0 | 1 | "btw" | "companion" => props.pane ?? (props.btw ? "btw" : 0);
   const ringActive = () => contextPopoverOpen() && contextTargetPane() === paneId();
   const expanded = () => Boolean(props.embedded) && (hovered() || ringActive());
   const boxSize = () => props.embedded ? COMPOSER_INNER_CONTROL_SIZE : COMPOSER_CONTROL_HEIGHT;
@@ -8111,7 +8230,7 @@ function ComposerSubmitAction(props: {
 
 /** Shared file-URI drop handler for the secondary and side-question composers. */
 interface SessionComposerProps {
-  pane: 0 | 1 | "btw";
+  pane: 0 | 1 | "btw" | "companion";
   paneId: SessionPaneId;
   slash: ComposerSlash;
   menuAnchors: ComposerAnchors;
@@ -8189,7 +8308,10 @@ interface SessionComposerProps {
  */
 function SessionComposer(props: SessionComposerProps) {
   const handoff = props.handoff;
-  const handoffBusy = () => props.pane !== "btw" && messagePaneHasWork(props.pane);
+  const handoffBusy = () =>
+    props.pane === "companion"
+      ? Boolean(companionRunningTurnId() || companionPendingTurnState())
+      : props.pane !== "btw" && messagePaneHasWork(props.pane);
   const showInlineAgent = () => props.pane !== "btw" && isAcpAgentType(agentTypeOf(props.sessionId(), props.deviceId?.()));
   const acpRunning = () => showInlineAgent() && props.running() && Boolean(props.onSteer);
   const submit = () => {
@@ -8241,7 +8363,10 @@ function SessionComposer(props: SessionComposerProps) {
   );
   const inputHandle = signal<ComposerInputHandle>();
   const typingTarget = SessionTypingTarget();
-  const active = () => (activeScene() === "sessions" || compactChatOpen()) && focusedSessionPaneId() === props.paneId;
+  const active = () =>
+    (props.paneId === "companion"
+      ? companionChatOpen()
+      : (activeScene() === "sessions" || compactChatOpen()) && focusedSessionPaneId() === props.paneId);
   effect(() => {
     const input = inputHandle();
     if (!input) return;
@@ -8680,6 +8805,7 @@ function SessionComposer(props: SessionComposerProps) {
                         <If when={showModelTrigger()}>
                           <ModelPickerTrigger
                             primary={props.pane === 0}
+                            paneId={props.paneId}
                             anchor={props.menuAnchors.model}
                             compact={collapseInline}
                             embedded
@@ -8739,6 +8865,7 @@ function SessionComposer(props: SessionComposerProps) {
                 <If when={showModelTrigger()}>
                   <ModelPickerTrigger
                     primary={props.pane === 0}
+                    paneId={props.paneId}
                     anchor={props.menuAnchors.model}
                     compact={collapseInline}
                     sessionId={props.sessionId}
@@ -8806,7 +8933,10 @@ function ComposerSlashOverlay(props: { slash: ComposerSlash }) {
   );
 }
 
-function ComposerOverlays() {
+function ComposerOverlays(props: { ownerScope?: "main" | "companion" } = {}) {
+  const scope = props.ownerScope ?? "main";
+  const ownsPane = (paneId: SessionPaneId | null | undefined): boolean =>
+    scope === "companion" ? paneId === "companion" : paneId !== "companion";
   effect(() => {
     if (permissionModeControl() !== true) {
       permissionModePickerOpen.set(false);
@@ -8823,7 +8953,8 @@ function ComposerOverlays() {
     if (
       isAgentPickerTargetHidden() ||
       (target?.pane === 1 && !splitPaneOpen()) ||
-      (target?.pane === "btw" && !sideQuestionOpen())
+      (target?.pane === "btw" && !sideQuestionOpen()) ||
+      (target?.pane === "companion" && !companionChatOpen())
     ) {
       agentPickerOpen.set(false);
       agentPickerTarget.set(null);
@@ -8840,9 +8971,12 @@ function ComposerOverlays() {
   });
   const mentionAnchor = () => paneRuntimeFor(mentionPane())?.cardAnchor() ?? null;
   const mentionHeight = signal<number>();
+  const permissionOwnerId = (): SessionPaneId =>
+    permissionModeTarget()?.paneId ??
+    (permissionModeTarget()?.btw ? "btw" : permissionModeTarget() ? "secondary" : "primary");
   return (
     <>
-      <PopupPresence when={mentionOpen()}>
+      <PopupPresence when={mentionOpen() && ownsPane(mentionPane())}>
         <PopupOverlay
           anchor={mentionAnchor()}
           placement="top"
@@ -8861,7 +8995,7 @@ function ComposerOverlays() {
         </PopupOverlay>
       </PopupPresence>
 
-      <PopupPresence when={quickActionMenuOpen()}>
+      <PopupPresence when={quickActionMenuOpen() && ownsPane(quickActionTarget()?.id)}>
         <PopupOverlay
           anchor={quickActionTarget()?.plusAnchor()}
           placement="top"
@@ -8876,7 +9010,7 @@ function ComposerOverlays() {
         </PopupOverlay>
       </PopupPresence>
 
-      <PopupPresence when={agentPickerOpen() && !isAgentPickerTargetHidden()}>
+      <PopupPresence when={agentPickerOpen() && !isAgentPickerTargetHidden() && ownsPane(agentPickerTarget()?.paneId ?? "primary")}>
         <PopupOverlay
           anchor={composerMenuAnchor(agentPickerTarget()?.paneId ?? "primary", "agent")}
           placement="top"
@@ -8894,13 +9028,13 @@ function ComposerOverlays() {
         </PopupOverlay>
       </PopupPresence>
 
-      <PopupPresence when={modelPickerOpen()}>
+      <PopupPresence when={modelPickerOpen() && ownsPane(modelPickerOwner())}>
         <ModelPickerOverlay />
       </PopupPresence>
 
-      <PopupPresence when={permissionModePickerOpen()}>
+      <PopupPresence when={permissionModePickerOpen() && ownsPane(permissionOwnerId())}>
         <PopupOverlay
-          anchor={composerMenuAnchor(permissionModeTarget()?.btw ? "btw" : permissionModeTarget() ? "secondary" : "primary", "permission")}
+          anchor={composerMenuAnchor(permissionOwnerId(), "permission")}
           placement="top"
           align={permissionModeAlign()}
           offset={6}
@@ -8921,7 +9055,7 @@ function ComposerOverlays() {
         </PopupOverlay>
       </PopupPresence>
 
-      <PopupPresence when={contextPopoverOpen() ? popoverContextUsage() : null}>
+      <PopupPresence when={contextPopoverOpen() && ownsPane(composerPaneId(contextTargetPane())) ? popoverContextUsage() : null}>
         {usage => <PopupOverlay
           anchor={composerMenuAnchor(composerPaneId(contextTargetPane()), "context")}
           placement="top"
@@ -8941,7 +9075,6 @@ function ComposerOverlays() {
 
 /** Shared outer pane shell reused identically by Primary, Secondary Split, and BTW sessions. */
 function SessionPaneShell(props: {
-  hasHistory: boolean;
   column: ReturnType<typeof createSessionColumn>;
   travel: PaneTravel;
   widthSession: () => string | null;
@@ -8971,8 +9104,6 @@ function SessionPaneShell(props: {
       style={{
         minHeight: 0,
         flexDirection: "column",
-        backgroundColor: WorkspaceMediaContext()() ? "transparent"
-          : activeSkin() ? props.hasHistory ? tintedInk(palette().canvas, 0.68) : "transparent" : palette().canvas,
         transform: [{ translateX: props.travel.pane.offset }],
         ...props.style(),
       }}
@@ -9063,7 +9194,7 @@ function openAgentPickerFor(target: AgentPickerTarget): void {
 
 function AgentPickerTrigger(props: {
   anchor: Signal<ViewRef | null>;
-  pane: 0 | 1 | "btw";
+  pane: 0 | 1 | "btw" | "companion";
   paneId: SessionPaneId;
   compact: () => boolean;
   embedded?: boolean;
@@ -9409,6 +9540,7 @@ async function selectReasoningForPickerTarget(modelId: string, presetId: string 
 /** The model picker also hosts reasoning and context settings. */
 function ModelPickerTrigger(props: {
   primary: boolean;
+  paneId?: SessionPaneId;
   anchor: Signal<ViewRef | null>;
   compact: () => boolean;
   embedded?: boolean;
@@ -9519,7 +9651,7 @@ function ModelPickerTrigger(props: {
         onPress={() => {
           props.onFocusPane?.();
           modelPickerTarget.set(currentTarget());
-          modelPickerOwner.set(props.btwMode ? "btw" : props.primary ? "primary" : "secondary");
+          modelPickerOwner.set(props.paneId ?? (props.btwMode ? "btw" : props.primary ? "primary" : "secondary"));
           const next = !modelPickerOpen();
           closePickers(next ? "model" : undefined);
           modelPickerOpen.set(next);
@@ -10816,7 +10948,10 @@ function AcpHandoffPicker(props: { target: AgentPickerTarget; placement: Placeme
   const choices = computed(() => partitionAgentChoices(
     pickerCatalog(target)?.choices ?? (agentPickerUsesAlternateCatalog(target) ? secondaryAgentChoices() : agentChoices()),
   ).external);
-  const busy = () => target.pane !== "btw" && messagePaneHasWork(target.pane);
+  const busy = () =>
+    target.pane === "companion"
+      ? Boolean(companionRunningTurnId() || companionPendingTurnState())
+      : target.pane !== "btw" && messagePaneHasWork(target.pane);
   const changed = () => !workspaceId || target.sessionId() !== sessionId || target.workspaceId?.() !== workspaceId
     || (target.deviceId?.() ?? activeSessionDevice()) !== deviceId || agentTypeOf(sessionId, deviceId) !== owner;
   const locked = () => busy() || changed() || status() !== "ready";
@@ -13219,7 +13354,7 @@ function SessionOfflineNotice(props: { deviceId: () => string; accessibilityLabe
 function SessionReviewNotes(props: {
   sessionKey: () => string | null;
   padX: () => number;
-  sendMessage: (text: string) => Promise<unknown>;
+  sendMessage: (text: string) => Promise<boolean>;
 }) {
   const contentWidth = SessionColumnWidth();
   const notes = computed(() => reviewNotesFor(props.sessionKey()).filter(note => note.text.trim()));
@@ -13243,10 +13378,24 @@ function SessionReviewNotes(props: {
 
 function PermissionPrompts(props: { sessionId: () => string | null; deviceId?: () => string; padX: () => number }) {
   const items = () => permissionsForSession(props.sessionId(), props.deviceId?.());
+  // These cards sit outside the transcript. Keep the composer reachable while
+  // the list grows, without remounting a remaining card or its expanded command.
+  const maxHeight = () => {
+    const available = Math.max(0, windowSize().height - keyboardFrame().height);
+    return items().length > 1 ? available / 2 : available * 2 / 3;
+  };
   return (
     <If when={items().length > 0}>
       <View style={{ paddingHorizontal: props.padX(), paddingTop: space.sm }}>
-        <PermissionCard requests={items} />
+        <Scroll
+          testID="session-permission-list"
+          wheelLineHeight={desktopWheelLineHeight()}
+          smoothWheel
+          scrollbar={true}
+          style={{ maxHeight: maxHeight(), minHeight: 0 }}
+        >
+          <PermissionCard requests={items} />
+        </Scroll>
       </View>
     </If>
   );
@@ -13334,12 +13483,11 @@ function SessionQuestionCard(props: { prompt: () => QuestionPrompt; device: () =
 }
 
 async function runQuickAction(id: string, target = focusedPaneRuntime()): Promise<void> {
-  if (!target || !target.model.ownSessionId() || target.model.running()) return;
+  if (!target?.model.sendAction || !target.model.ownSessionId() || target.model.running()) return;
   const action = quickActions().find(entry => entry.id === id);
   if (!action) return;
   closePickers();
-  target.jumpToEnd(false);
-  await target.model.sendMessage(action.prompt, undefined, undefined, target);
+  await target.model.sendAction(action.prompt, target);
 }
 
 function queuedStatusLabel(status: string): string {
@@ -13687,7 +13835,7 @@ interface PaneTranscriptProjection {
 }
 
 interface RegularSessionSlot {
-  id: "primary" | "secondary";
+  id: "primary" | "secondary" | "companion";
   paneIndex: 0 | 1;
   ids: SessionPaneIds;
   sessionId: () => string | null;
@@ -13731,12 +13879,14 @@ interface RegularSessionSlot {
   enableMiniAppClaim: boolean;
   emptyPickerWhenNoSession: boolean;
   syncPrimaryAcpOptions: boolean;
+  livePane?: LivePane;
+  isCompanion?: boolean;
 }
 
 interface SessionPaneModel {
   id: SessionPaneId;
   paneIndex: 0 | 1;
-  composerPane: 0 | 1 | "btw";
+  composerPane: 0 | 1 | "btw" | "companion";
   isBtw: boolean;
   ephemeral: boolean;
   livePane: LivePane;
@@ -13811,7 +13961,8 @@ interface SessionPaneModel {
   supportsReviews: boolean;
   supportsAcpResumeBanner: boolean;
   supportsWhiteboard: boolean;
-  supportsQuickActions: boolean;
+  /** Standalone prompts never include attachments or handoffs from the composer. */
+  sendAction?: (text: string, runtime: SessionPaneRuntime) => Promise<boolean>;
   autoFocusComposer?: boolean;
   sendMessage: (
     text: string,
@@ -13835,15 +13986,16 @@ interface SessionPaneModel {
 }
 
 function createRegularTranscriptProjection(slot: RegularSessionSlot): PaneTranscriptProjection {
+  const effectiveLivePane: LivePane = slot.livePane ?? slot.paneIndex;
   const isSecondary = slot.paneIndex === 1;
-  const cardPrefix = isSecondary ? "sec-" : "";
-  const imageIdPrefix = isSecondary ? "sec-pending-img" : "pending-img";
-  const nextImageIdPrefix = isSecondary ? "sec-pending-next-img" : "pending-next-img";
+  const cardPrefix = slot.isCompanion ? "companion-" : isSecondary ? "sec-" : "";
+  const imageIdPrefix = slot.isCompanion ? "companion-pending-img" : isSecondary ? "sec-pending-img" : "pending-img";
+  const nextImageIdPrefix = slot.isCompanion ? "companion-pending-next-img" : isSecondary ? "sec-pending-next-img" : "pending-next-img";
 
   const permissions = computed(() => permissionsForSession(slot.sessionId(), slot.deviceId()));
   const questions = computed(() => questionsForSession(slot.sessionId(), slot.deviceId()));
   const liveRounds = computed<LiveModelRound[]>(() => slot.liveTurn()?.rounds ?? []);
-  const liveDisplayBlocks = computed<LiveDisplayBlock[]>(() => buildLiveDisplayBlocks(liveRounds(), slot.paneIndex));
+  const liveDisplayBlocks = computed<LiveDisplayBlock[]>(() => buildLiveDisplayBlocks(liveRounds(), effectiveLivePane));
 
   const matchingLiveTurnId = computed<string>(() => {
     const live = slot.liveTurn();
@@ -13882,7 +14034,7 @@ function createRegularTranscriptProjection(slot: RegularSessionSlot): PaneTransc
     const hasPending = Boolean(prompt.text || prompt.images.length > 0 || prompt.referenceDraft?.references.length);
     const hasRunning = Boolean(slot.runningTurnId());
     if (!hasPending && !hasRunning) return "none";
-    return liveWaitingPlacement(true, liveDisplayBlocks(), liveRounds(), slot.paneIndex);
+    return liveWaitingPlacement(true, liveDisplayBlocks(), liveRounds(), effectiveLivePane);
   });
 
   const awaitingResponse = computed<boolean>(() => waitingPlacement() === "indicator");
@@ -13976,7 +14128,7 @@ function createRegularTranscriptProjection(slot: RegularSessionSlot): PaneTransc
         }
       : undefined;
     return buildTranscriptBlockProjection(visibleTurnRows(), isSecondary, liveStreamedTurnIds, {
-      pane: slot.paneIndex,
+      pane: effectiveLivePane,
       sessionKeyId: openKey ?? sid,
       liveTurnId: liveId,
       pendingTurnId: pendingIsDistinctNextTurn ? "" : pendingMatches ? pending?.turnId ?? "" : "",
@@ -14052,7 +14204,7 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
   const offline = () => deviceOfflineInfo(slot.deviceId()) !== null;
   const followed = () => slot.externalHistory.history()?.kind === "source";
   const creating = () => Boolean(slot.sessionKey() && slot.externalHistory.creating() === slot.sessionKey());
-  const composerDisabled = () => !slot.sessionId() || offline() || creating();
+  const composerDisabled = () => (!slot.sessionId() && !slot.isCompanion) || offline() || creating();
 
   const promptSuggestion = computed<string>(() => {
     const sid = slot.sessionId();
@@ -14121,7 +14273,7 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
   };
 
   const onFocusPane = () => {
-    if (anyRightSplitOpen()) focusPane(slot.paneIndex);
+    if (!slot.isCompanion && anyRightSplitOpen()) focusPane(slot.paneIndex);
   };
 
   const agentHidden = computed(() => {
@@ -14175,10 +14327,10 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
   return {
     id: slot.id,
     paneIndex: slot.paneIndex,
-    composerPane: slot.paneIndex,
+    composerPane: slot.isCompanion ? "companion" : slot.paneIndex,
     isBtw: false,
     ephemeral: false,
-    livePane: slot.paneIndex,
+    livePane: slot.livePane ?? slot.paneIndex,
     ids: slot.ids,
     ownSessionId: slot.sessionId,
     ownSessionKey: slot.sessionKey,
@@ -14194,10 +14346,10 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
     title,
     origin,
     importedSource,
-    hasSession: () => Boolean(slot.sessionId()),
+    hasSession: () => Boolean(slot.sessionId()) || Boolean(slot.isCompanion),
     allowPhoneHeader: slot.allowPhoneHeader,
     enableMiniAppClaim: slot.enableMiniAppClaim,
-    stageKey: () => slot.sessionKey() || (slot.paneIndex === 0 ? "welcome" : "empty"),
+    stageKey: () => slot.sessionKey() || (slot.isCompanion ? "companion-welcome" : slot.paneIndex === 0 ? "welcome" : "empty"),
     turns: slot.turns,
     turnsLoading: slot.turnsLoading,
     hasEarlier: slot.hasEarlier,
@@ -14219,6 +14371,67 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
     transcriptNotice: slot.transcriptNotice,
     createProjection: () => createRegularTranscriptProjection(slot),
     emptyView: (loading, isPrimarySlot) => {
+      if (slot.isCompanion) {
+        const claim = activeCompanionMiniAppClaim();
+        return (
+          <SessionEmptyFrame maxWidth={360}>
+            <View style={{ alignItems: "center", gap: space.md, width: "100%" }}>
+              <View
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: radii.lg,
+                  borderCurve: "continuous",
+                  backgroundColor: palette().surfaceTertiary,
+                  borderWidth: 1,
+                  borderColor: palette().borderSubtle,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Icon name="layout-grid" size={18} color={palette().accent} />
+              </View>
+              <Text
+                style={{
+                  ...textStyle("sectionTitle", { color: palette().text }),
+                  textAlign: "center",
+                }}
+              >
+                {claim?.welcomeTitle || claim?.title || claim?.appName || tr("nav.newSession")}
+              </Text>
+              <If when={claim?.welcomeSubtitle}>
+                <Text
+                  style={{
+                    ...textStyle("smallBody", { color: palette().textSecondary }),
+                    textAlign: "center",
+                    maxWidth: 320,
+                  }}
+                >
+                  {claim?.welcomeSubtitle}
+                </Text>
+              </If>
+              <If when={(claim?.suggestions.length ?? 0) > 0}>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: space.xs, paddingTop: space.xs }}>
+                  <Each of={claim?.suggestions ?? []} key={item => item.label}>
+                    {item => (
+                      <Button
+                        label={item().label}
+                        variant="secondary"
+                        size="xs"
+                        accessibilityLabel={`companion-suggestion-${item().label}`}
+                        onPress={() => {
+                          slot.draft.set(item().prompt);
+                          requestComposerFocus();
+                        }}
+                      />
+                    )}
+                  </Each>
+                </View>
+              </If>
+            </View>
+          </SessionEmptyFrame>
+        );
+      }
       if (isPrimarySlot && !compactLayout() && !slot.sessionId()) {
         return <DesktopWelcome />;
       }
@@ -14270,7 +14483,7 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
     canSend: () => {
       const history = slot.externalHistory.history();
       if (history?.kind === "source" && (!history.viewedTurnId || creating())) return false;
-      return Boolean(slot.sessionId()) &&
+      return (Boolean(slot.sessionId()) || Boolean(slot.isCompanion)) &&
         (slot.draft().trim().length > 0 ||
           slot.images().length > 0 ||
           slot.files().length > 0 ||
@@ -14278,16 +14491,19 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
     },
     composerDisabled,
     composerPlaceholder: projection => {
-      if (!slot.sessionId() || offline()) {
+      if ((!slot.sessionId() && !slot.isCompanion) || offline()) {
         return offlineNoticeTextFor(slot.deviceId()) || tr("sessions.noSessionSelected");
       }
       if (followed()) return tr("sessions.externalHistoryComposer");
-      if (slot.enableMiniAppClaim) {
-        const claim = activeMiniAppChat();
-        const inSidebar = claim && claim.hostMode() === "sidebar" && auxPaneOpen() && auxPaneTab() === "space";
-        const inCompact = claim && compactChatOpen() && compactChatMode() === "miniapp";
-        if (claim && (inSidebar || inCompact) && !miniAppChatDetached() && claim.placeholder) {
+      if (slot.isCompanion) {
+        const claim = activeCompanionMiniAppClaim();
+        if (claim && !isMiniAppChatDetached(claim.id, companionSessionKey()) && claim.placeholder) {
           return claim.placeholder;
+        }
+      } else if (slot.enableMiniAppClaim) {
+        const link = sidebarMiniAppLinkState(slot.paneIndex);
+        if (link?.kind === "linked" && link.claim.placeholder) {
+          return link.claim.placeholder;
         }
       }
       return promptSuggestion() ||
@@ -14298,11 +14514,16 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
     agentHidden,
     agentLocked,
     supportsQueue: true,
-    supportsGoal: true,
-    supportsReviews: true,
-    supportsAcpResumeBanner: true,
-    supportsWhiteboard: true,
-    supportsQuickActions: true,
+    supportsGoal: !slot.isCompanion,
+    supportsReviews: !slot.isCompanion,
+    supportsAcpResumeBanner: !slot.isCompanion,
+    supportsWhiteboard: !slot.isCompanion,
+    sendAction: async (text, runtime) => {
+      if (!slot.runningTurnId()) runtime.jumpToEnd(false);
+      const outcome = await slot.sendTurn(text, undefined, { attachments: [], files: [], references: [] });
+      if (outcome === "steered") runtime.jumpToEnd(false);
+      return outcome === "started" || outcome === "steered" || outcome === "queued";
+    },
     sendMessage: async (text, policy, externalCommand, runtime) => {
       const hasPayload = Boolean(
         text.trim() || slot.images().length || slot.files().length || slot.references().length,
@@ -14345,7 +14566,7 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
       if (!id) return;
       onFocusPane();
       permissionModeTarget.set(
-        slot.paneIndex === 0
+        slot.paneIndex === 0 && !slot.isCompanion
           ? null
           : {
               sessionId: id,
@@ -14353,6 +14574,7 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
               workspaceId: slot.workspaceId(),
               workspacePath: slot.workspaceRoot(),
               turnId: slot.runningTurnId(),
+              paneId: slot.id,
             },
       );
       permissionModeAlign.set("end");
@@ -14448,10 +14670,17 @@ function createRegularSessionPaneModel(slot: RegularSessionSlot): SessionPaneMod
       });
     },
     buildBanners: () => (
-      <RemoteWorkspaceStatusBanner
-        compact={anyRightSplitOpen()}
-        workspace={slot.workspace}
-      />
+      <>
+        <If when={slot.isCompanion && companionMissingSessionNotice()}>
+          <View style={{ paddingHorizontal: space.md, paddingTop: space.xs }}>
+            <InlineBanner tone="warning" message={tr("spaces.chat.missingSessionNotice")} />
+          </View>
+        </If>
+        <RemoteWorkspaceStatusBanner
+          compact={anyRightSplitOpen() || Boolean(slot.isCompanion)}
+          workspace={slot.workspace}
+        />
+      </>
     ),
     buildThreadMenuItems: (runtime, copyTimerRef) => {
       const target = actionTarget();
@@ -14676,9 +14905,62 @@ const SECONDARY_SLOT: RegularSessionSlot = {
   stopTurn: stopSecondaryTurn,
   selectSession: (id, device, workspace) => selectSecondarySession(id, device, workspace),
   allowPhoneHeader: false,
-  enableMiniAppClaim: false,
+  enableMiniAppClaim: true,
   emptyPickerWhenNoSession: true,
   syncPrimaryAcpOptions: false,
+};
+
+const COMPANION_SLOT: RegularSessionSlot = {
+  id: "companion",
+  paneIndex: 1,
+  livePane: 2,
+  isCompanion: true,
+  ids: COMPANION_PANE_IDS,
+  sessionId: companionSessionId,
+  sessionKey: companionSessionKey,
+  deviceId: companionSessionDevice,
+  workspaceId: companionWorkspaceId,
+  workspace: companionWorkspaceRecord,
+  workspaceRoot: companionWorkspaceRoot,
+  workspaceFallbackName: companionWorkspaceName,
+  sessionSummary: companionSessionSummary,
+  turns: companionTurns,
+  turnsLoading: companionTurnsLoading,
+  hasEarlier: companionHasEarlierTurns,
+  loadingEarlier: companionLoadingEarlierTurns,
+  canLoadEarlierNow: canLoadCompanionEarlierTurnsNow,
+  loadEarlier: loadCompanionEarlierTurns,
+  loadTurns: loadCompanionTurns,
+  registerAutoBackfillGuard: registerCompanionAutoBackfillGuard,
+  resumeAutoBackfill: resumeCompanionAutoBackfill,
+  liveTurn: companionLiveTurn,
+  pendingTurnState: companionPendingTurnState,
+  runningTurnId: companionRunningTurnId,
+  turnError: companionTurnError,
+  sendNotice: companionSendNotice,
+  transcriptNotice: companionTranscriptNotice,
+  draftStore: companionComposerDraft,
+  draft: companionComposerText,
+  images: companionImageAttachments,
+  files: companionFileAttachments,
+  references: companionSessionReferences,
+  removeImage: removeCompanionImageAttachment,
+  removeFile: removeCompanionFileAttachment,
+  removeReference: removeCompanionSessionReference,
+  externalHistory: companionExternalHistory,
+  sendTurn: sendCompanionTurn,
+  stopTurn: stopCompanionTurn,
+  selectSession: (id, device, workspace) => selectCompanionSession(id, device, workspace),
+  allowPhoneHeader: false,
+  enableMiniAppClaim: true,
+  emptyPickerWhenNoSession: false,
+  syncPrimaryAcpOptions: false,
+};
+
+const REGULAR_SESSION_SLOTS = {
+  primary: PRIMARY_SLOT,
+  secondary: SECONDARY_SLOT,
+  companion: COMPANION_SLOT,
 };
 
 function SecondaryEmptyPicker() {
@@ -15294,7 +15576,6 @@ function createBtwSessionPaneModel(compact: boolean): SessionPaneModel {
     supportsReviews: false,
     supportsAcpResumeBanner: false,
     supportsWhiteboard: false,
-    supportsQuickActions: false,
     autoFocusComposer: true,
     sendMessage: async (text, _policy, _externalCommand, runtime) => {
       if (!canSend()) return;
@@ -15573,6 +15854,7 @@ function SessionPaneHeader(props: {
                   device={model.deviceLabel}
                   deviceId={model.deviceId}
                   workspaceName={model.workspaceLabel}
+                  hasLeadingTitle={() => !desktopWelcome() && Boolean(model.title().trim())}
                   deviceTestID={model.ids.breadcrumbDeviceTestID}
                   workspaceAccessibilityLabel={model.ids.breadcrumbWorkspaceLabel}
                   compact={compactMeta}
@@ -15668,7 +15950,6 @@ function SessionPaneHeader(props: {
               flexDirection: "row",
               alignItems: "center",
               gap: space.xs,
-              backgroundColor: palette().canvas,
             }}
           >
             <TouchTargetButton
@@ -16051,13 +16332,30 @@ function SessionPaneComposer(props: {
   runtime.slash.mount();
   model.mountEffects(runtime);
 
-  const relevantMiniAppClaim = () => {
+  const miniAppBannerState = () => {
     if (!model.enableMiniAppClaim) return null;
-    const claim = activeMiniAppChat();
-    if (!claim) return null;
-    const inSidebar = claim.hostMode() === "sidebar" && auxPaneOpen() && auxPaneTab() === "space";
-    const inCompact = compactChatOpen() && compactChatMode() === "miniapp";
-    return inSidebar || inCompact ? claim : null;
+    if (model.id === "companion") {
+      const claim = activeCompanionMiniAppClaim();
+      if (!claim) return null;
+      const key = companionSessionKey();
+      return isMiniAppChatDetached(claim.id, key)
+        ? { kind: "detached" as const, claim, sessionKey: key }
+        : { kind: "linked" as const, claim, sessionKey: key };
+    }
+    const link = sidebarMiniAppLinkState(model.paneIndex);
+    if (!link) return null;
+    return { ...link, sessionKey: model.ownSessionKey() };
+  };
+
+  const persistedMiniAppBinding = () => {
+    if (model.id === "companion" || model.isBtw) return null;
+    const binding = model.sessionSummary()?.customMetadata?.miniappBinding;
+    if (!binding?.appId) return null;
+    // Hide shortcut if the exact same MiniApp is already open in the sidebar.
+    if (auxPaneOpen() && auxPaneTab() === "space" && spaceHostMode() === "aux" && openSpace()?.appId === binding.appId) {
+      return null;
+    }
+    return binding;
   };
 
   const followed = () => model.externalHistory?.history()?.kind === "source";
@@ -16118,7 +16416,7 @@ function SessionPaneComposer(props: {
         onSelect: fromPlus(() => openMention(model.mentionOwner, "acp")),
       },
     );
-    if (model.supportsQuickActions && !followed()) {
+    if (model.sendAction && !followed()) {
       items.push({
         id: `${model.id}-actions`,
         icon: "bolt",
@@ -16272,36 +16570,10 @@ function SessionPaneComposer(props: {
       }
       aboveCard={
         <>
-          <If when={relevantMiniAppClaim()}>
-            {claim => (
-              <View style={{ flexDirection: "row", alignItems: "center", paddingBottom: space.xs }}>
-                <If
-                  when={!miniAppChatDetached()}
-                  else={
-                    <View
-                      role="button"
-                      accessibilityLabel="miniapp-chat-reattach"
-                      onPress={() => reattachMiniAppChat()}
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: space.chip,
-                        paddingHorizontal: space.sm,
-                        paddingVertical: space.xs,
-                        borderRadius: radii.sm,
-                        borderCurve: "continuous",
-                        backgroundColor: palette().surfaceTertiary,
-                        ...skinSurfaceStyle("button", { quiet: true }),
-                        cursor: "pointer",
-                      }}
-                    >
-                      <Icon name="layout-grid" size={12} color={palette().textMuted} />
-                      <Text style={textStyle("caption", { color: palette().textSecondary })}>
-                        {tr("spaces.chat.reattach", { name: claim().title || claim().appName })}
-                      </Text>
-                    </View>
-                  }
-                >
+          <If when={miniAppBannerState()}>
+            {state => (
+              <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.xs, paddingBottom: space.xs }}>
+                <If when={state().kind === "linked"}>
                   <View
                     testID="miniapp-chat-link-chip"
                     style={{
@@ -16319,17 +16591,108 @@ function SessionPaneComposer(props: {
                   >
                     <Icon name="layout-grid" size={12} color={skinPaint("badge").ink ?? palette().accent} />
                     <Text style={textStyle("caption", { color: skinPaint("badge").ink ?? palette().text })}>
-                      {tr("spaces.chat.linked", { name: claim().title || claim().appName })}
+                      {tr("spaces.chat.linked", { name: state().claim.title || state().claim.appName })}
                     </Text>
                     <IconButton
                       icon="close"
                       size="xs"
                       accessibilityLabel="miniapp-chat-detach"
-                      tooltip={<TooltipBubble text={tr("spaces.chat.detach", { name: claim().title || claim().appName })} />}
-                      onPress={() => detachMiniAppChat()}
+                      tooltip={<TooltipBubble text={tr("spaces.chat.detach", { name: state().claim.title || state().claim.appName })} />}
+                      onPress={() => detachMiniAppChat(state().claim.id, state().sessionKey)}
                     />
                   </View>
                 </If>
+                <If when={state().kind === "detached"}>
+                  <View
+                    role="button"
+                    accessibilityLabel="miniapp-chat-reattach"
+                    onPress={() => reattachMiniAppChat(state().claim.id, state().sessionKey)}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: space.chip,
+                      paddingHorizontal: space.sm,
+                      paddingVertical: space.xs,
+                      borderRadius: radii.sm,
+                      borderCurve: "continuous",
+                      backgroundColor: palette().surfaceTertiary,
+                      ...skinSurfaceStyle("button", { quiet: true }),
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Icon name="layout-grid" size={12} color={palette().textMuted} />
+                    <Text style={textStyle("caption", { color: palette().textSecondary })}>
+                      {tr("spaces.chat.reattach", { name: state().claim.title || state().claim.appName })}
+                    </Text>
+                  </View>
+                </If>
+                <If when={state().kind === "incompatible"}>
+                  <View
+                    testID="miniapp-chat-incompatible-chip"
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: space.xs,
+                      paddingHorizontal: space.sm,
+                      paddingVertical: space.xs,
+                      borderRadius: radii.sm,
+                      borderCurve: "continuous",
+                      backgroundColor: palette().surfaceTertiary,
+                    }}
+                  >
+                    <Icon name="warning" size={12} color={palette().warning} />
+                    <Text style={textStyle("caption", { color: palette().textSecondary })}>
+                      {tr(
+                        state().kind === "incompatible" && (state() as { reason: string }).reason === "other_device"
+                          ? "spaces.chat.incompatibleDevice"
+                          : "spaces.chat.incompatibleRemote",
+                        { name: state().claim.title || state().claim.appName },
+                      )}
+                    </Text>
+                    <Button
+                      label={tr("spaces.chat.openCompanion")}
+                      variant="ghost"
+                      size="xs"
+                      accessibilityLabel="miniapp-chat-open-companion"
+                      onPress={() => openMiniAppCompanionChat({ claimId: state().claim.id })}
+                    />
+                  </View>
+                </If>
+              </View>
+            )}
+          </If>
+          <If when={!miniAppBannerState() ? persistedMiniAppBinding() : null}>
+            {binding => (
+              <View style={{ flexDirection: "row", alignItems: "center", paddingBottom: space.xs }}>
+                <View
+                  role="button"
+                  accessibilityLabel="session-open-bound-miniapp"
+                  onPress={() =>
+                    openSpaceInAuxPane({
+                      appId: binding().appId,
+                      name: binding().title || binding().appId,
+                      deviceId: model.deviceId() || undefined,
+                      scopeId: binding().scopeId,
+                    })
+                  }
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: space.chip,
+                    paddingHorizontal: space.sm,
+                    paddingVertical: space.xs,
+                    borderRadius: radii.sm,
+                    borderCurve: "continuous",
+                    backgroundColor: palette().surfaceTertiary,
+                    ...skinSurfaceStyle("button", { quiet: true }),
+                    cursor: "pointer",
+                  }}
+                >
+                  <Icon name="layout-grid" size={12} color={palette().accent} />
+                  <Text style={textStyle("caption", { color: palette().textSecondary })}>
+                    {tr("spaces.chat.openBoundSpace", { name: binding().title || binding().appId })}
+                  </Text>
+                </View>
               </View>
             )}
           </If>
@@ -16510,12 +16873,15 @@ function SessionPane(props: {
       scroll: scroll.snapshot(),
       activeRailKey: untracked(activeRailKey),
       queueCollapsed: untracked(queueCollapsed),
+      rename: untracked(renaming) ? untracked(renameValue) : null,
       search: search.snapshot(),
     }),
     restoreTransferSnapshot: snap => {
       scroll.restore(snap.scroll);
       activeRailKey.set(snap.activeRailKey);
       queueCollapsed.set(snap.queueCollapsed);
+      renameValue.set(snap.rename ?? "");
+      renaming.set(snap.rename !== null);
       search.restore(snap.search);
     },
     prepareTransferTarget: nextKey => {
@@ -16599,7 +16965,6 @@ function SessionPane(props: {
         column={column}
         travel={travel}
         widthSession={() => compact ? null : model.contextSessionKey()}
-        hasHistory={model.turns().length > 0}
         testID={compact ? undefined : model.ids.paneTestID}
         controlsTestID={model.ids.controlsTestID}
         accessibilityLabel={model.ids.accessibilityLabel}
@@ -16650,7 +17015,7 @@ function SessionPane(props: {
                   <SessionReviewNotes
                     sessionKey={model.ownSessionKey}
                     padX={padX}
-                    sendMessage={text => model.sendMessage(text, undefined, undefined, runtime)}
+                    sendMessage={text => model.sendAction?.(text, runtime) ?? Promise.resolve(false)}
                   />
                   <ReviewQueue target={() => reviewParentTarget(model.paneIndex)} padding={padX} width={column.width} />
                   <ReviewProgressInPane pane={model.paneIndex} padX={padX} />
@@ -16678,6 +17043,39 @@ export function SessionsScene(props: SessionsSceneProps = {}) {
   return <UiTheme.Provider value={componentAppearance()}>
     <SessionWorkspace overlayInset={props.overlayInset} auxPaneHosted={props.auxPaneHosted} backdropHosted={props.backdropHosted} />
   </UiTheme.Provider>;
+}
+
+/**
+ * Dedicated full-featured session view rendered inside the independent MiniApp
+ * Companion Floating Window (and its web overlay fallback). Bound exclusively
+ * to `COMPANION_SLOT` (Pane 2) so it never mutates or blanks the main window.
+ */
+export function MiniAppCompanionSessionScene() {
+  const companionPane = createRegularSessionPaneModel(COMPANION_SLOT);
+  return (
+    <UiTheme.Provider value={componentAppearance()}>
+      <View
+        testID="miniapp-companion-session-scene"
+        style={{
+          flex: 1,
+          minWidth: 0,
+          minHeight: 0,
+          flexDirection: "column",
+          backgroundColor: palette().canvas,
+        }}
+      >
+        <SessionPane
+          model={companionPane}
+          isPrimarySlot={false}
+          paneToRight={() => false}
+          compact={true}
+          interactive={() => false}
+          style={() => ({ flex: 1, minWidth: 0, minHeight: 0 })}
+        />
+        <ComposerOverlays ownerScope="companion" />
+      </View>
+    </UiTheme.Provider>
+  );
 }
 
 function SessionWorkspace(props: SessionsSceneProps) {
@@ -16720,6 +17118,7 @@ function SessionWorkspace(props: SessionsSceneProps) {
       }
     } else if (p) {
       p.prepareTransferTarget(event.previousSecondaryKey);
+      p.renaming.set(false);
       p.resetScroll();
     }
   }));
@@ -17018,7 +17417,7 @@ function SessionWorkspace(props: SessionsSceneProps) {
         </View>
       </ModalDialog>
 
-      <ComposerOverlays />
+      <ComposerOverlays ownerScope="main" />
       <ReviewLauncherDialog />
       <MessageHistoryDialog />
       <SessionExtrasDialogs />

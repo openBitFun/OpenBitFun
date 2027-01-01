@@ -32,6 +32,10 @@ export const iconNames: readonly LibraryIconName[] = Array.from(
   new Set([...(Object.keys(catalog) as CatalogName[]), ...(Object.keys(workspaceIconPaths) as (keyof typeof workspaceIconPaths)[])]),
 ).sort();
 
+export function iconAliasCanonical(name: string): string {
+  return Object.hasOwn(aliases, name) ? aliases[name as keyof typeof aliases] : name;
+}
+
 function canonicalName(name: string): string {
   if (Object.hasOwn(workspaceIconPaths, name)) return name;
   return Object.hasOwn(aliases, name) ? aliases[name as keyof typeof aliases] : name;

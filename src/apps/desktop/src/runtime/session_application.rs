@@ -4,6 +4,7 @@
 //! Rich Desktop persistence views remain on Core's compatibility facade while
 //! stable lifecycle operations use the Agent Runtime SDK.
 
+use openbitfun_core::product_runtime::ListPersistedSessionsPageWithActivityAndQueryParams;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -559,13 +560,15 @@ impl DesktopSessionApplication {
         let mut page = self
             .compatibility
             .list_persisted_sessions_page_with_activity_and_query(
-                &self.agent_runtime,
-                &storage_path,
-                cursor,
-                limit,
-                session_ids,
-                query.filter(|query| query.workspace_id == scope.workspace_id),
-                refresh_external_discovery,
+                ListPersistedSessionsPageWithActivityAndQueryParams {
+                    runtime: &self.agent_runtime,
+                    workspace_path: &storage_path,
+                    cursor,
+                    limit,
+                    session_ids,
+                    query: query.filter(|query| query.workspace_id == scope.workspace_id),
+                    refresh_external_discovery,
+                },
             )
             .await
             .map_err(|error| DesktopSessionApplicationError::Core(error.to_string()))?;

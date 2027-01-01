@@ -11,7 +11,7 @@ use openbitfun_services_core::process_manager;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
 pub(super) const REVIEW_GIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -292,6 +292,45 @@ pub async fn execute_git_command_raw(
         .await
         .map_err(|e| GitError::CommandFailed(format!("Failed to execute git command: {}", e)))?;
 
+    Ok(GitCommandOutput {
+        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+        exit_code: output.status.code().unwrap_or(-1),
+    })
+}
+
+/// [`execute_git_command_raw`] with `input` as the whole standard input.
+pub async fn execute_git_command_raw_with_input(
+    repo_path: &str,
+    args: &[&str],
+    input: &[u8],
+) -> Result<GitCommandOutput, GitError> {
+    let failed = |action: &str, error: std::io::Error| {
+        GitError::CommandFailed(format!("Failed to {action} git command: {error}"))
+    };
+    let mut child = process_manager::create_tokio_command("git")
+        .current_dir(repo_path)
+        .env("LC_ALL", "C")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| failed("execute", error))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| GitError::CommandFailed("Failed to open git stdin".to_string()))?;
+    // Written while the output is read, so neither side can fill a pipe and
+    // wait for the other. A command that exits early closes the pipe: its exit
+    // code and message say why, not the broken pipe.
+    let write = async move {
+        let _ = stdin.write_all(input).await;
+        let _ = stdin.shutdown().await;
+    };
+    let ((), output) = tokio::join!(write, child.wait_with_output());
+    let output = output.map_err(|error| failed("wait for", error))?;
     Ok(GitCommandOutput {
         stdout: String::from_utf8_lossy(&output.stdout).to_string(),
         stderr: String::from_utf8_lossy(&output.stderr).to_string(),

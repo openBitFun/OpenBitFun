@@ -3,7 +3,9 @@ use crate::api::app_state::AppState;
 use crate::host::State;
 use crate::startup_trace::DesktopStartupTrace;
 use openbitfun_core::service::git::{
+    change_overview::GitChangeOverview,
     operations::{self, *},
+    stash::{GitStashEntry, GitStashFiles},
     status_watch::GitStatusWatchSnapshot,
     GitBranch, GitChangedFile, GitCommit, GitOperationResult, GitRepository, GitStatus,
     GitTrustOutcome, GitTrustReport,
@@ -292,6 +294,70 @@ pub async fn git_commit_and_checkout(
     request: GitCommitAndCheckoutRequest,
 ) -> Result<GitOperationResult, String> {
     operations::git_commit_and_checkout(&state.workspace_service, request).await
+}
+
+// @backend-command
+pub async fn git_get_change_overview(
+    state: State<'_, AppState>,
+    request: GitRepositoryRequest,
+) -> Result<GitChangeOverview, String> {
+    operations::git_get_change_overview(&state.workspace_service, request).await
+}
+
+// @backend-command
+pub async fn git_stage_lines(
+    state: State<'_, AppState>,
+    request: GitStageLinesRequest,
+) -> Result<GitOperationResult, String> {
+    operations::git_stage_lines(&state.workspace_service, request).await
+}
+
+// @backend-command
+pub async fn git_commit_and_push(
+    state: State<'_, AppState>,
+    request: GitCommitAndPushRequest,
+) -> Result<GitOperationResult, String> {
+    operations::git_commit_and_push(&state.workspace_service, request).await
+}
+
+// @backend-command
+pub async fn git_list_stashes(
+    state: State<'_, AppState>,
+    request: GitRepositoryRequest,
+) -> Result<Vec<GitStashEntry>, String> {
+    operations::git_list_stashes(&state.workspace_service, request).await
+}
+
+// @backend-command
+pub async fn git_get_stash_files(
+    state: State<'_, AppState>,
+    request: GitStashRequest,
+) -> Result<GitStashFiles, String> {
+    operations::git_get_stash_files(&state.workspace_service, request).await
+}
+
+// @backend-command
+pub async fn git_stash_push(
+    state: State<'_, AppState>,
+    request: GitStashPushRequest,
+) -> Result<GitOperationResult, String> {
+    operations::git_stash_push(&state.workspace_service, request).await
+}
+
+// @backend-command
+pub async fn git_stash_apply(
+    state: State<'_, AppState>,
+    request: GitStashRequest,
+) -> Result<GitOperationResult, String> {
+    operations::git_stash_apply(&state.workspace_service, request).await
+}
+
+// @backend-command
+pub async fn git_stash_drop(
+    state: State<'_, AppState>,
+    request: GitStashRequest,
+) -> Result<GitOperationResult, String> {
+    operations::git_stash_drop(&state.workspace_service, request).await
 }
 
 // @backend-command

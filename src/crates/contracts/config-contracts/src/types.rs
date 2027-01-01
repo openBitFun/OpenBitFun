@@ -141,8 +141,8 @@ impl GlobalConfig {
         use serde_json::to_value;
 
         let mut value = to_value(self)?;
-        // An explicitly restored empty catalog must propagate through settings
-        // sync even though the on-disk default omits it.
+        // Readers must see an empty catalog after the last local theme is
+        // deleted, even though the on-disk default omits it.
         if self.appearance.generated_themes.is_empty() {
             value["appearance"]["generated_themes"] = serde_json::json!([]);
         }
@@ -152,7 +152,7 @@ impl GlobalConfig {
         flow_chat["send_during_turn"] = to_value(self.app.flow_chat.send_during_turn)?;
         flow_chat["file_link_open_behavior"] =
             to_value(self.app.flow_chat.file_link_open_behavior)?;
-        flow_chat["turn_footer"] = to_value(&self.app.flow_chat.turn_footer)?;
+        flow_chat["turn_footer"] = to_value(self.app.flow_chat.turn_footer)?;
         let ai = &mut value["ai"];
         ai["enable_context_compression_prefetch"] =
             self.ai.enable_context_compression_prefetch.into();
@@ -1287,12 +1287,12 @@ impl DefaultModelsConfig {
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Option<String> {
         match model_ref {
-            "primary" => self.primary.as_deref().and_then(|value| resolve(value)),
+            "primary" => self.primary.as_deref().and_then(&resolve),
             "fast" => self
                 .fast
                 .as_deref()
-                .and_then(|value| resolve(value))
-                .or_else(|| self.primary.as_deref().and_then(|value| resolve(value))),
+                .and_then(&resolve)
+                .or_else(|| self.primary.as_deref().and_then(&resolve)),
             _ => resolve(model_ref),
         }
     }
@@ -3686,8 +3686,10 @@ mod tests {
         let legacy_payload = serde_json::json!({"type":"subscription","provider":"codex"});
         let legacy: AuthConfig = serde_json::from_value(legacy_payload.clone()).unwrap();
         assert_eq!(serde_json::to_value(&legacy).unwrap(), legacy_payload);
-        let mut model = AIModelConfig::default();
-        model.auth = legacy;
+        let mut model = AIModelConfig {
+            auth: legacy,
+            ..AIModelConfig::default()
+        };
         let before = super::model_runtime_binding_fingerprint(&model);
         let legacy_model_payload = serde_json::to_value(&model).unwrap();
         assert!(legacy_model_payload["auth"].get("account_id").is_none());

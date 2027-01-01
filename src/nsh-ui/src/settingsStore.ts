@@ -1269,12 +1269,11 @@ export function fieldUnit(spec: FieldSpec): string | undefined {
 /** Values by config path; `undefined` means the host does not have that path. */
 export const settingsValues = signal<Record<string, unknown>>({});
 const settingsValuesDevice = signal<string | null>(null);
-export const settingsLoaded = signal(false);
 /** A page-level message (the interface language); field notices go to their section. */
 export const settingsNotice = signal("");
 /** The latest outcome of a write, by the id of the section that owns the field. */
 export const sectionNotices = signal<Record<string, string>>({});
-/** Fields with a write in flight, by field id, so the row can show it is saving. */
+/** Fields with a write in flight, by device and field id, so the row can show it is saving. */
 export const savingFields = signal<Record<string, boolean>>({});
 
 export function sectionNotice(sectionId: string): string {
@@ -1285,12 +1284,16 @@ export function setSectionNotice(sectionId: string, message: string): void {
   sectionNotices.update(current => ({ ...current, [sectionId]: message }));
 }
 
+function fieldScopeKey(id: string): string {
+  return JSON.stringify([currentDeviceScopeKey(), id]);
+}
+
 export function fieldSaving(spec: FieldSpec): boolean {
-  return savingFields()[spec.id] === true;
+  return savingFields()[fieldScopeKey(spec.id)] === true;
 }
 
 /**
- * Fields whose write just landed, by field id, for a moment: the row shows a
+ * Fields whose write just landed, by device and field id, for a moment: the row shows a
  * quiet check in a slot it always reserves, instead of a banner that pushes the
  * page while the user is still editing. The control itself shows the value.
  */
@@ -1298,10 +1301,11 @@ export const savedFields = signal<Record<string, boolean>>({});
 const savedFieldTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 export function fieldJustSaved(id: string): boolean {
-  return savedFields()[id] === true;
+  return savedFields()[fieldScopeKey(id)] === true;
 }
 
-export function flashFieldSaved(id: string): void {
+export function flashFieldSaved(fieldId: string): void {
+  const id = fieldScopeKey(fieldId);
   const previous = savedFieldTimers.get(id);
   if (previous !== undefined) clearTimeout(previous);
   savedFields.update(current => ({ ...current, [id]: true }));
@@ -1409,19 +1413,24 @@ function readNestedPath(rootDoc: unknown, segments: readonly string[]): unknown 
 /** Deduplicates concurrent `loadSettingsValues` calls targeting the same device. */
 const settingsLoadInFlight = new Map<string, { done: Promise<void>; committed: Record<string, unknown> }>();
 
-function publishSavedFields(fields: Record<string, unknown>): void {
-  const read = settingsLoadInFlight.get(currentDeviceScopeKey());
+function publishSavedFields(fields: Record<string, unknown>, deviceKey = currentDeviceScopeKey()): void {
+  // A save may finish on another page. Its device's pending refresh still
+  // needs the committed fields if the user returns before the read completes.
+  const read = settingsLoadInFlight.get(deviceKey);
   if (read) Object.assign(read.committed, fields);
-  settingsValues.update(current => ({ ...current, ...fields }));
+  if (deviceKey === currentDeviceScopeKey()) settingsValues.update(current => ({ ...current, ...fields }));
 }
 
 export function refreshLoadedSettingsValues(): Promise<void> {
-  if (!settingsLoaded() && !settingsLoadInFlight.has(currentDeviceScopeKey())) return Promise.resolve();
+  if (!settingsValuesCurrent() && !settingsLoadInFlight.has(currentDeviceScopeKey())) return Promise.resolve();
   return loadSettingsValues(true);
 }
 
 export function loadSettingsValues(afterCommit = false): Promise<void> {
   const deviceKey = currentDeviceScopeKey();
+  // If A is left while a save is pending, its cached values may already be
+  // stale when returning from B, even when B never finished loading.
+  if (settingsValuesDevice() !== deviceKey) settingsValuesDevice.set(null);
   const existing = settingsLoadInFlight.get(deviceKey);
   if (existing) {
     if (!afterCommit) return existing.done;
@@ -1478,6 +1487,8 @@ async function runLoadSettingsValues(deviceKey: string, committed: Record<string
         }
       }),
     );
+    // Never send a previous device's missing-leaf queries to the new scope.
+    if (currentDeviceScopeKey() !== deviceKey) return;
     entries["app"] = rootDocs["app"];
 
     const missingLeaves: string[] = [];
@@ -1509,13 +1520,12 @@ async function runLoadSettingsValues(deviceKey: string, committed: Record<string
 
     // Drop stale results if the user switched device scope while this read was in flight.
     if (currentDeviceScopeKey() !== deviceKey) return;
+    await loadSettingsDescriptor([...leafPaths, ...TASK_MODEL_ROWS.map(task => `ai.task_models.${task.id}.kind`)], deviceKey);
+    if (currentDeviceScopeKey() !== deviceKey) return;
     batch(() => {
       settingsValues.set({ ...entries, ...committed });
       settingsValuesDevice.set(deviceKey);
     });
-    await loadSettingsDescriptor([...leafPaths, ...TASK_MODEL_ROWS.map(task => `ai.task_models.${task.id}.kind`)], deviceKey);
-    if (currentDeviceScopeKey() !== deviceKey) return;
-    settingsLoaded.set(true);
   });
 }
 
@@ -1646,11 +1656,12 @@ export async function writeField(spec: FieldSpec, value: unknown): Promise<boole
     if (selection.kind === "pool" && (legacy || !supportsExecutionCapability("model_pool_selection_v1"))) return false;
     storedValue = legacy && selection.kind === "model" ? { kind: "fixed", model_id: selection.model_ref } : selection;
   }
-  if (spec.capability && (!settingsValuesCurrent() || !supportsExecutionCapability(spec.capability))) return false;
+  if (!settingsValuesCurrent() || (spec.capability && !supportsExecutionCapability(spec.capability))) return false;
   const device = currentDeviceScopeKey();
   const route = { target: fleetDeviceContext() };
   let ok = false;
-  savingFields.update(current => ({ ...current, [spec.id]: true }));
+  const key = fieldScopeKey(spec.id);
+  savingFields.update(current => ({ ...current, [key]: true }));
   try {
     await runStep(async () => {
       try {
@@ -1665,8 +1676,11 @@ export async function writeField(spec: FieldSpec, value: unknown): Promise<boole
         }
         ok = !spec.mutation || storedValue === value;
         if (ok && path.startsWith(TURN_FOOTER_PATH + ".")) refreshTurnFooter(route.target);
+        publishSavedFields({
+          [path]: storedValue,
+          ...(spec.linkedBooleanPath ? { [spec.linkedBooleanPath]: storedValue } : {}),
+        }, device);
         if (currentDeviceScopeKey() !== device) return;
-        publishSavedFields({ [path]: storedValue, ...(spec.linkedBooleanPath ? { [spec.linkedBooleanPath]: storedValue } : {}) });
         if (!ok) {
           noticeFor(spec, tr("settings.notice.changeNotApplied"));
           return;
@@ -1685,7 +1699,7 @@ export async function writeField(spec: FieldSpec, value: unknown): Promise<boole
   } finally {
     savingFields.update(current => {
       const next = { ...current };
-      delete next[spec.id];
+      delete next[key];
       return next;
     });
   }

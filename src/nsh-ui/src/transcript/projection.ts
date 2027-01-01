@@ -5,10 +5,15 @@
 import type { SteeringBubble } from "../steeringBubbles";
 import type { TranscriptTurnView } from "../api";
 import {
+  getCompanionLiveRoundText,
+  getCompanionLiveRoundThinking,
   getLiveRoundText,
   getLiveRoundThinking,
   getSecondaryLiveRoundText,
   getSecondaryLiveRoundThinking,
+  hasCompanionLiveRoundTailText,
+  hasCompanionLiveRoundText,
+  hasCompanionLiveRoundThinking,
   hasLiveRoundTailText,
   hasLiveRoundText,
   hasLiveRoundTextRange,
@@ -82,8 +87,8 @@ export interface TurnRow {
   cardPrefix?: string;
 }
 
-/** Ordinary panes use their fine-grained channels; ephemeral panes supply their own rounds. */
-export type LivePane = 0 | 1 | (() => LiveModelRound[]);
+/** Ordinary panes (0: primary, 1: secondary, 2: MiniApp companion) use fine-grained channels; ephemeral panes supply their own rounds. */
+export type LivePane = 0 | 1 | 2 | (() => LiveModelRound[]);
 
 export type LiveTextBlock = { kind: "liveText"; key: string; roundId: string; start: number; end?: number };
 
@@ -449,33 +454,41 @@ export function turnSignature(turn: unknown): string {
 export function livePaneText(pane: LivePane, roundId: string): string {
   return typeof pane === "function"
     ? pane().find(round => round.roundId === roundId)?.text ?? ""
-    : pane === 1
-      ? getSecondaryLiveRoundText(roundId)
-      : getLiveRoundText(roundId);
+    : pane === 2
+      ? getCompanionLiveRoundText(roundId)
+      : pane === 1
+        ? getSecondaryLiveRoundText(roundId)
+        : getLiveRoundText(roundId);
 }
 
 export function livePaneThinking(pane: LivePane, roundId: string): string {
   return typeof pane === "function"
     ? pane().find(round => round.roundId === roundId)?.thinking ?? ""
-    : pane === 1
-      ? getSecondaryLiveRoundThinking(roundId)
-      : getLiveRoundThinking(roundId);
+    : pane === 2
+      ? getCompanionLiveRoundThinking(roundId)
+      : pane === 1
+        ? getSecondaryLiveRoundThinking(roundId)
+        : getLiveRoundThinking(roundId);
 }
 
 export function livePaneHasText(pane: LivePane, round: LiveModelRound): boolean {
   return typeof pane === "function"
     ? hasVisibleTextFrom(round.text)
-    : pane === 1
-      ? hasSecondaryLiveRoundText(round.roundId)
-      : hasLiveRoundText(round.roundId);
+    : pane === 2
+      ? hasCompanionLiveRoundText(round.roundId)
+      : pane === 1
+        ? hasSecondaryLiveRoundText(round.roundId)
+        : hasLiveRoundText(round.roundId);
 }
 
 export function livePaneHasTailText(pane: LivePane, round: LiveModelRound): boolean {
   return typeof pane === "function"
     ? hasVisibleTextFrom(round.text, Math.max(0, ...round.tools.map(tool => tool.textOffset ?? 0)))
-    : pane === 1
-      ? hasSecondaryLiveRoundTailText(round.roundId)
-      : hasLiveRoundTailText(round.roundId);
+    : pane === 2
+      ? hasCompanionLiveRoundTailText(round.roundId)
+      : pane === 1
+        ? hasSecondaryLiveRoundTailText(round.roundId)
+        : hasLiveRoundTailText(round.roundId);
 }
 
 function livePaneHasTextRange(pane: LivePane, round: LiveModelRound, start: number, end: number): boolean {
@@ -541,9 +554,11 @@ export function buildLiveDisplayBlocks(rounds: LiveModelRound[], pane: LivePane 
     const hasThinking =
       typeof pane === "function"
         ? hasVisibleTextFrom(round.thinking)
-        : pane === 1
-          ? hasSecondaryLiveRoundThinking(round.roundId)
-          : hasLiveRoundThinking(round.roundId);
+        : pane === 2
+          ? hasCompanionLiveRoundThinking(round.roundId)
+          : pane === 1
+            ? hasSecondaryLiveRoundThinking(round.roundId)
+            : hasLiveRoundThinking(round.roundId);
     const hasText = livePaneHasText(pane, round);
     const hasTailText = livePaneHasTailText(pane, round);
     if (hasThinking) {

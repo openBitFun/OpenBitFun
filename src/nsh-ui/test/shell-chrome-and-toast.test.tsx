@@ -3,7 +3,7 @@
 import { expect, open, test } from "nsh/test";
 import { dateKeyOf } from "../src/routinesStore";
 import { getAppearancePreset, layout, macWindowControlsInset, macWindowTitleBarHeight, space } from "../src/theme";
-import { createBackend, fleetDeviceRow, fleetObpHost, openSession, openToolScene } from "./support";
+import { createBackend, fleetDeviceRow, fleetObpHost, openSession, openSessionToolTab, openToolScene } from "./support";
 
 const DESKTOP = { width: 1440, height: 900, platform: "macos" as const };
 const PHONE = { width: 375, height: 812, platform: "macos" as const };
@@ -409,17 +409,16 @@ test("Windows keeps the tool picker label at its natural width when the inspecto
     await app.press("id:session-tools-toggle");
     await app.waitFor("aux-split-handle-right");
     await app.drag("aux-split-handle-right", { x: 100 });
-    await app.waitFor("id:aux-tab-picker");
-    await app.press("id:aux-tab-picker");
-    await app.press(`role:listbox >> label:${label}`);
-    const text = `id:aux-tab-picker >> text:${label}`;
+    const id = label === "Whiteboard" ? "whiteboard" : /瀏|浏/.test(label) ? "browser" : "git";
+    await openSessionToolTab(app, id);
+    const text = `label:aux-tab-${id} >> text:${label}`;
     await app.waitFor(text);
     const naturalWidth = app.layout(text)!.width;
     expect(naturalWidth).toBeGreaterThan(fontSize);
     await app.drag("aux-split-handle-right", { x: 400 });
     expect(app.layout(text)!.width).toBeGreaterThanOrEqual(naturalWidth - 1);
-    const picker = app.layout("id:aux-tab-picker")!;
-    expect(picker.x + picker.width).toBeLessThanOrEqual(app.layout("aux-dock-toggle")!.x);
+    const last = app.layout(app.shows("id:aux-tab-more") ? "id:aux-tab-more" : "aux-tab-space")!;
+    expect(last.x + last.width).toBeLessThanOrEqual(app.layout("aux-dock-toggle")!.x);
     const close = app.layout("aux-close")!;
     expect(close.x + close.width).toBeLessThanOrEqual(1440);
   }

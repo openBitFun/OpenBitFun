@@ -28,10 +28,10 @@ async fn fixture() -> (
 ) {
     let (scheduler, sessions, _, root) = test_scheduler();
     mark_session_processing(&sessions, &root, "host-queue-session", "active-turn").await;
-    scheduler.execution.active_turns.insert(
-        "host-queue-session".into(),
-        desktop_active_turn("active-turn"),
-    );
+    scheduler
+        .execution
+        .active_turns
+        .insert("host-queue-session", desktop_active_turn("active-turn"));
     let snapshot = scheduler
         .manage_host_queue(request(None, Action::List))
         .await
@@ -153,7 +153,7 @@ async fn host_queue_mutation_restores_an_idle_session_released_from_memory() {
     scheduler
         .execution
         .active_turns
-        .insert(session_id.into(), desktop_active_turn("parking-turn"));
+        .insert(session_id, desktop_active_turn("parking-turn"));
     let accepted = scheduler
         .manage_host_queue(request(
             Some(&list.queue_epoch),
@@ -206,10 +206,10 @@ async fn host_queue_subagent_conversation_admission_precedes_receipts_and_queue_
             )
             .await
             .unwrap();
-        scheduler.execution.active_turns.insert(
-            "host-queue-session".into(),
-            desktop_active_turn("active-turn"),
-        );
+        scheduler
+            .execution
+            .active_turns
+            .insert("host-queue-session", desktop_active_turn("active-turn"));
         let snapshot = scheduler
             .manage_host_queue(request(None, Action::List))
             .await
@@ -1124,7 +1124,7 @@ async fn stopped_host_queue_fixture(
         scheduler
             .execution
             .active_turns
-            .insert(id.into(), desktop_active_turn("stopped-turn"));
+            .insert(id, desktop_active_turn("stopped-turn"));
     } else {
         scheduler.hold_managed_queue(id, "Turn interrupted");
     }
@@ -1551,15 +1551,15 @@ fn steering_creates_persisted_user_turns_in_order_without_a_connected_caller() {
             let answer =
                 Message::assistant(format!("response {finished}")).with_turn_id(finished.into());
             sessions
-                .complete_dialog_turn(
-                    id,
-                    finished,
-                    format!("response {finished}"),
-                    &[answer],
-                    crate::agentic::core::TurnStats::default(),
-                    Some("user_steering".into()),
-                    Some(false),
-                )
+                .complete_dialog_turn(CompleteDialogTurnParams {
+                    session_id: id,
+                    turn_id: finished,
+                    final_response: format!("response {finished}"),
+                    new_messages: &[answer],
+                    stats: crate::agentic::core::TurnStats::default(),
+                    finish_reason: Some("user_steering".into()),
+                    has_final_response: Some(false),
+                })
                 .await
                 .unwrap();
             sessions

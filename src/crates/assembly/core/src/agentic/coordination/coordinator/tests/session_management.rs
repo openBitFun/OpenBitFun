@@ -614,15 +614,17 @@ async fn workspace_blank_session_binds_tool_presentation_at_first_submission() {
             let mut vars = std::collections::HashMap::new();
             tool_context_runtime::set_tool_presentation_context(&mut vars, mode);
             let context = tool_context_runtime::build_tool_description_context(
-                "Standard",
-                None,
-                None,
-                Some(id),
-                None,
-                None,
-                None,
-                &vars,
-                &Default::default(),
+                tool_context_runtime::BuildToolDescriptionContextParams {
+                    agent_type: "Standard",
+                    workspace: None,
+                    workspace_services: None,
+                    session_id: Some(id),
+                    terminal_port: None,
+                    remote_exec_port: None,
+                    primary_model_facts: None,
+                    context_vars: &vars,
+                    runtime_tool_restrictions: &Default::default(),
+                },
             );
             let manifest = product_runtime::resolve_product_resolved_tool_manifest(
                 &["Read".into()],

@@ -260,6 +260,9 @@ impl Drop for CasSlot {
     }
 }
 
+/// When a device list was fetched, and the list itself.
+type CachedDirectory = (Instant, Arc<[DirectoryDevice]>);
+
 /// The gateway's shared state.
 pub(crate) struct Gateway {
     accounts: Arc<dyn Accounts>,
@@ -270,7 +273,7 @@ pub(crate) struct Gateway {
     github: Mutex<HashMap<String, github::Pending>>,
     codes: Mutex<RateWindow>,
     verifies: Mutex<RateWindow>,
-    directory: Mutex<HashMap<String, (Instant, Arc<[DirectoryDevice]>)>>,
+    directory: Mutex<HashMap<String, CachedDirectory>>,
     pipes: AtomicUsize,
     pipe_ids: AtomicU64,
     cas_streams: Mutex<HashMap<u64, CasStream>>,
@@ -485,20 +488,25 @@ impl Gateway {
         self.sealer.open(session::cookie_value(header)?, now_secs())
     }
 
-    fn check_sign_in_origin(&self, headers: &HeaderMap) -> Result<(), Response> {
+    fn check_sign_in_origin(&self, headers: &HeaderMap) -> Result<(), Box<Response>> {
         if self.origin_allowed(headers) {
             Ok(())
         } else {
-            Err(api_error(
+            Err(Box::new(api_error(
                 StatusCode::FORBIDDEN,
                 "bad_origin",
                 "This page may not sign in here.",
                 None,
-            ))
+            )))
         }
     }
 
-    fn admit_sign_in(&self, headers: &HeaderMap, ip: &str, verify: bool) -> Result<(), Response> {
+    fn admit_sign_in(
+        &self,
+        headers: &HeaderMap,
+        ip: &str,
+        verify: bool,
+    ) -> Result<(), Box<Response>> {
         self.check_sign_in_origin(headers)?;
         let (window, limit) = if verify {
             (&self.verifies, self.options.verify_requests_per_minute)
@@ -510,12 +518,12 @@ impl Gateway {
             .unwrap_or_else(|e| e.into_inner())
             .allow(ip, limit)
         {
-            return Err(api_error(
+            return Err(Box::new(api_error(
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 "Too many sign-in requests from this network; wait a minute.",
                 Some(60),
-            ));
+            )));
         }
         Ok(())
     }
@@ -817,7 +825,7 @@ async fn code_route(
 ) -> Response {
     let ip = client_ip(&headers, connect.map(|axum::Extension(info)| info.0));
     if let Err(response) = gateway.admit_sign_in(&headers, &ip, false) {
-        return response;
+        return *response;
     }
     let Ok(request) = serde_json::from_slice::<CodeRequest>(&body) else {
         return api_error(
@@ -905,7 +913,7 @@ async fn verify_route(
 ) -> Response {
     let ip = client_ip(&headers, connect.map(|axum::Extension(info)| info.0));
     if let Err(response) = gateway.admit_sign_in(&headers, &ip, true) {
-        return response;
+        return *response;
     }
     let Ok(request) = serde_json::from_slice::<VerifyRequest>(&body) else {
         return api_error(

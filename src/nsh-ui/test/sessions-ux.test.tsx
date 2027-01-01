@@ -267,7 +267,7 @@ test("tool file preview in a split session reads a relative POSIX filename on it
   const reads = host.fleetCalls.filter(call => ["get_file_metadata", "read_file_content"].includes(call.command));
   expect(reads.map(call => [call.target, call.command, call.args.request])).toEqual([
     ["dev-b", "get_file_metadata", { workspaceId: "ws-b", path }],
-    ["dev-b", "read_file_content", { workspaceId: "ws-b", filePath: path, encoding: "base64" }],
+    ["dev-b", "read_file_content", { workspaceId: "ws-b", filePath: path, encoding: "base64", maxBytes: 10 * 1024 * 1024 }],
   ]);
 });
 
@@ -560,6 +560,62 @@ test("layered 3-band chat input dock supports attachments, agent selector, unifi
   expect(menuItem.y + menuItem.height).toBeLessThan(plus.y);
   await app.press("Actions");
   await app.waitFor("Commit");
+});
+
+test("stacked permissions scroll independently of an expanded command and keep the composer reachable", async () => {
+  const backend = createBackend();
+  const height = 600;
+  const app = await open("../App.tsx", { ...DESKTOP, width: 1024, height, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.waitFor("allow-once-perm-1");
+  const command = Array.from({ length: 50 }, (_, i) => `echo ${i}`).join("\n");
+  for (const requestId of ["long", "middle", "last"]) {
+    await app.host.send("openbitfun.event", {
+      event: "permission://event",
+      payload: {
+        event: "asked",
+        request: { requestId, action: "process.execute", resources: [command], sessionId: "session-1", agentId: "Standard" },
+      },
+    });
+  }
+
+  const list = "id:session-permission-list";
+  expect(app.shows("composer")).toBe(true);
+  const composer = app.layout("composer")!;
+  expect(composer.y + composer.height).toBeLessThanOrEqual(height);
+  const viewport = app.layout(list)!;
+  const bottom = viewport.y + viewport.height;
+  expect(bottom).toBeLessThanOrEqual(composer.y);
+  expect(app.layout("allow-once-last")!.clipped).toBe(true);
+  await app.scroll(list, app.layout("id:session-prompt-long")!.y - viewport.y);
+  await app.press("id:session-prompt-long >> label:Show all");
+  const body = "id:session-prompt-long >> id:permission-command";
+  const cardTop = app.layout("id:session-prompt-long")!.y;
+  const start = app.layout(body)!.y;
+  await app.scroll(body, 160);
+  await app.waitUntil(() => app.layout(body)!.y < start);
+  expect(app.layout("id:session-prompt-long")!.y).toBe(cardTop);
+  await app.scroll(list, 3000);
+  await app.waitUntil(() => app.layout("allow-once-last")?.clipped === false);
+  const last = app.layout("allow-once-last")!;
+  expect(last.y + last.height).toBeLessThanOrEqual(bottom);
+  expect(app.layout("composer")!.y).toBe(composer.y);
+  await app.press("allow-once-last");
+  expect(backend.calls.find(call => call.action === "respond_permission")?.request).toMatchObject({
+    requestId: "last", reply: "once",
+  });
+  await app.setViewport(390, 844);
+  await app.setKeyboardHeight(320);
+  for (const requestId of ["middle", "perm-1"]) {
+    await app.host.send("openbitfun.event", { event: "permission://event", payload: { event: "replied", requestId } });
+  }
+  // The remaining command keeps its expanded state, even as the keyboard takes space.
+  expect(app.shows("id:session-prompt-long >> label:Show less")).toBe(true);
+  expect(app.shows("allow-all-permissions")).toBe(false);
+  expect(app.layout("composer")!.y).toBeLessThan(844 - 320);
+  expect(app.layout("allow-once-long")!.clipped).toBe(false);
+  await app.press("deny-long");
+  await app.waitFor(list, { state: "gone" });
 });
 
 test("permission card and interactive question options answer blocking host interactions", async () => {
@@ -2161,11 +2217,17 @@ test("/model switches models locally, bare /goal & /btw open dialogs, and visual
   await app.submit("composer");
   expect(composerValue(app)).toBe("");
   expect(backend.actions()).not.toContain("submit_user_message");
+  await app.waitFor("id:model-picker");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:model-picker", { state: "gone" });
 
   // Bare `/goal` and `/btw` do not fall through as literal prompts.
   await app.type("composer", "/goal");
   await app.submit("composer");
   expect(composerValue(app)).toBe("");
+  await app.waitFor("id:session-goal-dialog-backdrop");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:session-goal-dialog-backdrop", { state: "gone" });
   await app.type("composer", "/btw");
   await app.submit("composer");
   expect(composerValue(app)).toBe("");

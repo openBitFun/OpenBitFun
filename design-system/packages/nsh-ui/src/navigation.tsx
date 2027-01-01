@@ -367,6 +367,12 @@ export function PillTabs(props: {
   compactInactive?: boolean;
   role?: "tablist";
   selectionIndicator?: TabSelectionIndicator;
+  /** Lets tabs leave a narrow row: the owner places each one and adds what opens the others. Pass a constant object. */
+  folding?: {
+    itemStyle: (id: string) => ViewStyle;
+    measure: (id: string, width: number) => void;
+    trailing: () => JSX.Element;
+  };
   activeAppearance?: UiAppearance;
   style?: StyleProp<ViewStyle>;
 }) {
@@ -392,7 +398,11 @@ export function PillTabs(props: {
         active() ? activeAppearance() : useAppearance()));
       const showLabel = () => !props.compactInactive || active();
       const capsuleReady = () => Boolean(props.selectionIndicator?.ready());
-      return <View
+      const recordFrame = (bounds: { origin: { x: number; y: number }; size: { width: number; height: number } }) =>
+        props.selectionIndicator?.recordFrame(item().id, {
+          x: bounds.origin.x, y: bounds.origin.y, width: bounds.size.width, height: bounds.size.height,
+        });
+      const tab = () => <View
         role="tab"
         accessibilityLabel={item().accessibilityLabel ?? item().label}
         accessibilityState={{ selected: active() }}
@@ -401,10 +411,7 @@ export function PillTabs(props: {
         onMouseLeave={() => hovered.set(false)}
         onMouseUp={props.onClose ? onMiddleClick(() => props.onClose?.(item().id)) : undefined}
         onPress={() => props.onSelect(item().id)}
-        onLayout={props.selectionIndicator ? event => props.selectionIndicator?.recordFrame(item().id, {
-          x: event.bounds.origin.x, y: event.bounds.origin.y,
-          width: event.bounds.size.width, height: event.bounds.size.height,
-        }) : undefined}
+        onLayout={props.selectionIndicator && !props.folding ? event => recordFrame(event.bounds) : undefined}
         style={{
           position: "relative", flexDirection: "row", alignItems: "center", justifyContent: "center",
           gap: space(1), height: tabHeight(), minWidth: showLabel() ? undefined : tabHeight(),
@@ -439,7 +446,14 @@ export function PillTabs(props: {
           </TextLabel>
         </If>
       </View>;
+      return props.folding
+        ? <View style={props.folding.itemStyle(item().id)} onLayout={event => {
+            props.folding?.measure(item().id, event.bounds.size.width);
+            recordFrame(event.bounds);
+          }}>{tab()}</View>
+        : tab();
     }}</Each>
+    {props.folding?.trailing()}
   </View>;
 }
 

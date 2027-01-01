@@ -11,6 +11,7 @@ use openbitfun_acp::client::{
     SetAcpClientDefaultModelRequest, SetAcpSessionConfigOptionRequest, SetAcpSessionModelRequest,
     SubmitAcpPermissionResponseRequest,
 };
+use openbitfun_acp::client::{AdmitDialogTurnParams, PromptAgentStreamParams};
 use openbitfun_acp::AcpClientService;
 use openbitfun_core::agentic::image_analysis::ImageContextData;
 use openbitfun_core::service::workspace::WorkspaceInfo;
@@ -589,15 +590,15 @@ pub(crate) async fn dispatch_acp_dialog_turn(
         user_metadata = Some(fields.into());
     }
     let Some(start) = service
-        .admit_dialog_turn(
-            &session_id,
-            &turn_id,
-            &request.client_id,
-            &user_input,
-            &original_user_input,
-            user_metadata,
-            session_storage_path.as_deref(),
-        )
+        .admit_dialog_turn(AdmitDialogTurnParams {
+            session: &session_id,
+            turn: &turn_id,
+            client: &request.client_id,
+            input: &user_input,
+            original_input: &original_user_input,
+            metadata: user_metadata,
+            storage: session_storage_path.as_deref(),
+        })
         .await?
     else {
         return Ok(());
@@ -612,14 +613,16 @@ pub(crate) async fn dispatch_acp_dialog_turn(
         let mut terminal = None;
         let result = service
             .prompt_agent_stream(
-                &request.client_id,
-                request.user_input,
-                workspace_path,
-                remote_connection_id,
-                request.session_id.clone(),
-                Some(&turn_id),
-                session_storage_path.clone(),
-                request.timeout_seconds,
+                PromptAgentStreamParams {
+                    client_id: &request.client_id,
+                    prompt: request.user_input,
+                    workspace_path,
+                    remote_connection_id,
+                    openbitfun_session_id: request.session_id.clone(),
+                    admitted_turn: Some(&turn_id),
+                    session_storage_path: session_storage_path.clone(),
+                    timeout_seconds: request.timeout_seconds,
+                },
                 |event| {
                     match event {
                         AcpClientStreamEvent::ModelRoundStarted {

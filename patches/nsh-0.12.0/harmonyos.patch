@@ -1,0 +1,1017 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index ac0756d..406d6a0 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -400,6 +400,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
+ dependencies = [
+  "hybrid-array",
++ "zeroize",
+ ]
+ 
+ [[package]]
+@@ -1080,6 +1081,7 @@ dependencies = [
+  "const-oid",
+  "crypto-common 0.2.2",
+  "ctutils",
++ "zeroize",
+ ]
+ 
+ [[package]]
+@@ -1349,6 +1351,12 @@ dependencies = [
+  "simd-adler32",
+ ]
+ 
++[[package]]
++name = "fearless_simd"
++version = "1.4.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
++
+ [[package]]
+ name = "ff"
+ version = "0.14.0"
+@@ -1375,6 +1383,43 @@ dependencies = [
+  "libc",
+ ]
+ 
++[[package]]
++name = "filtra"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f4fe2f96c3e8a70b25d12e19aee14e2680d8a8655e568debdc42803873014adc"
++dependencies = [
++ "filtra_core",
++ "filtra_kernels",
++ "filtra_types",
++]
++
++[[package]]
++name = "filtra_core"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4d882e6081d3977a22432dd752f4b031e0ec36b0dc7b038dd245b48c79b59a85"
++dependencies = [
++ "filtra_types",
++]
++
++[[package]]
++name = "filtra_kernels"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "db6d702fd6fdb7ee6853aa518ede0e9eeb872f3ae0808e461d9f9c0ab2b851dc"
++dependencies = [
++ "fearless_simd",
++ "filtra_core",
++ "filtra_types",
++]
++
++[[package]]
++name = "filtra_types"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "41f1c187a92e1ee39a2e70ca7c569d53302c13ed721cce8deefe834595263d9f"
++
+ [[package]]
+ name = "find-msvc-tools"
+ version = "0.1.15"
+@@ -1778,14 +1823,15 @@ dependencies = [
+ 
+ [[package]]
+ name = "harfrust"
+-version = "0.12.0"
++version = "0.16.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
++checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
+ dependencies = [
+  "bitflags 2.13.2",
+  "bytemuck",
+  "read-fonts",
+  "smallvec",
++ "yoke",
+ ]
+ 
+ [[package]]
+@@ -2876,9 +2922,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-base"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "18e38a6f4836e9b9fce877570f4fa155694b3a4881c60e9cf5f4fc4ca929cde3"
++checksum = "ad78e6682103d7ba20860b8f9ec14ff79c01dd74fbc6f799df02c465663992fc"
+ dependencies = [
+  "chrono",
+  "html5ever",
+@@ -2910,9 +2956,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-bundler"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5dbe1de668794b5ef5f494a0872a5826c2a6db14912d939c8ca93ace61d5def9"
++checksum = "20bb315fbb172d89aad2788e59e05a3a0d0f440eda4034ed261575f8642f68ea"
+ dependencies = [
+  "anyhow",
+  "dunce",
+@@ -2942,12 +2988,13 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-core"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b98c4d93718f23d64b8c4a3908b897fb934ea8ed2e8dc61f51c6f325888b0e0a"
++checksum = "d5debdd040fddedba2237bd7c3c7811c7416f18d96f41d3ab2d21fcecd26d513"
+ dependencies = [
+  "cap-std",
+  "crc32fast",
++ "filtra",
+  "flate2",
+  "futures-util",
+  "gif",
+@@ -2962,6 +3009,7 @@ dependencies = [
+  "ordered-float",
+  "percent-encoding",
+  "resvg",
++ "roxmltree 0.21.2",
+  "rust-i18n",
+  "rustc-hash 2.1.3",
+  "rustls",
+@@ -2976,6 +3024,7 @@ dependencies = [
+  "tokio-tungstenite 0.28.0",
+  "unicode-linebreak",
+  "unicode-properties",
++ "unicode-segmentation",
+  "ureq",
+  "url",
+  "windows-sys 0.61.2",
+@@ -2984,9 +3033,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-dev"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bf3097f4864e2e2dd68f7eb59101537b52f16d0b3a2ebab53042c870ef3fcf74"
++checksum = "4e69f6d6d5c5f565bee09a808d54ec48f071e170018099b35ed4b00a619c3a68"
+ dependencies = [
+  "axum",
+  "base64 0.22.1",
+@@ -3002,9 +3051,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-engine"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "50b6c77c3a652b644850ad3fb2565e4ef26c53bd9e6ad09b88c35aa53c513d47"
++checksum = "4b069620e37d9c854ed7faf003ae52dd8ff105fe61e2f304d774eb34b8fcdfd9"
+ dependencies = [
+  "crossbeam-channel",
+  "env_filter",
+@@ -3026,9 +3075,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-extra"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "be71f8d9ddfd978324deb26b00665ec20a239ef7f46f09927dd041950dde7f85"
++checksum = "4e96809ccd87954e4ae4e071bc26e2eec8e05dc5d9e48c7de852c5fe05e53903"
+ dependencies = [
+  "block2",
+  "dispatch2",
+@@ -3057,9 +3106,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-gpu"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "fd6216ba0560c86ddc48d29e42a3d606fb3e8f6474c4e0b208ea8eefba7de221"
++checksum = "dd61921fb02726465232453d886b63dac47919b277f97696f89dccd90f60e41b"
+ dependencies = [
+  "js-sys",
+  "log",
+@@ -3073,9 +3122,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-i18n"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9ad9f4d433b9f10f7ddd9a33acddd1db9a604d3bcb8b3f9d34e1a180ecd40f3b"
++checksum = "c11aebcd31e6826fcb3b560b57bebed4c57eb93ab940df89574f769335935749"
+ dependencies = [
+  "jiff-tzdb",
+  "rust-i18n-support",
+@@ -3084,12 +3133,11 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-js"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "fef4f6e7e792b2297d7c56529a7d328e9fdbdf5c6263423ee50205b37aed1f2c"
++checksum = "edf7f97a8824a4d9e7698357c0b406fdce7a1a224ee5e5d7c9e73b11fa81b77a"
+ dependencies = [
+  "futures-util",
+- "getrandom 0.4.4",
+  "icu_normalizer",
+  "libc",
+  "log",
+@@ -3111,9 +3159,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-macros"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "99bdc0b86122c4fdbed6ccf294fe56adbd49051c89b998c1e1c34ce6ad6dacef"
++checksum = "0e8e80932450a65b566ea4323d164031d7dcb085e3232b7c4d3f2f5f8f92f227"
+ dependencies = [
+  "imagesize",
+  "proc-macro2",
+@@ -3125,9 +3173,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-package"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e291a08562685770200b63576f1406ec44ffb5367c8bb7c00495111521b348e6"
++checksum = "8280d768c1b98b068de856a98e181f1ba1d324796895575bf0b6250df9728d14"
+ dependencies = [
+  "base64 0.22.1",
+  "ed25519-dalek",
+@@ -3141,9 +3189,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-platform-android"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e2f5e235d7853e80c7085c22ca1bac05c45820a751347869d5d4319e48e3280d"
++checksum = "426bd5be4081364dda248bbd8d4d6d62539097d16cab4430ffb73bd6b57070f1"
+ dependencies = [
+  "jni 0.21.1",
+  "libc",
+@@ -3160,9 +3208,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-platform-apple"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ddf0489e8931cfcbfca96db238d5570488dff5a1bd8861925730ceffe8a9ffcc"
++checksum = "72baab48be6025a8fcb7e8d2e1415fb76c7bad9d1b929700de39a0fd914afc8e"
+ dependencies = [
+  "block2",
+  "cc",
+@@ -3187,7 +3235,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-platform-harmonyos"
+-version = "0.11.0"
++version = "0.12.0"
+ dependencies = [
+  "anyhow",
+  "ash",
+@@ -3251,9 +3299,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-platform-ios"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "958df9015f84deeb1314cbff56ade4370bef54ff1cc7df86c6d52d16dbb90df6"
++checksum = "a9ff613cc52e2f32f815eb822cc0cc9501e28c6a43c97f1a289dd30b3b84054e"
+ dependencies = [
+  "block2",
+  "dispatch2",
+@@ -3280,9 +3328,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-platform-macos"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bf871d70af90339be4b008449a386ed380cac71a38fa83e9e1435fa89bf9eea5"
++checksum = "67dfc24b591cf9f1dd1f1cf3e2163d8600b4bdcdac1e885a100ee53ceff385d0"
+ dependencies = [
+  "block2",
+  "crossbeam-channel",
+@@ -3310,9 +3358,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-platform-windows"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1aee8da78da814e4e4c302709c1fa8004aff486861c35dc3ef38de46c1298855"
++checksum = "1ba6316a03aa265f45ab4ef35658fe46be754edc5aa74b6f119153bfd07584ce"
+ dependencies = [
+  "cc",
+  "crossbeam-channel",
+@@ -3334,9 +3382,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-testing"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "384dc7bf27292aa2688b28701a0c270db7f4ad39f0f34ccc497f140ca9f61355"
++checksum = "42839e6888d3dfb157f5a1deb86f120d7dbc4da19a00e3fcd37a7f68d82216a6"
+ dependencies = [
+  "base64 0.22.1",
+  "crossbeam-channel",
+@@ -3358,9 +3406,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "nsh-updater"
+-version = "0.11.0"
++version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "76a06bbe629e5f53ac734da209ab420263efc52c0f2e4d32275010000c9aa2de"
++checksum = "84d53e7653e0804ae5643d3b096c65b4b2600e4a17c6b243d61b12739646ac26"
+ dependencies = [
+  "base64 0.22.1",
+  "ed25519-dalek",
+@@ -5141,9 +5189,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quickjs-jit"
+-version = "0.15.3"
++version = "0.15.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "01581d3951cc9cedf06010a2eefd706bec0f3982c4a716858f8702d9b6950c3b"
++checksum = "48487f1ec2ccc6ec81a9a77e979d3848c0081ffecc773aa5950c1adcbd1ea85b"
+ dependencies = [
+  "quickjs-jit-core",
+  "quickjs-jit-macro",
+@@ -5151,9 +5199,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quickjs-jit-core"
+-version = "0.15.3"
++version = "0.15.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0fa65319e1ac5bdd978a7f43182dd7159a41360bc5b99641dd37230ec45847b9"
++checksum = "3781a2d0c45db2b7543ae16b86747b463bcf38861514495af5294067e9b35492"
+ dependencies = [
+  "async-lock",
+  "half",
+@@ -5164,9 +5212,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quickjs-jit-macro"
+-version = "0.15.3"
++version = "0.15.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "aa1c2cbf41c04874d54796c7bbc0d3128dc4e41d9035c8ef40659287d6a99939"
++checksum = "30f1ffae2df36220c7b5c319b425814ca0b153b63b3386df11751ea5d52f0ec1"
+ dependencies = [
+  "convert_case 0.12.0",
+  "indexmap",
+@@ -5179,9 +5227,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quickjs-jit-stdlib"
+-version = "0.15.3"
++version = "0.15.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "194636e38eda3b4142c65a263b6f4a3f513decf8badd7a583e95df812dca5055"
++checksum = "40da8fa07d5d3a042ca6e56ebfd889d9fb7d468781b26fedc0d2d414492f4164"
+ dependencies = [
+  "aes",
+  "aes-gcm",
+@@ -5238,9 +5286,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "quickjs-jit-sys"
+-version = "0.15.3"
++version = "0.15.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "799b2000a4ae845191d883d37cc64d2a4b359243e6a6801ff1d90b4918e5981d"
++checksum = "b080a8d1fd3ce6ccfe918aa99f09d574a1fdb8ecfc6461aeaae5f435a342d3af"
+ dependencies = [
+  "bindgen",
+  "cc",
+@@ -5444,13 +5492,16 @@ dependencies = [
+ 
+ [[package]]
+ name = "read-fonts"
+-version = "0.41.0"
++version = "0.47.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
++checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
+ dependencies = [
+  "bytemuck",
++ "foldhash 0.2.0",
+  "font-types",
+  "once_cell",
++ "smallvec",
++ "yoke",
+ ]
+ 
+ [[package]]
+@@ -5556,11 +5607,11 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+ 
+ [[package]]
+ name = "resvg"
+-version = "0.48.1"
++version = "0.51.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "67e3803f97b999e80cbf7c6ecdd07a8102204d92e1633cf48783720c521196bd"
++checksum = "30b1d5d388d99fc4d575e4bb7c649638990e4468b1f4ac17ac6a92f974f96851"
+ dependencies = [
+- "bytemuck",
++ "filtra",
+  "gif",
+  "image-webp",
+  "log",
+@@ -6062,14 +6113,16 @@ dependencies = [
+ 
+ [[package]]
+ name = "rsa"
+-version = "0.10.0-rc.19"
++version = "0.10.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "33405e321e16ef941ca66e254f6904c3aafd3c7ff001fb88bf11c73eb75c2b85"
++checksum = "23e77fd77e0dea28b3011fd62d15445b7de7959333b0276d930e03be0f755699"
+ dependencies = [
+  "const-oid",
+  "crypto-bigint",
++ "crypto-common 0.2.2",
+  "crypto-primes",
+  "digest 0.11.3",
++ "hmac",
+  "pkcs1",
+  "pkcs8",
+  "rand_core 0.10.1",
+@@ -6554,12 +6607,15 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
+ 
+ [[package]]
+ name = "skrifa"
+-version = "0.44.0"
++version = "0.50.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
++checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
+ dependencies = [
+  "bytemuck",
++ "once_cell",
+  "read-fonts",
++ "smallvec",
++ "yoke",
+ ]
+ 
+ [[package]]
+@@ -7394,12 +7450,13 @@ dependencies = [
+ 
+ [[package]]
+ name = "usvg"
+-version = "0.48.1"
++version = "0.51.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "977d0a4abdef933f424a99fe09f95576e089b90aebc6f016a3bc813762493e91"
++checksum = "df9fda038c83cfdaa2e872e0ca3256df6e5c31961285e316e642520c66d72074"
+ dependencies = [
+  "base64 0.23.1",
+  "data-url",
++ "filtra_types",
+  "fontdb",
+  "harfrust",
+  "imagesize",
+diff --git a/Cargo.toml b/Cargo.toml
+index 5af5fc0..9ceb808 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,7 +1,7 @@
+ [package]
+ name = "nsh-platform-harmonyos"
+ description = "The `harmonyos` target of Native Shell, as a platform nshm: `nsh add nsh-platform-harmonyos`, then `nsh run --target harmonyos`."
+-version = "0.11.0"
++version = "0.12.0"
+ keywords = ["nshm", "harmonyos", "openharmony", "nsh"]
+ edition.workspace = true
+ license.workspace = true
+@@ -245,16 +245,16 @@ missing_docs = "warn"
+ unreachable_pub = "deny"
+ 
+ [workspace.dependencies]
+-nsh-core = "0.11"
+-nsh-engine = { version = "0.11", default-features = false }
+-nsh-base = { version = "0.11", default-features = false }
+-nsh-bundler = { version = "0.11", default-features = false }
+-nsh-package = "0.11"
+-nsh-updater = "0.11"
+-nsh-dev = "0.11"
+-nsh-testing = { version = "0.11", default-features = false }
+-nsh-extra = { version = "0.11", default-features = false }
+-nsh-gpu = "0.11"
++nsh-core = "=0.12.0"
++nsh-engine = { version = "=0.12.0", default-features = false }
++nsh-base = { version = "=0.12.0", default-features = false }
++nsh-bundler = { version = "=0.12.0", default-features = false }
++nsh-package = "=0.12.0"
++nsh-updater = "=0.12.0"
++nsh-dev = "=0.12.0"
++nsh-testing = { version = "=0.12.0", default-features = false }
++nsh-extra = { version = "=0.12.0", default-features = false }
++nsh-gpu = "=0.12.0"
+ ash = { version = "0.38", default-features = false, features = ["loaded"] }
+ serde = { version = "1", features = ["derive"] }
+ image = { version = "0.25", default-features = false, features = ["png"] }
+diff --git a/arkts/src/main/ets/core/NshHost.ets b/arkts/src/main/ets/core/NshHost.ets
+index 1c39423..879645e 100644
+--- a/arkts/src/main/ets/core/NshHost.ets
++++ b/arkts/src/main/ets/core/NshHost.ets
+@@ -1675,6 +1675,7 @@ class HostSession {
+           ).visible;
+         }
+         if (command.kind === "video-fullscreen") {
++          this.abilityContext.eventHub.emit("nsh.videoFullscreen", command.enabled === true);
+           await this.mainWindow.setSpecificSystemBarEnabled(
+             "status",
+             command.enabled ? false : this.savedStatusVisible,
+@@ -1690,6 +1691,7 @@ class HostSession {
+             command.animated ?? false,
+           );
+           await this.mainWindow.setWindowSystemBarProperties({
++            navigationBarContentColor: command.lightContent ? "#FFFFFFFF" : "#FF000000",
+             statusBarContentColor: command.lightContent ? "#FFFFFFFF" : "#FF000000",
+           });
+         }
+diff --git a/arkts/src/main/module.json5 b/arkts/src/main/module.json5
+index e358a89..64a67f0 100644
+--- a/arkts/src/main/module.json5
++++ b/arkts/src/main/module.json5
+@@ -1 +1 @@
+-{ "module": { "name": "nsh_harmonyos", "type": "har", "deviceTypes": ["default", "tablet", "2in1"] } }
++{ "module": { "name": "nsh_harmonyos", "type": "har", "deviceTypes": ["phone", "tablet"] } }
+diff --git a/src/accessibility/value.rs b/src/accessibility/value.rs
+index 70a00a9..2864012 100644
+--- a/src/accessibility/value.rs
++++ b/src/accessibility/value.rs
+@@ -25,7 +25,9 @@ pub(crate) fn role_str(role: AccessibilityRole) -> &'static str {
+         AccessibilityRole::Checkbox => "checkbox",
+         AccessibilityRole::Switch => "switch",
+         AccessibilityRole::Radio => "radio",
+-        AccessibilityRole::Adjustable | AccessibilityRole::Scrollbar => "slider",
++        AccessibilityRole::Adjustable
++        | AccessibilityRole::Scrollbar
++        | AccessibilityRole::Splitter => "slider",
+         AccessibilityRole::Image => "image",
+         AccessibilityRole::Link => "link",
+         AccessibilityRole::List | AccessibilityRole::Listbox => "list",
+diff --git a/src/input/events.rs b/src/input/events.rs
+index 298c9a7..16967c8 100644
+--- a/src/input/events.rs
++++ b/src/input/events.rs
+@@ -116,8 +116,8 @@ impl Interaction {
+     pub(crate) fn selectable_view(&self) -> bool {
+         self.props.borrow().selectable_view
+     }
+-    pub(crate) fn selection_menu(&self) -> Arc<[nsh_core::desktop::MenuItem]> {
+-        self.props.borrow().selection_menu.clone()
++    pub(crate) fn context_menu(&self) -> Option<Arc<[nsh_core::desktop::MenuItem]>> {
++        self.props.borrow().context_menu.clone()
+     }
+     pub(crate) fn window_drag(&self) -> Option<bool> {
+         self.props.borrow().window_drag
+@@ -270,7 +270,7 @@ impl Interaction {
+     pub(crate) fn key_content(&self) -> Option<nsh_core::NodeId> {
+         self.props.borrow().key_content
+     }
+-    pub(crate) fn tab_after(&self) -> Option<nsh_core::NodeId> {
++    pub(crate) fn tab_after(&self) -> Option<nsh_core::TabAfter> {
+         self.props.borrow().tab_after
+     }
+     pub(crate) fn is_focus_stop(&self) -> bool {
+@@ -839,6 +839,7 @@ impl Interaction {
+                                         EventPayload::FileDropAt {
+                                             uris,
+                                             page_position,
++                                            modifiers: nsh_core::Modifiers::default(),
+                                         }
+                                     } else {
+                                         EventPayload::FileContents(Box::new(
+diff --git a/src/input/wheel.rs b/src/input/wheel.rs
+index ffc7703..af6390d 100644
+--- a/src/input/wheel.rs
++++ b/src/input/wheel.rs
+@@ -630,7 +630,8 @@ mod tests {
+         ));
+         assert!(after_destroy.propagate);
+ 
+-        // Over a non-listener after A is gone, nothing is dispatched and propagation stays true.
++        // NSH 0.12 (#8484): B observed the gesture after A left, so it keeps
++        // observing until B itself is gone, while propagation stays true.
+         let non_listener = node(30);
+         let after_empty = router.route(
+             AxisInput {
+@@ -647,8 +648,29 @@ mod tests {
+             &[non_listener],
+             |&id| id != 10,
+         );
+-        assert_eq!(after_empty.dispatch, None);
++        assert!(matches!(
++            after_empty.dispatch,
++            Some(AxisDispatch::Wheel { target: 20, .. })
++        ));
+         assert!(after_empty.propagate);
++
++        let after_b_gone = router.route(
++            AxisInput {
++                key: key(5, 12.0, 0.0),
++                time_ms: 74.0,
++                action: AxisAction::Update,
++                is_mouse: false,
++                vx: 12.0,
++                vy: 0.0,
++                pinch_scale: None,
++                modifiers: Modifiers::default(),
++                scale: 2.0,
++            },
++            &[non_listener],
++            |&id| id != 10 && id != 20,
++        );
++        assert_eq!(after_b_gone.dispatch, None);
++        assert!(after_b_gone.propagate);
+     }
+ 
+     #[test]
+diff --git a/src/media/video/player.rs b/src/media/video/player.rs
+index 9cac6d7..8edafdb 100644
+--- a/src/media/video/player.rs
++++ b/src/media/video/player.rs
+@@ -828,6 +828,21 @@ fn read_source_task(
+             .map(|file| (Some(file), None))
+             .map_err(|e| e.to_string());
+     }
++    // Workspace previews carry the media bytes in a base64 data URL.
++    if let Some((header, encoded)) = source
++        .strip_prefix("data:")
++        .and_then(|uri| uri.split_once(','))
++        && header.ends_with(";base64")
++    {
++        let reader = base64::read::DecoderReader::new(
++            encoded.as_bytes(),
++            &base64::engine::general_purpose::STANDARD,
++        );
++        let directory = host.video_cache_directory().map_err(|e| e.to_string())?;
++        return SourceFile::copy(&directory, reader, &is_live)
++            .map(|file| (Some(file), None))
++            .map_err(|e| e.to_string());
++    }
+     if source.starts_with("asset:/") {
+         if let Some(file) = assets.open_file(source) {
+             let file = file?;
+diff --git a/src/project.rs b/src/project.rs
+index b1664b6..f624724 100644
+--- a/src/project.rs
++++ b/src/project.rs
+@@ -1616,7 +1616,7 @@ fn stage_app_icon(icon: Option<&AppIcon>) -> anyhow::Result<StagedIcon> {
+                 })
+             } else {
+                 Ok(StagedIcon {
+-                    app_icon_ref: "$media:app_icon",
++                    app_icon_ref: "$media:layered_icon",
+                     files: vec![("app_icon.png", bytes)],
+                 })
+             }
+@@ -4212,7 +4212,7 @@ mod tests {
+         let index = join_relative(&out, "entry/src/main/ets/pages/Index.ets");
+         let index_source = fs::read_to_string(&index).unwrap();
+         assert!(!index_source.contains("prepareWebEngine"), "{index_source}");
+-        assert!(index_source.contains("KeyboardAvoidMode.NONE"));
++        assert!(index_source.contains("KeyboardAvoidMode.RESIZE"));
+         let entry_ability = fs::read_to_string(join_relative(
+             &out,
+             "entry/src/main/ets/entryability/EntryAbility.ets",
+@@ -4280,7 +4280,10 @@ mod tests {
+         assert!(profile.contains("\"targetSdkVersion\": \"6.0.0(20)\","));
+         let module =
+             fs::read_to_string(join_all(&out, ["entry", "src", "main", "module.json5"])).unwrap();
+-        assert!(module.contains("\"default\","), "{module}");
++        assert!(
++            module.contains(r#""deviceTypes": ["phone", "tablet"]"#),
++            "{module}"
++        );
+         assert!(!module.contains("ohos.permission.MICROPHONE"), "{module}");
+         assert!(module.contains("ohos.permission.VIBRATE"), "{module}");
+         assert!(
+@@ -6180,7 +6183,7 @@ mod tests {
+         assert!(media.join("app_icon.svg").is_file());
+         assert!(!media.join("layered_image.json").exists());
+ 
+-        // Mode B: Transparent-corner single PNG (`icon.harmonyos` string) -> flat `$media:app_icon`.
++        // Mode B: Transparent-corner single PNG (`icon.harmonyos` string) -> the layers of `$media:layered_icon`.
+         let transparent_cfg = AppConfig::from_json(
+             &app_dir,
+             &json!({
+@@ -6197,7 +6200,7 @@ mod tests {
+         let app_json: Value =
+             serde_json::from_str(&fs::read_to_string(out.join("AppScope/app.json5")).unwrap())
+                 .unwrap();
+-        assert_eq!(app_json["app"]["icon"], "$media:app_icon");
++        assert_eq!(app_json["app"]["icon"], "$media:layered_icon");
+ 
+         // Mode C: Full-bleed opaque single PNG (`icon.default` fallback) -> automatic `$media:layered_image`.
+         let opaque_cfg = AppConfig::from_json(
+diff --git a/src/render/decor.rs b/src/render/decor.rs
+index da3a6cc..c01093f 100644
+--- a/src/render/decor.rs
++++ b/src/render/decor.rs
+@@ -2,7 +2,7 @@
+ use std::{cell::RefCell, sync::Arc};
+ 
+ use nsh_core::{
+-    BorderStyle, Gradient, GradientKind, GradientSize, Points, Size as CoreSize, ViewStyle,
++    BorderStyle, Gradient, GradientKind, Points, Size as CoreSize, ViewStyle,
+ };
+ use ohos_arkui_binding::types::view::BlendMode as ArkUiBlendMode;
+ use ohos_drawing_binding::{
+@@ -984,9 +984,15 @@ pub(crate) fn gradient(g: &Gradient, size: Size) -> Brush {
+     };
+     let (w, h) = (size.width, size.height);
+     let shader = match g.kind {
+-        GradientKind::Radial { circle, size, x, y } => {
++        GradientKind::Radial {
++            circle,
++            size: gradient_size,
++            x,
++            y,
++        } => {
+             let (cx, cy) = (x.0 * w, y.0 * h);
+-            let (rx, ry) = radii(circle, size, cx, cy, w, h);
++            let r = gradient_size.radii(circle, nsh_core::geometry::point(x, y), size.into());
++            let (rx, ry) = (r.width.0, r.height.0);
+             let matrix = Matrix::from_affine(rx.max(0.01), 0.0, 0.0, ry.max(0.01), cx, cy);
+             ShaderEffect::two_point_conical_gradient(
+                 (0.0, 0.0),
+@@ -1029,30 +1035,3 @@ pub(crate) fn gradient(g: &Gradient, size: Size) -> Brush {
+     }
+     brush
+ }
+-
+-fn radii(circle: bool, size: GradientSize, cx: f32, cy: f32, w: f32, h: f32) -> (f32, f32) {
+-    let near = (cx.abs().min((w - cx).abs()), cy.abs().min((h - cy).abs()));
+-    let far = (cx.abs().max((w - cx).abs()), cy.abs().max((h - cy).abs()));
+-    if circle {
+-        let r = match size {
+-            GradientSize::ClosestSide => near.0.min(near.1),
+-            GradientSize::FarthestSide => far.0.max(far.1),
+-            GradientSize::ClosestCorner => near.0.hypot(near.1),
+-            GradientSize::FarthestCorner => far.0.hypot(far.1),
+-        };
+-        (r, r)
+-    } else {
+-        match size {
+-            GradientSize::ClosestSide => near,
+-            GradientSize::FarthestSide => far,
+-            GradientSize::ClosestCorner => (
+-                near.0 * std::f32::consts::SQRT_2,
+-                near.1 * std::f32::consts::SQRT_2,
+-            ),
+-            GradientSize::FarthestCorner => (
+-                far.0 * std::f32::consts::SQRT_2,
+-                far.1 * std::f32::consts::SQRT_2,
+-            ),
+-        }
+-    }
+-}
+diff --git a/src/render/mount.rs b/src/render/mount.rs
+index 69a38ef..2148853 100644
+--- a/src/render/mount.rs
++++ b/src/render/mount.rs
+@@ -2547,37 +2547,21 @@ impl Mounter {
+             icon: None,
+             items: Vec::new(),
+         });
+-        let mut custom = target.interaction.selection_menu();
+-        if custom.is_empty() {
++        let mut custom = target.interaction.context_menu();
++        if custom.is_none() {
+             let mut ancestor = target.parent_node.borrow().upgrade();
+             while let Some(node) = ancestor {
+-                if node.interaction.selectable_view() {
+-                    let menu = node.interaction.selection_menu();
+-                    if !menu.is_empty() {
+-                        custom = menu;
+-                        break;
+-                    }
++                if node.interaction.selectable_view()
++                    && let Some(menu) = node.interaction.context_menu()
++                {
++                    custom = Some(menu);
++                    break;
+                 }
+                 ancestor = node.parent_node.borrow().upgrade();
+             }
+         }
+-        if !custom.is_empty() {
+-            let extra = self.serialize_desktop_menu(&custom);
+-            if !extra.is_empty() {
+-                items.push(WireMenuItem {
+-                    kind: "separator".into(),
+-                    id: 0,
+-                    label: String::new(),
+-                    enabled: false,
+-                    checked: None,
+-                    shortcut: None,
+-                    role: None,
+-                    destructive: false,
+-                    icon: None,
+-                    items: Vec::new(),
+-                });
+-                items.extend(extra);
+-            }
++        if let Some(custom) = custom {
++            items = self.serialize_desktop_menu(&custom);
+         }
+         let window_id = target.key_window_id();
+         let is_main =
+@@ -3682,8 +3666,12 @@ impl Mounter {
+                             }
+                         }
+                     }
+-                    // These projections are opt-in for the terminal backend.
+-                    MountItem::TreeOrder(_) | MountItem::ProjectStates { .. } => {}
++                    // These projections are opt-in for the terminal backend, and
++                    // interrupted-frame carry / per-subtree directions are ignored here.
++                    MountItem::TreeOrder(_)
++                    | MountItem::ProjectStates { .. }
++                    | MountItem::FrameFrom { .. }
++                    | MountItem::Directions(_) => {}
+                     MountItem::ScrollConfig {
+                         id,
+                         horizontal,
+diff --git a/src/runner.rs b/src/runner.rs
+index 87b58b0..f2c60c3 100644
+--- a/src/runner.rs
++++ b/src/runner.rs
+@@ -2638,29 +2638,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+     #[test]
+     fn earlier_nsh_requirement_is_detected_and_retargeted_with_metadata_preserved() {
+         let target = target_nsh_version();
+-        assert!(version_req_needs_retarget("0.10", &target));
++        assert!(version_req_needs_retarget("0.11", &target));
+         assert!(version_req_needs_retarget("^0.7.2", &target));
+-        assert!(version_req_needs_retarget("~0.10.1", &target));
+-        assert!(!version_req_needs_retarget("0.11", &target));
+-        assert!(!version_req_needs_retarget("^0.11.0", &target));
++        assert!(version_req_needs_retarget("~0.11.1", &target));
++        assert!(!version_req_needs_retarget("0.12", &target));
++        assert!(!version_req_needs_retarget("=0.12.0", &target));
+         assert!(!version_req_needs_retarget(">=0.7", &target));
+         assert!(!version_req_needs_retarget("*", &target));
+ 
+         assert!(package_needs_retarget(
+             &serde_json::json!({
+-                "dependencies": [{ "name": "nsh-core", "req": "^0.10", "kind": null, "path": null }]
++                "dependencies": [{ "name": "nsh-core", "req": "^0.11", "kind": null, "path": null }]
+             }),
+             &target,
+         ));
+         assert!(!package_needs_retarget(
+             &serde_json::json!({
+-                "dependencies": [{ "name": "nsh-core", "req": "^0.10", "kind": null, "path": "/local/nsh-core" }]
++                "dependencies": [{ "name": "nsh-core", "req": "^0.11", "kind": null, "path": "/local/nsh-core" }]
+             }),
+             &target,
+         ));
+         assert!(!package_needs_retarget(
+             &serde_json::json!({
+-                "dependencies": [{ "name": "nsh-core", "req": "^0.11", "kind": null, "path": null }]
++                "dependencies": [{ "name": "nsh-core", "req": "^0.12", "kind": null, "path": null }]
+             }),
+             &target,
+         ));
+@@ -2711,7 +2711,7 @@ serde = "1"
+ 
+         let generated = fs::read_to_string(expected_dir.join("Cargo.toml")).unwrap();
+         assert!(
+-            generated.contains("version = \"0.11\", package = \"nsh-core\""),
++            generated.contains("version = \"0.12\", package = \"nsh-core\""),
+             "generated:\n{generated}"
+         );
+         assert!(
+diff --git a/template/entry/hvigorfile.ts b/template/entry/hvigorfile.ts
+index 53d55bb..18a530a 100644
+--- a/template/entry/hvigorfile.ts
++++ b/template/entry/hvigorfile.ts
+@@ -1,2 +1,25 @@
+-import { hapTasks } from "@ohos/hvigor-ohos-plugin";
++import { hvigor } from "@ohos/hvigor";
++import { hapTasks, OhosHapContext, OhosPluginId } from "@ohos/hvigor-ohos-plugin";
++import { copyFileSync } from "node:fs";
++import { join } from "node:path";
++
++hvigor.afterNodeEvaluate(node => {
++  const context = node.getContext(OhosPluginId.OHOS_HAP_PLUGIN) as OhosHapContext;
++  context.targets(target => {
++    const name = target.getTargetName();
++    node.registerTask({
++      name: name + "@PreserveLauncherLayers",
++      dependencies: [name + "@CompileResource"],
++      postDependencies: [name + "@ProcessCompiledResources"],
++      run() {
++        // restool downscales launcher PNGs to 512px. Package the two original layers.
++        const output = target.getModulePathDetails().getIntermediatesRes();
++        for (const layer of ["icon_foreground.png", "icon_background.png"]) {
++          copyFileSync(join(__dirname, "../AppScope/resources/base/media", layer),
++            join(output, "resources/base/media", layer));
++        }
++      },
++    });
++  });
++});
+ export default { system: hapTasks, plugins: [] };
+diff --git a/template/entry/src/main/ets/pages/Index.ets b/template/entry/src/main/ets/pages/Index.ets
+index 4521b73..ea4b1aa 100644
+--- a/template/entry/src/main/ets/pages/Index.ets
++++ b/template/entry/src/main/ets/pages/Index.ets
+@@ -1,5 +1,5 @@
+ import { common } from "@kit.AbilityKit";
+-import { KeyboardAvoidMode } from "@kit.ArkUI";
++import { KeyboardAvoidMode, window } from "@kit.ArkUI";
+ import { bindLaunchSurface, NshSurface{{webViewImport}} } from "@nsh/harmonyos";
+ 
+ // The app fills the window: written in Rust, it is linked into the native
+@@ -8,6 +8,11 @@ import { bindLaunchSurface, NshSurface{{webViewImport}} } from "@nsh/harmonyos";
+ @Component
+ struct Index {
+   private surface: NshSurface = new NshSurface(this.getUIContext());
++  private surfaceHeight: number = 0;
++  private videoFullscreen: boolean = false;
++  private readonly onVideoFullscreen = (enabled: boolean): void => {
++    this.videoFullscreen = enabled;
++  };
+   private unbindLaunch?: () => void;
+   private readonly onOpenUrl = (url: string): void => {
+     this.surface.openUrl(url);
+@@ -18,10 +23,11 @@ struct Index {
+ 
+   aboutToAppear(): void {
+     try {
+-      this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.NONE);
++      this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+     } catch {}
+     const host = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+     host?.eventHub.on("nsh.devUrl", this.onDevUrl);
++    host?.eventHub.on("nsh.videoFullscreen", this.onVideoFullscreen);
+     this.unbindLaunch = host ? bindLaunchSurface(host, this.onOpenUrl) : undefined;
+     const devUrl = AppStorage.get<string>("nsh.devUrl");
+     if (typeof devUrl === "string" && devUrl.length > 0) {
+@@ -36,6 +42,7 @@ struct Index {
+   aboutToDisappear(): void {
+     const host = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+     host?.eventHub.off("nsh.devUrl", this.onDevUrl);
++    host?.eventHub.off("nsh.videoFullscreen", this.onVideoFullscreen);
+     this.unbindLaunch?.();
+     this.unbindLaunch = undefined;
+     this.surface.dispose();
+@@ -50,6 +57,18 @@ struct Index {
+       ContentSlot(this.surface.content)
+     }
+     .width("100%")
+-    .height("100%")
++    .height(LayoutPolicy.matchParent)
++    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.BOTTOM])
++    .onAreaChange((_old, area) => { this.surfaceHeight = Number(area.height); })
++    .parallelGesture(PanGesture({ direction: PanDirection.Up, distance: 12 })
++      .onActionStart(event => {
++        if (!this.videoFullscreen || !event || !event.fingerList.length) return;
++        const startY = event.fingerList[0].localY - event.offsetY;
++        if (startY < this.surfaceHeight - 48) return;
++        const win = window.findWindow(this.getUIContext().getWindowName());
++        win.setSpecificSystemBarEnabled("navigationIndicator", true).catch((error: Error) => {
++          console.warn(`[NSH] Cannot reveal the navigation indicator: ${error.message}`);
++        });
++      }))
+   }
+ }
+diff --git a/template/entry/src/main/module.json5 b/template/entry/src/main/module.json5
+index 7f389c0..e2e3468 100644
+--- a/template/entry/src/main/module.json5
++++ b/template/entry/src/main/module.json5
+@@ -3,11 +3,7 @@
+     "name": "entry",
+     "type": "entry",
+     "mainElement": "EntryAbility",
+-    "deviceTypes": [
+-      "default",
+-      "tablet",
+-      "2in1"
+-    ],
++    "deviceTypes": ["phone", "tablet"],
+     "deliveryWithInstall": true,
+     "installationFree": false,
+     "requestPermissions": {{requestPermissions}},

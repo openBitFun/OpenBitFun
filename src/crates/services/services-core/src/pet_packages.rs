@@ -285,7 +285,7 @@ fn decode(manifest_bytes: &[u8], image_bytes: Vec<u8>, preview: bool) -> Result<
     };
     let mut digest = Sha256::new();
     digest.update((manifest_bytes.len() as u64).to_le_bytes());
-    digest.update(&manifest_bytes);
+    digest.update(manifest_bytes);
     digest.update(&image_bytes);
     Ok(Loaded {
         manifest: value,
@@ -526,7 +526,7 @@ fn candidate(
     let mut candidate = PetCandidate {
         source_key: key.clone(),
         fingerprint: loaded.fingerprint.clone(),
-        pet: metadata(&dir, &loaded, "codex"),
+        pet: metadata(dir, &loaded, "codex"),
         preview_data_url: loaded.preview.clone(),
         imported: None,
         copy_modified: false,

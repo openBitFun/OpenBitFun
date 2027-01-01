@@ -1275,6 +1275,26 @@ mod tests {
         server.await.expect("mock CDP server");
     }
 
+    /// Notes the path each upgrade asks for and accepts it.
+    struct RecordPath(Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl tokio_tungstenite::tungstenite::handshake::server::Callback for RecordPath {
+        fn on_request(
+            self,
+            request: &tokio_tungstenite::tungstenite::handshake::server::Request,
+            response: tokio_tungstenite::tungstenite::handshake::server::Response,
+        ) -> Result<
+            tokio_tungstenite::tungstenite::handshake::server::Response,
+            tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
+        > {
+            self.0
+                .lock()
+                .unwrap()
+                .push(request.uri().path().to_string());
+            Ok(response)
+        }
+    }
+
     /// Mock of Chromium's guarded remote debugging: every `/json*` HTTP
     /// request answers an empty 404, and only `/devtools/browser` upgrades to
     /// a browser-level CDP WebSocket that reports `product`.
@@ -1283,7 +1303,6 @@ mod tests {
         user_agent: &'static str,
     ) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
         use tokio::io::AsyncWriteExt;
-        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
@@ -1309,12 +1328,8 @@ mod tests {
                             .await;
                         return;
                     }
-                    let callback = |request: &Request, response: Response| {
-                        paths.lock().unwrap().push(request.uri().path().to_string());
-                        Ok(response)
-                    };
                     let Ok(mut socket) =
-                        tokio_tungstenite::accept_hdr_async(stream, callback).await
+                        tokio_tungstenite::accept_hdr_async(stream, RecordPath(paths)).await
                     else {
                         return;
                     };

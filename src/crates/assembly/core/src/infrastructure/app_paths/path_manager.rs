@@ -494,7 +494,7 @@ impl PathManager {
             ssh_host,
             remote_root_norm,
             runtime_root,
-            &mut MigrationFaultHook::default(),
+            &mut MigrationFaultHook::none(),
         )
     }
 

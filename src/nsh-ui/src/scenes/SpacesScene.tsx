@@ -23,6 +23,7 @@ import {
   selectedSpaceSourceCode,
   selectedSpaceVersions,
   spaceInspectorBusy,
+  spaceInspectorError,
   spaces,
   spacesBusy,
   spacesCatalogDevice,
@@ -442,7 +443,7 @@ function InstalledSpaceDetails(props: {
   return (
     <View
       accessibilityLabel="space-installed-details"
-      style={{ flex: 1, minHeight: 0, flexDirection: "column", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minHeight: 0, flexDirection: "column" }}
     >
       <LibraryDetailHeader
         showDeviceScope
@@ -605,7 +606,7 @@ function SpaceInspectorModal() {
       subtitle={
         selectedSpaceDetail()
           ? `${selectedSpaceDetail()!.category} · ${tr("spaces.localRevision", { n: selectedSpaceDetail()!.version })} · ${selectedSpaceDetail()!.runtimeProfile}`
-          : tr("spaces.loadingMeta")
+          : spaceInspectorBusy() ? tr("spaces.loadingMeta") : undefined
       }
       size="lg"
       onClose={() => closeSpaceInspector()}
@@ -682,6 +683,19 @@ function SpaceInspectorModal() {
       }
     >
       <View style={{ gap: space.lg }}>
+        <If when={spaceInspectorError()}>
+          {error => (
+            <InlineBanner
+              tone="danger"
+              message={localizeHostError(error())}
+              actionLabel={tr("common.retry")}
+              onAction={() => {
+                const id = selectedSpaceId();
+                if (id) void inspectSpace(id);
+              }}
+            />
+          )}
+        </If>
         <If when={spaceInspectorBusy()}>
           <View style={{ padding: space.xxl, alignItems: "center", gap: space.sm }}>
             <Spinner size={18} />
@@ -1067,8 +1081,9 @@ export function SpacesScene(props: { embedded?: boolean; artwork: ArtworkFlight 
 
   return (
     <View
+      testID="spaces-scene"
       onLayout={trackStudioWidth}
-      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}
     >
       <If when={spacePageOpen()}>
         <SpacePage permissionLabel={localizePermission} />

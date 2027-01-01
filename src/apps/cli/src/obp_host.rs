@@ -106,9 +106,10 @@ fn env_port(name: &str, default: u16) -> u16 {
         .unwrap_or(default)
 }
 
-fn build_cli_obp_server(
-    dir: &std::path::Path,
-) -> Result<(Arc<EventHub>, Arc<dyn ObpBackend>, Arc<ObpServer>), String> {
+/// The event hub, the backend publishing to it, and the server in front of both.
+type CliObpParts = (Arc<EventHub>, Arc<dyn ObpBackend>, Arc<ObpServer>);
+
+fn build_cli_obp_server(dir: &std::path::Path) -> Result<CliObpParts, String> {
     let hub = EventHub::new(openbitfun_obp::DEFAULT_EVENT_REPLAY_CAPACITY);
     let backend = Arc::new(CliObpBackend {
         hub: Arc::clone(&hub),
@@ -639,13 +640,16 @@ impl ObpBackend for CliObpBackend {
     }
 }
 
+#[cfg(test)]
+type InstanceSetter = Box<dyn Fn(&str) + Send + Sync>;
+
 /// This host's OBP backend over `hub` (tests of other modules), and a setter
 /// for the server instance once the server exists.
 #[cfg(test)]
 pub(crate) fn test_backend(
     hub: Arc<EventHub>,
     data_dir: String,
-) -> (Arc<dyn ObpBackend>, Box<dyn Fn(&str) + Send + Sync>) {
+) -> (Arc<dyn ObpBackend>, InstanceSetter) {
     let backend = Arc::new(CliObpBackend {
         hub,
         data_dir,

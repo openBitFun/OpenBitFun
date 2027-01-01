@@ -175,6 +175,23 @@ test("terminal color projection preserves explicit RGB, inverse and control stri
   expect(project("\x1b[>4;2m")).toBe("\x1b[>4;2m");
 });
 
+test("a repaint draws the display without sending stored queries or replaying old titles", () => {
+  const project = createTerminalColorOutput("dark");
+  const queries = "\x1b[5n\x1b[6n\x1b[c\x1b[0c";
+  const titles = "\x1b]0;old title\x07\x1b]2;old title\x1b\\";
+  expect(project(`a${queries}b${titles}c\x1b[2K`, true)).toBe("abc\x1b[2K");
+  expect(project(queries + titles)).toBe(queries + titles);
+});
+
+test("alternate screen tracking follows split DEC modes and resets, ignoring OSC payloads", () => {
+  const changes: boolean[] = [];
+  const project = createTerminalColorOutput("dark", { onAlternateScreenChange: active => changes.push(active) });
+  project("\x1b]2;\x1b[?47h\x07\x1b[?25;10");
+  expect(changes).toEqual([]);
+  project("49h\x1b[?1049l\x1b[?1047h\x1b[?1047l\x1b[?47h\x1bc");
+  expect(changes).toEqual([true, false, true, false, true, false]);
+});
+
 test("switching to the terminal and creating a shell route typing away from the composer", async () => {
   const backend = createBackend();
   const app = await open("../App.tsx", { width: 1440, height: 900, platform: "macos", host: { handlers: backend.handlers } });

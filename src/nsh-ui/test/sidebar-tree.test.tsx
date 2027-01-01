@@ -1058,6 +1058,84 @@ test("sidebar session timestamps always render compact English units (1s/1m/1h/1
   expect(selectedAgeStyle.fontWeight).toBe(400);
 });
 
+function publishWorkspaceIndex(app: Awaited<ReturnType<typeof open>>, nav: ReturnType<typeof navigator>) {
+  const revision = ++nav.revision;
+  return app.host.send("openbitfun.obpFrames", [JSON.stringify({
+    jsonrpc: "2.0", method: "event",
+    params: { seq: revision, event: "fleet://index-changed", payload: { revision, deviceIds: ["dev-a"] } },
+  })]);
+}
+
+test("a background completion below the preview stays visible while folding and paging, until opened", async () => {
+  const nav = navigator();
+  const [workspace] = nav.devices[0]!.workspaces as Array<{ sessions: Array<Record<string, unknown>> }>;
+  workspace.sessions[0]!.sessionId = "streaming";
+  const { app } = await openFleet(nav);
+  const session = "id:sidebar-session-streaming";
+  const more = "label:sidebar-show-more-workspace-1";
+  const header = "id:sidebar-workspace-row-workspace-1";
+  const foldedMark = "id:sidebar-workspace-active-mark-workspace-1";
+  await app.waitFor(`${session} >> label:Working`);
+  await app.press("id:sidebar-session-session-2");
+  await app.waitUntil(() => app.accessibility("id:sidebar-session-session-2")?.selected === true);
+
+  // The owner drops the finished turn out of the active prefix, below three newer sessions.
+  const finished = workspace.sessions.shift()!;
+  workspace.sessions.push({ ...finished, status: "idle", unread: true });
+  nav.totals.running = 0;
+  nav.totals.unread = 1;
+  await publishWorkspaceIndex(app, nav);
+  await app.waitFor(`${more} >> label:Done`);
+  expect(app.shows(session)).toBe(false);
+  expect(app.shows(foldedMark)).toBe(false);
+  await app.press(header);
+  await app.waitFor(foldedMark);
+  expect(app.accessibility(foldedMark)?.label).toBe("Done");
+  await app.press(header);
+  await app.waitFor(`${more} >> label:Done`);
+  await app.press(more);
+  await app.waitFor(`${session} >> label:Done`);
+  expect(app.shows(`${more} >> label:Done`)).toBe(false);
+  await app.press(session);
+  await app.waitUntil(() => !app.shows(`${session} >> label:Done`));
+  await app.press(header);
+  await app.waitUntil(() => !app.shows(session));
+  expect(app.shows(foldedMark)).toBe(false);
+});
+
+test("hidden live sessions take priority over unread results even with touch actions visible", async () => {
+  const nav = navigator();
+  const sessions = Array.from({ length: 100 }, (_, i) => ({
+    ...fleetSessionRow("dev-a", "workspace-1", `s-${i}`, `Thread ${i}`),
+    status: "idle", unread: i >= 3,
+  }));
+  sessions[98]!.status = "running";
+  sessions[99]!.status = "waiting";
+  nav.totals = { running: 1, waiting: 1, unread: 97 };
+  nav.devices = [fleetDeviceRow("dev-a", "Desktop", [
+    { workspaceId: "workspace-1", name: "Repo", rootPath: "/repo", isHostCurrent: true, sessions },
+  ], { isClientDevice: true })];
+  const { app } = await openFleet(nav, PHONE, "phone");
+  const foldedMark = "id:sidebar-workspace-active-mark-workspace-1";
+  await app.waitFor("label:sidebar-show-more-workspace-1 >> label:Needs you");
+  await app.press("label:sidebar-workspace-toggle-workspace-1");
+  await app.waitFor(foldedMark);
+  expect(app.accessibility(foldedMark)?.label).toBe("Needs you");
+  expect(app.shows("sidebar-new-session-workspace-1")).toBe(true);
+  sessions[99]!.status = "idle";
+  nav.totals.waiting = 0;
+  await publishWorkspaceIndex(app, nav);
+  await app.waitUntil(() => app.accessibility(foldedMark)?.label === "Working");
+  sessions[98]!.status = "idle";
+  nav.totals.running = 0;
+  await publishWorkspaceIndex(app, nav);
+  await app.waitUntil(() => app.accessibility(foldedMark)?.label === "Done");
+  await app.press("label:sidebar-workspace-toggle-workspace-1");
+  await app.waitFor("label:sidebar-show-more-workspace-1 >> label:Done");
+  expect(app.shows("id:sidebar-session-s-2")).toBe(true);
+  expect(app.shows("id:sidebar-session-s-3")).toBe(false);
+});
+
 test("leading active sessions stay visible past the 3-row preview and collapsed workspaces show their active mark", async () => {
   const nav = {
     revision: 13,

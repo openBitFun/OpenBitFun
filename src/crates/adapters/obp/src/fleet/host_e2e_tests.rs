@@ -882,7 +882,7 @@ async fn failover_a_to_b_vector_cursor_no_loss_no_dup() {
     a.hub
         .publish("agentic://text-chunk", json!({ "tag": "a", "index": 0 }));
     let seen = read_until(&first, |seen| {
-        chunks(seen, "fo-b", "b").len() >= 2 && chunks(seen, "fo-a", "a").len() >= 1
+        chunks(seen, "fo-b", "b").len() >= 2 && !chunks(seen, "fo-a", "a").is_empty()
     })
     .await;
     let mut delivered: Vec<(String, u64)> = Vec::new();

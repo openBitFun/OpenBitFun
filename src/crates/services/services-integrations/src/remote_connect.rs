@@ -64,6 +64,7 @@ pub use page_upload::{
     save_page_version_from_inline_files, save_page_version_to_relay, unpublish_page_from_relay,
     update_page_content_on_relay, update_page_on_relay, PageContentPublishResult, PageInfo,
     PageOpenLink, PagePublishResult, PageSaveVersionResult, PageVersionInfo,
+    PublishPageContentOnRelayParams, UpdatePageContentOnRelayParams,
 };
 pub use pairing::PairingState;
 pub use qr_generator::QrGenerator;
@@ -3704,6 +3705,18 @@ pub struct RemoteSessionStateTracker {
     event_tx: tokio::sync::broadcast::Sender<TrackerEvent>,
 }
 
+/// Arguments of [`RemoteSessionStateTracker::upsert_active_tool`].
+struct UpsertActiveToolParams<'a> {
+    state: &'a mut TrackerState,
+    tool_id: &'a str,
+    tool_name: &'a str,
+    status: &'a str,
+    input_preview: Option<String>,
+    tool_input: Option<serde_json::Value>,
+    plan: Option<RemotePlanTool>,
+    is_subagent: bool,
+}
+
 impl RemoteSessionStateTracker {
     pub fn new(session_id: String) -> Self {
         let (event_tx, _) = tokio::sync::broadcast::channel(1024);
@@ -3828,16 +3841,16 @@ impl RemoteSessionStateTracker {
             return;
         }
         let plan = project_remote_plan_tool(&tool_name, tool_input.as_ref(), None);
-        Self::upsert_active_tool(
-            &mut state,
-            &tool_id,
-            &tool_name,
-            "pending_confirmation",
+        Self::upsert_active_tool(UpsertActiveToolParams {
+            state: &mut state,
+            tool_id: &tool_id,
+            tool_name: &tool_name,
+            status: "pending_confirmation",
             input_preview,
             tool_input,
             plan,
-            false,
-        );
+            is_subagent: false,
+        });
         state.session_state = "running".to_string();
         state.turn_status = "active".to_string();
         drop(state);
@@ -3935,16 +3948,17 @@ impl RemoteSessionStateTracker {
         None
     }
 
-    fn upsert_active_tool(
-        state: &mut TrackerState,
-        tool_id: &str,
-        tool_name: &str,
-        status: &str,
-        input_preview: Option<String>,
-        tool_input: Option<serde_json::Value>,
-        plan: Option<RemotePlanTool>,
-        is_subagent: bool,
-    ) {
+    fn upsert_active_tool(params: UpsertActiveToolParams<'_>) {
+        let UpsertActiveToolParams {
+            state,
+            tool_id,
+            tool_name,
+            status,
+            input_preview,
+            tool_input,
+            plan,
+            is_subagent,
+        } = params;
         let resolved_id = if tool_id.is_empty() {
             format!("{}-{}", tool_name, state.active_tools.len())
         } else {
@@ -4178,31 +4192,31 @@ impl RemoteSessionStateTracker {
                     let mut pending_tool_event: Option<TrackerEvent> = None;
                     match event_type {
                         "EarlyDetected" => {
-                            Self::upsert_active_tool(
-                                &mut state,
-                                &tool_id,
-                                &tool_name,
-                                "preparing",
-                                None,
-                                None,
-                                None,
+                            Self::upsert_active_tool(UpsertActiveToolParams {
+                                state: &mut state,
+                                tool_id: &tool_id,
+                                tool_name: &tool_name,
+                                status: "preparing",
+                                input_preview: None,
+                                tool_input: None,
+                                plan: None,
                                 is_subagent,
-                            );
+                            });
                         }
                         "ConfirmationNeeded" => {
                             let params = effective_params.clone();
                             let input_preview = params.as_ref().and_then(make_slim_tool_params);
                             let plan = project_remote_plan_tool(&tool_name, params.as_ref(), None);
-                            Self::upsert_active_tool(
-                                &mut state,
-                                &tool_id,
-                                &tool_name,
-                                "pending_confirmation",
+                            Self::upsert_active_tool(UpsertActiveToolParams {
+                                state: &mut state,
+                                tool_id: &tool_id,
+                                tool_name: &tool_name,
+                                status: "pending_confirmation",
                                 input_preview,
-                                params,
+                                tool_input: params,
                                 plan,
                                 is_subagent,
-                            );
+                            });
                         }
                         "Started" => {
                             let params = effective_params.clone();
@@ -4222,16 +4236,16 @@ impl RemoteSessionStateTracker {
                                 None
                             };
                             let plan = project_remote_plan_tool(&tool_name, params.as_ref(), None);
-                            Self::upsert_active_tool(
-                                &mut state,
-                                &tool_id,
-                                &tool_name,
-                                "running",
+                            Self::upsert_active_tool(UpsertActiveToolParams {
+                                state: &mut state,
+                                tool_id: &tool_id,
+                                tool_name: &tool_name,
+                                status: "running",
                                 input_preview,
                                 tool_input,
                                 plan,
                                 is_subagent,
-                            );
+                            });
                             let _ = self.event_tx.send(TrackerEvent::ToolStarted {
                                 tool_id: tool_id.clone(),
                                 tool_name: tool_name.clone(),
@@ -4239,28 +4253,28 @@ impl RemoteSessionStateTracker {
                             });
                         }
                         "Confirmed" => {
-                            Self::upsert_active_tool(
-                                &mut state,
-                                &tool_id,
-                                &tool_name,
-                                "confirmed",
-                                None,
-                                None,
-                                None,
+                            Self::upsert_active_tool(UpsertActiveToolParams {
+                                state: &mut state,
+                                tool_id: &tool_id,
+                                tool_name: &tool_name,
+                                status: "confirmed",
+                                input_preview: None,
+                                tool_input: None,
+                                plan: None,
                                 is_subagent,
-                            );
+                            });
                         }
                         "Rejected" => {
-                            Self::upsert_active_tool(
-                                &mut state,
-                                &tool_id,
-                                &tool_name,
-                                "rejected",
-                                None,
-                                None,
-                                None,
+                            Self::upsert_active_tool(UpsertActiveToolParams {
+                                state: &mut state,
+                                tool_id: &tool_id,
+                                tool_name: &tool_name,
+                                status: "rejected",
+                                input_preview: None,
+                                tool_input: None,
+                                plan: None,
                                 is_subagent,
-                            );
+                            });
                         }
                         "Completed" | "Succeeded" => {
                             let duration =
@@ -5059,18 +5073,21 @@ mod tests {
         );
     }
 
+    /// Session id, model id and, when it changes too, the new reasoning preset.
+    type ModelUpdate = (String, String, Option<Option<String>>);
+    /// The three default models; `None` leaves one alone and `Some(None)` clears it.
+    type ModelDefaultsUpdate = (
+        Option<Option<String>>,
+        Option<Option<String>>,
+        Option<Option<String>>,
+    );
+
     #[derive(Default)]
     struct FakeSessionHost {
         created_requests: Mutex<Vec<AgentSessionCreateRequest>>,
         list_identities: Mutex<Vec<RemoteSessionWorkspaceIdentity>>,
-        model_updates: Mutex<Vec<(String, String, Option<Option<String>>)>>,
-        model_default_updates: Mutex<
-            Vec<(
-                Option<Option<String>>,
-                Option<Option<String>>,
-                Option<Option<String>>,
-            )>,
-        >,
+        model_updates: Mutex<Vec<ModelUpdate>>,
+        model_default_updates: Mutex<Vec<ModelDefaultsUpdate>>,
         model_defaults_error: Option<String>,
         model_update_barrier: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
         removed_trackers: Mutex<Vec<String>>,

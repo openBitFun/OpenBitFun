@@ -1,5 +1,7 @@
 //! Bind Socket.IO lifetime to the account directory's revocation/presence owner.
 use super::*;
+use crate::realtime::device_lifecycle::ActivatePendingDeviceIfAuthorizedParams;
+use crate::relay::device_manager::RegisterPendingDeviceParams;
 use crate::relay::transport::OutboundMessage;
 use tokio::sync::{mpsc, watch};
 
@@ -34,24 +36,28 @@ pub(super) async fn register(
         return false;
     }
     let name = row.device_name.as_deref().unwrap_or("OpenBitFun");
-    state.device_manager.register_pending(
-        &identity.account,
-        &identity.device,
-        &identity.token,
-        name,
-        conn_id,
-        tx,
-        close_tx.clone(),
-    );
+    state
+        .device_manager
+        .register_pending(RegisterPendingDeviceParams {
+            user_id: &identity.account,
+            device_id: &identity.device,
+            auth_token: &identity.token,
+            device_name: name,
+            conn_id,
+            tx,
+            force_close_tx: close_tx.clone(),
+        });
     let activated = super::device_lifecycle::activate_pending_device_if_authorized(
-        &state.db,
-        &state.device_manager,
-        &identity.token,
-        &identity.account,
-        &identity.device,
-        name,
-        row.device_kind.as_deref(),
-        conn_id,
+        ActivatePendingDeviceIfAuthorizedParams {
+            db: &state.db,
+            device_manager: &state.device_manager,
+            token: &identity.token,
+            expected_user_id: &identity.account,
+            expected_device_id: &identity.device,
+            device_name: name,
+            device_kind: row.device_kind.as_deref(),
+            conn_id,
+        },
     )
     .await
     .unwrap_or(false);

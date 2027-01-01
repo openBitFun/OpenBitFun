@@ -28,8 +28,7 @@ impl AsarArchive {
         let number = |i| u32::from_le_bytes(prefix[i..i + 4].try_into().unwrap()) as u64;
         let (header_size, payload_size, json_size) = (number(4), number(8), number(12));
         if number(0) != 4
-            || header_size < 8
-            || header_size > 16 * 1024 * 1024
+            || !(8..=16 * 1024 * 1024).contains(&header_size)
             || payload_size + 4 != header_size
             || json_size + 8 > header_size
             || header_size + 8 > file_size

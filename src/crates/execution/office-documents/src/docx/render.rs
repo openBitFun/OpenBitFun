@@ -54,8 +54,8 @@ pub(crate) fn render(
         for run in block.run_groups().into_iter().flatten() {
             if let Some(mode) = run.math {
                 let key = (run.text.clone(), mode == crate::common::MathMode::Display);
-                if !equations.contains_key(&key) {
-                    equations.insert(key, super::math::render(&run.text, mode)?);
+                if let std::collections::btree_map::Entry::Vacant(e) = equations.entry(key) {
+                    e.insert(super::math::render(&run.text, mode)?);
                 }
             }
         }

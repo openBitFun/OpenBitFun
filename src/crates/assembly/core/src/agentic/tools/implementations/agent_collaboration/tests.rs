@@ -1,3 +1,4 @@
+use super::deep_review::WaitForDeepReviewProviderCapacityRetryParams;
 use super::{
     execution::{requested_subagent_type_is_allowed, resolved_subagent_is_available},
     AgentExecutionTool, AgentForkTool, AgentSendInputTool, AgentSpawnTool, LaunchReviewAgentTool,
@@ -24,15 +25,6 @@ use std::sync::Arc;
 
 struct PromptOrderTestAgent {
     id: String,
-}
-
-fn named_agent(id: &str, name: &str) -> crate::agentic::agents::AgentInfo {
-    serde_json::from_value(json!({
-        "key": id, "id": id, "name": name, "description": "A specialist agent",
-        "isReadonly": true, "isReview": false, "toolCount": 1,
-        "defaultTools": ["Read"], "promptCacheScopeKey": "test", "source": "user"
-    }))
-    .expect("legacy catalog entry should deserialize")
 }
 
 #[test]
@@ -2150,14 +2142,16 @@ async fn deep_review_provider_capacity_queue_retries_when_active_reviewer_frees_
 
     let handle = tokio::spawn(async move {
         LaunchReviewAgentTool::wait_for_deep_review_provider_capacity_retry(
-            "session-provider-queue-active-release",
-            &turn_id_owned,
-            &tool_id_owned,
-            "ReviewSecurity",
-            &policy,
-            DeepReviewCapacityQueueReason::ProviderConcurrencyLimit,
-            60,
-            false,
+            WaitForDeepReviewProviderCapacityRetryParams {
+                session_id: "session-provider-queue-active-release",
+                dialog_turn_id: &turn_id_owned,
+                tool_id: &tool_id_owned,
+                subagent_type: "ReviewSecurity",
+                conc_policy: &policy,
+                reason: DeepReviewCapacityQueueReason::ProviderConcurrencyLimit,
+                max_wait_seconds: 60,
+                is_optional_reviewer: false,
+            },
         )
         .await
     });
@@ -2219,14 +2213,16 @@ async fn deep_review_provider_retry_after_wait_ignores_active_reviewer_release()
 
     let handle = tokio::spawn(async move {
         LaunchReviewAgentTool::wait_for_deep_review_provider_capacity_retry(
-            "session-provider-retry-after-hard-wait",
-            &turn_id_owned,
-            &tool_id_owned,
-            "ReviewSecurity",
-            &policy,
-            DeepReviewCapacityQueueReason::RetryAfter,
-            1,
-            false,
+            WaitForDeepReviewProviderCapacityRetryParams {
+                session_id: "session-provider-retry-after-hard-wait",
+                dialog_turn_id: &turn_id_owned,
+                tool_id: &tool_id_owned,
+                subagent_type: "ReviewSecurity",
+                conc_policy: &policy,
+                reason: DeepReviewCapacityQueueReason::RetryAfter,
+                max_wait_seconds: 1,
+                is_optional_reviewer: false,
+            },
         )
         .await
     });
@@ -2283,14 +2279,16 @@ async fn deep_review_provider_capacity_queue_cancel_control_skips_retry() {
     };
 
     let outcome = LaunchReviewAgentTool::wait_for_deep_review_provider_capacity_retry(
-        "session-provider-queue-cancel",
-        turn_id,
-        tool_id,
-        "ReviewSecurity",
-        &policy,
-        DeepReviewCapacityQueueReason::ProviderRateLimit,
-        60,
-        false,
+        WaitForDeepReviewProviderCapacityRetryParams {
+            session_id: "session-provider-queue-cancel",
+            dialog_turn_id: turn_id,
+            tool_id,
+            subagent_type: "ReviewSecurity",
+            conc_policy: &policy,
+            reason: DeepReviewCapacityQueueReason::ProviderRateLimit,
+            max_wait_seconds: 60,
+            is_optional_reviewer: false,
+        },
     )
     .await;
 
@@ -2342,14 +2340,16 @@ async fn deep_review_provider_capacity_queue_pause_does_not_count_against_wait()
 
     let handle = tokio::spawn(async move {
         LaunchReviewAgentTool::wait_for_deep_review_provider_capacity_retry(
-            "session-provider-queue-pause",
-            &turn_id_owned,
-            &tool_id_owned,
-            "ReviewSecurity",
-            &policy,
-            DeepReviewCapacityQueueReason::ProviderConcurrencyLimit,
-            1,
-            false,
+            WaitForDeepReviewProviderCapacityRetryParams {
+                session_id: "session-provider-queue-pause",
+                dialog_turn_id: &turn_id_owned,
+                tool_id: &tool_id_owned,
+                subagent_type: "ReviewSecurity",
+                conc_policy: &policy,
+                reason: DeepReviewCapacityQueueReason::ProviderConcurrencyLimit,
+                max_wait_seconds: 1,
+                is_optional_reviewer: false,
+            },
         )
         .await
     });

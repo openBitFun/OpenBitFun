@@ -313,10 +313,12 @@ function markdownExtensions(
   renderImage?: (image: TextViewImage) => JSX.Element,
   imageView?: (props: RichNodeViewProps) => JSX.Element,
 ): Array<RichExtension | RichExtensionClass> {
+  // Keep images inline (NSH 0.12 #7509 defaults to block images) so Markdown
+  // paragraphs with inline images and linked badges round-trip without splitting.
   if (!renderImage && !imageView) {
-    return [StarterKit, RichTable, RichTableRow, RichTableHeader, RichTableCell];
+    return [StarterKit.configure({ image: { inline: true } }), RichTable, RichTableRow, RichTableHeader, RichTableCell];
   }
-  const WorkspaceImage = RichImage.extend({
+  const WorkspaceImage = RichImage.configure({ inline: true }).extend({
     addNodeView: () => imageView ?? (nodeProps => renderImage!(imageAttributes(nodeProps))),
   });
   return [

@@ -2078,7 +2078,7 @@ impl FleetHost {
         // Legacy turn pushes accepted an empty acknowledgement. A one-shot
         // notification requires positive confirmation from the actual owner.
         let mut resp: BotChannelDeliverResponse =
-            serde_json::from_value(raw).unwrap_or_else(|_| BotChannelDeliverResponse {
+            serde_json::from_value(raw).unwrap_or(BotChannelDeliverResponse {
                 delivered: !notification,
                 owner_device_id: None,
             });

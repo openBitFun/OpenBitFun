@@ -1,0 +1,184 @@
+diff --git a/src/app.rs b/src/app.rs
+index d3b9572..bc6b03c 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -912,6 +912,10 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> glib::ExitCode {
+     nsh_core::restart::run_at_exit();
+     if RESTART.take() {
+         if dev_host {
++            if std::env::var_os("OPENBITFUN_NSH_DEV_SERVER").is_some() {
++                // The desktop:dev launcher owns the dev server and relaunches the runner.
++                return glib::ExitCode::new(75);
++            }
+             // `nsh run` ends with its host and stops the dev server: a host
+             // started again would be cut off from both, so it only quits.
+             log::warn!("a development host quits on restart; restarting runs in a packaged app");
+diff --git a/src/native/web.rs b/src/native/web.rs
+index 60e9eae..c52df54 100644
+--- a/src/native/web.rs
++++ b/src/native/web.rs
+@@ -165,6 +165,9 @@ pub(super) struct Shared {
+     allow_origin: RefCell<Option<nsh_core::access::WebOrigin>>,
+     /// The web view's `allowNavigation`, from its latest props.
+     allow_navigation: RefCell<Option<nsh_core::access::WebHosts>>,
++    /// Whether new-window requests (`target="_blank"`, `window.open`) navigate
++    /// this view in place (regular non-incognito URI pages only).
++    allow_in_place_new_window: Cell<bool>,
+     /// The URL schemes it serves, from the props it was made with.
+     url_schemes: Vec<WebUrlScheme>,
+     /// The page of one of them the app itself opened last, if it did: its
+@@ -296,6 +299,9 @@ pub(super) struct WebHost {
+     props: Option<WebProps>,
+     /// WebKit's own background (white), for views without an opaque one.
+     default_background: gdk::RGBA,
++    /// Normalized default user agent with a standard Safari token when
++    /// WebKitGTK omits one.
++    default_user_agent: Option<String>,
+     /// Serves the URL schemes of the first props while the web view is
+     /// here (held for its drop).
+     _schemes: Option<super::web_scheme::SchemeServer>,
+@@ -324,6 +330,7 @@ impl WebHost {
+             defer_downloads: Cell::new(p.defer_downloads),
+             allow_origin: RefCell::new(p.allow_origin.clone()),
+             allow_navigation: RefCell::new(p.allow_navigation.clone()),
++            allow_in_place_new_window: Cell::new(!p.incognito && matches!(p.source, WebSource::Uri(_))),
+             url_schemes: p.url_schemes.clone(),
+             app_page: RefCell::default(),
+             downloads: RefCell::default(),
+@@ -343,9 +350,10 @@ impl WebHost {
+         let web = WebView::new(&session, &content)?;
+         // WebKitGTK's inspector reaches the page in development hosts only,
+         // never in packaged apps.
+-        if let Some(settings) = web.settings() {
++        let default_user_agent = web.settings().and_then(|settings| {
+             settings.set_enable_developer_extras(cfg!(feature = "dev"));
+-        }
++            normalize_default_user_agent(settings.user_agent().as_deref())
++        });
+         let schemes = super::web_scheme::serve(&web, &p.url_schemes);
+         let _ = shared
+             .evaluations
+@@ -428,6 +436,7 @@ impl WebHost {
+             message: Some(message),
+             props: None,
+             default_background,
++            default_user_agent,
+             _schemes: schemes,
+         })
+     }
+@@ -451,6 +460,9 @@ impl WebHost {
+         // Before the source loads: it applies to that navigation.
+         *self.shared.allow_origin.borrow_mut() = p.allow_origin.clone();
+         *self.shared.allow_navigation.borrow_mut() = p.allow_navigation.clone();
++        self.shared
++            .allow_in_place_new_window
++            .set(!p.incognito && matches!(p.source, WebSource::Uri(_)));
+         let old = self.props.take();
+         let first = old.is_none();
+         let old = old.unwrap_or_default();
+@@ -481,7 +493,11 @@ impl WebHost {
+             }
+         }
+         if let Some(settings) = web.settings() {
+-            settings.set_user_agent(p.user_agent.as_deref());
++            settings.set_user_agent(
++                p.user_agent
++                    .as_deref()
++                    .or(self.default_user_agent.as_deref()),
++            );
+             settings.set_enable_javascript_markup(p.javascript_enabled);
+             settings.set_enable_back_forward_navigation_gestures(p.back_forward_gestures);
+         }
+@@ -650,6 +666,7 @@ pub(super) fn command(web: &WebView, shared: &Rc<Shared>, command: &Command) {
+ /// pages ([`AppPage`]); responses WebKit cannot show are not downloaded.
+ fn decide_policy(web: &WebView, shared: &Rc<Shared>) -> glib::SignalHandlerId {
+     let shared = shared.clone();
++    let page = web.clone();
+     web.connect_decide_policy(move |decision, kind| match kind {
+         PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => {
+             let url = decision
+@@ -668,6 +685,14 @@ fn decide_policy(web: &WebView, shared: &Rc<Shared>) -> glib::SignalHandlerId {
+                     &url,
+                 )
+             {
++                if matches!(kind, PolicyDecisionType::NewWindowAction)
++                    && shared.allow_in_place_new_window.get()
++                    && is_http_or_https_url(&url)
++                {
++                    decision.ignore();
++                    page.load_uri(&url);
++                    return true;
++                }
+                 // WebKit's own handling: it loads (a new window opens
+                 // nothing, as there is no `create` handler).
+                 return false;
+@@ -710,6 +735,26 @@ fn decide_policy(web: &WebView, shared: &Rc<Shared>) -> glib::SignalHandlerId {
+     })
+ }
+ 
++fn is_http_or_https_url(url: &str) -> bool {
++    url.get(..7)
++        .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
++        || url
++            .get(..8)
++            .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
++}
++
++fn normalize_default_user_agent(raw: Option<&str>) -> Option<String> {
++    let ua = raw?.trim();
++    if ua.is_empty()
++        || ua.contains("Safari/")
++        || ua.contains("Chrome/")
++        || ua.contains("Firefox/")
++    {
++        return None;
++    }
++    Some(format!("{ua} Version/18.4 Safari/605.1.15"))
++}
++
+ /// Whether a response is a file to save: the main resource's, of a type
+ /// WebKit cannot show or sent as an attachment.
+ fn is_download(decision: &ResponsePolicyDecision) -> bool {
+@@ -1626,4 +1671,27 @@ mod tests {
+         );
+         assert_eq!(download_name("", "https://example.test/a/b/"), "download");
+     }
++
++    #[test]
++    fn normalizes_webkitgtk_default_user_agent_and_filters_new_window_schemes() {
++        assert_eq!(
++            normalize_default_user_agent(Some(
++                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)"
++            )),
++            Some(
++                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15"
++                    .into()
++            )
++        );
++        assert_eq!(
++            normalize_default_user_agent(Some(
++                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15"
++            )),
++            None
++        );
++        assert!(is_http_or_https_url("https://www.bilibili.com/"));
++        assert!(is_http_or_https_url("http://127.0.0.1:8080/next"));
++        assert!(!is_http_or_https_url("about:blank"));
++        assert!(!is_http_or_https_url("javascript:alert(1)"));
++    }
+ }
+diff --git a/src/native/webkit.rs b/src/native/webkit.rs
+index ae01fb6..5e91934 100644
+--- a/src/native/webkit.rs
++++ b/src/native/webkit.rs
+@@ -404,6 +404,10 @@ impl WebView {
+ }
+ 
+ impl Settings {
++    pub(crate) fn user_agent(&self) -> Option<String> {
++        glib::prelude::ObjectExt::property(self, "user-agent")
++    }
++
+     pub(crate) fn set_user_agent(&self, agent: Option<&str>) {
+         glib::prelude::ObjectExt::set_property(self, "user-agent", agent);
+     }

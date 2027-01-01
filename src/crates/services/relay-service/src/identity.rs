@@ -260,6 +260,29 @@ impl IdentityVerifier {
     }
 }
 
+fn identity_request_permit() -> Result<tokio::sync::OwnedSemaphorePermit, StatusCode> {
+    static REQUESTS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    Arc::clone(REQUESTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(64))))
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+impl VerifiedIdentity {
+    pub(crate) fn identity_id(&self) -> Option<String> {
+        if self.github_id > 0 {
+            return Some(self.github_id.to_string());
+        }
+        self.account_id
+            .as_ref()
+            .filter(|id| {
+                id.starts_with("email-")
+                    && id.len() <= 64
+                    && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            })
+            .cloned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,28 +412,5 @@ mod tests {
         assert_eq!(repeated_after_other_secret, first);
         assert_eq!(upstream_calls.load(Ordering::SeqCst), 2);
         task.abort();
-    }
-}
-
-fn identity_request_permit() -> Result<tokio::sync::OwnedSemaphorePermit, StatusCode> {
-    static REQUESTS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
-    Arc::clone(REQUESTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(64))))
-        .try_acquire_owned()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
-}
-
-impl VerifiedIdentity {
-    pub(crate) fn identity_id(&self) -> Option<String> {
-        if self.github_id > 0 {
-            return Some(self.github_id.to_string());
-        }
-        self.account_id
-            .as_ref()
-            .filter(|id| {
-                id.starts_with("email-")
-                    && id.len() <= 64
-                    && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-            })
-            .cloned()
     }
 }

@@ -204,7 +204,7 @@ pub async fn workspace_file_upload(
             let encoded = request
                 .content_base64
                 .ok_or("Upload contentBase64 is required")?;
-            if encoded.len() > (MAX_UPLOAD_CHUNK + 2) / 3 * 4 {
+            if encoded.len() > MAX_UPLOAD_CHUNK.div_ceil(3) * 4 {
                 return Err("Upload chunk exceeds the bounded transfer size".into());
             }
             let bytes = base64::engine::general_purpose::STANDARD

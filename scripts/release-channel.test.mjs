@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   compareReleaseVersions,
+  isDesktopRecoveryTag,
   resolveReleaseChannel,
   validateReleaseVersion,
 } from './release-channel.mjs';
@@ -56,11 +57,17 @@ test('release versions must match their channel', () => {
   );
 });
 
-test('Preview.2 follows Latest without admitting other preview tags', () => {
-  const version = '2.0.0-preview.2';
-  assert.equal(validateReleaseVersion('stable', version), version);
-  assert.throws(() => validateReleaseVersion('beta', version));
-  assert.throws(() => validateReleaseVersion('stable', '2.0.0-preview.3'));
+test('only reviewed numbered Previews can use Latest and desktop recovery', () => {
+  for (const version of ['2.0.0-preview.2', '2.0.0-preview.3']) {
+    assert.equal(validateReleaseVersion('stable', version), version);
+    assert.equal(isDesktopRecoveryTag(`v${version}`), true);
+    assert.throws(() => validateReleaseVersion('beta', version));
+    assert.throws(() => validateReleaseVersion('nightly', version));
+  }
+  for (const version of ['2.0.0-preview', '2.0.0-preview.03', '2.0.0-preview.4', '2.0.1-preview.3']) {
+    assert.throws(() => validateReleaseVersion('stable', version));
+    assert.equal(isDesktopRecoveryTag(`v${version}`), false);
+  }
   assert.match(resolveReleaseChannel('stable').primaryUpdaterEndpoint, /releases\/latest\/download/);
 });
 

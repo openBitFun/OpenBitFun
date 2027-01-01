@@ -375,9 +375,10 @@ mod tests {
         zip.finish().unwrap().into_inner()
     }
 
-    async fn server(
-        responses: Vec<(u16, Vec<(&'static str, String)>, Vec<u8>)>,
-    ) -> (String, Arc<Mutex<Vec<String>>>) {
+    /// Status, headers and body.
+    type FixtureResponse = (u16, Vec<(&'static str, String)>, Vec<u8>);
+
+    async fn server(responses: Vec<FixtureResponse>) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));

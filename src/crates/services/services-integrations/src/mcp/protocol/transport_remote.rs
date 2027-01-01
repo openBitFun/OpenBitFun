@@ -6,7 +6,7 @@ use super::types::{
     InitializeResult as OpenBitFunInitializeResult, MCPToolResult, PromptsGetResult,
     PromptsListResult, ResourcesListResult, ResourcesReadResult, ToolsListResult,
 };
-use crate::mcp::auth::build_authorization_manager;
+use crate::mcp::auth::{build_authorization_manager, has_stored_oauth_credentials};
 use crate::mcp::config::normalize_mcp_authorization_value;
 use crate::mcp::protocol::{
     create_mcp_client_info, map_rmcp_initialize_result, map_rmcp_prompt, map_rmcp_prompt_message,
@@ -25,6 +25,7 @@ use rmcp::model::{
 };
 use rmcp::service::RunningService;
 use rmcp::transport::auth::AuthorizationManager;
+use rmcp::transport::common::client_side_sse::SseRetryPolicy;
 use rmcp::transport::common::http_header::{
     EVENT_STREAM_MIME_TYPE, HEADER_LAST_EVENT_ID, HEADER_SESSION_ID, JSON_MIME_TYPE,
 };
@@ -43,9 +44,9 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc as StdArc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 
 use sse_stream::{Sse, SseStream};
 
@@ -106,6 +107,58 @@ impl ClientHandler for OpenBitFunRmcpClientHandler {
     }
 }
 
+#[derive(Debug, Clone)]
+struct BoundedSseBackoff {
+    base_duration: Duration,
+    max_duration: Duration,
+    max_times: usize,
+}
+
+impl Default for BoundedSseBackoff {
+    fn default() -> Self {
+        Self {
+            base_duration: Duration::from_secs(1),
+            max_duration: Duration::from_secs(30),
+            max_times: 10,
+        }
+    }
+}
+
+impl SseRetryPolicy for BoundedSseBackoff {
+    fn retry(&self, current_times: usize) -> Option<Duration> {
+        if current_times >= self.max_times {
+            return None;
+        }
+        let shift = (current_times as u32).min(10);
+        let factor = 1u32 << shift;
+        Some(
+            self.base_duration
+                .saturating_mul(factor)
+                .min(self.max_duration),
+        )
+    }
+}
+
+fn shared_remote_mcp_http_client() -> reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            crate::build_reqwest_client(|builder| {
+                builder
+                    .connect_timeout(Duration::from_secs(10))
+                    .pool_idle_timeout(Duration::from_secs(30))
+                    .pool_max_idle_per_host(4)
+                    .danger_accept_invalid_certs(false)
+                    .tls_backend_rustls()
+            })
+            .unwrap_or_else(|e| {
+                warn!("Failed to create HTTP client, using default config: {}", e);
+                crate::reqwest_client()
+            })
+        })
+        .clone()
+}
+
 enum ClientState {
     Connecting {
         transport: Option<StreamableHttpClientTransport<OpenBitFunStreamableHttpClient>>,
@@ -113,15 +166,71 @@ enum ClientState {
     Ready {
         service: Arc<RunningService<RoleClient, OpenBitFunRmcpClientHandler>>,
     },
+    Closed,
 }
 
 #[derive(Clone)]
 struct OpenBitFunStreamableHttpClient {
     client: reqwest::Client,
+    default_headers: HeaderMap,
     oauth_manager: Option<Arc<Mutex<AuthorizationManager>>>,
+    cancel_rx: watch::Receiver<bool>,
 }
 
 impl OpenBitFunStreamableHttpClient {
+    fn is_cancelled(&self) -> bool {
+        *self.cancel_rx.borrow()
+    }
+
+    async fn await_cancellable<T>(
+        &self,
+        future: impl Future<Output = T>,
+    ) -> Result<T, StreamableHttpError<reqwest::Error>> {
+        if self.is_cancelled() {
+            return Err(StreamableHttpError::TransportChannelClosed);
+        }
+        let mut cancel_rx = self.cancel_rx.clone();
+        tokio::select! {
+            biased;
+            _ = async {
+                loop {
+                    if *cancel_rx.borrow() {
+                        break;
+                    }
+                    if cancel_rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            } => Err(StreamableHttpError::TransportChannelClosed),
+            output = future => Ok(output),
+        }
+    }
+
+    fn apply_default_headers(
+        &self,
+        mut request_builder: reqwest::RequestBuilder,
+        custom_headers: &HashMap<HeaderName, HeaderValue>,
+        skip_authorization: bool,
+        skip_headers: &[&str],
+    ) -> reqwest::RequestBuilder {
+        for (name, value) in &self.default_headers {
+            if skip_authorization && *name == reqwest::header::AUTHORIZATION {
+                continue;
+            }
+            if custom_headers.contains_key(name) {
+                continue;
+            }
+            if skip_headers
+                .iter()
+                .any(|skip| name.as_str().eq_ignore_ascii_case(skip))
+            {
+                continue;
+            }
+            request_builder = request_builder.header(name, value);
+        }
+        request_builder
+    }
+
     async fn resolve_auth_token(
         &self,
         auth_token: Option<String>,
@@ -222,6 +331,7 @@ impl StreamableHttpClient for OpenBitFunStreamableHttpClient {
         StreamableHttpError<Self::Error>,
     > {
         let auth_token = self.resolve_auth_token(auth_token).await?;
+        let has_auth_token = auth_token.is_some();
         let mut request_builder = self
             .client
             .get(uri.as_ref())
@@ -233,11 +343,17 @@ impl StreamableHttpClient for OpenBitFunStreamableHttpClient {
         if let Some(auth_header) = auth_token {
             request_builder = request_builder.bearer_auth(auth_header);
         }
+        request_builder = self.apply_default_headers(
+            request_builder,
+            &custom_headers,
+            has_auth_token,
+            &["accept", HEADER_SESSION_ID, HEADER_LAST_EVENT_ID],
+        );
         request_builder = apply_custom_headers(request_builder, custom_headers)?;
 
-        let response = request_builder
-            .send()
-            .await
+        let response = self
+            .await_cancellable(request_builder.send())
+            .await?
             .map_err(StreamableHttpError::Client)?;
         if let Some(error) = auth_error_from_response(&response)? {
             return Err(error);
@@ -276,15 +392,25 @@ impl StreamableHttpClient for OpenBitFunStreamableHttpClient {
         custom_headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<(), StreamableHttpError<Self::Error>> {
         let auth_token = self.resolve_auth_token(auth_token).await?;
+        let has_auth_token = auth_token.is_some();
         let mut request_builder = self.client.delete(uri.as_ref());
         if let Some(auth_header) = auth_token {
             request_builder = request_builder.bearer_auth(auth_header);
         }
+        request_builder = self.apply_default_headers(
+            request_builder,
+            &custom_headers,
+            has_auth_token,
+            &[HEADER_SESSION_ID],
+        );
         request_builder = apply_custom_headers(request_builder, custom_headers)?;
-        let response = request_builder
-            .header(HEADER_SESSION_ID, session.as_ref())
-            .send()
-            .await
+        let response = self
+            .await_cancellable(
+                request_builder
+                    .header(HEADER_SESSION_ID, session.as_ref())
+                    .send(),
+            )
+            .await?
             .map_err(StreamableHttpError::Client)?;
         if let Some(error) = auth_error_from_response(&response)? {
             return Err(error);
@@ -308,6 +434,7 @@ impl StreamableHttpClient for OpenBitFunStreamableHttpClient {
         custom_headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
         let auth_token = self.resolve_auth_token(auth_token).await?;
+        let has_auth_token = auth_token.is_some();
         let session_was_attached = session_id.is_some();
         let mut request = self
             .client
@@ -319,12 +446,17 @@ impl StreamableHttpClient for OpenBitFunStreamableHttpClient {
         if let Some(session_id) = session_id {
             request = request.header(HEADER_SESSION_ID, session_id.as_ref());
         }
+        request = self.apply_default_headers(
+            request,
+            &custom_headers,
+            has_auth_token,
+            &["accept", "content-type", HEADER_SESSION_ID],
+        );
         request = apply_custom_headers(request, custom_headers)?;
 
-        let response = request
-            .json(&message)
-            .send()
-            .await
+        let response = self
+            .await_cancellable(request.json(&message).send())
+            .await?
             .map_err(StreamableHttpError::Client)?;
 
         if let Some(error) = auth_error_from_response(&response)? {
@@ -358,9 +490,9 @@ impl StreamableHttpClient for OpenBitFunStreamableHttpClient {
 
         let content_length = response.content_length();
         if !status.is_success() {
-            let body = response
-                .text()
-                .await
+            let body = self
+                .await_cancellable(response.text())
+                .await?
                 .unwrap_or_else(|_| "<failed to read response body>".to_string());
             if content_type
                 .as_deref()
@@ -399,7 +531,10 @@ impl StreamableHttpClient for OpenBitFunStreamableHttpClient {
                 ))
             }
             Some(ct) if ct.as_bytes().starts_with(JSON_MIME_TYPE.as_bytes()) => {
-                match response.json::<ServerJsonRpcMessage>().await {
+                match self
+                    .await_cancellable(response.json::<ServerJsonRpcMessage>())
+                    .await?
+                {
                     Ok(message) => Ok(StreamableHttpPostResponse::Json(
                         message,
                         response_session_id,
@@ -413,9 +548,9 @@ impl StreamableHttpClient for OpenBitFunStreamableHttpClient {
             _ => {
                 // Compatibility: some servers return 200 with an empty body but omit Content-Type.
                 // Treat this as Accepted for notifications (e.g. notifications/initialized).
-                let bytes = response
-                    .bytes()
-                    .await
+                let bytes = self
+                    .await_cancellable(response.bytes())
+                    .await?
                     .map_err(StreamableHttpError::Client)?;
                 let trimmed = bytes
                     .iter()
@@ -446,7 +581,34 @@ pub struct RemoteMCPTransport {
     default_headers: HeaderMap,
     oauth_manager: Option<Arc<Mutex<AuthorizationManager>>>,
     request_timeout: Option<Duration>,
+    cancel_tx: watch::Sender<bool>,
     state: Mutex<ClientState>,
+}
+
+struct CancelTransportOnDrop<'a> {
+    cancel_tx: &'a watch::Sender<bool>,
+    armed: bool,
+}
+
+impl<'a> CancelTransportOnDrop<'a> {
+    fn new(cancel_tx: &'a watch::Sender<bool>) -> Self {
+        Self {
+            cancel_tx,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CancelTransportOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.cancel_tx.send(true);
+        }
+    }
 }
 
 impl RemoteMCPTransport {
@@ -502,13 +664,20 @@ impl RemoteMCPTransport {
         oauth_enabled: bool,
     ) -> MCPRuntimeResult<Self> {
         let default_headers = Self::build_default_headers(&headers);
+        let data_dir = data_dir.into();
         let oauth_manager = if oauth_enabled
             && !default_headers.contains_key(reqwest::header::AUTHORIZATION)
         {
-            let (manager, initialized) =
-                build_authorization_manager(data_dir, server_id, &url).await?;
-            if initialized {
-                Some(Arc::new(Mutex::new(manager)))
+            // Avoid constructing an rmcp AuthorizationManager (and its internal HTTP client)
+            // when no OAuth credentials have been stored for this server yet.
+            if has_stored_oauth_credentials(&data_dir, server_id).await? {
+                let (manager, initialized) =
+                    build_authorization_manager(data_dir, server_id, &url).await?;
+                if initialized {
+                    Some(Arc::new(Mutex::new(manager)))
+                } else {
+                    None
+                }
             } else {
                 info!(
                     "Remote MCP OAuth configured but credentials are not authorized yet: server_id={}",
@@ -520,24 +689,20 @@ impl RemoteMCPTransport {
             None
         };
 
-        let http_client = crate::build_reqwest_client(|builder| {
-            builder
-                .connect_timeout(Duration::from_secs(10))
-                .danger_accept_invalid_certs(false)
-                .tls_backend_rustls()
-                .default_headers(default_headers.clone())
-        })
-        .unwrap_or_else(|e| {
-            warn!("Failed to create HTTP client, using default config: {}", e);
-            crate::reqwest_client()
-        });
+        let http_client = shared_remote_mcp_http_client();
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+
+        let mut transport_config = StreamableHttpClientTransportConfig::with_uri(url.clone());
+        transport_config.retry_config = Arc::new(BoundedSseBackoff::default());
 
         let transport = StreamableHttpClientTransport::with_client(
             OpenBitFunStreamableHttpClient {
                 client: http_client,
+                default_headers: default_headers.clone(),
                 oauth_manager: oauth_manager.clone(),
+                cancel_rx,
             },
-            StreamableHttpClientTransportConfig::with_uri(url.clone()),
+            transport_config,
         );
 
         Ok(Self {
@@ -545,10 +710,23 @@ impl RemoteMCPTransport {
             default_headers,
             oauth_manager,
             request_timeout,
+            cancel_tx,
             state: Mutex::new(ClientState::Connecting {
                 transport: Some(transport),
             }),
         })
+    }
+
+    /// Cancels any active HTTP requests, SSE streams, and the underlying RMCP service.
+    pub async fn close(&self) {
+        let _ = self.cancel_tx.send(true);
+        let previous = {
+            let mut guard = self.state.lock().await;
+            std::mem::replace(&mut *guard, ClientState::Closed)
+        };
+        if let ClientState::Ready { service } = previous {
+            service.cancellation_token().cancel();
+        }
     }
 
     async fn await_with_optional_timeout<F, T>(
@@ -598,6 +776,9 @@ impl RemoteMCPTransport {
             ClientState::Connecting { .. } => Err(MCPRuntimeError::mcp(
                 "Remote MCP client not initialized".to_string(),
             )),
+            ClientState::Closed => {
+                Err(MCPRuntimeError::mcp("Remote MCP client closed".to_string()))
+            }
         }
     }
 
@@ -609,6 +790,9 @@ impl RemoteMCPTransport {
     ) -> MCPRuntimeResult<OpenBitFunInitializeResult> {
         let mut guard = self.state.lock().await;
         match &mut *guard {
+            ClientState::Closed => {
+                Err(MCPRuntimeError::mcp("Remote MCP client closed".to_string()))
+            }
             ClientState::Ready { service } => {
                 let info = service.peer().peer_info().ok_or_else(|| {
                     MCPRuntimeError::mcp("Handshake succeeded but server info missing".to_string())
@@ -628,6 +812,10 @@ impl RemoteMCPTransport {
 
                 drop(guard);
 
+                // If handshake fails or is cancelled/timed out by the caller, immediately
+                // cancel the transport so in-flight HTTP POSTs cannot hang in the background.
+                let mut cancel_guard = CancelTransportOnDrop::new(&self.cancel_tx);
+
                 let transport_fut = rmcp::serve_client(handler.clone(), transport);
                 let service = Self::await_with_optional_timeout(
                     self.request_timeout,
@@ -643,9 +831,16 @@ impl RemoteMCPTransport {
                 })?;
 
                 let mut guard = self.state.lock().await;
+                if matches!(*guard, ClientState::Closed) {
+                    service.cancellation_token().cancel();
+                    return Err(MCPRuntimeError::mcp(
+                        "Remote MCP client closed during initialization".to_string(),
+                    ));
+                }
                 *guard = ClientState::Ready {
                     service: Arc::clone(&service),
                 };
+                cancel_guard.disarm();
 
                 Ok(map_rmcp_initialize_result(&info))
             }
@@ -851,5 +1046,17 @@ impl RemoteMCPTransport {
         .map_err(|e| MCPRuntimeError::mcp(format!("MCP tools/call failed: {}", e)))?;
 
         Ok(map_rmcp_tool_result(result))
+    }
+}
+
+impl Drop for RemoteMCPTransport {
+    fn drop(&mut self) {
+        let _ = self.cancel_tx.send(true);
+        if let Ok(mut guard) = self.state.try_lock() {
+            let previous = std::mem::replace(&mut *guard, ClientState::Closed);
+            if let ClientState::Ready { service } = previous {
+                service.cancellation_token().cancel();
+            }
+        }
     }
 }

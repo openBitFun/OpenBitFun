@@ -121,6 +121,7 @@ fn query_os_idle_ms() -> Option<u64> {
         extern "C" {
             fn CGEventSourceSecondsSinceLastEventType(state_id: i32, event_type: u32) -> f64;
         }
+        // SAFETY: takes plain values and only reads a system timestamp.
         let secs = unsafe { CGEventSourceSecondsSinceLastEventType(1, u32::MAX) };
         if secs.is_finite() && secs >= 0.0 {
             return Some((secs * 1000.0).min(u64::MAX as f64) as u64);

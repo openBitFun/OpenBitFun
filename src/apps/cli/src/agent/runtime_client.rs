@@ -384,7 +384,7 @@ pub(crate) struct CliAgentRuntimeClient {
 }
 
 enum CliAgentRuntimeBackend {
-    Embedded(AgentRuntime),
+    Embedded(Box<AgentRuntime>),
     Shared(RuntimeIpcClient),
 }
 
@@ -408,7 +408,7 @@ impl CliAgentRuntimeClient {
         paths.project_workspace_id = Some(runtime.workspace().id.clone());
         paths.workspace_kind = Some(runtime.workspace().workspace_kind.clone());
         Self {
-            backend: CliAgentRuntimeBackend::Embedded(runtime.agent_runtime().clone()),
+            backend: CliAgentRuntimeBackend::Embedded(Box::new(runtime.agent_runtime().clone())),
             session_commands: Some(runtime.compatibility().dialog_scheduler().clone()),
             context_reload: Some(Arc::new(runtime.compatibility().clone())),
             approval_policy: Arc::new(RwLock::new(runtime.approval_policy())),
@@ -471,7 +471,7 @@ impl CliAgentRuntimeClient {
             .is_some()
             .then_some(openbitfun_core::service::workspace::WorkspaceKind::Normal);
         Self {
-            backend: CliAgentRuntimeBackend::Embedded(runtime),
+            backend: CliAgentRuntimeBackend::Embedded(Box::new(runtime)),
             context_reload: None,
             session_commands: None,
             approval_policy: Arc::new(RwLock::new(CliApprovalPolicy::Ask)),
@@ -1184,15 +1184,6 @@ impl CliAgentRuntimeClient {
         }
     }
 
-    pub(crate) async fn update_session_mode(
-        &self,
-        session_id: &str,
-        mode_id: &str,
-    ) -> std::result::Result<(), SessionOperationError> {
-        self.update_session_mode_with_route(session_id, mode_id, None)
-            .await
-    }
-
     pub(crate) async fn update_session_mode_with_route(
         &self,
         session_id: &str,
@@ -1417,7 +1408,7 @@ impl CliAgentRuntimeClient {
                 .request(RuntimeIpcOperation::SessionUsage { request })
                 .await?
             {
-                RuntimeIpcOperationResult::SessionUsage { usage } => Ok(usage),
+                RuntimeIpcOperationResult::SessionUsage { usage } => Ok(*usage),
                 _ => Err(unexpected_shared_result("session_usage")),
             },
         }
@@ -1689,7 +1680,7 @@ impl CliAgentRuntimeClient {
                     } if accepted_session == session_id && accepted_turn == turn_id => {
                         Ok(accepted_turn)
                     }
-                    _ => return Err(unexpected_shared_result("compact_session")),
+                    _ => Err(unexpected_shared_result("compact_session")),
                 },
             }
         }
@@ -2273,53 +2264,53 @@ fn spawn_shared_event_bridge(
     tokio::spawn(async move {
         loop {
             match source.recv().await {
-                Ok(RuntimeIpcClientEvent::Runtime(RuntimeIpcEvent::Agent { envelope, .. })) => {
-                    let _ = agent_sender.send(envelope);
-                }
-                Ok(RuntimeIpcClientEvent::Runtime(RuntimeIpcEvent::Permission {
-                    session_id,
-                    mut event,
-                })) => {
-                    project_routed_permission_event(&mut event, &session_id);
-                    match &event {
-                        openbitfun_agent_runtime::sdk::PermissionRequestEvent::Asked {
-                            request,
-                        } => {
-                            pending
-                                .write()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                .insert(request.request_id.clone(), request.clone());
-                        }
-                        openbitfun_agent_runtime::sdk::PermissionRequestEvent::Replied {
-                            request_id,
-                            ..
-                        }
-                        | openbitfun_agent_runtime::sdk::PermissionRequestEvent::Cancelled {
-                            request_id,
-                            ..
-                        } => {
-                            pending
-                                .write()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                .remove(request_id);
-                        }
+                Ok(RuntimeIpcClientEvent::Runtime(event)) => match *event {
+                    RuntimeIpcEvent::Agent { envelope, .. } => {
+                        let _ = agent_sender.send(envelope);
                     }
-                    let _ = permission_sender.send(event);
-                }
-                Ok(RuntimeIpcClientEvent::Runtime(RuntimeIpcEvent::StreamInvalidated {
-                    reason,
-                })) => {
-                    let event = AgenticEvent::SystemError {
-                        session_id: None,
-                        error: shared_disconnect_message(Some(reason)),
-                        recoverable: false,
-                    };
-                    let _ = agent_sender.send(AgenticEventEnvelope::new(
-                        event,
-                        openbitfun_events::AgenticEventPriority::Critical,
-                    ));
-                    break;
-                }
+                    RuntimeIpcEvent::Permission {
+                        session_id,
+                        mut event,
+                    } => {
+                        project_routed_permission_event(&mut event, &session_id);
+                        match &event {
+                            openbitfun_agent_runtime::sdk::PermissionRequestEvent::Asked {
+                                request,
+                            } => {
+                                pending
+                                    .write()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .insert(request.request_id.clone(), request.clone());
+                            }
+                            openbitfun_agent_runtime::sdk::PermissionRequestEvent::Replied {
+                                request_id,
+                                ..
+                            }
+                            | openbitfun_agent_runtime::sdk::PermissionRequestEvent::Cancelled {
+                                request_id,
+                                ..
+                            } => {
+                                pending
+                                    .write()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .remove(request_id);
+                            }
+                        }
+                        let _ = permission_sender.send(event);
+                    }
+                    RuntimeIpcEvent::StreamInvalidated { reason } => {
+                        let event = AgenticEvent::SystemError {
+                            session_id: None,
+                            error: shared_disconnect_message(Some(reason)),
+                            recoverable: false,
+                        };
+                        let _ = agent_sender.send(AgenticEventEnvelope::new(
+                            event,
+                            openbitfun_events::AgenticEventPriority::Critical,
+                        ));
+                        break;
+                    }
+                },
                 Ok(RuntimeIpcClientEvent::Disconnected)
                 | Err(broadcast::error::RecvError::Closed)
                 | Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -2653,7 +2644,7 @@ mod tests {
             .split_once("pub(crate) async fn rename_session(")
             .expect("rename method")
             .1
-            .split_once("pub(crate) async fn update_session_mode(")
+            .split_once("pub(crate) async fn update_session_mode_with_route(")
             .expect("rename method boundary")
             .0;
 

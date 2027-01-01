@@ -7,7 +7,7 @@ import {
 } from "../src/ui/motion";
 import { rubberBand } from "../../../design-system/packages/nsh-ui/src/motion";
 import { ARTWORK_PEAK, artworkPlace } from "../src/ui/artworkFlight";
-import { flightTo } from "../src/ui/ImageLightbox";
+import { createImageViewState, flightTo, imagePanLimits } from "../src/ui/ImageLightbox";
 import { notePaneToggle, trackEdge } from "../src/ui/paneTravel";
 import { createBackend } from "./support";
 
@@ -68,6 +68,36 @@ test("a picture flies centre to centre, is never enlarged and does not fly to a 
   expect(detail).toEqual({ x: 99, y: 100, scale: 1 });
   expect(artworkPlace({ x: 389, y: 900, width: 32, height: 32 }, layer, ARTWORK_PEAK)).toBe(null);
   expect(artworkPlace({ x: 389, y: -40, width: 32, height: 32 }, layer, ARTWORK_PEAK)).toBe(null);
+});
+
+test("image panning reaches both edges of a wide preview and reverses immediately", () => {
+  const view = createImageViewState();
+  const stage = { width: 632, height: 840 };
+  view.setZoom(0.5);
+  const limit = imagePanLimits({ width: 836, height: 471 }, stage);
+  expect(limit).toEqual({ x: 102, y: 0 });
+  view.panBy(200, 60, limit);
+  expect(view.pan()).toEqual({ x: 1, y: 0 });
+  view.panBy(-51, -80, limit);
+  expect(view.pan()).toEqual({ x: 0.5, y: 0 });
+  view.panBy(-200, 0, limit);
+  expect(view.pan()).toEqual({ x: -1, y: 0 });
+});
+
+test("a panned corner follows zoom and rotation, and fitting centres the next zoom", () => {
+  const view = createImageViewState();
+  view.setZoom(1);
+  const stage = { width: 632, height: 840 };
+  const limit = imagePanLimits({ width: 1672, height: 941 }, stage);
+  expect(limit).toEqual({ x: 520, y: 50.5 });
+  view.panBy(-600, 100, limit);
+  view.setZoom(1.25);
+  expect(view.pan()).toEqual({ x: -1, y: 1 });
+  view.rotate();
+  expect(view.pan()).toEqual({ x: -1, y: -1 });
+  view.setZoom("fit");
+  view.setZoom(1);
+  expect(view.pan()).toEqual({ x: 0, y: 0 });
 });
 
 test("an expanded image starts exactly on its thumbnail", () => {

@@ -14,8 +14,6 @@ crate-type = ["rlib"]
 obf-agent-runtime = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
-openbitfun-events = { version = "2.0.0", path = "../../contracts/events" }
-openbitfun-core-types = { version = "2.0.0", path = "../../contracts/core-types" }
 futures = { workspace = true }
 jsonrepair-rs = { workspace = true }
 log = { workspace = true }

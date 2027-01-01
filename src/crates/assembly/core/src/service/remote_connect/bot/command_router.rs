@@ -3391,18 +3391,19 @@ async fn handle_question_reply(
     } else {
         Err("Question has no associated session".into())
     };
-    let mut result = handle_question_reply_after_interaction(
-        state,
-        tool_id,
-        questions,
-        current_index,
-        answers,
-        awaiting_custom_text,
-        pending_answer,
-        message,
-        s,
-    )
-    .await;
+    let mut result =
+        handle_question_reply_after_interaction(HandleQuestionReplyAfterInteractionParams {
+            state,
+            tool_id,
+            questions,
+            current_index,
+            answers,
+            awaiting_custom_text,
+            pending_answer,
+            message,
+            s,
+        })
+        .await;
     if let Err(error) = interaction {
         if matches!(
             state.pending_action,
@@ -3416,17 +3417,33 @@ async fn handle_question_reply(
     result
 }
 
-async fn handle_question_reply_after_interaction(
-    state: &mut BotChatState,
+/// Arguments of [`handle_question_reply_after_interaction`].
+struct HandleQuestionReplyAfterInteractionParams<'a> {
+    state: &'a mut BotChatState,
     tool_id: String,
     questions: Vec<BotQuestion>,
     current_index: usize,
-    mut answers: Vec<Value>,
+    answers: Vec<Value>,
     awaiting_custom_text: bool,
     pending_answer: Option<Value>,
-    message: &str,
+    message: &'a str,
     s: &'static BotStrings,
+}
+
+async fn handle_question_reply_after_interaction(
+    params: HandleQuestionReplyAfterInteractionParams<'_>,
 ) -> HandleResult {
+    let HandleQuestionReplyAfterInteractionParams {
+        state,
+        tool_id,
+        questions,
+        current_index,
+        mut answers,
+        awaiting_custom_text,
+        pending_answer,
+        message,
+        s,
+    } = params;
     let Some(question) = questions.get(current_index).cloned() else {
         return result_from_menu(state, MenuView::plain(s.question_invalid_state));
     };
@@ -4763,7 +4780,7 @@ enum LocalTurnProbe {
     SessionUnavailable,
     /// The session answered but does not show this turn yet.
     NotObserved,
-    Observed(openbitfun_services_integrations::remote_connect::bot::remote_turn::ObservedTurn),
+    Observed(Box<openbitfun_services_integrations::remote_connect::bot::remote_turn::ObservedTurn>),
 }
 
 impl LocalTurnProbe {
@@ -4772,7 +4789,7 @@ impl LocalTurnProbe {
     ) -> Option<openbitfun_services_integrations::remote_connect::bot::remote_turn::ObservedTurn>
     {
         match self {
-            Self::Observed(turn) => Some(turn),
+            Self::Observed(turn) => Some(*turn),
             _ => None,
         }
     }
@@ -4783,7 +4800,7 @@ impl LocalTurnProbe {
 #[derive(Debug)]
 enum LocalSettleVerdict {
     Wait,
-    Settled(openbitfun_services_integrations::remote_connect::bot::remote_turn::ObservedTurn),
+    Settled(Box<openbitfun_services_integrations::remote_connect::bot::remote_turn::ObservedTurn>),
     /// The host can no longer serve the session (deleted or moved).
     SessionUnavailable,
     /// The turn is neither queued nor running, e.g. it was dropped from the
@@ -4881,7 +4898,9 @@ async fn probe_local_turn(
                 &poll, turn_id,
             )
         })
-        .map_or(LocalTurnProbe::NotObserved, LocalTurnProbe::Observed)
+        .map_or(LocalTurnProbe::NotObserved, |turn| {
+            LocalTurnProbe::Observed(Box::new(turn))
+        })
 }
 
 /// The chat prompt for a tool that blocks its turn on the user, shared by
@@ -5500,7 +5519,7 @@ mod parse_command_tests {
         let mut state = BotChatState::new("chat".into());
         state.current_workspace = Some(serde_json::from_value(legacy.clone()).unwrap());
         state.current_session_id = Some("keep-session".into());
-        repair_local_bot_workspace_state(&mut state, &[project.clone()]);
+        repair_local_bot_workspace_state(&mut state, std::slice::from_ref(&project));
         assert_eq!(
             state.current_workspace,
             Some(BotWorkspaceRef::local(&path).with_workspace_id(Some(project.id.clone())))
@@ -5540,7 +5559,7 @@ mod parse_command_tests {
         );
         assert_eq!(remote_ref.remote_ssh_host.as_deref(), Some("localhost"));
         state.current_workspace = Some(remote_ref.clone());
-        repair_local_bot_workspace_state(&mut state, &[project.clone()]);
+        repair_local_bot_workspace_state(&mut state, std::slice::from_ref(&project));
         assert_eq!(state.current_workspace, Some(remote_ref));
 
         state.current_workspace = Some(serde_json::from_value(legacy).unwrap());
@@ -5550,7 +5569,7 @@ mod parse_command_tests {
         repair_local_bot_workspace_state(&mut state, &[]);
         assert_eq!(state.current_workspace, before);
         state.account_remote_context = true;
-        repair_local_bot_workspace_state(&mut state, &[project.clone()]);
+        repair_local_bot_workspace_state(&mut state, std::slice::from_ref(&project));
         assert_eq!(state.current_workspace, before);
         state.account_remote_context = false;
         state.active_remote_device = Some(RemoteDeviceTarget {
@@ -6062,10 +6081,10 @@ mod state_tests {
     fn local_watch_ends_only_on_confirmed_absence_or_unavailability() {
         use openbitfun_services_integrations::remote_connect::bot::remote_turn::ObservedTurn;
         let observed = |status: &str| {
-            LocalTurnProbe::Observed(ObservedTurn {
+            LocalTurnProbe::Observed(Box::new(ObservedTurn {
                 status: status.into(),
                 ..Default::default()
-            })
+            }))
         };
         let is_wait = |verdict: LocalSettleVerdict| matches!(verdict, LocalSettleVerdict::Wait);
 
@@ -7719,13 +7738,15 @@ mod fleet_bot_router_tests {
             .expect("started response");
         assert_eq!(started.status, "started");
         assert_eq!(started.turn_id, "turn-push-1");
-        let calls = port.calls.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, "mac");
-        assert_eq!(calls[0].1, "bot_channel_run_turn");
-        assert_eq!(calls[0].2["request"]["replyBotType"], "weixin");
-        assert_eq!(calls[0].2["request"]["replyChatId"], "wx-peer-1");
-        assert_eq!(calls[0].2["request"]["sessionId"], "sess-mac");
+        {
+            let calls = port.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, "mac");
+            assert_eq!(calls[0].1, "bot_channel_run_turn");
+            assert_eq!(calls[0].2["request"]["replyBotType"], "weixin");
+            assert_eq!(calls[0].2["request"]["replyChatId"], "wx-peer-1");
+            assert_eq!(calls[0].2["request"]["sessionId"], "sess-mac");
+        }
 
         // 2. Older peer returning unknown command returns `None` to trigger legacy fallback.
         let legacy_port = MockBotFleetPort {

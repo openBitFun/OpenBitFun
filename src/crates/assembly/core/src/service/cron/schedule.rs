@@ -245,7 +245,7 @@ fn translate_unix_day_of_week(field: &str) -> Option<String> {
                 parts.push(format!("{start_text}-7{suffix}"));
                 let start_unix: u32 = start.parse().unwrap_or(0);
                 let step_value: u32 = step.and_then(|step| step.parse().ok()).unwrap_or(1);
-                if step_value > 0 && (7 - start_unix) % step_value == 0 {
+                if step_value > 0 && (7 - start_unix).is_multiple_of(step_value) {
                     parts.push("1".to_string());
                 }
                 continue;

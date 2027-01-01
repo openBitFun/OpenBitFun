@@ -16,6 +16,7 @@ use super::model_exchange_trace::{
 };
 use crate::agentic::core::Message;
 use crate::agentic::events::{AgenticEvent, EventQueue};
+use crate::agentic::execution::BuildAiMessagePrefixForSendParams;
 use crate::agentic::session::SessionManager;
 use crate::agentic::workspace::WorkspaceServices;
 use crate::agentic::WorkspaceBinding;
@@ -87,20 +88,21 @@ pub(super) async fn build_prompt_suggestion_messages(
         request.workspace_services.clone(),
     );
     image_context.session_id = Some(request.session_id.clone());
-    let (mut ai_messages, _) = ExecutionEngine::build_ai_message_prefix_for_send(
-        &request.messages,
-        &request.ai_client.config.format,
-        image_context,
-        &request.turn_id,
-        ImageHistory::for_turn(&request.messages, request.omit_replayed_uploads),
-        request.attach_images,
-        // Match the completed main round's `view_image_unavailable` rendering so
-        // historical image omission notes remain byte-identical and reuse the
-        // main turn's KV cache instead of splitting into a separate cache branch.
-        request.view_image_unavailable,
-        &reminders,
-    )
-    .await?;
+    let (mut ai_messages, _) =
+        ExecutionEngine::build_ai_message_prefix_for_send(BuildAiMessagePrefixForSendParams {
+            messages: &request.messages,
+            provider: &request.ai_client.config.format,
+            image_context,
+            current_turn_id: &request.turn_id,
+            history: ImageHistory::for_turn(&request.messages, request.omit_replayed_uploads),
+            attach_images: request.attach_images,
+            // Match the completed main round's `view_image_unavailable` rendering so
+            // historical image omission notes remain byte-identical and reuse the
+            // main turn's KV cache instead of splitting into a separate cache branch.
+            view_image_unavailable: request.view_image_unavailable,
+            prepended_reminders: &reminders,
+        })
+        .await?;
     ai_messages.push(AIMessage::user(prompt_suggestion_instruction().to_string()));
     Ok(ai_messages)
 }
@@ -389,6 +391,7 @@ mod tests {
     use super::*;
     use crate::agentic::events::EventQueueConfig;
     use crate::agentic::execution::round_executor::tests::RetryTestServer;
+    use crate::agentic::execution::BuildAiMessagePrefixForSendParams;
     use crate::infrastructure::ai::reasoning_catalog::project_model_reasoning_catalog_without_gateway;
     use crate::service::config::types::AIModelConfig;
 
@@ -806,7 +809,6 @@ mod tests {
             output_schema: Some(
                 serde_json::json!({"type": "object", "properties": {"report": {"type": "string"}}}),
             ),
-            ..Default::default()
         };
         let suggestion = suggestion_request_context(&context);
         assert_eq!(
@@ -936,18 +938,19 @@ mod tests {
             Message::assistant("Done.".into()).with_turn_id("turn-1".into()),
         ];
 
-        let (round_messages, _) = ExecutionEngine::build_ai_message_prefix_for_send(
-            &messages,
-            &ai_client.config.format,
-            crate::agentic::tools::ToolUseContext::for_tool_listing(None, None),
-            "turn-1",
-            super::super::execution_engine::ImageHistory::for_turn(&messages, false),
-            true,
-            false,
-            &[],
-        )
-        .await
-        .expect("round messages");
+        let (round_messages, _) =
+            ExecutionEngine::build_ai_message_prefix_for_send(BuildAiMessagePrefixForSendParams {
+                messages: &messages,
+                provider: &ai_client.config.format,
+                image_context: crate::agentic::tools::ToolUseContext::for_tool_listing(None, None),
+                current_turn_id: "turn-1",
+                history: super::super::execution_engine::ImageHistory::for_turn(&messages, false),
+                attach_images: true,
+                view_image_unavailable: false,
+                prepended_reminders: &[],
+            })
+            .await
+            .expect("round messages");
 
         let request = PromptSuggestionRequest {
             session_id: "session-1".to_string(),

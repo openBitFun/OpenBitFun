@@ -55,6 +55,53 @@ function fleetNav(
   };
 }
 
+test("an inactive session tab follows the sidebar through working, unread, read and the next result", async () => {
+  const row = fleetSessionRow("dev-a", "workspace-1", "session-1", "Background");
+  const nav = fleetNav(1, [row, fleetSessionRow("dev-a", "workspace-1", "session-2", "Visible")], [
+    { ...fleetSessionRow("dev-b", "workspace-2", "session-1", "Other device"), unread: true },
+  ]);
+  const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"]!;
+  backend.handlers["openbitfun.invoke"] = data => {
+    const { action } = data as BackendCall;
+    if (action === "list_pending_permission_requests") return { ok: true, value: [] };
+    if (action === "fleet_attention") return { ok: true, value: { revision: nav.revision, groups: [], badge: 0 } };
+    return invoke(data);
+  };
+  const host = fleetObpHost(backend, { fleet: ENTRY, navigator: nav });
+  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+  const tab = "id:workbench-session-dev-a/session-1";
+  const sidebar = "id:sidebar-session-session-1 >> text:Background";
+  const update = async (status: string, unread: boolean) => {
+    Object.assign(row, { status, unread, failed: status === "error", lastActivityMs: Number(row.lastActivityMs) + 1000 });
+    await app.host.send("openbitfun.obpFrames", [JSON.stringify({
+      jsonrpc: "2.0", method: "event", params: {
+        seq: ++nav.revision, origin: "dev-a", event: "fleet://index-changed", payload: { revision: nav.revision },
+      },
+    })]);
+  };
+  await app.waitFor(sidebar);
+  await app.press(sidebar);
+  await app.press("id:sidebar-session-session-2");
+  await app.waitFor(tab);
+  expect(app.shows(tab + " >> label:Done")).toBe(false);
+  await update("running", false);
+  await app.waitFor("id:sidebar-session-session-1 >> label:Working");
+  await app.waitFor(tab + " >> label:Working");
+  await update("idle", true);
+  await app.waitFor(tab + " >> label:Done");
+  expect(app.shows("id:workbench-session-dev-a/session-2 >> label:Done")).toBe(false);
+  await app.press(tab);
+  await app.waitUntil(() => !app.shows(tab + " >> label:Done"));
+  await app.press("id:workbench-session-dev-a/session-2");
+  expect(app.shows(tab + " >> label:Done")).toBe(false);
+  await update("running", false);
+  await app.waitFor(tab + " >> label:Working");
+  await update("error", true);
+  await app.waitFor(tab + " >> label:Failed");
+  expect(app.shows(tab + " >> label:Done")).toBe(false);
+});
+
 test("a manual rename survives the next turn and the Fleet refresh for a tool question", async () => {
   let runtimeTitle = "NSH skeleton";
   const row = fleetSessionRow("dev-a", "workspace-1", "session-1", runtimeTitle);

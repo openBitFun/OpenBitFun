@@ -82,10 +82,13 @@ impl Default for OpenCodeToolProviderOptions {
     }
 }
 
+#[cfg(test)]
+type DirectoryReader = dyn Fn(&Path) -> std::io::Result<fs::ReadDir> + Send + Sync;
+
 pub struct OpenCodeToolProvider {
     options: OpenCodeToolProviderOptions,
     #[cfg(test)]
-    directory_reader: Option<Arc<dyn Fn(&Path) -> std::io::Result<fs::ReadDir> + Send + Sync>>,
+    directory_reader: Option<Arc<DirectoryReader>>,
 }
 
 impl OpenCodeToolProvider {

@@ -722,7 +722,7 @@ export function MarketListingDetails(props: MarketManageActions) {
   return (
     <View
       accessibilityLabel="market-listing"
-      style={{ flex: 1, minHeight: 0, flexDirection: "column", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minHeight: 0, flexDirection: "column" }}
     >
       <LibraryDetailHeader
         showDeviceScope

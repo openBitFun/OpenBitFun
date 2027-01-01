@@ -1,4 +1,5 @@
 use super::error::{FileSystemError, FileSystemResult};
+use super::tree::DirectoryChain;
 use super::{
     FileContentSearchOptions, FileInfo, FileNameSearchOptions, FileOperationOptions,
     FileOperationService, FileReadResult, FileSearchOutcome, FileSearchProgressSink,
@@ -125,6 +126,17 @@ impl FileSystemService {
     ) -> FileSystemResult<Vec<FileTreeNode>> {
         self.file_tree_service
             .get_directory_contents_with_remote_hint(path, preferred_remote_connection_id)
+            .await
+            .map_err(FileSystemError::service)
+    }
+
+    /// The chains of only-child directories below `paths`, by the rules of a listing.
+    pub async fn get_directory_chains(
+        &self,
+        paths: Vec<String>,
+    ) -> FileSystemResult<Vec<DirectoryChain>> {
+        self.file_tree_service
+            .get_directory_chains(paths)
             .await
             .map_err(FileSystemError::service)
     }
@@ -287,9 +299,36 @@ impl FileSystemService {
         self.file_operation_service.read_file(file_path).await
     }
 
+    /// Check the same path policy before a caller opens a file for range reads.
+    pub async fn validate_read_access(&self, path: &std::path::Path) -> FileSystemResult<()> {
+        self.file_operation_service
+            .validate_file_access(path, false)
+            .await
+    }
+
+    pub async fn read_file_limited(
+        &self,
+        file_path: &str,
+        max_bytes: u64,
+    ) -> FileSystemResult<FileReadResult> {
+        self.file_operation_service
+            .read_file_limited(file_path, max_bytes)
+            .await
+    }
+
     /// Reads the exact file bytes without text or binary-content inference.
     pub async fn read_file_bytes(&self, file_path: &str) -> FileSystemResult<Vec<u8>> {
         self.file_operation_service.read_file_bytes(file_path).await
+    }
+
+    pub async fn read_file_bytes_limited(
+        &self,
+        file_path: &str,
+        max_bytes: u64,
+    ) -> FileSystemResult<Vec<u8>> {
+        self.file_operation_service
+            .read_file_bytes_limited(file_path, max_bytes)
+            .await
     }
 
     /// Writes a file.

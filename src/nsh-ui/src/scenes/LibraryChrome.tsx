@@ -435,7 +435,6 @@ export function LibraryDetailHeader(props: {
         width: "100%",
         borderBottomWidth: 1,
         borderColor: palette().borderSubtle,
-        backgroundColor: palette().canvas,
         flexShrink: 0,
       }}
     >

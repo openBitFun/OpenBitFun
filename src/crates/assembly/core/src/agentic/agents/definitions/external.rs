@@ -22,18 +22,32 @@ pub(crate) struct ExternalProvidedAgent {
     behavior_version: String,
 }
 
+/// Arguments of [`ExternalProvidedAgent::new`].
+pub(crate) struct ExternalProvidedAgentParams {
+    pub(crate) runtime_key: String,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) prompt: String,
+    pub(crate) tools: Vec<String>,
+    pub(crate) permission_constraints: PermissionConstraintLayer,
+    pub(crate) temperature: Option<f64>,
+    pub(crate) readonly: bool,
+    pub(crate) behavior_version: String,
+}
+
 impl ExternalProvidedAgent {
-    pub(crate) fn new(
-        runtime_key: String,
-        name: String,
-        description: String,
-        prompt: String,
-        tools: Vec<String>,
-        permission_constraints: PermissionConstraintLayer,
-        temperature: Option<f64>,
-        readonly: bool,
-        behavior_version: String,
-    ) -> Self {
+    pub(crate) fn new(params: ExternalProvidedAgentParams) -> Self {
+        let ExternalProvidedAgentParams {
+            runtime_key,
+            name,
+            description,
+            prompt,
+            tools,
+            permission_constraints,
+            temperature,
+            readonly,
+            behavior_version,
+        } = params;
         Self {
             runtime_key,
             name,

@@ -44,6 +44,30 @@ test("swapping loaded split panes performs zero transcript or mailbox reloads an
   expect(backend.calls.filter(c => c.action === "get_session_interaction_mailbox").length).toBe(mailboxCallsBefore);
 });
 
+for (const transfer of ["swap", "promote"]) {
+  test(`an unfinished rename follows its session and device on a split pane ${transfer}`, async () => {
+    const { app, host } = await openFleetSplit();
+    await app.press("secondary-thread-actions-trigger");
+    await app.press("Rename");
+    await app.clear("secondary-session-rename");
+    await app.type("secondary-session-rename", "Updated B");
+    if (transfer === "swap") {
+      await app.hover("id:split-divider-proximity-left");
+      await app.press("split-divider-swap");
+    } else {
+      await app.press("session-pane-close-0");
+    }
+    await app.waitFor(`${PRIMARY} >> text:Owner history reply.`);
+    await app.press("Save");
+    const sent = () => host.fleetCalls.filter(call => call.command === "update_session_title");
+    await app.waitUntil(() => sent().length > 0);
+    expect(sent()).toEqual([{
+      target: "dev-b", command: "update_session_title",
+      args: { request: { sessionId: "s-b1", title: "Updated B", workspaceId: "ws-b" } },
+    }]);
+  });
+}
+
 test("closing the left split pane promotes the right pane in place without reloading", async () => {
   const backend = createBackend();
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });

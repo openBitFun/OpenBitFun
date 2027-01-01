@@ -49,14 +49,15 @@ import {
   skillSearchQuery,
   skillsError,
   skillsCatalogContextKey,
-  skillsLoadedKey,
   skillsLoading,
   skillsNotice,
   skillsTab,
+  syncFolderInstallScope,
   toggleSkillGlobalDisabled,
   togglingSkillKey,
   validateFolderSkillPath,
   validatingFolder,
+  watchLibraryCatalogScope,
   type SkillDiagnostic,
   type SkillMarketRecord,
   type SkillRecord,
@@ -231,6 +232,7 @@ function projectScopeUnavailableReason(): string | null {
 }
 
 function FolderInstallModal() {
+  effect(syncFolderInstallScope);
   const projectDisabledReason = () => projectScopeUnavailableReason();
   const canInstall = () =>
     !folderInstallUnsupportedReason() &&
@@ -294,7 +296,7 @@ function FolderInstallModal() {
             value={folderPathInput()}
             placeholder={tr("skills.folderPlaceholder")}
             leadingIcon="folder-open"
-            readonly={Boolean(folderInstallUnsupportedReason())}
+            readonly={Boolean(folderInstallUnsupportedReason()) || addingFolderSkill()}
             accessibilityLabel="skill-folder-path-input"
             trailing={
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
@@ -785,7 +787,6 @@ const installedSkillGroups = computed(() => {
 
 export function SkillsScene(props: { embedded?: boolean }) {
   useLibraryNotice(skillsNotice, () => skillsNotice.set(null));
-  let enteredScene = false;
   const groupSearch = signal("");
   const marketSettingsOpen = signal(false);
   let marketSearchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -802,13 +803,7 @@ export function SkillsScene(props: { embedded?: boolean }) {
     if (installedActive()) installedContext.set(skillsCatalogContextKey());
   });
 
-  effect(() => {
-    const key = skillsCatalogContextKey();
-    if (!enteredScene || untracked(() => skillsLoadedKey()) !== key) {
-      enteredScene = true;
-      untracked(() => { void loadSkillsCatalog(); });
-    }
-  });
+  watchLibraryCatalogScope(() => void loadSkillsCatalog());
   let lastLifecycle = untracked(() => lifecycle());
   effect(() => {
     const state = lifecycle();
@@ -999,8 +994,9 @@ export function SkillsScene(props: { embedded?: boolean }) {
 
   return (
     <View
+      testID="skills-scene"
       onLayout={trackStudioWidth}
-      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}
     >
       <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }}>
         <If

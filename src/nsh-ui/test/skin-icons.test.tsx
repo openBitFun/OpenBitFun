@@ -1,6 +1,6 @@
 import { expect, open, test } from "nsh/test";
-import { createSkinIconResolver } from "../src/skinIcons";
-import type { CustomTheme, Skin } from "../src/theme";
+import { createSkinIconResolver, mergeSkinIcons } from "../src/skinIcons";
+import { componentAppearance, customThemes, selectAppearancePreset, type CustomTheme, type Skin } from "../src/theme";
 import { createBackend, openSession } from "./support";
 
 const gallery = "./fixtures/skinIconGallery.tsx";
@@ -127,4 +127,43 @@ test("the actual composer resolves the arrow-up name without changing its send a
   await app.type("composer", "A new draft");
   expect(app.enabled("Send")).toBe(true);
   expect(reads).toEqual([key]);
+});
+
+test("alias overrides reach canonical design-system glyphs while preserving explicit per-key splits", () => {
+  const resolve = createSkinIconResolver({
+    ...base,
+    icons: { close: outlined, check: solid, delete: outlined, agent: outlined, bot: solid },
+  })!;
+  // Design-system modals, tabs, checkboxes and menus render canonical names like `xmark` and `check-line`.
+  expect(resolve("xmark")).toBe(resolve("close"));
+  expect(resolve("check-line")).toBe(resolve("check"));
+  expect(resolve("trash")).toBe(resolve("delete"));
+  // Explicit separate overrides stay distinct.
+  expect(resolve("agent")).not.toBe(resolve("bot"));
+  // A pane override using an alias supersedes the inherited canonical entry.
+  const merged = mergeSkinIcons({ delete: outlined, plus: outlined }, { trash: solid });
+  const paneResolve = createSkinIconResolver({ ...base, icons: merged })!;
+  expect(paneResolve("delete")).toBe(paneResolve("trash"));
+  expect(decodeURIComponent(paneResolve("delete")!.source(1.8)!)).toContain('fill="currentColor"');
+  expect(paneResolve("plus")).toBeDefined();
+});
+
+test("skin iconStyle propagates stroke width through componentAppearance to design-system icons", () => {
+  const previousThemes = customThemes();
+  try {
+    const boldTheme: CustomTheme = {
+      id: "custom-bold-icons", label: "Bold", isLight: false, palette: {},
+      skin: { ...base, iconStyle: "bold", navigation: { ...pane, iconStyle: "thin" } },
+    };
+    customThemes.set([boldTheme]);
+    selectAppearancePreset(boldTheme.id);
+    expect(componentAppearance("session").iconStrokeWidth).toBe(2.5);
+    expect(componentAppearance("navigation").iconStrokeWidth).toBe(1.25);
+    expect(componentAppearance("auxiliary").iconStrokeWidth).toBe(2.5);
+    selectAppearancePreset("openbitfun-dark");
+    expect(componentAppearance("session").iconStrokeWidth).toBeUndefined();
+  } finally {
+    selectAppearancePreset(null);
+    customThemes.set(previousThemes);
+  }
 });

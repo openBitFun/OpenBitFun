@@ -301,17 +301,6 @@ impl ChatView {
         self.popup_stack.push(PopupType::AgentSelector);
     }
 
-    pub(crate) fn show_agent_modes_only(
-        &mut self,
-        agents: Vec<AgentItem>,
-        current_agent_id: Option<String>,
-        allow_mode_switch: bool,
-    ) {
-        self.agent_selector
-            .show_modes_only(agents, current_agent_id, allow_mode_switch);
-        self.popup_stack.push(PopupType::AgentSelector);
-    }
-
     pub(crate) fn hide_agent_selector(&mut self) {
         self.agent_selector.hide();
     }
@@ -863,13 +852,14 @@ mod tests {
     #[test]
     fn pending_mode_update_keeps_an_open_selector_disabled() {
         let mut view = ChatView::new(Theme::dark(), Vec::new());
-        view.show_agent_modes_only(
+        view.show_agent_selector(
             vec![AgentItem {
                 id: "Standard".to_string(),
                 route_key: None,
                 description: "General purpose".to_string(),
             }],
             Some("Standard".to_string()),
+            false,
             true,
         );
 

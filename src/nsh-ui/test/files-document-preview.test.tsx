@@ -185,7 +185,7 @@ test("a browser opens media, archive entries and editable tables on the CLI peer
   await app.press("empty.wav");
   await app.waitFor("This media file is empty.");
   const reads = backend.calls.filter(call => call.action === "read_file_content").map(call => call.request);
-  expect(reads).toContainEqual({ workspaceId: "ws-ssh", filePath: "/repo/voice.M4A", encoding: "base64" });
+  expect(reads).toContainEqual({ workspaceId: "ws-ssh", filePath: "/repo/voice.M4A", encoding: "base64", maxBytes: 10 * 1024 * 1024 });
   expect(reads.some(request => (request as { filePath: string }).filePath === "/repo/large.opus")).toBe(false);
 
   await app.press("package.TAR.GZ");

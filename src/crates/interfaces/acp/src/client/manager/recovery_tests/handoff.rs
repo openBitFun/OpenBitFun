@@ -13,15 +13,15 @@ impl TestSession {
             "acpHandoff":{"fromClientId":from,"toClientId":to,"turnIds":[]}
         });
         self.service
-            .admit_dialog_turn(
-                CHAT,
+            .admit_dialog_turn(AdmitDialogTurnParams {
+                session: CHAT,
                 turn,
-                to,
-                &format!("design notes\n{turn}"),
-                turn,
-                Some(metadata),
-                Some(self.root.path()),
-            )
+                client: to,
+                input: &format!("design notes\n{turn}"),
+                original_input: turn,
+                metadata: Some(metadata),
+                storage: Some(self.root.path()),
+            })
             .await
     }
 
@@ -29,14 +29,16 @@ impl TestSession {
         let path = self.root.path();
         self.service
             .prompt_agent_stream(
-                client,
-                format!("design notes\n{turn}"),
-                Some(path.display().to_string()),
-                None,
-                CHAT.into(),
-                Some(turn),
-                Some(path.into()),
-                None,
+                PromptAgentStreamParams {
+                    client_id: client,
+                    prompt: format!("design notes\n{turn}"),
+                    workspace_path: Some(path.display().to_string()),
+                    remote_connection_id: None,
+                    openbitfun_session_id: CHAT.into(),
+                    admitted_turn: Some(turn),
+                    session_storage_path: Some(path.into()),
+                    timeout_seconds: None,
+                },
                 |_| Ok(()),
             )
             .await
@@ -103,15 +105,15 @@ async fn only_selected_exchanges_reach_the_wire_without_changing_the_visible_inp
         .ensure_flow_session_record(path, "workspace", "/repo", CHAT, "second", None)
         .await?;
     assert!(service
-        .admit_dialog_turn(
-            CHAT,
-            "verify",
-            "second",
-            "verify",
-            "verify",
-            None,
-            Some(path)
-        )
+        .admit_dialog_turn(AdmitDialogTurnParams {
+            session: CHAT,
+            turn: "verify",
+            client: "second",
+            input: "verify",
+            original_input: "verify",
+            metadata: None,
+            storage: Some(path)
+        })
         .await
         .is_err());
     assert_eq!(session.metadata().await.agent_type, "acp:opencode");
@@ -120,15 +122,15 @@ async fn only_selected_exchanges_reach_the_wire_without_changing_the_visible_inp
         "turnIds":["design"], "revision":options.handoff_revision.unwrap()
     }});
     assert!(service
-        .admit_dialog_turn(
-            CHAT,
-            "verify",
-            "second",
-            "verify",
-            "verify",
-            Some(selection.clone()),
-            None
-        )
+        .admit_dialog_turn(AdmitDialogTurnParams {
+            session: CHAT,
+            turn: "verify",
+            client: "second",
+            input: "verify",
+            original_input: "verify",
+            metadata: Some(selection.clone()),
+            storage: None
+        })
         .await
         .is_err());
     assert!(service
@@ -139,15 +141,15 @@ async fn only_selected_exchanges_reach_the_wire_without_changing_the_visible_inp
         .validate_handoff_scope(path, "workspace", CHAT)
         .await?;
     let started = service
-        .admit_dialog_turn(
-            CHAT,
-            "verify",
-            "second",
-            "verify",
-            "verify",
-            Some(selection),
-            Some(path),
-        )
+        .admit_dialog_turn(AdmitDialogTurnParams {
+            session: CHAT,
+            turn: "verify",
+            client: "second",
+            input: "verify",
+            original_input: "verify",
+            metadata: Some(selection),
+            storage: Some(path),
+        })
         .await
         .unwrap()
         .unwrap();
@@ -158,14 +160,16 @@ async fn only_selected_exchanges_reach_the_wire_without_changing_the_visible_inp
     let mut second = session.connect_as("second", None).await;
     let (result, sent) = tokio::join!(
         service.prompt_agent_stream(
-            "second",
-            "verify".into(),
-            Some(path.display().to_string()),
-            None,
-            CHAT.into(),
-            Some("verify"),
-            Some(path.into()),
-            None,
+            PromptAgentStreamParams {
+                client_id: "second",
+                prompt: "verify".into(),
+                workspace_path: Some(path.display().to_string()),
+                remote_connection_id: None,
+                openbitfun_session_id: CHAT.into(),
+                admitted_turn: Some("verify"),
+                session_storage_path: Some(path.into()),
+                timeout_seconds: None
+            },
             |_| Ok(()),
         ),
         async {
@@ -231,15 +235,15 @@ async fn preview_handoff_and_return_after_restart_use_distinct_agent_bindings(
     );
     assert!(session
         .service
-        .admit_dialog_turn(
-            CHAT,
-            "review",
-            "second",
-            "review",
-            "review",
-            None,
-            Some(&path)
-        )
+        .admit_dialog_turn(AdmitDialogTurnParams {
+            session: CHAT,
+            turn: "review",
+            client: "second",
+            input: "review",
+            original_input: "review",
+            metadata: None,
+            storage: Some(&path)
+        })
         .await
         .is_err());
     assert!(session.handoff("review", "stale", "second").await.is_err());

@@ -420,9 +420,9 @@ the owner verbs `fleet_replica_digest` / `fleet_replica_pull` /
 hybrid logical clock (wall time, counter, device id); the greater clock wins
 per key, a deletion is a tombstone kept for 30 days, and the replica is
 size-capped. Only a fixed list of config paths is written to it
-(`remote_connect::settings_sync::SYNCED_SETTINGS`: the Preferences pages and
-the permission mode and rules; never models, credentials or the Super Agent
-device switches). Local edits are pushed to every online peer at once;
+(`remote_connect::settings_sync::SYNCED_SETTINGS` covers selected preferences,
+permission mode and rules). Models, credentials, Super Agent device switches
+and themes stay on each device. Local edits to synced keys are pushed to every online peer at once;
 offline edits stay undelivered in the replica and merge on reconnect; a new
 device offers only its non-default values (with the lowest clock, so they
 never override the account) and takes the account's values from the first
@@ -430,6 +430,16 @@ peer it reaches. Account values apply through the host's typed config
 mutation; the host then emits `account://settings-applied` (`{keys}`) and
 `account://settings-sync-state`, and the UI re-reads what it draws. Phones
 and browsers read and write through the device they are connected to.
+
+The host advertises `themesDeviceLocal` in its settings sync status. Each
+host keeps its theme selection and catalog together with local media and
+icons. Content width, sidebar pins and font preferences can still sync.
+Older builds published `appearance.selection` and `appearance.generated_themes`
+without the files. The replica replaces these records with newer tombstones
+on open and merge, before it can forward a queued value. A settings tombstone
+only advances the sync marker on an older host. It leaves the host's saved
+themes and selection intact. Directly editing a device through a connected
+client still changes the settings on that device.
 
 The opened/recent workspace catalog is host-owned in the same way. Whenever a
 host's `WorkspaceService` persists a catalog change — including one made by a

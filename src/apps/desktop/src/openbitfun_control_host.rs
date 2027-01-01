@@ -581,6 +581,12 @@ async fn configure_option_transaction(
         )
         .await
     };
+    if changes_theme_catalog(option) {
+        state
+            .config_service
+            .prune_unreferenced_skin_assets(&previous_value)
+            .await;
+    }
     let revision = commit_revision();
     Ok(json!({
         "catalogDigest": openbitfun_product_domains::product_control::catalog()?.digest.clone(),
@@ -665,6 +671,27 @@ async fn inspect_desktop(
         option_values.insert(
             "remoteConnect".into(),
             status.unwrap_or_else(|error| json!({"status":"unavailable", "reason":error})),
+        );
+    }
+    if capability_id == "setting.application.appearance" {
+        let capture_available = app.native().shell().offers("window.capture");
+        option_values.insert(
+            "operationAvailability".to_string(),
+            json!({
+                "capture-preview": if capture_available {
+                    json!({
+                        "status": "available",
+                        "adapter": "desktop-native-shell",
+                        "silent": true,
+                    })
+                } else {
+                    json!({
+                        "status": "unavailable",
+                        "adapter": "desktop-native-shell",
+                        "reason": "No attached native desktop window shell offers window.capture on this host",
+                    })
+                },
+            }),
         );
     }
     if capability_id == "setting.application.pet" {
@@ -982,6 +1009,7 @@ enum DesktopProviderOperation {
     ListCompanionPets,
     UseCompanionPet,
     DeleteCompanionPet,
+    CaptureAppearancePreview,
 }
 
 fn desktop_provider_operation(
@@ -1026,6 +1054,9 @@ fn desktop_provider_operation(
         ("agent-companion-pet", "list") => Some(DesktopProviderOperation::ListCompanionPets),
         ("agent-companion-pet", "use") => Some(DesktopProviderOperation::UseCompanionPet),
         ("agent-companion-pet", "delete") => Some(DesktopProviderOperation::DeleteCompanionPet),
+        ("appearance-ui-preview", "capture") => {
+            Some(DesktopProviderOperation::CaptureAppearancePreview)
+        }
         _ => None,
     }
 }
@@ -1261,6 +1292,57 @@ async fn execute_desktop_provider_operation(
                 "effectiveState": state_value,
                 "readBack": true,
                 "presentationSync": presentation_sync,
+            }))
+        }
+        DesktopProviderOperation::CaptureAppearancePreview => {
+            let max_dimension = arguments
+                .and_then(|value| value.get("maxDimension"))
+                .and_then(Value::as_u64)
+                .map(|value| value.clamp(320, 1920) as u32)
+                .unwrap_or(1440);
+            let capture = app
+                .native()
+                .shell_request(
+                    "window.capture",
+                    json!({ "maxDimension": max_dimension }),
+                    crate::host::shell::SHELL_REQUEST_TIMEOUT,
+                )
+                .await?;
+            let data_base64 = capture
+                .get("dataBase64")
+                .and_then(Value::as_str)
+                .filter(|data| !data.trim().is_empty())
+                .ok_or_else(|| {
+                    "The desktop shell returned an empty preview image payload".to_string()
+                })?;
+            let mime_type = capture
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .filter(|mime| mime.starts_with("image/"))
+                .unwrap_or("image/png");
+            let active_theme_id = state
+                .config_service
+                .get_config::<String>(Some("appearance.selection"))
+                .await
+                .ok();
+            Ok(json!({
+                "capabilityId": "setting.application.appearance",
+                "operationId": "capture-preview",
+                "executed": true,
+                "silent": true,
+                "activeThemeId": active_theme_id,
+                "mimeType": mime_type,
+                "width": capture.get("width").cloned().unwrap_or(Value::Null),
+                "height": capture.get("height").cloned().unwrap_or(Value::Null),
+                "sourceWidth": capture.get("sourceWidth").cloned().unwrap_or(Value::Null),
+                "sourceHeight": capture.get("sourceHeight").cloned().unwrap_or(Value::Null),
+                "scaleFactor": capture.get("scaleFactor").cloned().unwrap_or(Value::Null),
+                "captureMethod": capture.get("captureMethod").cloned().unwrap_or(Value::Null),
+                "windowMode": capture.get("windowMode").cloned().unwrap_or(Value::Null),
+                "toolImageAttachments": [{
+                    "mimeType": mime_type,
+                    "dataBase64": data_base64,
+                }],
             }))
         }
     }

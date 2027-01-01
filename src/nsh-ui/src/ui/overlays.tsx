@@ -1,5 +1,5 @@
 // Workspace labels, theme selection and native shell adapters for shared overlays.
-import { Clipboard, effect, signal, type Point, type ViewStyle } from "nsh";
+import { Clipboard, effect, safeArea, signal, windowSize, type Point, type ViewStyle } from "nsh";
 import { UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import {
   DropdownMenu as SharedDropdownMenu, ListRowContent as SharedListRowContent, popoverWidth as sharedPopoverWidth,
@@ -21,7 +21,7 @@ import { openPhoneActionSheet } from "./phone/PhoneActionSheet";
 import { nativeIOSPhone } from "./phone/phoneTokens";
 import { TooltipBubble } from "./primitives";
 
-export { hasEscapeDismiss, registerEscapeDismiss } from "../../../../design-system/packages/nsh-ui/src/overlayStack";
+export { hasEscapeDismiss, hasOccludingOverlay, registerEscapeDismiss } from "../../../../design-system/packages/nsh-ui/src/overlayStack";
 export type { ModalSize } from "../../../../design-system/packages/nsh-ui/src/modalDialog";
 export type { SelectDropdownOption, SelectDropdownSize, SelectDropdownVariant } from "../../../../design-system/packages/nsh-ui/src/selectDropdown";
 export { DEFAULT_TOAST_DURATION_MS, FloatingNotice, dismissToast, pushToast,
@@ -121,8 +121,24 @@ export interface ContextMenuOverlayProps {
 }
 
 export function ContextMenuOverlay(props: ContextMenuOverlayProps) {
+  const layoutFit = () => {
+    const pos = props.position;
+    if (!pos) return { placement: "bottom" as const, maxHeight: 400 };
+    const insets = safeArea();
+    const viewportHeight = windowSize().height;
+    const edgeMargin = 12;
+    const availableBelow = Math.max(0, viewportHeight - insets.bottom - pos.y - edgeMargin);
+    const availableAbove = Math.max(0, pos.y - insets.top - edgeMargin);
+    const flipUp = availableBelow < 320 && availableAbove > availableBelow;
+    const available = flipUp ? availableAbove : availableBelow;
+    return {
+      placement: flipUp ? ("top" as const) : ("bottom" as const),
+      maxHeight: Math.max(160, Math.min(400, Math.floor(available))),
+    };
+  };
   return <DropdownMenu open={props.open && props.position !== null} anchor={props.position} items={props.items}
-    itemShape={props.itemShape} maxHeight={400} offset={2} onClose={props.onClose} onExitComplete={props.onExitComplete} />;
+    placement={layoutFit().placement} itemShape={props.itemShape} maxHeight={layoutFit().maxHeight} offset={2}
+    onClose={props.onClose} onExitComplete={props.onExitComplete} />;
 }
 
 export type SelectDropdownProps<T extends string = string> = Omit<SharedSelectDropdownProps<T>,
@@ -149,17 +165,26 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   return false;
 }
 
+/** Bottom clearance for in-overlay toasts synced by App when a docked desktop sidebar is open. */
+export const overlayToastBottomOffset = signal(0);
+
 // The toast host can mount before the saved appearance and locale are restored.
 const toastOptions = {
   get copyLabel() { return tr("common.copy"); },
   get copiedLabel() { return tr("common.copied"); },
   onCopy: copyTextToClipboard,
   get surfaceColor() { return palette().glassOverlayBg; },
+  get bottomOffset() { return overlayToastBottomOffset(); },
 };
 
 /** Product labels and clipboard error handling for the shared notification stack. */
 export function ToastHost(props: { inOverlay?: boolean; bottomOffset?: number } = {}) {
   return <UiTheme.Provider value={componentAppearance()}>
-    <SharedToastHost {...toastOptions} inOverlay={props.inOverlay} bottomOffset={props.bottomOffset} compact={compactLayout()} />
+    <SharedToastHost
+      {...toastOptions}
+      inOverlay={props.inOverlay}
+      bottomOffset={props.bottomOffset ?? (props.inOverlay ? overlayToastBottomOffset() : 0)}
+      compact={compactLayout()}
+    />
   </UiTheme.Provider>;
 }

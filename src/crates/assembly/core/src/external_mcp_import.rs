@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ExternalMcpImportPreparation {
-    Prepared(PreparedExternalMcpImportServer),
+    Prepared(Box<PreparedExternalMcpImportServer>),
     Unavailable(String),
 }
 
@@ -293,7 +293,7 @@ fn build_import_plan(
                         candidate.ecosystem_id.as_str(),
                         &mut reserved,
                     );
-                    prepared.insert(candidate_id.clone(), value);
+                    prepared.insert(candidate_id.clone(), *value);
                     (
                         Some(native_id),
                         if renamed {
@@ -551,19 +551,21 @@ mod tests {
                 static_status: ExternalMcpStaticStatus::Ready,
             },
             ecosystem_id: EcosystemId::new("opencode").unwrap(),
-            preparation: ExternalMcpImportPreparation::Prepared(PreparedExternalMcpImportServer {
-                environment: Default::default(),
-                headers: Default::default(),
-                working_directory: None,
-                timeouts: Default::default(),
-                oauth_enabled: None,
-                id,
-                behavior_version: "sha256:behavior-v1".to_string(),
-                transport: PreparedExternalMcpImportTransport::Local {
-                    command: command.to_string(),
-                    args: Vec::new(),
+            preparation: ExternalMcpImportPreparation::Prepared(Box::new(
+                PreparedExternalMcpImportServer {
+                    environment: Default::default(),
+                    headers: Default::default(),
+                    working_directory: None,
+                    timeouts: Default::default(),
+                    oauth_enabled: None,
+                    id,
+                    behavior_version: "sha256:behavior-v1".to_string(),
+                    transport: PreparedExternalMcpImportTransport::Local {
+                        command: command.to_string(),
+                        args: Vec::new(),
+                    },
                 },
-            }),
+            )),
         }
     }
 

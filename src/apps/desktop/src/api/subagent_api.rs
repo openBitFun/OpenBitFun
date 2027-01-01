@@ -3,6 +3,7 @@
 use crate::api::app_state::AppState;
 use crate::host::State;
 use log::warn;
+use openbitfun_core::agentic::agents::UpdateCustomSubagentDefinitionParams;
 use openbitfun_core::agentic::agents::{
     AgentInfo, CustomSubagent, CustomSubagentDetail, CustomSubagentKind, SubAgentSource,
     SubagentListScope, SubagentQueryContext,
@@ -316,15 +317,15 @@ pub async fn update_subagent(
     reject_external_subagent_mutation(&state, &request.subagent_id, workspace.as_deref())?;
     state
         .agent_registry
-        .update_custom_subagent_definition(
-            &request.subagent_id,
-            workspace.as_deref(),
-            request.description.trim().to_string(),
-            request.prompt.trim().to_string(),
-            request.tools,
-            request.readonly,
-            request.review,
-        )
+        .update_custom_subagent_definition(UpdateCustomSubagentDefinitionParams {
+            agent_id: &request.subagent_id,
+            workspace_id: workspace.as_deref(),
+            description: request.description.trim().to_string(),
+            prompt: request.prompt.trim().to_string(),
+            tools: request.tools,
+            readonly: request.readonly,
+            review: request.review,
+        })
         .await
         .map_err(|e| e.to_string())
 }

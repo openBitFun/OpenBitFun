@@ -239,9 +239,7 @@ pub fn build_session_mode_catalog_for_workspace(
             .unwrap_or_default();
         let switchable = session
             .filter(|session| session.started)
-            .map_or(true, |session| {
-                mode_ids_match(ASSISTANT_MODE_ID, &session.mode_id)
-            });
+            .is_none_or(|session| mode_ids_match(ASSISTANT_MODE_ID, &session.mode_id));
         return SessionModeCatalog {
             entries: vec![SessionModeCatalogEntry {
                 id: ASSISTANT_MODE_ID.to_string(),

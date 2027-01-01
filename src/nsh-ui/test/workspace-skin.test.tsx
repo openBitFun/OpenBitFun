@@ -1,6 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import type { CustomTheme, Skin } from "../src/theme";
-import { composerValue, createBackend, openSession, openSessionToolTab } from "./support";
+import { composerValue, createBackend, openSession, openSessionToolTab, openToolScene } from "./support";
 
 const desktop = { width: 1440, height: 900, platform: "macos" as const };
 const surface = { spacing: 32, mediaOpacity: 30, patternOpacity: 8 };
@@ -70,13 +70,16 @@ test("a single wallpaper spans the session and both docks through panel moves an
 });
 
 for (const region of ["session", "workspace"] as const) {
-  test(`native ${region} video keeps one lease across sync, theme edits, focus and Settings until the source changes`, async () => {
+  test(`native ${region} video keeps one lease across sync, theme edits, focus and workbench tabs until the source changes`, async () => {
     const media = { kind: "video" as const, src: "skin-video:" + digest };
     const theme: CustomTheme = {
       id: "custom-film", label: "Film", isLight: false, palette: {}, canSetMedia: true, canImportLocalMedia: true,
       skin: region === "workspace" ? { ...surface, workspaceMedia: media } : { ...surface, media },
     };
-    const backend = createBackend({ configs: { appearance: { selection: theme.id, custom_themes: [theme] } } });
+    const backend = createBackend({ configs: { appearance: {
+      selection: theme.id, custom_themes: [theme],
+      sidebar_pinned_items: ["builtin.overview", "builtin.task-board", "builtin.library"],
+    } } });
     const requests: unknown[] = [];
     let catalogReads = 0;
     let catalog = theme;
@@ -113,11 +116,57 @@ for (const region of ["session", "workspace"] as const) {
     await openSession(app, "NSH skeleton");
     await app.waitFor(player);
     expectMounted();
+    const firstTab = "id:workbench-session-/session-1";
+    const frame = app.layout(player);
+    await app.press("nav-library");
+    await app.waitFor("library-tab-assistants");
+    expectMounted();
+    expect(app.layout(player)).toEqual(frame);
+    for (const section of ["assistants", "agents", "skills", "spaces"]) {
+      await app.press("library-tab-" + section);
+      await app.waitFor("id:" + section + "-scene");
+      for (const id of ["library-scene", "library-caption-drag-strip", section + "-scene"]) {
+        expect(app.viewStyle("id:" + id)!.backgroundColor).toBeUndefined();
+      }
+      expectMounted();
+    }
+    await app.press(firstTab);
+    await app.waitFor("Port the session list.");
+    expectMounted();
+    for (const id of ["primary-session-pane", "session-header"]) {
+      expect(app.viewStyle("id:" + id)!.backgroundColor).toBeUndefined();
+    }
+    await app.press("toggle-drawer");
+    await app.waitFor("id:session-header >> topbar-nav-back");
+    const expanded = app.layout(player);
+    await app.press("id:workbench-library-spaces");
+    await app.waitFor("id:spaces-scene");
+    expect(app.layout(player)).toEqual(expanded);
+    expectMounted();
+    await app.press("toggle-drawer");
+    await app.press("nav-overview");
+    await app.waitFor("id:personal-overview");
+    expectMounted();
+    await app.press("nav-task-board");
+    await app.waitFor("routines-toolbar");
+    expect(app.viewStyle("id:task-board-scene")!.backgroundColor).toBeUndefined();
+    expectMounted();
+    await openToolScene(app, "files");
+    await app.waitFor("id:tool-pane-header");
+    expect(app.viewStyle("id:tool-pane-header")!.backgroundColor).toBeUndefined();
+    expectMounted();
+    await app.press(firstTab);
+    await app.waitFor("composer");
+    expectMounted();
     const initialReads = catalogReads;
+    const keybindingReads = () => backend.calls.filter(call => call.action === "get_config"
+      && (call.request as { path?: string })?.path === "app.keybindings").length;
+    const before = keybindingReads();
     await app.host.send("openbitfun.wireEvents", JSON.stringify([{
-      seq: 1, event: "account://settings-applied", payload: { keys: ["appearance.selection"] },
+      seq: 1, event: "account://settings-applied", payload: { keys: ["appearance.selection", "appearance.generated_themes", "app.keybindings"] },
     }]));
-    await app.waitUntil(() => catalogReads > initialReads);
+    await app.waitUntil(() => keybindingReads() > before);
+    expect(catalogReads).toBe(initialReads);
     expectMounted();
     await app.setLifecycle("inactive");
     expectMounted();
@@ -144,10 +193,10 @@ for (const region of ["session", "workspace"] as const) {
     await app.waitFor(player);
     expect(app.viewStyle(player)?.opacity).toBe(0.5);
     expectMounted();
-    // The account sync path publishes a replacement catalog and selection too.
+    // Refresh a replacement catalog from a committed edit on this host.
     catalog = theme;
     await app.host.send("openbitfun.wireEvents", JSON.stringify([{
-      seq: 4, event: "account://settings-applied", payload: { keys: ["appearance.selection", "appearance.generated_themes"] },
+      seq: 4, event: "agentic://openbitfun-control-applied", payload: { capabilityId: "setting.application.appearance", optionId: "custom-theme" },
     }]));
     await app.waitUntil(() => (app.viewStyle(player)?.opacity ?? 1) < 0.4);
     expectMounted();
@@ -167,7 +216,8 @@ for (const region of ["session", "workspace"] as const) {
     await app.waitFor(player, { state: "gone" });
     await app.waitUntil(() => requests.length > 1);
     expect(requests).toEqual([opened, { action: "release", url }]);
-    expect(app.viewStyle("id:settings-scene")!.backgroundColor).not.toBeUndefined();
+    expect(app.shows("id:skin-backdrop")).toBe(false);
+    expect(app.viewStyle("id:shell-canvas")!.backgroundColor).not.toBeUndefined();
   });
 }
 
@@ -192,6 +242,15 @@ test("the phone retains a single image between the session list, Settings, chat 
   await app.waitFor("session-list-scene");
   await app.waitFor("id:skin-image-workspace");
   expect(app.layout("id:skin-image-workspace")?.width).toBe(390);
+  await app.press("phone-tab-library");
+  await app.waitFor("library-tab-assistants");
+  expect(app.count("id:skin-image-workspace")).toBe(1);
+  expect(app.viewStyle("phone-top-bar")!.backgroundColor).toBeUndefined();
+  await app.press("phone-tab-task-board");
+  await app.waitFor("routines-toolbar");
+  expect(app.count("id:skin-image-workspace")).toBe(1);
+  await app.press("phone-tab-all-sessions");
+  await app.waitFor("session-list-scene");
   await app.press("phone-account");
   await app.waitFor("id:settings-scene");
   expect(app.count("id:skin-image-workspace")).toBe(1);

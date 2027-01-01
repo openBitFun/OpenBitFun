@@ -682,6 +682,189 @@ function createAgentsSkillsBackend(options: StudioMockOptions = {}) {
   };
 }
 
+async function openLibraryWithDelayedReply(command: string, delayedDevice?: string) {
+  const mock = createAgentsSkillsBackend();
+  // The OBP harness treats an empty argument object as a request, including
+  // these two raw commands with no arguments.
+  const invoke = mock.handlers["openbitfun.invoke"];
+  mock.handlers["openbitfun.invoke"] = data => {
+    const { action } = data as { action: string };
+    return invoke(action === "list_agent_tool_names" || action === "get_agent_profile_configs"
+      ? { action, raw: {} } : data);
+  };
+  const host = fleetObpHost({ ...mock.base, handlers: mock.handlers }, {
+    fleet: { protocol: 1, cursorState: {}, deviceId: "desktop" },
+    navigator: {
+      revision: 1, full: true, removedDeviceIds: [],
+      devices: [
+        fleetDeviceRow("desktop", "Desktop", [], { isClientDevice: true }),
+        fleetDeviceRow("peer", "Laptop", []),
+      ],
+    },
+  });
+  const pending: string[] = [];
+  const send = host.handlers["openbitfun.obpSend"]!;
+  host.handlers["openbitfun.obpSend"] = data => {
+    const frames = send(data) as string[];
+    const frame = JSON.parse((data as { frame: string }).frame);
+    const request = frame.params?.command === "fleet_call" ? frame.params.args.request : frame.params;
+    if (request?.command !== command || (delayedDevice && request.target !== delayedDevice)) return frames;
+    if (delayedDevice === "peer") {
+      pending.push(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: [] }));
+    } else {
+      pending.push(...frames);
+    }
+    return [];
+  };
+  const app = await open("./fixtures/libraryApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+  await app.waitFor("On Desktop");
+  return { app, host, pending, release: () => app.host.send("openbitfun.obpFrames", pending.splice(0)) };
+}
+
+for (const [tab, command, item, row, reload, mutation] of [
+  ["agents", "list_subagents", "agent", "HelperSub", "agents-reload", "delete_subagent"],
+  ["skills", "get_skill_configs", "skill", "user::openbitfun::reviewer", "skills-refresh", "delete_skill"],
+] as const) {
+  test(`switching ${tab} back during a slow peer read never offers the previous device's actions`, async () => {
+    const { app, host, pending, release } = await openLibraryWithDelayedReply(command, "peer");
+    const actions = `label:${item}-actions-${row}`;
+    await app.press("library-tab-" + tab);
+    await app.waitFor(actions);
+    await app.press("library-scope-chip");
+    await app.press("library-scope-peer");
+    await app.waitFor("On Laptop");
+    await app.waitUntil(() => pending.length > 0);
+    const staleMenu = app.shows(actions);
+    if (staleMenu) {
+      await app.press(actions);
+      await app.press(`label:${item}-menu-delete-${row}`);
+      await app.press(item + "-delete-confirm");
+    }
+    await app.press("library-scope-chip");
+    await app.press("library-scope-desktop");
+    await app.waitFor("On Desktop");
+    await release();
+    const writes = host.fleetCalls.filter(call => call.command === mutation).map(call => call.target);
+    expect({ staleMenu, writes, ready: app.enabled(reload) }).toEqual({ staleMenu: false, writes: [], ready: true });
+    await app.waitFor(actions);
+  });
+
+  test(`refreshing ${tab} on the same device keeps loaded rows usable`, async () => {
+    const { app, pending, release } = await openLibraryWithDelayedReply(command, "desktop");
+    const actions = `label:${item}-actions-${row}`;
+    await app.press("library-tab-" + tab);
+    await app.waitUntil(() => pending.length > 0);
+    await release();
+    await app.waitFor(actions);
+    await app.press(reload);
+    await app.waitUntil(() => pending.length > 0);
+    expect(app.enabled(actions)).toBe(true);
+    await release();
+    await app.waitUntil(() => app.enabled(reload));
+    await app.press(actions);
+    await app.waitFor(`label:${item}-menu-delete-${row}`);
+  });
+}
+
+test("closing an Agent inspector keeps its delayed details out of a new draft", async () => {
+  const { app, pending, release } = await openLibraryWithDelayedReply("get_custom_agent_detail");
+  await app.press("library-tab-agents");
+  await app.press("agent-configure-Reviewer");
+  expect(pending.length).toBeGreaterThan(0);
+  await app.press("agent-builder-close");
+  await app.press("agents-create-bot");
+  await app.type("builder-name-input", "My agent");
+  await release();
+  expect(app.value("builder-name-input")).toBe("My agent");
+  expect(app.value("builder-prompt-input")).toBe("");
+});
+
+test("editing a skill folder invalidates the previous path's in-flight validation", async () => {
+  const { app, pending, release } = await openLibraryWithDelayedReply("validate_skill_path");
+  await app.press("library-tab-skills");
+  await app.press("skills-install-folder-toggle");
+  await app.type("skill-folder-path-input", "/tmp/my-skill");
+  await app.press("skill-folder-validate");
+  expect(pending.length).toBeGreaterThan(0);
+  await app.clear("skill-folder-path-input");
+  await app.type("skill-folder-path-input", "/tmp/invalid-skill");
+  await release();
+  expect(app.enabled("skill-folder-install")).toBe(false);
+  expect(app.shows("Validated folder skill.")).toBe(false);
+  expect(app.enabled("skill-folder-validate")).toBe(true);
+});
+
+test("a validated skill folder cannot enable installation on another device", async () => {
+  const { app, release } = await openLibraryWithDelayedReply("validate_skill_path");
+  await app.press("library-tab-skills");
+  await app.press("skills-install-folder-toggle");
+  await app.type("skill-folder-path-input", "/tmp/my-skill");
+  await app.press("skill-folder-validate");
+  await release();
+  await app.waitUntil(() => app.enabled("skill-folder-install"));
+  await app.press("skill-folder-close");
+  await app.press("library-scope-chip");
+  await app.press("library-scope-peer");
+  await app.waitFor("On Laptop");
+  await app.press("skills-install-folder-toggle");
+  expect(app.enabled("skill-folder-install")).toBe(false);
+  expect(app.shows("Validated folder skill.")).toBe(false);
+});
+
+test("a delayed local skill validation cannot displace a remote workspace's newer validation", async () => {
+  const mock = createAgentsSkillsBackend();
+  const host = fleetObpHost({ ...mock.base, handlers: mock.handlers }, { fleet: null });
+  const pending: string[] = [];
+  const send = host.handlers["openbitfun.obpSend"]!;
+  host.handlers["openbitfun.obpSend"] = data => {
+    const frames = send(data) as string[];
+    const { params } = JSON.parse((data as { frame: string }).frame);
+    if (params?.command !== "validate_skill_path" || params.args?.workspaceId !== "workspace-1") return frames;
+    pending.push(...frames);
+    return [];
+  };
+  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+  await openLibraryTab(app, "skills");
+  await app.press("skills-install-folder-toggle");
+  await app.type("skill-folder-path-input", "/tmp/my-skill");
+  await app.press("skill-folder-validate");
+  expect(pending.length).toBeGreaterThan(0);
+  await app.press("skill-folder-close");
+  await showDevices(app);
+  await app.hover("id:sidebar-workspace-row-workspace-2");
+  await app.press("sidebar-new-session-workspace-2");
+  await openLibraryTab(app, "skills");
+  await app.press("skills-install-folder-toggle");
+  await app.waitFor("Project-scope installation is unavailable for remote workspaces.");
+  expect(app.value("skill-folder-path-input")).toBe("");
+  await app.type("skill-folder-path-input", "/tmp/invalid-skill");
+  await app.press("skill-folder-validate");
+  await app.waitFor("The folder must contain a SKILL.md file.");
+  await app.host.send("openbitfun.obpFrames", pending);
+  expect(app.enabled("skill-folder-install")).toBe(false);
+  expect(app.shows("Validated folder skill.")).toBe(false);
+  expect(app.shows("The folder must contain a SKILL.md file.")).toBe(true);
+});
+
+test("Home and Library start a new Agent with the same tool permissions on first use", async () => {
+  const mock = createAgentsSkillsBackend();
+  const app = await open("./fixtures/windowsCaptionApp.tsx", {
+    ...DESKTOP, platform: "windows", host: { handlers: mock.handlers },
+  });
+  await app.press("nav-overview");
+  await app.press("New agent");
+  await app.waitFor("builder-tool-Read");
+  const tools = () => ["Read", "Write", "Edit", "Grep", "Glob", "Bash", "LS", "AgentSpawn"]
+    .map(tool => app.accessibility(`id:builder-tool-${tool}`)?.checked);
+  const fromHome = tools();
+  await app.press("agent-builder-close");
+  await app.press("agents-create-bot");
+  await app.waitFor("builder-tool-Read");
+  const fromLibrary = tools();
+  expect(fromLibrary).toContain("true");
+  expect(fromHome).toEqual(fromLibrary);
+});
+
 test("AgentsScene loads catalog with exact raw flags, filters, and Start Thread switches to Sessions", async () => {
   const mock = createAgentsSkillsBackend();
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: mock.handlers } });

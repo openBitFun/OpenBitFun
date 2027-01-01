@@ -1,5 +1,6 @@
 use super::*;
 use crate::client::execution::tests::Journal;
+use crate::client::manager::steering::SteerIfRunningParams;
 use openbitfun_core::agentic::{
     coordination::{set_global_scheduler, ConversationCoordinator},
     events::{EventQueue, EventRouter},
@@ -338,15 +339,15 @@ async fn live_acp_delegation() -> OpenBitFunResult<()> {
             .await?
     } else {
         service
-            .admit_dialog_turn(
-                "parent-session",
-                "turn",
-                "parent",
-                &prompt,
-                &prompt,
-                None,
-                None,
-            )
+            .admit_dialog_turn(AdmitDialogTurnParams {
+                session: "parent-session",
+                turn: "turn",
+                client: "parent",
+                input: &prompt,
+                original_input: &prompt,
+                metadata: None,
+                storage: None,
+            })
             .await
             .map_err(OpenBitFunError::service)?;
         let mut response = String::new();
@@ -354,14 +355,16 @@ async fn live_acp_delegation() -> OpenBitFunResult<()> {
         let (spawned, mut ready) = tokio::sync::watch::channel(false);
         let marker = Uuid::new_v4().simple().to_string()[..10].to_owned();
         let prompt_stream = service.prompt_agent_stream(
-            "parent",
-            prompt,
-            Some(workspace_dir.display().to_string()),
-            None,
-            "parent-session".into(),
-            Some("turn"),
-            None,
-            Some(180),
+            PromptAgentStreamParams {
+                client_id: "parent",
+                prompt,
+                workspace_path: Some(workspace_dir.display().to_string()),
+                remote_connection_id: None,
+                openbitfun_session_id: "parent-session".into(),
+                admitted_turn: Some("turn"),
+                session_storage_path: None,
+                timeout_seconds: Some(180),
+            },
             |event| {
                 match event {
                     AcpClientStreamEvent::AgentText(text) => response.push_str(&text),
@@ -386,15 +389,15 @@ async fn live_acp_delegation() -> OpenBitFunResult<()> {
                     .unwrap();
                 let text = format!("请继续完成刚才的委派任务，最终回复末尾加上校验码 {marker}");
                 let (turn, event) = service
-                    .steer_if_running(
-                        "parent-session",
-                        "parent",
-                        "followup",
-                        &text,
-                        None,
-                        Some(ChatInputSendDuringTurn::Immediate),
-                        false,
-                    )
+                    .steer_if_running(SteerIfRunningParams {
+                        session: "parent-session",
+                        client: "parent",
+                        id: "followup",
+                        text: &text,
+                        display: None,
+                        policy: Some(ChatInputSendDuringTurn::Immediate),
+                        has_context: false,
+                    })
                     .await
                     .unwrap()
                     .unwrap();

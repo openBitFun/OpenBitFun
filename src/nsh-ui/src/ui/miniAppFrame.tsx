@@ -52,17 +52,15 @@ import {
   startSpaceDraft,
 } from "../spaceViewStore";
 import {
-  loadSpaces,
+  createAuxSpaceCatalog,
   localizedSpace,
   openSpaceWindow,
   spaceOpening,
-  spaceInCurrentCatalog,
   spacePermissionBadges,
   spaces,
-  spacesBusy,
-  spacesError,
   spacesCatalogDevice,
   stopSpaceWorker,
+  type SpaceMeta,
 } from "../spacesStore";
 import { pinnedSpaceIds, setSpacePinned, spacePinsReady } from "../spaceNavigationStore";
 import { SPACE_FRAME_SHIM, type SpaceFrameSession } from "../spaceFrame";
@@ -779,14 +777,15 @@ function pageMenuItems(): DropdownMenuItem[] {
       onSelect: () => dockOpenSpaceInAuxPane(),
     });
   }
-  if (spaceWindowAvailable()) {
+  const session = spaceSession();
+  if (spaceWindowAvailable() && session) {
     items.push({
       id: "window",
       label: tr("spaces.openWindow"),
       icon: "external-link",
       disabled: spaceOpening() !== null,
       accessibilityLabel: "space-page-open-window",
-      onSelect: () => void openSpaceWindow(current.appId),
+      onSelect: () => void openSpaceWindow(current.appId, { deviceId: current.deviceId, session }),
     });
   }
   const owner = current.deviceId;
@@ -825,7 +824,11 @@ function pageMenuItems(): DropdownMenuItem[] {
     },
   );
   if (current.needsDevice && fleetActive()) {
-    for (const deviceId of current.devices.filter(id => id && id !== current.deviceId)) {
+    for (const deviceId of current.devices.filter(id => {
+      if (!id || id === current.deviceId) return false;
+      const dev = fleetDeviceById(id);
+      return !dev || dev.state === "online";
+    })) {
       items.push({
         id: `run-${deviceId}`,
         label: tr("spaces.p4.runOn", { device: deviceLabel(deviceId) || deviceId }),
@@ -989,18 +992,21 @@ export function SpacePage(props: { permissionLabel: (id: string) => string }) {
  */
 export function MiniAppAuxPane() {
   const agentOpen = signal(false);
-  if (spaces().length === 0 && !spacesBusy()) {
-    void loadSpaces();
-  }
+  const { result: catalog, retry } = createAuxSpaceCatalog(toolDeviceId);
+  const openItem = (item: SpaceMeta) => {
+    // The switcher menu may outlive the device that supplied its rows.
+    if (!catalog().items.includes(item)) return;
+    openSpaceInAuxPane({ appId: item.id, name: localizedSpace(item).name, deviceId: toolDeviceId() });
+  };
   const switcherItems = (): DropdownMenuItem[] =>
-    spaces().map(item => {
+    catalog().items.map(item => {
       const copy = localizedSpace(item);
       return {
         id: `aux-space-${item.id}`,
         label: copy.name,
         icon: spaceIconName(item.icon),
         accessibilityLabel: `aux-space-pick-${item.id}`,
-        onSelect: () => openSpaceInAuxPane({ appId: item.id, name: copy.name, deviceId: toolDeviceId() }),
+        onSelect: () => openItem(item),
       };
     });
 
@@ -1008,7 +1014,7 @@ export function MiniAppAuxPane() {
     <View
       testID="miniapp-aux-pane"
       accessibilityLabel="miniapp-aux-pane"
-      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}
     >
       <If
         when={openSpace() && spaceSession() && spaceHostMode() === "aux" ? { current: openSpace()!, session: spaceSession()! } : null}
@@ -1023,20 +1029,20 @@ export function MiniAppAuxPane() {
                   style={{ paddingHorizontal: space.sm, marginRight: -space.sm }}
                   accessibilityLabel="aux-space-browse-library" onPress={() => openLibrary("spaces")} />
               </View>
-              <If when={spacesError()}>
+              <If when={catalog().error}>
                 {error => <InlineBanner tone="danger" message={localizeHostError(error())}
-                  actionLabel={tr("common.retry")} onAction={() => void loadSpaces()} />}
+                  actionLabel={tr("common.retry")} onAction={retry} />}
               </If>
-              <If when={spacesBusy() && spaces().length === 0}>
+              <If when={catalog().busy && catalog().items.length === 0}>
                 <View style={{ paddingVertical: space.lg, alignItems: "center" }}>
                   <Spinner size={space.lg} />
                 </View>
               </If>
-              <If when={!spacesBusy() && !spacesError() && spaces().length === 0}>
+              <If when={!catalog().busy && !catalog().error && catalog().items.length === 0}>
                 <Text style={textStyle("smallBody", { color: palette().textSecondary })}>{tr("spaces.emptyTitle")}</Text>
               </If>
-              <If when={spaces().length > 0}>
-                <ResourceList items={spaces()} keyOf={item => item.id} accessibilityLabel="aux-space-list">
+              <If when={catalog().items.length > 0}>
+                <ResourceList items={catalog().items} keyOf={item => item.id} accessibilityLabel="aux-space-list">
                   {item => {
                     const copy = () => localizedSpace(item());
                     return (
@@ -1046,7 +1052,7 @@ export function MiniAppAuxPane() {
                         description={copy().description || tr("common.noDescription")}
                         leading={<SpaceIcon icon={item().icon} size={space.lg} color={palette().textSecondary} />}
                         trailing={<Icon name="chevron-right" size={space.md} color={palette().textMuted} />}
-                        onOpen={() => openSpaceInAuxPane({ appId: item().id, name: copy().name, deviceId: toolDeviceId() })}
+                        onOpen={() => openItem(item())}
                       />
                     );
                   }}
@@ -1069,8 +1075,8 @@ export function MiniAppAuxPane() {
                 borderColor: palette().borderSubtle,
               }}
             >
-              <SpaceIcon icon={pair().current.deviceId === spacesCatalogDevice()
-                ? spaceInCurrentCatalog(pair().current.appId)?.icon ?? "layout-grid" : "layout-grid"} size={space.lg} color={palette().textSecondary} />
+              <SpaceIcon icon={pair().current.deviceId === toolDeviceId()
+                ? catalog().items.find(item => item.id === pair().current.appId)?.icon ?? "layout-grid" : "layout-grid"} size={space.lg} color={palette().textSecondary} />
               <Text
                 style={{
                   ...textStyle("label", { color: palette().text }),

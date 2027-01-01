@@ -133,7 +133,7 @@ pub static BUILTIN_APPS: &[BuiltinMiniAppBundle] = &[
     },
     BuiltinMiniAppBundle {
         id: "builtin-regex-playground",
-        version: 17,
+        version: 18,
         meta_json: include_str!("builtin/assets/regex-playground/meta.json"),
         html: include_str!("builtin/assets/regex-playground/index.html"),
         css: include_str!("builtin/assets/regex-playground/style.css"),
@@ -153,7 +153,7 @@ pub static BUILTIN_APPS: &[BuiltinMiniAppBundle] = &[
     },
     BuiltinMiniAppBundle {
         id: "builtin-ppt-live",
-        version: 264,
+        version: 267,
         meta_json: include_str!("builtin/assets/ppt-live/meta.json"),
         html: include_str!("builtin/assets/ppt-live/index.html"),
         css: include_str!("builtin/assets/ppt-live/style.css"),
@@ -584,7 +584,12 @@ mod tests {
         assert!(adapter_source.contains("protocol: 'files'"));
         assert!(adapter_source.contains("appDataWorkspace: options.appDataWorkspace"));
         assert!(!adapter_source.contains("model: options.model"));
-        assert!(adapter_source.contains("displayText: options.displayText"));
+        assert!(
+            adapter_source.contains("const displayText = options.displayText || input.instruction")
+        );
+        assert!(app
+            .ui_js
+            .contains("const displayText = options.displayText || input.instruction"));
         assert!(app.ui_js.contains("payload?.displayText"));
         assert!(app
             .ui_js
@@ -593,7 +598,8 @@ mod tests {
         assert!(app.ui_js.contains("generationRetryDisplayText"));
         assert!(app
             .ui_js
-            .contains("return submitInstruction(text2, displayText, payload?.imageContexts)"));
+            .contains("return submitInstruction(text2, displayText, payload?.imageContexts, {"));
+        assert!(app.ui_js.contains("sessionId: targetSessionId || void 0"));
         assert!(adapter_source.contains("imageContexts: options.imageContexts"));
         assert!(app.ui_js.contains("project.json"));
         assert!(app.ui_js.contains("slides/slide-"));

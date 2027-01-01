@@ -10,7 +10,7 @@ use openbitfun_config_contracts::custom_theme::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -58,7 +58,7 @@ pub enum SkinMediaTransferRequest {
     },
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum StoredMedia {
     Icon,
     Image,
@@ -245,7 +245,7 @@ struct Uploads {
 
 // A range or chunk read verifies the selection twice. Keep only the current
 // validated projection, keyed by both selection and the exact persisted seed.
-// Even a partial account sync can remove a seed before updating the selection.
+// A legacy partial sync may have removed a seed before updating the selection.
 struct SelectedSkin {
     id: String,
     index: usize,
@@ -430,6 +430,63 @@ impl ConfigService {
         self.skin_media.check_access(preferences, src).await
     }
 
+    /// Remove local skin image, video, and icon files that were referenced
+    /// before a committed appearance edit and are no longer referenced by any
+    /// remaining saved theme. Walks raw JSON so unrecognized future-schema
+    /// theme seeds also protect their assets, and ignores newly staged files
+    /// that were never in `previous_appearance`.
+    pub async fn prune_unreferenced_skin_assets(&self, previous_appearance: &Value) {
+        let Some(previous_themes) = previous_appearance.get("generated_themes") else {
+            return;
+        };
+        let mut candidates = BTreeSet::new();
+        collect_skin_asset_refs(previous_themes, &mut candidates);
+        if candidates.is_empty() {
+            return;
+        }
+        let live_refs = {
+            let manager = self.manager.read().await;
+            let mut live = BTreeSet::new();
+            for seed in &manager.get_config().appearance.generated_themes {
+                collect_skin_asset_refs(seed, &mut live);
+            }
+            live
+        };
+        let stale: Vec<(StoredMedia, String)> = candidates
+            .into_iter()
+            .filter(|asset| !live_refs.contains(asset))
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        {
+            let mut indexes = self.skin_media.indexes.lock().await;
+            indexes.retain(|entry| {
+                !stale
+                    .iter()
+                    .any(|(kind, digest)| entry.src == format!("skin-{}:{digest}", kind.kind()))
+            });
+        }
+        for (kind, digest) in stale {
+            let Ok(dir) = kind.directory(self, false).await else {
+                continue;
+            };
+            let path = dir.join(&digest);
+            match fs::remove_file(&path).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    log::debug!(
+                        "Failed to prune unreferenced skin asset: kind={}, digest={}, error={}",
+                        kind.kind(),
+                        digest,
+                        error
+                    );
+                }
+            }
+        }
+    }
+
     async fn selected_path(&self, src: &str) -> OpenBitFunResult<PathBuf> {
         let (kind, _) = StoredMedia::parse(src)?;
         self.check_selected_skin_media(src).await?;
@@ -571,7 +628,7 @@ impl ConfigService {
         src: &str,
         offset: u64,
     ) -> OpenBitFunResult<(&'static str, String, Option<u64>, u64)> {
-        if offset % CHUNK as u64 != 0 {
+        if !offset.is_multiple_of(CHUNK as u64) {
             return Err(OpenBitFunError::validation(INVALID_OFFSET));
         }
         let path = self.selected_path(src).await?;
@@ -805,6 +862,27 @@ fn video_mime(reader: &mut (impl Read + Seek), len: u64) -> OpenBitFunResult<&'s
         return Ok("video/webm");
     }
     Err(OpenBitFunError::validation(INVALID_VIDEO))
+}
+
+fn collect_skin_asset_refs(value: &Value, refs: &mut BTreeSet<(StoredMedia, String)>) {
+    match value {
+        Value::String(text) => {
+            if let Ok((kind, digest)) = StoredMedia::parse(text) {
+                refs.insert((kind, digest.to_owned()));
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_skin_asset_refs(item, refs);
+            }
+        }
+        Value::Object(map) => {
+            for entry in map.values() {
+                collect_skin_asset_refs(entry, refs);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -1111,5 +1189,72 @@ mod tests {
             .require_skin_video("skin-video:../config")
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn prune_unreferenced_skin_assets_removes_orphans_while_preserving_shared_future_and_staged_files(
+    ) {
+        let (service, root) = test_service("skin-media-prune").await;
+        let distinct_video = |tag: u8| {
+            let mut bytes = movie(b"vide");
+            *bytes.last_mut().unwrap() = tag;
+            bytes
+        };
+        let orphan_video = service.save_skin_video(distinct_video(1)).await.unwrap();
+        let shared_video = service.save_skin_video(distinct_video(2)).await.unwrap();
+        let future_video = service.save_skin_video(distinct_video(3)).await.unwrap();
+        let staged_video = service.save_skin_video(distinct_video(4)).await.unwrap();
+        let icon_file = root.path().join("orphan.svg");
+        fs::write(
+            &icon_file,
+            r#"<svg viewBox="0 0 8 8"><circle cx="4" cy="4" r="3" /></svg>"#,
+        )
+        .await
+        .unwrap();
+        let orphan_icon = service.save_skin_icon_file(icon_file).await.unwrap();
+
+        let mut preferences = openbitfun_config_contracts::AppearanceConfig::default();
+        preferences
+            .save_custom_theme(&json!({
+                "name": "Alpha", "scheme": "dark", "background": "#101820", "accent": "#f0e060",
+                "skin": {
+                    "workspaceMedia": {"kind": "video", "src": orphan_video},
+                    "navigation": {"media": {"kind": "video", "src": shared_video}},
+                    "icons": {"plus": {"src": orphan_icon}}
+                }
+            }))
+            .unwrap();
+        let alpha_id = preferences.selection.clone();
+        preferences
+            .save_custom_theme(&json!({
+                "name": "Beta", "scheme": "dark", "background": "#121822", "accent": "#60e0f0",
+                "skin": {
+                    "media": {"kind": "video", "src": shared_video}
+                }
+            }))
+            .unwrap();
+        // Simulate a future-schema record whose fields this build cannot parse.
+        preferences.generated_themes.push(json!({
+            "name": "Future", "scheme": "dark", "background": "#111111", "accent": "#ffffff",
+            "skin": {"futureSlot": {"media": {"kind": "video", "src": future_video}}}
+        }));
+        service
+            .set_config("appearance", &preferences)
+            .await
+            .unwrap();
+        let previous: Value = service.get_config(Some("appearance")).await.unwrap();
+
+        preferences.delete_custom_theme(&alpha_id).unwrap();
+        service
+            .set_config("appearance", &preferences)
+            .await
+            .unwrap();
+        service.prune_unreferenced_skin_assets(&previous).await;
+
+        assert!(service.require_skin_video(&orphan_video).await.is_err());
+        assert!(service.require_skin_icon(&orphan_icon).await.is_err());
+        assert!(service.require_skin_video(&shared_video).await.is_ok());
+        assert!(service.require_skin_video(&future_video).await.is_ok());
+        assert!(service.require_skin_video(&staged_video).await.is_ok());
     }
 }

@@ -766,9 +766,7 @@ impl RoundRouterContext {
         {
             return None;
         }
-        let Some(handle) = self.pending_summary.take() else {
-            return None;
-        };
+        let handle = self.pending_summary.take()?;
         self.summary_update = None;
         let snapshot = self.active_summary.take();
         match handle.await {

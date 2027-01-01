@@ -11,8 +11,8 @@ const action = (theme: CustomTheme) => "id:appearance-delete-" + theme.id;
 const confirm = "id:appearance-delete-confirm";
 const cancel = "id:appearance-delete-cancel";
 
-function appearanceHost(selection: string, themes: CustomTheme[]) {
-  const backend = createBackend();
+function appearanceHost(selection: string, themes: CustomTheme[], accountSync?: Record<string, unknown>) {
+  const backend = createBackend({ accountSync });
   const state = { selection, themes, refuse: false, wait: undefined as Promise<void> | undefined };
   const deletes: unknown[] = [];
   const invoke = backend.handlers["openbitfun.invoke"];
@@ -43,7 +43,7 @@ test("desktop confirms the named theme, keeps selection on cancel and waits for 
   expect(app.shows("id:appearance-delete-openbitfun-dark")).toBe(false);
   expect(app.accessibility(action(dark))?.label).toBe("Delete “Evening”");
   await app.press(action(dark));
-  await app.waitFor("This will delete “Evening” here and on devices that sync your settings.");
+  await app.waitFor("This will delete “Evening” from this device only.");
   await app.waitFor("You’re using this theme. OpenBitFun will switch to the built-in Dark theme.");
   await app.press(cancel);
   expect(deletes).toEqual([]);
@@ -72,13 +72,14 @@ test("desktop confirms the named theme, keeps selection on cancel and waits for 
 });
 
 test("phone can delete an inactive theme without leaving system mode and can retry a refused deletion", async () => {
-  const { host, state, deletes } = appearanceHost("system", [dark]);
+  const { host, state, deletes } = appearanceHost("system", [dark], { enabled: true, active: true, phase: "synced" });
   const app = await open("../App.tsx", { width: 390, height: 844, platform: "ios", host });
   await app.press("phone-account");
   await app.press("settings-compact-page-appearance");
   await app.waitFor(action(dark));
   expect(app.shows("appearance-swatch-" + dark.id)).toBe(false);
   await app.press(action(dark));
+  await app.waitFor("Deleting “Evening” from this device may also affect devices that sync your settings.");
   expect(app.texts().some(text => text.includes("switch to the built-in"))).toBe(false);
   state.refuse = true;
   await app.press(confirm);

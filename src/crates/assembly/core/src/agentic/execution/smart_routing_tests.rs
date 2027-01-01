@@ -3,6 +3,7 @@ use crate::agentic::execution::round_executor::{
     tests::{retry_test_success, test_round_context, test_round_executor, RetryTestServer},
     ModelRoundLifecycle,
 };
+use crate::agentic::execution::ExecuteRoundWithLifecycleParams;
 use crate::infrastructure::ai::account_client_source::{
     AccountClient, AccountClientFuture, AccountClientSource,
 };
@@ -228,16 +229,16 @@ async fn smart_slot_overflow_reentry_keeps_the_economy_source_and_attempt_lifecy
         assert_eq!(context.prepared_model.is_some(), attempt == 0);
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            executor.execute_round_with_lifecycle(
-                client,
+            executor.execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                ai_client: client,
                 context,
-                vec![AIMessage::user("Smaller synthetic history".into())],
-                None,
-                None,
-                &mut lifecycle,
-                None,
-                None,
-            ),
+                ai_messages: vec![AIMessage::user("Smaller synthetic history".into())],
+                tool_definitions: None,
+                context_window: None,
+                lifecycle: &mut lifecycle,
+                session_manager: None,
+                pool_attempt: None,
+            }),
         )
         .await
         .expect("slot request deadline");

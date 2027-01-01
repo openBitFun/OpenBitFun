@@ -367,7 +367,7 @@ export async function invokeLocalViewer<T>(
  * playback token must never be forwarded to a remote host. */
 export async function invokeLocalThemeMedia<T>(
   connection: BackendConnection,
-  request: { action: "import" | "importIcon"; path: string } | { action: "open"; src: string } | { action: "release"; url: string },
+  request: { action: "import"; path: string } | { action: "open"; src: string } | { action: "release"; url: string },
 ): Promise<T> {
   if (connection.kind !== "native" || (request.action !== "release" && connection !== activeConnection())) {
     throw new Error("Local media requires the active desktop.");

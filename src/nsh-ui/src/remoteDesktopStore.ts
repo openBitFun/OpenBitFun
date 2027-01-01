@@ -15,7 +15,7 @@ import { controllerAccount } from "./controller/controllerStore";
 import { EVENTS_DROPPED_EVENT, type FleetEventsDropped } from "./fleetTypes";
 import { currentLocale, localizeHostError, tr } from "./i18n";
 import { resolvedScheme } from "./theme";
-import { pushToast } from "./ui/overlays";
+import { dismissToast, pushToast } from "./ui/overlays";
 
 export type RemoteDesktopCodec = "h264" | "hevc" | "vp9" | "vp8" | "av1" | "jpeg";
 export type RemoteDesktopCodecChoice = "auto" | RemoteDesktopCodec;
@@ -280,6 +280,92 @@ let desktopOpeningDeviceId: string | null = null;
 let pendingClosePromise: Promise<void> | null = null;
 let unlockSource: ReturnType<typeof backendConnection> | null = null;
 let unlockRead = 0;
+
+const REMOTE_DESKTOP_LAUNCH_TOAST_GROUP = "remote-desktop-launch";
+const DESKTOP_LAUNCH_TOAST_DELAY_MS = 150;
+const NATIVE_VIEWER_LAUNCH_TOAST_HOLD_MS = 3000;
+let launchToastSeq = 0;
+let launchToastId: string | null = null;
+let launchToastShowTimer: ReturnType<typeof setTimeout> | null = null;
+let launchToastHideTimer: ReturnType<typeof setTimeout> | null = null;
+
+function formatConnectingNotice(deviceName: string): string {
+  const clean = deviceName.trim();
+  return clean
+    ? tr("remoteDesktop.connectingToast", { device: clean })
+    : tr("remoteDesktop.connectingToastGeneric");
+}
+
+function clearLaunchToastTimers(): void {
+  if (launchToastShowTimer !== null) {
+    clearTimeout(launchToastShowTimer);
+    launchToastShowTimer = null;
+  }
+  if (launchToastHideTimer !== null) {
+    clearTimeout(launchToastHideTimer);
+    launchToastHideTimer = null;
+  }
+}
+
+function clearLaunchToast(seq?: number): void {
+  if (seq !== undefined && seq !== launchToastSeq) return;
+  clearLaunchToastTimers();
+  const id = launchToastId;
+  launchToastId = null;
+  if (id) dismissToast(id);
+}
+
+function showLaunchToastNow(seq: number, deviceName: string): void {
+  if (seq !== openSeq) return;
+  clearLaunchToastTimers();
+  if (launchToastSeq === seq && launchToastId !== null) return;
+  if (launchToastId !== null) {
+    const prev = launchToastId;
+    launchToastId = null;
+    dismissToast(prev);
+  }
+  launchToastSeq = seq;
+  let toastId = "";
+  toastId = pushToast({
+    message: formatConnectingNotice(deviceName),
+    tone: "info",
+    icon: "monitor",
+    persistent: true,
+    group: REMOTE_DESKTOP_LAUNCH_TOAST_GROUP,
+    testID: "remote-desktop-connecting-toast",
+    onDismiss: () => {
+      if (launchToastId === toastId) {
+        launchToastId = null;
+        clearLaunchToastTimers();
+      }
+    },
+  });
+  launchToastId = toastId || null;
+}
+
+function scheduleLaunchToast(seq: number, deviceName: string): void {
+  clearLaunchToast();
+  launchToastSeq = seq;
+  launchToastShowTimer = setTimeout(() => {
+    launchToastShowTimer = null;
+    showLaunchToastNow(seq, deviceName);
+  }, DESKTOP_LAUNCH_TOAST_DELAY_MS);
+}
+
+function holdNativeViewerLaunchToast(seq: number, deviceName: string): void {
+  if (seq !== openSeq) return;
+  // The native `openbitfun-rd` Flutter client is spawned as a separate process,
+  // so keep the connecting notice briefly until its OS window appears.
+  if (launchToastShowTimer !== null) {
+    showLaunchToastNow(seq, deviceName);
+  }
+  if (!launchToastId || launchToastSeq !== seq) return;
+  if (launchToastHideTimer !== null) clearTimeout(launchToastHideTimer);
+  launchToastHideTimer = setTimeout(() => {
+    launchToastHideTimer = null;
+    clearLaunchToast(seq);
+  }, NATIVE_VIEWER_LAUNCH_TOAST_HOLD_MS);
+}
 
 export function installRemoteDesktopClipboardAdapter(adapter: RemoteDesktopClipboardAdapter | null): void {
   clipboardAdapter = adapter ?? defaultClipboardAdapter;
@@ -883,7 +969,11 @@ export async function openRemoteDesktop(
 ): Promise<void> {
   if (!deviceId) return;
   if (!canOpenRemoteDesktop()) {
-    pushToast(tr("remoteDesktop.error.desktopControllerRequired"), "info");
+    pushToast({
+      message: tr("remoteDesktop.error.desktopControllerRequired"),
+      tone: "info",
+      group: REMOTE_DESKTOP_LAUNCH_TOAST_GROUP,
+    });
     return;
   }
   const port = controllerPort();
@@ -904,6 +994,7 @@ export async function openRemoteDesktop(
     return;
   }
   if (!port && !options?.forceReconnect && desktopOpeningDeviceId === deviceId) {
+    showLaunchToastNow(openSeq, deviceName);
     return;
   }
   const viewOnly =
@@ -945,6 +1036,7 @@ export async function openRemoteDesktop(
     } else {
       remoteDesktopOpen.set(false);
       remoteDesktopPhase.set("idle");
+      scheduleLaunchToast(seq, deviceName);
     }
   }
 
@@ -1088,6 +1180,7 @@ export async function openRemoteDesktop(
           if (meta.origin && meta.origin !== entryDeviceId()) return;
           if (payload?.viewerId !== res.viewerId) return;
           stopNativeViewerListener();
+          clearLaunchToast(seq);
           if (remoteDesktopNativeSession()?.viewerId === res.viewerId) {
             remoteDesktopNativeSession.set(null);
           }
@@ -1099,22 +1192,35 @@ export async function openRemoteDesktop(
         },
       );
       if (res.screenLocked) {
-        pushToast(tr("remoteDesktop.lockedHint"), "info");
+        clearLaunchToast(seq);
+        pushToast({
+          message: tr("remoteDesktop.lockedHint"),
+          tone: "info",
+          group: REMOTE_DESKTOP_LAUNCH_TOAST_GROUP,
+        });
+      } else {
+        holdNativeViewerLaunchToast(seq, deviceName);
       }
       return;
     }
 
+    clearLaunchToast(seq);
     remoteDesktopOpen.set(true);
     remoteDesktopWindowHost()?.open(formatWindowTitle(deviceName));
     mountViewer(deviceId, res.sessionId, res.viewerUrl);
 
     if (res.screenLocked) {
-      pushToast(tr("remoteDesktop.lockedHint"), "info");
+      pushToast({
+        message: tr("remoteDesktop.lockedHint"),
+        tone: "info",
+        group: REMOTE_DESKTOP_LAUNCH_TOAST_GROUP,
+      });
     }
   } catch (error) {
     if (!port && desktopOpeningDeviceId === deviceId) desktopOpeningDeviceId = null;
     if (seq !== openSeq) return;
     if (!port && !remoteDesktopOpen()) {
+      clearLaunchToast(seq);
       if (inputUnavailable(error) && !viewOnly) {
         remoteDesktopOpen.set(true);
         remoteDesktopWindowHost()?.open(formatWindowTitle(deviceName));
@@ -1122,7 +1228,11 @@ export async function openRemoteDesktop(
       } else {
         remoteDesktopPhase.set("idle");
         remoteDesktopError.set(formatRemoteDesktopError(error));
-        pushToast(formatRemoteDesktopError(error), "error");
+        pushToast({
+          message: formatRemoteDesktopError(error),
+          tone: "error",
+          group: REMOTE_DESKTOP_LAUNCH_TOAST_GROUP,
+        });
       }
       return;
     }
@@ -1132,6 +1242,7 @@ export async function openRemoteDesktop(
 
 export async function closeRemoteDesktop(options?: { keepWindow?: boolean; error?: string }): Promise<void> {
   openSeq++;
+  clearLaunchToast();
   desktopOpeningDeviceId = null;
   const connection = viewerConnection;
   viewerConnection = null;

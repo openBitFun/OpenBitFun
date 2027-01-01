@@ -1095,9 +1095,12 @@ test("Native Desktop dropping/pasting files, folders, and images into a peer ses
         transport: "dev",
       };
     }
+    if (action === "get_file_metadata" && request.path === stagedPdfUri) {
+      return { ok: true, value: { size: 2048, isFile: true }, transport: "dev" };
+    }
     if (action === "read_file_content") {
       readRequests.push(request);
-      return { ok: true, value: "PDF bytes", transport: "dev" };
+      return { ok: true, value: Buffer.alloc(2048).toString("base64"), transport: "dev" };
     }
     return baseInvoke(data);
   };
@@ -1155,6 +1158,8 @@ test("Native Desktop dropping/pasting files, folders, and images into a peer ses
   await app.waitFor("user-file-ref-architecture.pdf");
   await app.press("user-file-ref-architecture.pdf");
   await app.waitUntil(() => readRequests.some(r => r.filePath === stagedPdfUri));
+  expect(wire.fleetCalls.some(call => call.target === "dev-b" && call.command === "get_file_metadata"
+    && asRecord(call.args.request).path === stagedPdfUri)).toBe(true);
   expect(
     wire.fleetCalls.some(
       call =>

@@ -327,9 +327,7 @@ fn translate(
             }
         }
     }
-    let leaf = entries
-        .iter()
-        .rposition(|entry| is_history_leaf_entry(entry));
+    let leaf = entries.iter().rposition(is_history_leaf_entry);
     let Some(mut current) = leaf else {
         return Err("Claude Code session has no visible conversation".into());
     };

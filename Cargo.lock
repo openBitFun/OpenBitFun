@@ -6098,7 +6098,6 @@ dependencies = [
  "log",
  "obf-agent-core",
  "obf-agent-runtime",
- "openbitfun-agent-stream",
  "openbitfun-agent-tools",
  "openbitfun-core-types",
  "openbitfun-events",
@@ -6147,8 +6146,6 @@ dependencies = [
  "log",
  "obf-agent-runtime",
  "openbitfun-agent-tools",
- "openbitfun-core-types",
- "openbitfun-events",
  "serde",
  "serde_json",
  "tokio",
@@ -6998,7 +6995,6 @@ dependencies = [
  "chrono",
  "clap",
  "openbitfun-relay-service",
- "rpassword",
  "serde_json",
  "tokio",
  "tower-http",
@@ -7087,8 +7083,6 @@ dependencies = [
  "async-trait",
  "log",
  "obf-agent-runtime",
- "openbitfun-events",
- "openbitfun-runtime-ports",
  "serde",
  "serde_json",
  "thiserror 2.0.19",
@@ -7236,7 +7230,6 @@ dependencies = [
  "image 0.25.10",
  "keyring-core",
  "libc",
- "local-ip-address",
  "log",
  "mac_address",
  "md5 0.7.0",
@@ -9180,17 +9173,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rpassword"
-version = "7.5.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2da316a15f47e3d053de9cb2c439650bd8fa4aaeb9365f2e5f27f492ff73c196"
-dependencies = [
- "libc",
- "rtoolbox",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "rquickjs"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9255,16 +9237,6 @@ dependencies = [
  "signature 3.0.0",
  "spki 0.8.1",
  "zeroize",
-]
-
-[[package]]
-name = "rtoolbox"
-version = "0.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50a0e551c1e27e1731aba276dbeaeac73f53c7cd34d1bda485d02bd1e0f36844"
-dependencies = [
- "libc",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -11419,7 +11391,6 @@ dependencies = [
  "obf-agent-runtime",
  "openbitfun-agent-tools",
  "openbitfun-core-types",
- "openbitfun-events",
  "openbitfun-runtime-ports",
  "pdf-inspector",
  "readability-js",

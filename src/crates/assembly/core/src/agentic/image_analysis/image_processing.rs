@@ -262,8 +262,10 @@ mod input_model_tests {
             enabled: true,
             ..Default::default()
         };
-        let mut config = ServiceAIConfig::default();
-        config.models = vec![native, text];
+        let mut config = ServiceAIConfig {
+            models: vec![native, text],
+            ..ServiceAIConfig::default()
+        };
         assert!(validate_image_input_model(&config, "native", false).is_ok());
         let assert_config_error = |config: &ServiceAIConfig, reason: &str| {
             let error = validate_image_input_model(config, "text", true).unwrap_err();
@@ -341,8 +343,10 @@ mod input_model_tests {
             ..Default::default()
         };
 
-        let mut config = ServiceAIConfig::default();
-        config.models = vec![primary_vision, fast_vision, session_vision, text];
+        let mut config = ServiceAIConfig {
+            models: vec![primary_vision, fast_vision, session_vision, text],
+            ..ServiceAIConfig::default()
+        };
         config.default_models.primary = Some("primary-vision".into());
         config.default_models.fast = Some("fast-vision".into());
 

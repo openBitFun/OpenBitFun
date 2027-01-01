@@ -153,6 +153,28 @@ pub struct DeviceManager {
     token_revalidator_started: AtomicBool,
 }
 
+/// Arguments of [`DeviceManager::register`].
+pub struct RegisterDeviceParams<'a> {
+    pub user_id: &'a str,
+    pub device_id: &'a str,
+    pub auth_token: &'a str,
+    pub device_name: &'a str,
+    pub conn_id: ConnId,
+    pub tx: mpsc::Sender<OutboundMessage>,
+    pub force_close_tx: watch::Sender<bool>,
+}
+
+/// Arguments of [`DeviceManager::register_pending`].
+pub struct RegisterPendingDeviceParams<'a> {
+    pub user_id: &'a str,
+    pub device_id: &'a str,
+    pub auth_token: &'a str,
+    pub device_name: &'a str,
+    pub conn_id: ConnId,
+    pub tx: mpsc::Sender<OutboundMessage>,
+    pub force_close_tx: watch::Sender<bool>,
+}
+
 impl DeviceManager {
     pub fn next_connection_id(&self) -> ConnId {
         self.next_connection_id.fetch_add(1, Ordering::Relaxed)
@@ -177,16 +199,16 @@ impl DeviceManager {
     /// for the same `(user_id, device_id)` (reconnect). Returns the list of
     /// *other* online device ids in the account so the caller can push a
     /// presence update.
-    pub fn register(
-        &self,
-        user_id: &str,
-        device_id: &str,
-        auth_token: &str,
-        device_name: &str,
-        conn_id: ConnId,
-        tx: mpsc::Sender<OutboundMessage>,
-        force_close_tx: watch::Sender<bool>,
-    ) -> Vec<(String, String)> {
+    pub fn register(&self, params: RegisterDeviceParams<'_>) -> Vec<(String, String)> {
+        let RegisterDeviceParams {
+            user_id,
+            device_id,
+            auth_token,
+            device_name,
+            conn_id,
+            tx,
+            force_close_tx,
+        } = params;
         let _presence_guard = self.lock_presence();
         // Remove any stale conn mapping for this conn first.
         if let Some((_, (old_user, old_device))) = self.conn_to_device.remove(&conn_id) {
@@ -243,16 +265,16 @@ impl DeviceManager {
     /// Stage a connection while an async post-registration token check runs.
     /// It cannot receive routed messages or presence and cannot evict an
     /// already-authorized connection for the same physical device.
-    pub fn register_pending(
-        &self,
-        user_id: &str,
-        device_id: &str,
-        auth_token: &str,
-        device_name: &str,
-        conn_id: ConnId,
-        tx: mpsc::Sender<OutboundMessage>,
-        force_close_tx: watch::Sender<bool>,
-    ) {
+    pub fn register_pending(&self, params: RegisterPendingDeviceParams<'_>) {
+        let RegisterPendingDeviceParams {
+            user_id,
+            device_id,
+            auth_token,
+            device_name,
+            conn_id,
+            tx,
+            force_close_tx,
+        } = params;
         let _presence_guard = self.lock_presence();
         if let Some((_, previous)) = self.pending_connections.remove(&conn_id) {
             let _ = previous.force_close_tx.send(true);
@@ -706,12 +728,28 @@ mod tests {
         let tx = dummy_tx();
         let (close_tx_1, mut close_rx_1) = watch::channel(false);
 
-        mgr.register("user-1", "dev-1", "token-1", "A", 1, tx.clone(), close_tx_1);
+        mgr.register(RegisterDeviceParams {
+            user_id: "user-1",
+            device_id: "dev-1",
+            auth_token: "token-1",
+            device_name: "A",
+            conn_id: 1,
+            tx: tx.clone(),
+            force_close_tx: close_tx_1,
+        });
         assert_eq!(mgr.online_devices("user-1").len(), 1);
 
         // Reconnect with a new conn id.
         let (close_tx_2, _close_rx_2) = watch::channel(false);
-        mgr.register("user-1", "dev-1", "token-2", "A", 2, tx, close_tx_2);
+        mgr.register(RegisterDeviceParams {
+            user_id: "user-1",
+            device_id: "dev-1",
+            auth_token: "token-2",
+            device_name: "A",
+            conn_id: 2,
+            tx,
+            force_close_tx: close_tx_2,
+        });
         assert_eq!(mgr.online_devices("user-1").len(), 1);
         assert_eq!(mgr.conn_mapping(2), Some(("user-1".into(), "dev-1".into())));
         assert_eq!(mgr.conn_mapping(1), None);
@@ -732,7 +770,15 @@ mod tests {
         let mgr = DeviceManager::new();
         let (tx, _rx) = mpsc::channel(8);
         let (close_tx, mut close_rx) = watch::channel(false);
-        mgr.register("user-1", "dev-1", "token-1", "A", 1, tx, close_tx);
+        mgr.register(RegisterDeviceParams {
+            user_id: "user-1",
+            device_id: "dev-1",
+            auth_token: "token-1",
+            device_name: "A",
+            conn_id: 1,
+            tx,
+            force_close_tx: close_tx,
+        });
 
         assert!(mgr.disconnect_device("user-1", "dev-1"));
         assert!(mgr.conn_mapping(1).is_none());
@@ -746,7 +792,15 @@ mod tests {
         let mgr = DeviceManager::new();
         let (tx, _rx) = mpsc::channel(8);
         let (close_tx, mut close_rx) = watch::channel(false);
-        mgr.register("user-1", "dev-1", "active-token", "A", 1, tx, close_tx);
+        mgr.register(RegisterDeviceParams {
+            user_id: "user-1",
+            device_id: "dev-1",
+            auth_token: "active-token",
+            device_name: "A",
+            conn_id: 1,
+            tx,
+            force_close_tx: close_tx,
+        });
 
         assert!(!mgr.disconnect_device_if_token("user-1", "dev-1", "candidate-token"));
         assert_eq!(mgr.conn_mapping(1), Some(("user-1".into(), "dev-1".into())));
@@ -763,27 +817,27 @@ mod tests {
         let mgr = DeviceManager::new();
         let (active_tx, _active_rx) = mpsc::channel(8);
         let (active_close_tx, mut active_close_rx) = watch::channel(false);
-        mgr.register(
-            "user-1",
-            "dev-1",
-            "active-token",
-            "Active",
-            1,
-            active_tx,
-            active_close_tx,
-        );
+        mgr.register(RegisterDeviceParams {
+            user_id: "user-1",
+            device_id: "dev-1",
+            auth_token: "active-token",
+            device_name: "Active",
+            conn_id: 1,
+            tx: active_tx,
+            force_close_tx: active_close_tx,
+        });
 
         let (candidate_tx, _candidate_rx) = mpsc::channel(8);
         let (candidate_close_tx, mut candidate_close_rx) = watch::channel(false);
-        mgr.register_pending(
-            "user-1",
-            "dev-1",
-            "revoked-token",
-            "Candidate",
-            2,
-            candidate_tx,
-            candidate_close_tx,
-        );
+        mgr.register_pending(RegisterPendingDeviceParams {
+            user_id: "user-1",
+            device_id: "dev-1",
+            auth_token: "revoked-token",
+            device_name: "Candidate",
+            conn_id: 2,
+            tx: candidate_tx,
+            force_close_tx: candidate_close_tx,
+        });
 
         assert_eq!(mgr.connection_count(), 2);
         assert_eq!(
@@ -814,27 +868,27 @@ mod tests {
         let mgr = DeviceManager::new();
         let (old_tx, _old_rx) = mpsc::channel(8);
         let (old_close_tx, _old_close_rx) = watch::channel(false);
-        mgr.register(
-            "user-1",
-            "old-device",
-            "old-token",
-            "Old",
-            1,
-            old_tx,
-            old_close_tx,
-        );
+        mgr.register(RegisterDeviceParams {
+            user_id: "user-1",
+            device_id: "old-device",
+            auth_token: "old-token",
+            device_name: "Old",
+            conn_id: 1,
+            tx: old_tx,
+            force_close_tx: old_close_tx,
+        });
 
         let (current_tx, mut current_rx) = mpsc::channel(8);
         let (current_close_tx, _current_close_rx) = watch::channel(false);
-        mgr.register(
-            "user-1",
-            "current-device",
-            "current-token",
-            "Current",
-            2,
-            current_tx,
-            current_close_tx,
-        );
+        mgr.register(RegisterDeviceParams {
+            user_id: "user-1",
+            device_id: "current-device",
+            auth_token: "current-token",
+            device_name: "Current",
+            conn_id: 2,
+            tx: current_tx,
+            force_close_tx: current_close_tx,
+        });
         assert!(mgr.disconnect_device("user-1", "old-device"));
 
         // Model an older lifecycle task resuming after the replacement. It

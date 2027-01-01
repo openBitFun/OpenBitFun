@@ -531,6 +531,8 @@ fn noop_waker() -> Waker {
     unsafe fn drop(_: *const ()) {}
 
     static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, wake, wake_by_ref, drop);
+    // SAFETY: the vtable functions never read the data pointer and own no resource, so a null
+    // pointer satisfies the waker contract.
     unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
 }
 
@@ -591,6 +593,13 @@ fn miniapp_bridge_exposes_topic_session_lifecycle() {
 
     assert!(bridge.contains("agent.ensureSession"));
     assert!(bridge.contains("createSession:"));
+    assert!(bridge.contains("chat.bind"));
+    assert!(bridge.contains("chat.unbind"));
+    assert!(bridge.contains("chat.resolveSession"));
+    assert!(bridge.contains("chat.createSession"));
+    assert!(bridge.contains("chat.submitTurn"));
+    assert!(bridge.contains("chat.cancelTurn"));
+    assert!(bridge.contains("chat.getTurnText"));
     assert!(bridge.contains("chat.focusSession"));
     assert!(bridge.contains("chat.clearSession"));
     assert!(bridge.contains("chat.open"));
@@ -599,6 +608,8 @@ fn miniapp_bridge_exposes_topic_session_lifecycle() {
     assert!(bridge.contains("chat.sendMessage"));
     assert!(bridge.contains("getHostMode:"));
     assert!(bridge.contains("onHostModeChange:"));
+    assert!(bridge.contains("onSessionBound:"));
+    assert!(bridge.contains("onOpenScope:"));
     assert!(bridge.contains("_chatUserMessagePending"));
     assert!(bridge.contains("chat.completeUserMessage"));
 }

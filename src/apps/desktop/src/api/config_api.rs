@@ -94,7 +94,6 @@ mod skin_playback;
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub enum LocalThemeMediaRequest {
     Import { path: std::path::PathBuf },
-    ImportIcon { path: std::path::PathBuf },
     Open { src: String },
     Release { url: String },
 }
@@ -115,17 +114,6 @@ pub async fn theme_media_local(
                 .config_service
                 .import_skin_media_file(path)
                 .await
-                .map_err(|error| error.to_string())
-        }
-        LocalThemeMediaRequest::ImportIcon { path } => {
-            if !path.is_absolute() {
-                return Err("Choose a local icon file".into());
-            }
-            state
-                .config_service
-                .save_skin_icon_file(path)
-                .await
-                .map(Value::String)
                 .map_err(|error| error.to_string())
         }
         LocalThemeMediaRequest::Open { src } => skin_playback::open(&state.config_service, &src)
@@ -233,49 +221,6 @@ pub async fn get_configs(
 
     startup_trace.record_command_elapsed("get_configs", Some(&trace_target), trace_started);
     Ok(configs)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn set_config_keeps_legacy_requests_and_accepts_an_explicit_model_snapshot() {
-        let legacy: SetConfigRequest = serde_json::from_value(serde_json::json!({
-            "path": "ai.models", "value": []
-        }))
-        .unwrap();
-        assert!(legacy.expected_models.is_none());
-        let guarded: SetConfigRequest = serde_json::from_value(serde_json::json!({
-            "path": "ai.models", "value": [], "expectedModels": [{"id":"old"}]
-        }))
-        .unwrap();
-        assert_eq!(
-            guarded.expected_models,
-            Some(serde_json::json!([{"id":"old"}]))
-        );
-    }
-
-    #[test]
-    fn recognizes_expected_config_path_not_found_errors() {
-        let error = OpenBitFunError::NotFound(
-            "Config path 'ai.review_team_rate_limit_status' not found".to_string(),
-        );
-
-        assert!(is_expected_config_path_not_found(
-            &error,
-            Some("ai.review_team_rate_limit_status"),
-        ));
-        assert!(!is_expected_config_path_not_found(
-            &error,
-            Some("ai.review_teams.default"),
-        ));
-        assert!(!is_expected_config_path_not_found(&error, None));
-        assert!(!is_expected_config_path_not_found(
-            &OpenBitFunError::config("Config path 'ai.review_team_rate_limit_status' not found"),
-            Some("ai.review_team_rate_limit_status"),
-        ));
-    }
 }
 
 // @backend-command
@@ -644,5 +589,48 @@ pub async fn canonicalize_agent_profile_configs(
             error!("Failed to canonicalize agent profile configs: {}", e);
             Err(format!("Failed to canonicalize agent profile configs: {}", e))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_config_keeps_legacy_requests_and_accepts_an_explicit_model_snapshot() {
+        let legacy: SetConfigRequest = serde_json::from_value(serde_json::json!({
+            "path": "ai.models", "value": []
+        }))
+        .unwrap();
+        assert!(legacy.expected_models.is_none());
+        let guarded: SetConfigRequest = serde_json::from_value(serde_json::json!({
+            "path": "ai.models", "value": [], "expectedModels": [{"id":"old"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            guarded.expected_models,
+            Some(serde_json::json!([{"id":"old"}]))
+        );
+    }
+
+    #[test]
+    fn recognizes_expected_config_path_not_found_errors() {
+        let error = OpenBitFunError::NotFound(
+            "Config path 'ai.review_team_rate_limit_status' not found".to_string(),
+        );
+
+        assert!(is_expected_config_path_not_found(
+            &error,
+            Some("ai.review_team_rate_limit_status"),
+        ));
+        assert!(!is_expected_config_path_not_found(
+            &error,
+            Some("ai.review_teams.default"),
+        ));
+        assert!(!is_expected_config_path_not_found(&error, None));
+        assert!(!is_expected_config_path_not_found(
+            &OpenBitFunError::config("Config path 'ai.review_team_rate_limit_status' not found"),
+            Some("ai.review_team_rate_limit_status"),
+        ));
     }
 }

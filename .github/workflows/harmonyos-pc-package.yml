@@ -37,7 +37,9 @@ jobs:
           persist-credentials: false
       - name: Use the workflow's HarmonyOS version helper and tests
         if: inputs.version == '2.0.0-preview.2'
-        run: cp .release-tools/scripts/ci/harmonyos-pc-package{,.test}.mjs scripts/ci/
+        run: |
+          cp .release-tools/scripts/release-channel.mjs scripts/
+          cp .release-tools/scripts/ci/harmonyos-pc-package{,.test}.mjs scripts/ci/
       - name: Free space for the cross compiler and Rust build
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
       - uses: actions/setup-java@v5
@@ -63,7 +65,7 @@ jobs:
           pnpm install --frozen-lockfile
           bun install --cwd src/apps/extension-host --frozen-lockfile
       - name: Project and verify the Preview build version
-        if: inputs.version == '2.0.0-preview.2'
+        if: startsWith(inputs.version, '2.0.0-preview.')
         run: |
           node scripts/set-build-version.mjs --version "$RELEASE_VERSION"
           node scripts/verify-release-version-sync.mjs --version "$RELEASE_VERSION"

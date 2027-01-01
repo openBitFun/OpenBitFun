@@ -4,6 +4,7 @@ use crate::agentic::persistence::PersistenceManager;
 use crate::agentic::session::revert::{
     SessionRevertPhase, SessionRevertState, SESSION_REVERT_SCHEMA_VERSION,
 };
+use crate::agentic::CompleteDialogTurnParams;
 use crate::service::session::{DialogTurnData, SessionContextUsage, SessionContextUsageSource};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -93,15 +94,15 @@ async fn current_context_estimate_reads_temporary_turns_caches_and_compression_o
             .unwrap();
         if index == 0 {
             manager
-                .complete_dialog_turn(
-                    id,
-                    &turn_id,
-                    "Answer".into(),
-                    &[],
-                    Default::default(),
-                    Some("stop".into()),
-                    Some(true),
-                )
+                .complete_dialog_turn(CompleteDialogTurnParams {
+                    session_id: id,
+                    turn_id: &turn_id,
+                    final_response: "Answer".into(),
+                    new_messages: &[],
+                    stats: Default::default(),
+                    finish_reason: Some("stop".into()),
+                    has_final_response: Some(true),
+                })
                 .await
                 .unwrap();
             manager.reset_session_state_if_processing(id, &turn_id);

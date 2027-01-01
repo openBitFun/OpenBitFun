@@ -5,7 +5,7 @@
 // `workspaceId`. Keep those names as they are; they are the host contract.
 
 import { Buffer } from "buffer";
-import type { SkinMediaRegion, SkinRegion } from "./theme";
+import type { SkinMediaRegion } from "./theme";
 import {
   backendConnection,
   entryDeviceId,
@@ -34,10 +34,21 @@ export interface WorkspaceRecord {
   lastAccessed?: number;
 }
 
+export interface MiniAppSessionBindingMetadata {
+  appId: string;
+  scopeId?: string;
+  title?: string;
+  workspaceSubdir?: string;
+}
+
 export interface SessionSummary {
   sessionId: string;
   sessionName: string;
-  customMetadata?: { importedFrom?: string; externalHistoryMode?: string };
+  customMetadata?: {
+    importedFrom?: string;
+    externalHistoryMode?: string;
+    miniappBinding?: MiniAppSessionBindingMetadata;
+  };
   createdAt?: number;
   /** Real Rust `SessionMetadata.lastActiveAt` timestamp (ms). */
   lastActiveAt?: number;
@@ -588,28 +599,6 @@ export function deleteEntryTheme(id: string) {
   }, route));
 }
 
-/** Ask the entry for the names it can edit only when the icon picker opens. */
-export async function entryThemeIconNames(): Promise<string[]> {
-  const result = await withEntryConfig(route => invokeCommand<{
-    capability: { options: Array<{ id: string; valueSchema?: { properties?: { name?: { enum?: string[] } } } }> };
-  }>("product_control_invoke", {
-    action: "get", capabilityId: "setting.application.appearance", source: "gui",
-  }, route));
-  return result.capability.options.find(option => option.id === "theme-icon")?.valueSchema?.properties?.name?.enum ?? [];
-}
-
-export function setEntryThemeIcon(id: string, region: SkinRegion, name: string, path: string | null, sameHost: () => boolean) {
-  return withEntryConfig(async route => {
-    if (!sameHost()) throw new Error("The settings connection changed.");
-    const src = path === null ? null : await invokeLocalThemeMedia<string>(backendConnection(), { action: "importIcon", path });
-    if (!sameHost() || (path !== null && !src)) throw new Error("The selected icon could not be imported on this host.");
-    return invokeCommand<{ configured: boolean; effectiveValue?: { id: string; themeId: string } }>("product_control_invoke", {
-      action: "configure", capabilityId: "setting.application.appearance", optionId: "theme-icon",
-      value: src ? { id, region, name, icon: { src } } : { id, region, name, clear: true }, source: "gui",
-    }, route);
-  });
-}
-
 const localMediaOwners = new Map<string, ReturnType<typeof backendConnection>>();
 
 export async function localSkinMediaUrl(src: string): Promise<string> {
@@ -832,6 +821,7 @@ export const searchWorkspaceFiles = (
   pattern: string,
   options: {
     searchContent?: boolean;
+    includeDirectories?: boolean;
     searchId?: string;
     caseSensitive?: boolean;
     useRegex?: boolean;
@@ -844,6 +834,7 @@ export const searchWorkspaceFiles = (
     workspaceId,
     pattern,
     searchContent: options.searchContent === true,
+    ...(options.includeDirectories !== undefined ? { includeDirectories: options.includeDirectories } : {}),
     searchId: options.searchId ?? `nsh-files-${Date.now()}`,
     caseSensitive: options.caseSensitive === true,
     useRegex: options.useRegex === true,
@@ -852,11 +843,22 @@ export const searchWorkspaceFiles = (
   }, route);
 
 
-export const readFileContent = (workspaceId: string, filePath: string, encoding?: string, route?: InvokeCommandOptions) =>
+/** Keep metadata and follow-up reads on the same connection across a reconnect. */
+export function pinnedFileRoute(options?: InvokeCommandOptions): InvokeCommandOptions {
+  const connection = backendConnection();
+  const viaFleet = fleetActive();
+  return {
+    ...options,
+    isCurrent: () => connection === backendConnection() && viaFleet === fleetActive() && (options?.isCurrent?.() ?? true),
+  };
+}
+
+/** Text only. Binary previews and exports use workspaceBinaryFile's range reader. */
+export const readFileContent = (workspaceId: string, filePath: string, maxBytes?: number, route?: InvokeCommandOptions) =>
   invokeCommand<string>("read_file_content", {
     ...(workspaceId ? { workspaceId } : {}),
     filePath,
-    ...(encoding ? { encoding } : {}),
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
   }, route);
 
 export interface GitFileStatus {

@@ -612,7 +612,7 @@ pub(crate) async fn detect_os_proxy_env() -> Option<ResolvedProxyEnv> {
         if !output.status.success() {
             return None;
         }
-        return parse_macos_scutil_proxy(&String::from_utf8_lossy(&output.stdout));
+        parse_macos_scutil_proxy(&String::from_utf8_lossy(&output.stdout))
     }
 
     #[cfg(windows)]

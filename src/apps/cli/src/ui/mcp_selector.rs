@@ -116,7 +116,7 @@ impl McpItem {
 #[derive(Debug, Clone)]
 pub(crate) enum McpAction {
     /// Toggle (start/stop) the selected server
-    Toggle(McpItem),
+    Toggle(Box<McpItem>),
     /// No action (dismiss)
     None,
 }
@@ -317,7 +317,7 @@ impl McpSelectorState {
             return;
         }
 
-        let provisional_width = area.width.saturating_sub(4).min(72).max(1);
+        let provisional_width = area.width.saturating_sub(4).clamp(1, 72);
         let confirmation_height = self
             .confirm_external_id
             .as_ref()
@@ -619,7 +619,7 @@ impl McpSelectorState {
                             return McpAction::None;
                         }
                         self.cancel_confirm_external();
-                        return McpAction::Toggle(item);
+                        return McpAction::Toggle(Box::new(item));
                     }
                 }
                 McpAction::None

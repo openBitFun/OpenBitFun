@@ -124,19 +124,29 @@ async fn mcp_delegation_selects_explicit_and_default_models() -> OpenBitFunResul
     });
     let (service, workspace) = delegation_service(root.path(), clients).await?;
     service
-        .admit_dialog_turn("chat", "turn", "parent", "ask", "ask", None, None)
+        .admit_dialog_turn(AdmitDialogTurnParams {
+            session: "chat",
+            turn: "turn",
+            client: "parent",
+            input: "ask",
+            original_input: "ask",
+            metadata: None,
+            storage: None,
+        })
         .await
         .map_err(OpenBitFunError::service)?;
     let mut response = String::new();
     let prompt = service.prompt_agent_stream(
-        "parent",
-        "ask".into(),
-        Some(workspace.display().to_string()),
-        None,
-        "chat".into(),
-        Some("turn"),
-        None,
-        Some(45),
+        PromptAgentStreamParams {
+            client_id: "parent",
+            prompt: "ask".into(),
+            workspace_path: Some(workspace.display().to_string()),
+            remote_connection_id: None,
+            openbitfun_session_id: "chat".into(),
+            admitted_turn: Some("turn"),
+            session_storage_path: None,
+            timeout_seconds: Some(45),
+        },
         |event| {
             if let AcpClientStreamEvent::AgentText(text) = event {
                 response.push_str(&text);

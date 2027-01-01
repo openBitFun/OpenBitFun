@@ -53,7 +53,6 @@ agent-runtime = [
     "definition-contracts",
     "native-hook-runtime",
     "dep:async-trait",
-    "dep:openbitfun-agent-stream",
     "dep:openbitfun-agent-tools",
     "dep:openbitfun-core-types",
     "dep:openbitfun-events",
@@ -81,7 +80,6 @@ obf-agent-core = { workspace = true, optional = true }
 obf-agent-runtime = { workspace = true, optional = true }
 jsonschema = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
-openbitfun-agent-stream = { version = "2.0.0", path = "../agent-stream", optional = true }
 openbitfun-agent-tools = { version = "2.0.0", path = "../tool-contracts", optional = true }
 openbitfun-core-types = { version = "2.0.0", path = "../../contracts/core-types", optional = true }
 openbitfun-events = { version = "2.0.0", path = "../../contracts/events", optional = true }

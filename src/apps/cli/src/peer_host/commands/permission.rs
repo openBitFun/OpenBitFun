@@ -321,7 +321,7 @@ fn parse_selector_mode(
             PermissionMode::parse(value.trim())
                 .ok_or_else(|| format!("unsupported permission mode: {value}"))?,
         )),
-        _ => return Err("Invalid permission mode".into()),
+        _ => Err("Invalid permission mode".into()),
     }
 }
 

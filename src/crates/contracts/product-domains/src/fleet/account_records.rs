@@ -32,6 +32,17 @@ use serde_json::{Map, Value};
 
 // ── Collections ──────────────────────────────────────────────────────────
 
+/// Account preferences and permissions, keyed by config path.
+pub const SETTINGS_COLLECTION: &str = "settings";
+
+/// Records older devices published that must no longer carry a value.
+/// Theme media belongs to the device, so its catalog and selection stay
+/// there together. Unknown records from newer peers must still replicate.
+pub fn is_retired_record(collection: &str, id: &str) -> bool {
+    collection == SETTINGS_COLLECTION
+        && matches!(id, "appearance.generated_themes" | "appearance.selection")
+}
+
 /// Quick actions (prompt templates), a record per action id.
 pub const QUICK_ACTIONS_COLLECTION: &str = "quick_actions";
 /// User custom agents and modes (`agent:<id>`) and agent profiles

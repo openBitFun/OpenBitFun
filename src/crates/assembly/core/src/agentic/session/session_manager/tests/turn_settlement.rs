@@ -2,6 +2,7 @@ use super::super::SessionManager;
 use super::support::{in_memory_test_manager, test_manager, TestWorkspace};
 use crate::agentic::core::{ProcessingPhase, Session, SessionConfig, SessionState, TurnStats};
 use crate::agentic::persistence::PersistenceManager;
+use crate::agentic::CompleteDialogTurnParams;
 use crate::service::session::{DialogTurnData, DialogTurnKind, TurnStatus};
 use openbitfun_runtime_ports::{AgentTurnSettlementResult, AgentTurnSettlementStatus};
 use serde_json::json;
@@ -83,20 +84,20 @@ async fn background_delivery_is_bound_to_an_admitted_run_and_survives_completion
         .await
         .unwrap();
     manager
-        .complete_dialog_turn(
-            &session.session_id,
-            &turn.turn_id,
-            "Nothing changed; remaining quiet.".into(),
-            &[],
-            TurnStats {
+        .complete_dialog_turn(CompleteDialogTurnParams {
+            session_id: &session.session_id,
+            turn_id: &turn.turn_id,
+            final_response: "Nothing changed; remaining quiet.".into(),
+            new_messages: &[],
+            stats: TurnStats {
                 total_rounds: 1,
                 total_tools: 0,
                 total_tokens: 0,
                 duration_ms: 10,
             },
-            Some("complete".into()),
-            Some(true),
-        )
+            finish_reason: Some("complete".into()),
+            has_final_response: Some(true),
+        })
         .await
         .unwrap();
     let completed = persistence

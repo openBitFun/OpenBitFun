@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { createBackend } from "./support";
+import { createBackend, fleetObpHost } from "./support";
 import { clearClosedSearch, closeGlobalSearch, openGlobalSearch, searchItems, searchQuery } from "../src/globalSearchStore";
 
 test("search shortcuts navigate from the focused input without opening the first action", async () => {
@@ -65,6 +65,62 @@ test("the query can be cleared while a previous content search is still outstand
   await app.waitFor("Enter at least two characters to search content.");
   await app.waitFor("Search request settled");
   expect(app.shows("Late result")).toBe(false);
+});
+
+test("content search can find a message beyond the first six open workspaces", async () => {
+  const openedWorkspaces = Array.from({ length: 7 }, (_, i) => ({
+    id: `workspace-${i + 1}`, name: `Repository ${i + 1}`, rootPath: `/repo-${i + 1}`,
+  }));
+  const backend = createBackend({ openedWorkspaces });
+  const host = fleetObpHost(backend, { fleet: null });
+  const send = host.handlers["openbitfun.obpSend"];
+  const delayed: string[] = [];
+  host.handlers["openbitfun.obpSend"] = data => {
+    const frame = JSON.parse((data as { frame: string }).frame);
+    if (frame.params?.command !== "search_session_content") return send(data);
+    const hits = frame.params.args.request.workspaceId === "workspace-7"
+      ? [{ sessionId: "session-7", sessionTitle: "Seventh project", snippet: "Unique phrase" }] : [];
+    delayed.push(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: { hits } }));
+    return [];
+  };
+  const app = await open("./fixtures/obpApp.tsx", { width: 1280, height: 840, host: { handlers: host.handlers } });
+  await app.press("global-search-trigger");
+  await app.press("id:global-search-scope-content");
+  await app.type("global-search-input", "Unique phrase");
+  await app.waitUntil(() => delayed.length >= 6);
+  expect(delayed).toHaveLength(6);
+  await app.host.send("openbitfun.obpFrames", delayed.splice(0, 1));
+  await app.waitUntil(() => delayed.length === 6);
+  await app.host.send("openbitfun.obpFrames", delayed);
+  await app.waitFor("Seventh project");
+  await app.press("Seventh project");
+  await app.waitUntil(() => backend.calls.some(call => call.action === "set_active_workspace" &&
+    (call.request as { workspaceId?: string })?.workspaceId === "workspace-7"));
+});
+
+test("global file search does not offer a directory as a readable document", async () => {
+  const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  let includeDirectories: boolean | undefined;
+  backend.handlers["openbitfun.invoke"] = data => {
+    const { action, request } = data as { action: string; request?: { includeDirectories?: boolean } };
+    if (action !== "search_files") return invoke(data);
+    includeDirectories = request?.includeDirectories;
+    // Simulate a legacy host that ignores the request flag.
+    return { ok: true, value: [
+      { path: "/repo/alpha", name: "alpha", isDirectory: true },
+      { path: "/repo/alpha-dir", name: "alpha-dir", is_directory: true },
+      { path: "/repo/alpha.ts", name: "alpha.ts" },
+    ] };
+  };
+  const app = await open("../App.tsx", { width: 1280, height: 840, host: { handlers: backend.handlers } });
+  await app.press("global-search-trigger");
+  await app.press("id:global-search-scope-content");
+  await app.type("global-search-input", "alpha");
+  await app.waitFor("id:global-search-item-file:/repo/alpha.ts");
+  expect(includeDirectories).toBe(false);
+  expect(app.shows("id:global-search-item-file:/repo/alpha")).toBe(false);
+  expect(app.shows("id:global-search-item-file:/repo/alpha-dir")).toBe(false);
 });
 
 test("legacy and current schedule terms share a single command and workbench tab", async () => {
@@ -157,4 +213,23 @@ test("a closing search retains its results until disposal and cannot clear a new
   clearClosedSearch();
   expect(searchQuery()).toBe("");
   expect(searchItems()).toHaveLength(0);
+});
+
+test("unmatched multi-token queries show empty results and capability details strip inline markdown backticks", async () => {
+  const backend = createBackend();
+  const app = await open("../App.tsx", { width: 1200, height: 800, host: { handlers: backend.handlers } });
+  await app.press("global-search-trigger");
+  // Load catalog and verify inline code backticks are stripped from capability summaries.
+  await app.type("global-search-input", ">OpenBitFun CLI");
+  await app.waitFor("id:global-search-item-capability:feature.cli-tui");
+  expect(app.texts().some(t => t.includes("`openbitfun`") || t.includes("`doctor`"))).toBe(false);
+
+  // Unmatched multi-token queries containing incidental short tokens like "no" must return empty.
+  for (const unmatched of ["zzz_no_match_99999", ">zzz_no_match_99999"]) {
+    await app.clear("global-search-input");
+    await app.type("global-search-input", unmatched);
+    await app.wait(260);
+    expect(app.shows("id:global-search-item-capability:feature.cli-tui")).toBe(false);
+    expect(app.texts().some(t => t.includes("No matching results") || t.includes("0 results"))).toBe(true);
+  }
 });

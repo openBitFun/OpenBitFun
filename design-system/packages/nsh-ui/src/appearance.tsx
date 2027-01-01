@@ -32,6 +32,8 @@ export type UiIconResolver = (name: string) => UiIconArtwork | undefined;
 
 export interface UiAppearance {
   iconArtwork?: UiIconResolver;
+  /** Optional stroke-width override (e.g. skin `iconStyle`: thin/bold) for shared icons and glyphs. */
+  iconStrokeWidth?: number;
   /** Optional geometry for controls that own their colors and interaction states. */
   shapeStyle?: (role: ShapeRole) => ShapeStyle | undefined;
   /** Optional host paint for an existing control. Layout and interaction stay in the component. */
@@ -232,7 +234,7 @@ export function IconArtwork(props: {
   const artwork = () => props.name ? (props.resolver ?? UiTheme()?.iconArtwork)?.(props.name) : undefined;
   return <If when={artwork()} else={props.children}>{asset => {
     effect(() => asset().retain?.());
-    const width = () => props.width ?? asset().strokeWidth ?? iconStrokeWidth(props.size);
+    const width = () => props.width ?? asset().strokeWidth ?? UiTheme()?.iconStrokeWidth ?? iconStrokeWidth(props.size);
     return <If when={asset().source(width())} else={props.children}>{url =>
       <Image testID={props.testID && props.testID + "-artwork"} src={url()} accessibilityElementsHidden
         onError={asset().onError} style={{ width: props.size, height: props.size, flexShrink: 0, objectFit: "contain",
@@ -264,11 +266,12 @@ export function Glyph(props: {
   testID?: string;
 }) {
   const color = computed(() => props.color ?? toneInk(props.tone));
+  const strokeWidth = () => props.width ?? UiTheme()?.iconStrokeWidth;
   const src = () => typeof props.paths === "string"
-    ? iconSource(props.paths as LibraryIconName, props.width)
-    : pathsSource(props.paths, props.width ?? 2);
+    ? iconSource(props.paths as LibraryIconName, strokeWidth())
+    : pathsSource(props.paths, strokeWidth() ?? 2);
   return <IconArtwork name={typeof props.paths === "string" ? props.paths : undefined} testID={props.testID}
-    size={props.size} width={props.width} color={color()}>
+    size={props.size} width={strokeWidth()} color={color()}>
     <Image accessibilityElementsHidden src={src()}
       style={{ width: props.size, height: props.size, flexShrink: 0, objectFit: "contain", tintColor: color(), pointerEvents: "none" }} />
   </IconArtwork>;

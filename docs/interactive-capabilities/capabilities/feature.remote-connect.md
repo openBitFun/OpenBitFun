@@ -120,8 +120,8 @@ Keep the computer running Desktop or the CLI daemon online. Sign in with the sam
 
 - 2.0 升级兼容说明：从 1.x 升级可无缝保留现有会话、工作区与设置；但远程控制与多设备互联需两端均为 2.0（1.x 中继与旧版 Mobile Web 已下线）。
   - 2.0 upgrade compatibility: 1.x sessions, workspaces, and settings carry over cleanly, while remote control and multi-device Link require 2.0 on both ends (the legacy 1.x relay and Mobile Web are retired).
-- 统一登录方式：GitHub 与邮箱验证码属于两套独立账号，多设备互联请确保各端使用同一种方式登录同一账号；如想同步主题、快捷键等非密钥偏好，可在「设置 → 账号 → 个人资料」开启账号配置同步。
-  - Use one sign-in method: GitHub and email verification codes create separate accounts—sign in the same way on every device. Toggle secret-free preference sync in Settings → Account → Profile.
+- 统一登录方式：GitHub 与邮箱验证码属于两套独立账号，多设备互联请确保各端使用同一种方式登录同一账号；如想同步语言、快捷键等偏好，可在「设置 → 账号 → 个人资料」开启账号配置同步。
+  - Use one sign-in method: GitHub and email verification codes create separate accounts—sign in the same way on every device. Sync preferences such as language and shortcuts in Settings → Account → Profile.
 - 保持被控主机在线且安全：会话与文件始终存在目标机本地，建议在被控桌面端「偏好设置 → 通用」开启「阻止电脑睡眠」；若不想被其他设备访问，可在设备页关闭「本机可被控制」或随时关停「允许被远程桌面控制」。
   - Stay reachable and in control: sessions and files stay on your machines; enable Keep the computer awake under Preferences → General on hosts you reach remotely, and toggle off inbound control or Remote Desktop anytime.
 

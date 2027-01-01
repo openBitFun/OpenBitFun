@@ -1,3 +1,4 @@
+use crate::modes::exec::ExecModeParams;
 use anyhow::{Context, Result};
 
 use std::collections::BTreeSet;
@@ -220,22 +221,22 @@ pub(crate) async fn handle_exec_command(config: CliConfig, args: ExecCommandArgs
         }
     };
 
-    let mut exec_mode = ExecMode::new(
+    let mut exec_mode = ExecMode::new(ExecModeParams {
         config,
         message,
-        args.agent,
-        runtime.clone(),
-        workspace_path_resolved,
-        args.output_patch,
-        args.verify_final_changes,
-        args.output_format,
-        ExecSessionOptions {
+        agent_type: args.agent,
+        runtime: runtime.clone(),
+        workspace_path: workspace_path_resolved,
+        output_patch: args.output_patch,
+        verify_final_changes: args.verify_final_changes,
+        output_format: args.output_format,
+        session_options: ExecSessionOptions {
             resume,
             continue_last: args.continue_last,
             session_id: args.session_id,
             fork_session: args.fork_session,
         },
-    );
+    });
     let run_result = exec_mode.run().await;
 
     crate::shutdown_mcp_servers().await;

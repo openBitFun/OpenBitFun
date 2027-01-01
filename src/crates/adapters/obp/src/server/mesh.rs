@@ -635,19 +635,19 @@ pub(super) async fn verify_client(
 async fn authenticate(
     server: &ObpServer,
     headers: &HeaderMap,
-) -> Result<(Scope, String), Response> {
+) -> Result<(Scope, String), Box<Response>> {
     if headers.contains_key(header::ORIGIN) {
         // Only native clients speak the device handshake; a browser page
         // must never reach this listener (browsers come through the server
         // gateway and speak the end-to-end channel, `e2e`).
-        return Err(refusal(
+        return Err(Box::new(refusal(
             StatusCode::FORBIDDEN,
             "bad_origin",
             "browser requests are refused on the mesh listener",
-        ));
+        )));
     }
     let unauthorized =
-        |message: &'static str| HandshakeRefusal::unauthorized(message).into_response();
+        |message: &'static str| Box::new(HandshakeRefusal::unauthorized(message).into_response());
     let proof = header_text(headers, header::AUTHORIZATION.as_str())
         .and_then(|value| value.strip_prefix(handshake::AUTH_SCHEME))
         .map(str::trim)
@@ -673,7 +673,7 @@ async fn authenticate(
         },
     )
     .await
-    .map_err(HandshakeRefusal::into_response)?;
+    .map_err(|refused| Box::new(refused.into_response()))?;
     Ok((
         verified.scope,
         handshake::prove(&verified.key, Role::Server, &verified.claims),
@@ -689,7 +689,7 @@ pub(super) async fn account_device_upgrade(
 ) -> Response {
     let (scope, server_proof) = match authenticate(&server, &headers).await {
         Ok(verified) => verified,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let device_id = match &scope {
         Scope::AccountDevice { device_id } | Scope::CloudAgent { device_id } => device_id.clone(),

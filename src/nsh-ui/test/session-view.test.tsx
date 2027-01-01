@@ -18,8 +18,7 @@ async function openSession(app: Awaited<ReturnType<typeof open>>): Promise<void>
   await app.waitFor("text:Fix flaky test");
 }
 
-function sessionHost(origin: "superagent" | null = "superagent", deviceState = "online") {
-  const backend = createBackend();
+function sessionHost(origin: "superagent" | null = "superagent", deviceState = "online", backend = createBackend()) {
   const row = {
     ...fleetSessionRow("dev-b", "ws-b", "s-b1", "Fix flaky test"),
     ...(origin ? { origin, jobRef: { conversationId: "c-1", jobId: "job-1", conversationTitle: "Release 1.2" } } : {}),
@@ -108,6 +107,51 @@ test("review notes are sent to the session's agent on its device as one message"
   const sent = host.fleetCalls.find(call => JSON.stringify(call.args).includes("src/parser.rs:12 Use a match here"));
   expect(sent?.target).toBe("dev-b");
   await app.waitFor("review-notes-bar", { state: "gone" });
+});
+
+test("a failed review note submission keeps the notes available for retry", async () => {
+  const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  let attempt = 0;
+  backend.handlers["openbitfun.invoke"] = data => {
+    if ((data as { action: string }).action !== "submit_user_message") return invoke(data);
+    attempt++;
+    if (attempt === 1) return { ok: false, error: "Review submission refused" };
+    if (attempt === 2) return { ok: true, value: { outcome: "failed", error: "Review submission failed" } };
+    return { ok: true, value: { outcome: "queued", turnId: "queued-review" } };
+  };
+  const host = sessionHost(null, "online", backend);
+  const app = await open(APP, { ...DESKTOP, host: { handlers: host.handlers } });
+  await openSession(app);
+  await app.press("harness-add-note");
+  await app.waitFor("review-notes-send");
+  for (const message of ["Review submission refused", "Review submission failed"]) {
+    await app.press("review-notes-send");
+    await app.waitFor(message);
+    expect(app.shows("id:review-notes-bar >> text:1 note")).toBe(true);
+    expect(app.enabled("review-notes-send")).toBe(true);
+  }
+  await app.press("review-notes-send");
+  await app.waitFor("review-notes-bar", { state: "gone" });
+});
+
+test("sending review notes removes only the revisions the device accepted", async () => {
+  const { addReviewNote, removeReviewNote, reviewNotesFor, sendReviewNotes, updateReviewNote } = await import("../src/reviewStore");
+  const sessionKey = "peer/review-in-flight";
+  const add = (line: number) => addReviewNote({ sessionKey, path: "src/lib.rs", side: "new", start: line, end: line });
+  const first = add(0);
+  const second = add(1);
+  try {
+    updateReviewNote(first, "First note");
+    updateReviewNote(second, "Second note");
+    const pending = sendReviewNotes(sessionKey, async () => true);
+    updateReviewNote(second, "New revision while sending");
+    await pending;
+    expect(reviewNotesFor(sessionKey).map(note => note.text)).toEqual(["New revision while sending"]);
+  } finally {
+    removeReviewNote(first);
+    removeReviewNote(second);
+  }
 });
 
 test("a phone shows a back header with the title over the device, inspector toggle, and unified overflow menu", async () => {

@@ -584,6 +584,17 @@ pub struct PersistenceManager {
     fail_next_dialog_turn_write: std::sync::Mutex<Option<String>>,
 }
 
+/// Arguments of [`PersistenceManager::load_session_turns_page`].
+pub struct LoadSessionTurnsPageParams<'a> {
+    pub workspace_path: &'a Path,
+    pub session_id: &'a str,
+    pub visible_turn_end: Option<usize>,
+    pub before_turn_index: Option<usize>,
+    pub limit: Option<usize>,
+    pub transcript_visible_only: bool,
+    pub for_display: bool,
+}
+
 impl PersistenceManager {
     pub fn new(path_manager: Arc<PathManager>) -> OpenBitFunResult<Self> {
         Ok(Self {
@@ -1891,7 +1902,7 @@ impl PersistenceManager {
         #[cfg(feature = "external-sources")]
         {
             let root = self.project_sessions_dir(workspace_path);
-            return match metadata {
+            match metadata {
                 Some(mut metadata) => {
                     crate::external_session_import::deferred::refresh_metadata_titles(
                         &root,
@@ -1901,7 +1912,7 @@ impl PersistenceManager {
                     Ok(Some(metadata))
                 }
                 None => crate::external_session_import::deferred::metadata(&root, session_id).await,
-            };
+            }
         }
         #[cfg(not(feature = "external-sources"))]
         Ok(metadata)
@@ -4418,14 +4429,17 @@ impl PersistenceManager {
     /// still returns up to `limit` displayable turns.
     pub async fn load_session_turns_page(
         &self,
-        workspace_path: &Path,
-        session_id: &str,
-        visible_turn_end: Option<usize>,
-        before_turn_index: Option<usize>,
-        limit: Option<usize>,
-        transcript_visible_only: bool,
-        for_display: bool,
+        params: LoadSessionTurnsPageParams<'_>,
     ) -> OpenBitFunResult<PersistedSessionTurnPage> {
+        let LoadSessionTurnsPageParams {
+            workspace_path,
+            session_id,
+            visible_turn_end,
+            before_turn_index,
+            limit,
+            transcript_visible_only,
+            for_display,
+        } = params;
         Self::validate_session_id(session_id)?;
         let ceiling = match (visible_turn_end, before_turn_index) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -5572,6 +5586,7 @@ mod tests {
     };
     use crate::agentic::core::{Message, Session, SessionConfig, SessionKind, ToolResult};
     use crate::agentic::memories::db::{MemoryDatabase, MemoryRow, MEMORY_PHASE2_GLOBAL_JOB_KEY};
+    use crate::agentic::persistence::manager::LoadSessionTurnsPageParams;
     use crate::agentic::session::revert::{
         SessionRevertPhase, SessionRevertState, SESSION_REVERT_SCHEMA_VERSION,
     };
@@ -6640,15 +6655,15 @@ mod tests {
         // Tail read with transcript_visible_only=true skips LocalCommand turn 7
         // and delivers the newest 2 visible turns [5, 6] with has_earlier=true.
         let tail = manager
-            .load_session_turns_page(
-                workspace.path(),
-                &session_id,
-                None,
-                None,
-                Some(2),
-                true,
-                true,
-            )
+            .load_session_turns_page(LoadSessionTurnsPageParams {
+                workspace_path: workspace.path(),
+                session_id: &session_id,
+                visible_turn_end: None,
+                before_turn_index: None,
+                limit: Some(2),
+                transcript_visible_only: true,
+                for_display: true,
+            })
             .await
             .expect("bounded tail page must not read corrupted earlier files");
         assert_eq!(
@@ -6660,15 +6675,15 @@ mod tests {
         // Backward page before turn 5 returns [3, 4] with has_earlier=true,
         // still without opening turns 0..=2 or 5..=7.
         let earlier = manager
-            .load_session_turns_page(
-                workspace.path(),
-                &session_id,
-                None,
-                Some(5),
-                Some(2),
-                true,
-                true,
-            )
+            .load_session_turns_page(LoadSessionTurnsPageParams {
+                workspace_path: workspace.path(),
+                session_id: &session_id,
+                visible_turn_end: None,
+                before_turn_index: Some(5),
+                limit: Some(2),
+                transcript_visible_only: true,
+                for_display: true,
+            })
             .await
             .expect("backward page must read only turns 3 and 4");
         assert_eq!(
@@ -6683,15 +6698,15 @@ mod tests {
 
         // Respects visible_turn_end (staged revert boundary) together with limit.
         let reverted = manager
-            .load_session_turns_page(
-                workspace.path(),
-                &session_id,
-                Some(5),
-                None,
-                Some(2),
-                true,
-                true,
-            )
+            .load_session_turns_page(LoadSessionTurnsPageParams {
+                workspace_path: workspace.path(),
+                session_id: &session_id,
+                visible_turn_end: Some(5),
+                before_turn_index: None,
+                limit: Some(2),
+                transcript_visible_only: true,
+                for_display: true,
+            })
             .await
             .expect("reverted tail must respect visible_turn_end");
         assert_eq!(
@@ -8856,7 +8871,7 @@ mod tests {
             .unwrap();
         assert_eq!(again.last_turn, repaired.last_turn);
         let indexed = manager
-            .session_metadata_by_ids(workspace.path(), &[again.session_id.clone()])
+            .session_metadata_by_ids(workspace.path(), std::slice::from_ref(&again.session_id))
             .await
             .unwrap();
         assert_eq!(indexed[0].last_turn, again.last_turn);

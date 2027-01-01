@@ -187,6 +187,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn applying_synced_layout_preserves_local_theme_across_restart() {
+        use crate::service::config::types::AppearanceConfig;
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut appearance = AppearanceConfig::default();
+        appearance.save_custom_theme(&json!({
+            "name": "Forest", "scheme": "dark", "background": "#041207", "accent": "#80df90",
+            "skin": {"workspaceMedia": {"kind": "video", "src": format!("skin-video:{}", "b".repeat(64))}}
+        })).unwrap();
+        {
+            let config = service(&dir).await;
+            config.set_config("appearance", &appearance).await.unwrap();
+            let local = ConfigLocalSettings::new(config, None);
+            local
+                .apply("appearance.content_width", &json!(880))
+                .await
+                .unwrap();
+        }
+        let restored: AppearanceConfig = service(&dir)
+            .await
+            .get_config(Some("appearance"))
+            .await
+            .unwrap();
+        assert_eq!(restored.selection, appearance.selection);
+        assert_eq!(restored.generated_themes, appearance.generated_themes);
+        assert_eq!(restored.content_width, Some(880));
+    }
+
+    #[tokio::test]
     async fn every_synced_key_reads_and_applies_through_the_config_service() {
         let dir = tempfile::tempdir().unwrap();
         let config = service(&dir).await;
@@ -202,10 +232,6 @@ mod tests {
             );
         }
         // A fresh config's values are the defaults the first sync compares.
-        assert_eq!(
-            local.default_value("appearance.selection").await,
-            Some(serde_json::json!("system"))
-        );
         assert_eq!(local.default_value("appearance.content_width").await, None);
         assert_eq!(
             local.default_value("appearance.sidebar_pinned_items").await,

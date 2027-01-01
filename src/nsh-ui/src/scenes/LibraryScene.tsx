@@ -6,7 +6,7 @@ import { ScrollArea } from "../../../../design-system/packages/nsh-ui/src/conten
 import { tr } from "../i18n";
 import { LIBRARY_TAB_ICONS } from "../sidebarNavigation";
 import { LIBRARY_TABS, libraryTab, type LibraryTab } from "../state";
-import { compactLayout, palette } from "../theme";
+import { compactLayout } from "../theme";
 import { CaptionDragStrip } from "../ui/titleBar";
 import { createDirectionTracker, SmoothSwap } from "../ui/motion";
 import { ArtworkFlightLayer, createArtworkFlight, type ArtworkFlight } from "../ui/artworkFlight";
@@ -81,8 +81,9 @@ export function LibraryScene() {
   });
   return (
     <View
+      testID="library-scene"
       onLayout={trackStudioWidth}
-      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}
     >
       <CaptionDragStrip testID="library-caption-drag-strip" />
       {/* Any full-page detail view (Assistant Studio, Space Detail, Market Listing, Space Page) owns its own header. */}

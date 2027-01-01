@@ -15,6 +15,7 @@ use crate::agentic::tools::openbitfun_control_host::{
 #[cfg(test)]
 use crate::service::config::ConfigService;
 use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
+use crate::util::types::ToolImageAttachment;
 use async_trait::async_trait;
 use openbitfun_product_domains::product_control::{
     capability as product_capability, discover as discover_product_capabilities,
@@ -107,7 +108,7 @@ impl OpenBitFunControlTool {
     }
 
     /// Convert an attachment reference before the host transaction. Only the
-    /// opaque asset ID may reach persisted settings, readback and account sync.
+    /// opaque asset ID may reach persisted settings and readback.
     async fn prepare_skin_media(
         &self,
         seed: &mut Value,
@@ -210,6 +211,39 @@ impl OpenBitFunControlTool {
             .as_ref()
             .unwrap_or(result)
             .to_string()
+    }
+
+    /// Extracts multimodal image attachments returned by a host operation
+    /// (for example, `setting.application.appearance` `capture-preview`) and
+    /// removes raw base64 payloads from the JSON result sent to the assistant.
+    fn extract_tool_image_attachments(result: &mut Value) -> Vec<ToolImageAttachment> {
+        let Some(object) = result.as_object_mut() else {
+            return Vec::new();
+        };
+        let Some(raw) = object.remove("toolImageAttachments") else {
+            return Vec::new();
+        };
+        let attachments: Vec<ToolImageAttachment> = raw
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let mime_type = item.get("mimeType").and_then(Value::as_str)?.trim();
+                let data_base64 = item.get("dataBase64").and_then(Value::as_str)?.trim();
+                if !mime_type.starts_with("image/") || data_base64.is_empty() {
+                    return None;
+                }
+                Some(ToolImageAttachment {
+                    mime_type: mime_type.to_string(),
+                    data_base64: data_base64.to_string(),
+                })
+            })
+            .collect();
+        if !attachments.is_empty() {
+            object.insert("imageAttached".to_string(), json!(true));
+            object.insert("imageAttachmentCount".to_string(), json!(attachments.len()));
+        }
+        attachments
     }
 
     // Keep the full schema for validation and UI. In the model's copy,
@@ -1138,8 +1172,18 @@ impl Tool for OpenBitFunControlTool {
         // The model needs the IDs, schemas, availability, and effective values
         // to perform the second step. A prose success summary would hide the
         // structured payload because result_for_assistant is authoritative.
+        let mut result = result;
+        let images = Self::extract_tool_image_attachments(&mut result);
         let assistant = Self::assistant_payload(&result);
-        Ok(vec![ToolResult::ok(result, Some(assistant))])
+        if images.is_empty() {
+            Ok(vec![ToolResult::ok(result, Some(assistant))])
+        } else {
+            Ok(vec![ToolResult::ok_with_images(
+                result,
+                Some(assistant),
+                images,
+            )])
+        }
     }
 }
 
@@ -2331,5 +2375,82 @@ mod tests {
             .message
             .as_deref()
             .is_some_and(|msg| msg.contains("omit top-level target")));
+    }
+
+    #[tokio::test]
+    async fn appearance_capture_preview_is_readonly_validates_bounds_and_refuses_headless() {
+        let (tool, _root) = tool_with_temp_config("appearance-capture-preview").await;
+        let get_results = tool
+            .call_impl(
+                &json!({"action": "get", "capability_id": "setting.application.appearance"}),
+                &context(),
+            )
+            .await
+            .unwrap();
+        let ToolResult::Result { data, .. } = &get_results[0] else {
+            panic!("structured result");
+        };
+        assert!(data["nextToolCalls"]["validOperationIds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("capture-preview")));
+        assert_eq!(
+            data["operationAvailability"]["capture-preview"]["status"],
+            "unavailable"
+        );
+
+        let execute = json!({
+            "action": "execute",
+            "capability_id": "setting.application.appearance",
+            "operation_id": "capture-preview",
+            "arguments": { "maxDimension": 1280 }
+        });
+        assert!(tool.validate_input(&execute, Some(&context())).await.result);
+        assert!(tool.is_concurrency_safe(Some(&execute)));
+        assert!(tool
+            .permission_intents(&execute, &context())
+            .unwrap()
+            .is_empty());
+
+        let too_small = json!({
+            "action": "execute",
+            "capability_id": "setting.application.appearance",
+            "operation_id": "capture-preview",
+            "arguments": { "maxDimension": 120 }
+        });
+        assert!(
+            !tool
+                .validate_input(&too_small, Some(&context()))
+                .await
+                .result
+        );
+
+        let error = tool.call_impl(&execute, &context()).await.unwrap_err();
+        assert!(error.to_string().contains("unsupported[profile=headless]"));
+    }
+
+    #[test]
+    fn extract_tool_image_attachments_strips_base64_from_assistant_payload() {
+        let mut payload = json!({
+            "capabilityId": "setting.application.appearance",
+            "operationId": "capture-preview",
+            "executed": true,
+            "width": 1280,
+            "height": 800,
+            "toolImageAttachments": [
+                { "mimeType": "image/png", "dataBase64": "iVBORw0KGgo=" },
+                { "mimeType": "text/plain", "dataBase64": "ignored" },
+                { "mimeType": "image/png", "dataBase64": "" }
+            ]
+        });
+
+        let images = OpenBitFunControlTool::extract_tool_image_attachments(&mut payload);
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].mime_type, "image/png");
+        assert_eq!(images[0].data_base64, "iVBORw0KGgo=");
+        assert!(payload.get("toolImageAttachments").is_none());
+        assert_eq!(payload["imageAttached"], true);
+        assert_eq!(payload["imageAttachmentCount"], 1);
+        assert!(!OpenBitFunControlTool::assistant_payload(&payload).contains("iVBORw0KGgo="));
     }
 }

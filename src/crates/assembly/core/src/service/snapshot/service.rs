@@ -541,7 +541,7 @@ impl SnapshotService {
             .await?;
 
         self.file_lock_manager
-            .release_lock(&file_path.to_path_buf(), session_id)
+            .release_lock(file_path, session_id)
             .await?;
 
         Ok(())
@@ -561,7 +561,7 @@ impl SnapshotService {
             .await?;
 
         self.file_lock_manager
-            .release_lock(&file_path.to_path_buf(), session_id)
+            .release_lock(file_path, session_id)
             .await?;
 
         Ok(restored_files)
@@ -719,7 +719,7 @@ impl SnapshotService {
     ) -> SnapshotResult<bool> {
         self.ensure_writable().await?;
         self.file_lock_manager
-            .try_acquire_lock(&file_path.to_path_buf(), session_id, tool_name)
+            .try_acquire_lock(file_path, session_id, tool_name)
             .await
     }
 
@@ -730,7 +730,7 @@ impl SnapshotService {
     ) -> SnapshotResult<()> {
         self.ensure_writable().await?;
         self.file_lock_manager
-            .release_lock(&file_path.to_path_buf(), session_id)
+            .release_lock(file_path, session_id)
             .await
     }
 
@@ -739,10 +739,7 @@ impl SnapshotService {
         file_path: &Path,
     ) -> SnapshotResult<Option<serde_json::Value>> {
         self.ensure_initialized().await?;
-        let lock = self
-            .file_lock_manager
-            .get_lock_status(&file_path.to_path_buf())
-            .await;
+        let lock = self.file_lock_manager.get_lock_status(file_path).await;
         if let Some(lock) = lock {
             Ok(Some(serde_json::to_value(lock)?))
         } else {

@@ -1606,4 +1606,96 @@ describe("Remote Desktop UI integration (RustDesk)", () => {
       }
     }
   });
+
+  test("shows a connecting toast during desktop remote desktop launch and cleans it up across outcomes", async () => {
+    const app = await open("./fixtures/remoteDesktopLaunchToastApp.tsx", {
+      width: 1280,
+      height: 800,
+      platform: "macos",
+      clock: {},
+    });
+    const connectingText = tr("remoteDesktop.connectingToast", { device: "Studio Mac" });
+    const genericConnectingText = tr("remoteDesktop.connectingToastGeneric");
+    const disabledText = tr("remoteDesktop.error.accessDisabled");
+    const lockedText = tr("remoteDesktop.lockedHint");
+
+    // Fast refusal (< 150ms): no connecting toast flash, straight to the error toast.
+    await app.press("open-desktop");
+    await app.wait(40);
+    expect(app.shows("id:remote-desktop-connecting-toast")).toBe(false);
+    await app.press("reject-disabled");
+    await app.waitFor(`text:${disabledText}`);
+    expect(app.shows("id:remote-desktop-connecting-toast")).toBe(false);
+
+    // Slow refusal (> 150ms): shows connecting toast first, then replaces it in-place with the error toast.
+    await app.press("open-desktop");
+    await app.wait(200);
+    await app.waitFor("id:remote-desktop-connecting-toast");
+    expect(app.shows(`text:${connectingText}`)).toBe(true);
+    const toastBox = app.layout("id:remote-desktop-connecting-toast")!;
+    expect(toastBox.x).toBeLessThan(1280 / 3);
+    expect(toastBox.y).toBeGreaterThan(800 / 2);
+    await app.press("reject-disabled");
+    await app.waitFor(`text:${disabledText}`);
+    expect(app.shows("id:remote-desktop-connecting-toast")).toBe(false);
+
+    // Slow native desktop launch: connecting toast stays visible while waiting (even past 10s),
+    // holds briefly after native spawn, and auto-dismisses cleanly.
+    await app.press("open-desktop");
+    await app.wait(200);
+    await app.waitFor("id:remote-desktop-connecting-toast");
+    await app.wait(11000);
+    expect(app.shows("id:remote-desktop-connecting-toast")).toBe(true);
+    await app.press("resolve-native");
+    await app.wait(1500);
+    expect(app.shows("id:remote-desktop-connecting-toast")).toBe(true);
+    await app.wait(2000);
+    expect(app.shows("id:remote-desktop-connecting-toast")).toBe(false);
+    await app.press("close-desktop");
+
+    // Early native viewer-closed clears the hold toast immediately.
+    await app.press("open-desktop");
+    await app.wait(200);
+    await app.waitFor("id:remote-desktop-connecting-toast");
+    await app.press("resolve-native");
+    await app.wait(500);
+    expect(app.shows("id:remote-desktop-connecting-toast")).toBe(true);
+    await app.press("emit-viewer-closed");
+    await app.wait(300);
+    expect(app.shows("id:remote-desktop-connecting-toast")).toBe(false);
+
+    // Repeat click while already connecting shows the toast immediately without a duplicate RPC;
+    // manual dismissal is respected when native launch finishes.
+    await app.press("open-desktop");
+    expect(app.texts()).toContain("opens:5");
+    await app.press("open-desktop");
+    await app.waitFor("id:remote-desktop-connecting-toast");
+    expect(app.texts()).toContain("opens:5");
+    await app.press("id:toast-dismiss");
+    await app.wait(300);
+    expect(app.shows("id:remote-desktop-connecting-toast")).toBe(false);
+    await app.press("resolve-native");
+    await app.wait(200);
+    expect(app.shows("id:remote-desktop-connecting-toast")).toBe(false);
+    await app.press("close-desktop");
+
+    // Locked native launch replaces the connecting toast with the locked-screen hint.
+    await app.press("open-desktop");
+    await app.wait(200);
+    await app.waitFor("id:remote-desktop-connecting-toast");
+    await app.press("resolve-native-locked");
+    await app.waitFor(`text:${lockedText}`);
+    expect(app.shows("id:remote-desktop-connecting-toast")).toBe(false);
+    await app.press("close-desktop");
+
+    // WebView fallback dismisses the connecting toast as soon as the standalone NSH window opens,
+    // and blank device names use the generic connecting copy.
+    await app.press("open-unnamed");
+    await app.wait(200);
+    await app.waitFor(`text:${genericConnectingText}`);
+    await app.press("resolve-webview");
+    await app.wait(300);
+    expect(app.shows("id:remote-desktop-connecting-toast")).toBe(false);
+    await app.press("close-desktop");
+  });
 });

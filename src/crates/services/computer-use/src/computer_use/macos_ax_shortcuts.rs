@@ -50,6 +50,8 @@ const MAX_DEPTH: u32 = 12;
 const MAX_VISITED: usize = 3_000;
 
 unsafe fn ax_release(v: CFTypeRef) {
+    // SAFETY: the reference is a live CF object owned by the caller, who gives up that ownership
+    // here; null is skipped because `CFRelease` rejects it.
     unsafe {
         if !v.is_null() {
             core_foundation::base::CFRelease(v);
@@ -58,6 +60,9 @@ unsafe fn ax_release(v: CFTypeRef) {
 }
 
 unsafe fn ax_copy_attr(elem: AXUIElementRef, key: &str) -> Option<CFTypeRef> {
+    // SAFETY: the caller keeps `elem` alive for this call. `k` and `val` outlive the synchronous
+    // copy, and a non-null `val` is a +1 reference that is either released here or handed to the
+    // caller.
     unsafe {
         let mut val: CFTypeRef = std::ptr::null();
         let k = CFString::new(key);
@@ -75,6 +80,8 @@ unsafe fn ax_copy_attr(elem: AXUIElementRef, key: &str) -> Option<CFTypeRef> {
 /// See `macos_ax_dump.rs::cfstring_to_string` for why the type check is
 /// mandatory before treating a CFTypeRef as a CFString.
 unsafe fn cfstring_to_string(cf: CFTypeRef) -> Option<String> {
+    // SAFETY: the caller passes null or a live CF object. The type ID is checked before the cast,
+    // and the get rule retains the string for as long as it is used.
     unsafe {
         if cf.is_null() || CFGetTypeID(cf) != CFStringGetTypeID() {
             return None;
@@ -84,6 +91,8 @@ unsafe fn cfstring_to_string(cf: CFTypeRef) -> Option<String> {
 }
 
 unsafe fn read_cf_string_attr(elem: AXUIElementRef, key: &str) -> Option<String> {
+    // SAFETY: the caller keeps `elem` alive; the copied value is owned here and released after
+    // being converted.
     unsafe {
         let v = ax_copy_attr(elem, key)?;
         let s = cfstring_to_string(v);
@@ -93,6 +102,8 @@ unsafe fn read_cf_string_attr(elem: AXUIElementRef, key: &str) -> Option<String>
 }
 
 unsafe fn read_cf_bool_attr(elem: AXUIElementRef, key: &str) -> Option<bool> {
+    // SAFETY: the caller keeps `elem` alive. The owned value is only read as a `CFBoolean` after
+    // its type ID matches, then released once.
     unsafe {
         let v = ax_copy_attr(elem, key)?;
         let out = if CFGetTypeID(v) == CFBooleanGetTypeID() {
@@ -106,6 +117,8 @@ unsafe fn read_cf_bool_attr(elem: AXUIElementRef, key: &str) -> Option<bool> {
 }
 
 unsafe fn read_cf_number_attr(elem: AXUIElementRef, key: &str) -> Option<i64> {
+    // SAFETY: the caller keeps `elem` alive. The owned value is only read as a `CFNumber` after its
+    // type ID matches, into a local of the requested 64-bit type, then released once.
     unsafe {
         let v = ax_copy_attr(elem, key)?;
         let out = if CFGetTypeID(v) == CFNumberGetTypeID() {
@@ -370,16 +383,20 @@ fn walk(elem: AXUIElementRef, path: &[String], depth: u32, state: &mut WalkState
     }
     state.visited += 1;
 
+    // SAFETY: the caller of the walk keeps `elem` alive for the whole visit.
     let role = unsafe { read_cf_string_attr(elem, "AXRole") }.unwrap_or_default();
     let mut next_path = path.to_vec();
     let is_menu_item = matches!(role.as_str(), "AXMenuItem" | "AXMenuBarItem");
 
     if is_menu_item {
+        // SAFETY: the caller of the walk keeps `elem` alive for the whole visit.
         let title = unsafe { read_cf_string_attr(elem, "AXTitle") }.unwrap_or_default();
         if !title.is_empty() {
             next_path.push(title);
 
+            // SAFETY: the caller of the walk keeps `elem` alive for the whole visit.
             let cmd_char = unsafe { read_cf_string_attr(elem, "AXMenuItemCmdChar") };
+            // SAFETY: the caller of the walk keeps `elem` alive for the whole visit.
             let vk = unsafe { read_cf_number_attr(elem, "AXMenuItemCmdVirtualKey") };
             let key = cmd_char
                 .as_deref()
@@ -390,9 +407,12 @@ fn walk(elem: AXUIElementRef, path: &[String], depth: u32, state: &mut WalkState
             match key {
                 Some(key) => {
                     let modifiers_bits =
+                        // SAFETY: the caller of the walk keeps `elem` alive for the whole visit.
                         unsafe { read_cf_number_attr(elem, "AXMenuItemCmdModifiers") }.unwrap_or(0);
                     let modifiers = parse_ax_menu_modifiers(modifiers_bits);
+                    // SAFETY: the caller of the walk keeps `elem` alive for the whole visit.
                     let enabled = unsafe { read_cf_bool_attr(elem, "AXEnabled") }.unwrap_or(true);
+                    // SAFETY: the caller of the walk keeps `elem` alive for the whole visit.
                     let checked = unsafe { read_cf_string_attr(elem, "AXMenuItemMarkChar") }
                         .map(|m| !m.is_empty());
                     let shortcut_display = render_shortcut_display(&modifiers, &key);
@@ -413,7 +433,10 @@ fn walk(elem: AXUIElementRef, path: &[String], depth: u32, state: &mut WalkState
         }
     }
 
+    // SAFETY: the caller of the walk keeps `elem` alive for the whole visit.
     if let Some(children_ref) = unsafe { ax_copy_attr(elem, "AXChildren") } {
+        // SAFETY: `AXChildren` is documented as an array of elements. The wrapper takes over the +1
+        // reference and keeps every child alive during the recursive visit.
         unsafe {
             let arr = CFArray::<*const c_void>::wrap_under_create_rule(children_ref as CFArrayRef);
             for i in 0..arr.len() {
@@ -434,6 +457,7 @@ fn walk(elem: AXUIElementRef, path: &[String], depth: u32, state: &mut WalkState
 /// (e.g. background-only agents) — that is a legitimate "no shortcuts"
 /// answer, not a failure.
 pub(super) fn dump_app_menu_shortcuts(pid: i32) -> OpenBitFunResult<(Vec<AppMenuShortcut>, u32)> {
+    // SAFETY: takes a plain pid and dereferences nothing; the +1 result is null-checked before use.
     let app = unsafe { AXUIElementCreateApplication(pid) };
     if app.is_null() {
         return Err(OpenBitFunError::tool(format!(
@@ -442,7 +466,9 @@ pub(super) fn dump_app_menu_shortcuts(pid: i32) -> OpenBitFunResult<(Vec<AppMenu
         )));
     }
 
+    // SAFETY: `app` was null-checked and is owned by this function.
     let menu_bar = unsafe { ax_copy_attr(app, "AXMenuBar") };
+    // SAFETY: the menu bar has been copied, so this is the last use of `app`.
     unsafe { ax_release(app as CFTypeRef) };
 
     let Some(menu_bar) = menu_bar else {
@@ -455,6 +481,7 @@ pub(super) fn dump_app_menu_shortcuts(pid: i32) -> OpenBitFunResult<(Vec<AppMenu
         visited: 0,
     };
     walk(menu_bar as AXUIElementRef, &[], 0, &mut state);
+    // SAFETY: the menu bar copy is owned by this function and the walk has finished.
     unsafe { ax_release(menu_bar) };
 
     Ok((state.out, state.without_shortcut))

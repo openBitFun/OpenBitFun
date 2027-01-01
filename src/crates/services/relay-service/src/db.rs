@@ -1016,6 +1016,18 @@ pub struct AuthToken {
     pub expires_at: i64,
 }
 
+/// Arguments of [`AuthToken::provision_new_device`].
+pub struct ProvisionNewDeviceParams<'a> {
+    pub pool: &'a DbPool,
+    pub user_id: &'a str,
+    pub device_id: &'a str,
+    pub device_name: &'a str,
+    pub device_kind: Option<&'a str>,
+    pub request_id: &'a str,
+    pub public_key: &'a str,
+    pub metadata: &'a DeviceMetadata,
+}
+
 impl AuthToken {
     pub async fn create(pool: &DbPool, user_id: &str, device_id: &str) -> Result<AuthToken> {
         Self::create_with_kind(pool, user_id, device_id, "device", None).await
@@ -1035,15 +1047,18 @@ impl AuthToken {
     /// account and must not be silently taken over by a bootstrap retry.
     /// Replaying the same request id returns the original token.
     pub async fn provision_new_device(
-        pool: &DbPool,
-        user_id: &str,
-        device_id: &str,
-        device_name: &str,
-        device_kind: Option<&str>,
-        request_id: &str,
-        public_key: &str,
-        metadata: &DeviceMetadata,
+        params: ProvisionNewDeviceParams<'_>,
     ) -> Result<Option<AuthToken>> {
+        let ProvisionNewDeviceParams {
+            pool,
+            user_id,
+            device_id,
+            device_name,
+            device_kind,
+            request_id,
+            public_key,
+            metadata,
+        } = params;
         if device_kind_is_cloud_agent(device_kind) {
             return Err(anyhow!(
                 "the cloud_agent kind is registered only by the account's cloud agent"
@@ -2074,18 +2089,32 @@ impl PageWithUsername {
     }
 }
 
+/// Arguments of [`PageVersionRow::insert`].
+pub struct InsertPageVersionParams<'a> {
+    pub pool: &'a DbPool,
+    pub user_id: &'a str,
+    pub slug: &'a str,
+    pub version_id: &'a str,
+    pub title: &'a str,
+    pub file_count: i64,
+    pub total_bytes: i64,
+    pub has_worker: bool,
+    pub note: &'a str,
+}
+
 impl PageVersionRow {
-    pub async fn insert(
-        pool: &DbPool,
-        user_id: &str,
-        slug: &str,
-        version_id: &str,
-        title: &str,
-        file_count: i64,
-        total_bytes: i64,
-        has_worker: bool,
-        note: &str,
-    ) -> Result<()> {
+    pub async fn insert(params: InsertPageVersionParams<'_>) -> Result<()> {
+        let InsertPageVersionParams {
+            pool,
+            user_id,
+            slug,
+            version_id,
+            title,
+            file_count,
+            total_bytes,
+            has_worker,
+            note,
+        } = params;
         let now = Utc::now().timestamp();
         sqlx::query(
             "INSERT INTO page_versions \
@@ -3101,16 +3130,16 @@ mod tests {
         )
         .await
         .is_err());
-        assert!(AuthToken::provision_new_device(
-            &pool,
-            "u1",
-            "d3",
-            "x",
-            Some(DEVICE_KIND_CLOUD_AGENT),
-            "request-cloud-1",
-            "k",
-            &DeviceMetadata::default(),
-        )
+        assert!(AuthToken::provision_new_device(ProvisionNewDeviceParams {
+            pool: &pool,
+            user_id: "u1",
+            device_id: "d3",
+            device_name: "x",
+            device_kind: Some(DEVICE_KIND_CLOUD_AGENT),
+            request_id: "request-cloud-1",
+            public_key: "k",
+            metadata: &DeviceMetadata::default()
+        },)
         .await
         .is_err());
         let rows = DeviceRow::list_by_user(&pool, "u1").await.unwrap();
@@ -3277,9 +3306,17 @@ mod tests {
         PageRow::ensure(&pool, "u1", "my-site", PageVisibility::Public, "My Site")
             .await
             .unwrap();
-        PageVersionRow::insert(
-            &pool, "u1", "my-site", "vabc", "My Site", 3, 1024, false, "first",
-        )
+        PageVersionRow::insert(InsertPageVersionParams {
+            pool: &pool,
+            user_id: "u1",
+            slug: "my-site",
+            version_id: "vabc",
+            title: "My Site",
+            file_count: 3,
+            total_bytes: 1024,
+            has_worker: false,
+            note: "first",
+        })
         .await
         .unwrap();
         PageRow::set_deployed_version(&pool, "u1", "my-site", "vabc", 3, 1024, "My Site")
@@ -3342,17 +3379,17 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        PageVersionRow::insert(
-            &pool,
-            "u1",
-            "atomic-site",
-            "vold",
-            "Old title",
-            1,
-            10,
-            false,
-            "",
-        )
+        PageVersionRow::insert(InsertPageVersionParams {
+            pool: &pool,
+            user_id: "u1",
+            slug: "atomic-site",
+            version_id: "vold",
+            title: "Old title",
+            file_count: 1,
+            total_bytes: 10,
+            has_worker: false,
+            note: "",
+        })
         .await
         .unwrap();
 

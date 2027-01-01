@@ -55,8 +55,8 @@ export function useWallpaper(src: string) {
       });
   }
   if (++item.users === 1) load();
-  // Sync carries the digest, not the bytes. Saving the same file can repair
-  // a missing asset without changing the theme ID. Retry once per failed URL.
+  // Older versions synced the digest without the file. Saving that file can
+  // repair a missing asset without changing the theme ID. Retry once per failed URL.
   effect(() => {
     const failed = item.failedAt();
     if (failed !== undefined && failed !== skinMediaRevision() && visible()) {

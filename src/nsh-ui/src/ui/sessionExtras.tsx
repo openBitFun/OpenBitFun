@@ -1109,7 +1109,11 @@ export function SessionExtrasDialogs(): JSX.Element {
  * `/goal <objective>` and `/btw <question>` typed in the composer; the host's
  * own session commands come first, so these run only when it offers neither.
  */
-export function runExtrasCommand(text: string, target: (GoalTarget & { workspacePath?: string | null }) | null = goalTarget()): boolean {
+export function runExtrasCommand(
+  text: string,
+  target: (GoalTarget & { workspacePath?: string | null }) | null = goalTarget(),
+  onBtwOpen?: () => void,
+): boolean {
   const match = /^\/(goal|btw)(?:\s+([\s\S]+))?$/i.exec(text.trim());
   if (!match || !target) return false;
   const cmd = match[1]!.toLowerCase();
@@ -1129,6 +1133,6 @@ export function runExtrasCommand(text: string, target: (GoalTarget & { workspace
     return true;
   }
   const parent = { ...target, workspacePath: target.workspacePath ?? (activeWorkspaceRoot() || null) };
-  openSideQuestion(parent, body);
+  openSideQuestion(parent, body, onBtwOpen);
   return true;
 }

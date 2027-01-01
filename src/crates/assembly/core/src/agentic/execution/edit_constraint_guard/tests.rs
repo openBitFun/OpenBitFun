@@ -386,7 +386,8 @@ fn internal_turns_cannot_revoke_a_user_edit_constraint() {
         description: "tests may be modified now".to_string(),
     };
 
-    let (revoked, unmatched) = validated_revocation_ids(&[revocation], &[protected.clone()], false);
+    let (revoked, unmatched) =
+        validated_revocation_ids(&[revocation], std::slice::from_ref(&protected), false);
 
     assert!(revoked.is_empty());
     assert!(unmatched.is_empty());
@@ -503,18 +504,18 @@ fn find_violation_returns_first_match() {
 #[test]
 fn guard_rejections_are_non_relaxable_by_input_rewrites() {
     let protected = constraint("don't touch tests", ConstraintMatcher::TestFiles);
-    let rejection = decision_result(
-        None,
-        "Write",
-        "write",
-        "tests/existing_test.rs",
-        "deny",
-        false,
-        None,
-        Some(&protected),
-        Some("protected test file".to_string()),
-        Some(403),
-    )
+    let rejection = decision_result(DecisionResultParams {
+        context: None,
+        tool_name: "Write",
+        operation: "write",
+        file_path: "tests/existing_test.rs",
+        decision: "deny",
+        force_requested: false,
+        state: None,
+        violation: Some(&protected),
+        message: Some("protected test file".to_string()),
+        error_code: Some(403),
+    })
     .expect("guard rejection");
 
     assert!(rejection.blocks_input_rewrite());

@@ -245,8 +245,10 @@ mod tests {
 
     #[test]
     fn oversized_coalesced_output_retains_utf8_tail_and_reports_gap() {
-        let mut history = TerminalReplayHistory::default();
-        history.max_bytes = 8;
+        let mut history = TerminalReplayHistory {
+            max_bytes: 8,
+            ..TerminalReplayHistory::default()
+        };
         history.record_output(80, 24, "abcdefgh你好世界");
         assert_eq!(history.data(), "世界");
         let (data, cursor, truncated) = history.read_after(0, 4);

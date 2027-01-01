@@ -8,6 +8,7 @@ use crate::agentic::core::{
     SessionConfig, SessionContinuationPolicy, SessionModelBindingPolicy, SessionState,
 };
 use crate::agentic::tools::pipeline::SubagentParentInfo;
+use crate::agentic::CompleteDialogTurnParams;
 use crate::util::errors::OpenBitFunError;
 use openbitfun_runtime_ports::{DelegationPolicy, PermissionRuntimeCeiling, SubagentContextMode};
 use std::collections::HashMap;
@@ -288,15 +289,15 @@ async fn agent_lifecycle_list_tracks_foreground_turns_after_background_completio
         .await
         .unwrap();
     manager
-        .complete_dialog_turn(
-            &child.session_id,
-            &turn,
-            "Done".into(),
-            &[],
-            Default::default(),
-            Some("complete".into()),
-            Some(true),
-        )
+        .complete_dialog_turn(CompleteDialogTurnParams {
+            session_id: &child.session_id,
+            turn_id: &turn,
+            final_response: "Done".into(),
+            new_messages: &[],
+            stats: Default::default(),
+            finish_reason: Some("complete".into()),
+            has_final_response: Some(true),
+        })
         .await
         .unwrap();
     manager
@@ -337,15 +338,15 @@ async fn agent_lifecycle_list_tracks_foreground_turns_after_background_completio
         "running"
     );
     manager
-        .complete_dialog_turn(
-            &child.session_id,
-            &turn,
-            "Done again".into(),
-            &[],
-            Default::default(),
-            Some("complete".into()),
-            Some(true),
-        )
+        .complete_dialog_turn(CompleteDialogTurnParams {
+            session_id: &child.session_id,
+            turn_id: &turn,
+            final_response: "Done again".into(),
+            new_messages: &[],
+            stats: Default::default(),
+            finish_reason: Some("complete".into()),
+            has_final_response: Some(true),
+        })
         .await
         .unwrap();
     manager
@@ -501,15 +502,15 @@ async fn agent_lifecycle_list_uses_cold_summary_and_preserves_queued_and_partial
         .await
         .unwrap();
     manager
-        .complete_dialog_turn(
-            &child.session_id,
-            &turn,
-            "Done".into(),
-            &[],
-            Default::default(),
-            Some("complete".into()),
-            Some(true),
-        )
+        .complete_dialog_turn(CompleteDialogTurnParams {
+            session_id: &child.session_id,
+            turn_id: &turn,
+            final_response: "Done".into(),
+            new_messages: &[],
+            stats: Default::default(),
+            finish_reason: Some("complete".into()),
+            has_final_response: Some(true),
+        })
         .await
         .unwrap();
     manager

@@ -106,6 +106,7 @@ impl MCPServerStartFailure {
             "program not found",
             "executable not found",
             "command not found",
+            "not found in system path",
             "failed to start mcp server",
             "os error 2",
             "process error",
@@ -335,6 +336,18 @@ impl MCPServerRuntimeState {
         Ok(process.status_message().await)
     }
 
+    pub async fn process_uptime(&self, server_id: &str) -> Option<Duration> {
+        let process = self.get_process(server_id).await?;
+        let process = process.read().await;
+        process.uptime()
+    }
+
+    pub async fn mark_process_failed(&self, server_id: &str, message: String) {
+        if let Some(process) = self.get_process(server_id).await {
+            process.write().await.mark_failed(message).await;
+        }
+    }
+
     pub async fn get_all_server_ids(&self) -> Vec<String> {
         self.registry.get_all_server_ids().await
     }
@@ -373,8 +386,28 @@ impl MCPServerRuntimeState {
         self.reconnect_tracker.poll_interval()
     }
 
+    pub fn reconnect_max_attempts(&self) -> u32 {
+        self.reconnect_tracker.max_attempts()
+    }
+
+    pub fn reconnect_stable_threshold(&self) -> Duration {
+        self.reconnect_tracker.stable_connection_threshold()
+    }
+
     pub async fn has_pending_reconnects(&self) -> bool {
         self.reconnect_tracker.has_pending().await
+    }
+
+    pub async fn is_reconnect_exhausted(&self, server_id: &str) -> bool {
+        self.reconnect_tracker.is_exhausted(server_id).await
+    }
+
+    pub async fn mark_reconnect_exhausted(&self, server_id: &str) {
+        self.reconnect_tracker.mark_exhausted(server_id).await;
+    }
+
+    pub async fn reconnect_attempt_count(&self, server_id: &str) -> u32 {
+        self.reconnect_tracker.attempt_count(server_id).await
     }
 
     pub async fn next_due_reconnect_attempt(&self, server_id: &str) -> Option<(u32, Duration)> {
@@ -456,6 +489,12 @@ mod tests {
 
     #[test]
     fn start_failures_are_actionable_without_exposing_runtime_details() {
+        assert_eq!(
+            MCPServerStartFailure::classify(
+                "MCP server command 'secret-command' not found in system PATH or OpenBitFun managed runtimes at /tmp/runtimes"
+            ),
+            MCPServerStartFailure::CommandUnavailable,
+        );
         assert_eq!(
             MCPServerStartFailure::classify(
                 "Failed to start MCP server 'secret-command': program not found"

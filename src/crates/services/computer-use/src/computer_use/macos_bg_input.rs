@@ -122,6 +122,7 @@ fn accessibility_is_trusted() -> bool {
     }
     // We pass NULL options so we never auto-prompt the user — explicit
     // permission-prompting lives in the existing `permissions` module.
+    // SAFETY: null options are allowed and mean that the user is not prompted.
     unsafe { AXIsProcessTrustedWithOptions(std::ptr::null()) }
 }
 
@@ -461,6 +462,8 @@ fn post_directed(pid: i32, event: &CGEvent, authenticated: bool) -> OpenBitFunRe
         unsafe extern "C" {
             fn CGEventSetLocation(event: *mut c_void, point: CGPoint);
         }
+        // SAFETY: `event` is owned by this function, and the point is passed by value with the C
+        // layout.
         unsafe {
             CGEventSetLocation(event.as_ptr().cast(), point);
         }
@@ -965,6 +968,9 @@ pub(super) fn activate_pid_macos_with_window(
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
     let started = Instant::now();
+    // SAFETY: the class and selectors are public AppKit API with the declared argument and return
+    // types. Every returned object is null-checked and stays autoreleased for this scope; the
+    // options mask is an `NSUInteger`.
     let result: bool = unsafe {
         let cls = match objc2::runtime::AnyClass::get(c"NSRunningApplication") {
             Some(c) => c,
@@ -1083,18 +1089,31 @@ pub(super) fn bg_key_chord(pid: i32, modifiers: &[BgModifier], key: u16) -> Open
     Ok(())
 }
 
+/// Arguments of [`bg_click_chromium`].
+pub(super) struct BgClickChromiumParams<'a> {
+    pub(super) pid: i32,
+    pub(super) screen_x: f64,
+    pub(super) screen_y: f64,
+    pub(super) win_local_x: f64,
+    pub(super) win_local_y: f64,
+    pub(super) wid: u32,
+    pub(super) click_count: u32,
+    pub(super) modifiers: &'a [BgModifier],
+}
+
 /// Directed Chromium routing for explicitly authorized foreground control.
 /// Target acceptance is application-dependent; callers re-observe the result.
-pub(super) fn bg_click_chromium(
-    pid: i32,
-    screen_x: f64,
-    screen_y: f64,
-    win_local_x: f64,
-    win_local_y: f64,
-    wid: u32,
-    click_count: u32,
-    modifiers: &[BgModifier],
-) -> OpenBitFunResult<()> {
+pub(super) fn bg_click_chromium(params: BgClickChromiumParams<'_>) -> OpenBitFunResult<()> {
+    let BgClickChromiumParams {
+        pid,
+        screen_x,
+        screen_y,
+        win_local_x,
+        win_local_y,
+        wid,
+        click_count,
+        modifiers,
+    } = params;
     let _release = InputReleaseGuard;
     if click_count == 0 {
         return Ok(());
@@ -1219,26 +1238,43 @@ impl BgDragButton {
     }
 }
 
+/// Arguments of [`bg_drag`].
+pub(super) struct BgDragParams<'a> {
+    pub(super) pid: i32,
+    pub(super) from_x: f64,
+    pub(super) from_y: f64,
+    pub(super) to_x: f64,
+    pub(super) to_y: f64,
+    pub(super) from_local: Option<(f64, f64)>,
+    pub(super) to_local: Option<(f64, f64)>,
+    pub(super) wid: Option<u32>,
+    pub(super) duration_ms: u64,
+    pub(super) steps: usize,
+    pub(super) modifiers: &'a [BgModifier],
+    pub(super) button: BgDragButton,
+}
+
 /// Press-drag-release gesture from `(from_x, from_y)` to `(to_x, to_y)` in
 /// screen coordinates, posted to `pid`.
 ///
 /// `duration_ms` is the wall-clock budget; `steps` is the number of
 /// intermediate `leftMouseDragged` events linearly interpolated along the
 /// path. Modifiers are held across the entire gesture.
-pub(super) fn bg_drag(
-    pid: i32,
-    from_x: f64,
-    from_y: f64,
-    to_x: f64,
-    to_y: f64,
-    from_local: Option<(f64, f64)>,
-    to_local: Option<(f64, f64)>,
-    wid: Option<u32>,
-    duration_ms: u64,
-    steps: usize,
-    modifiers: &[BgModifier],
-    button: BgDragButton,
-) -> OpenBitFunResult<()> {
+pub(super) fn bg_drag(params: BgDragParams<'_>) -> OpenBitFunResult<()> {
+    let BgDragParams {
+        pid,
+        from_x,
+        from_y,
+        to_x,
+        to_y,
+        from_local,
+        to_local,
+        wid,
+        duration_ms,
+        steps,
+        modifiers,
+        button,
+    } = params;
     let _release = InputReleaseGuard;
     require_pointer_down_mode(pid, (from_x, from_y))?;
     let src = mouse_source("drag")?;
@@ -1599,6 +1635,9 @@ const TERMINAL_NAME_HINTS: &[&str] = &[
 pub(super) fn is_terminal_emulator(pid: i32) -> bool {
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
+    // SAFETY: the class and selectors are public AppKit API with the declared argument and return
+    // types. Every returned object is null-checked and stays autoreleased for this scope, and each
+    // UTF-8 buffer is copied before its string can go away.
     let bundle_id = unsafe {
         let cls = match objc2::runtime::AnyClass::get(c"NSRunningApplication") {
             Some(c) => c,
@@ -1748,6 +1787,7 @@ pub(super) fn frontmost_window_id_for_pid(pid: i32) -> Option<u32> {
     use core_foundation::string::CFString;
     use std::os::raw::c_void;
 
+    // SAFETY: takes plain option values and returns null or a +1 array, which is checked below.
     let raw_ref = unsafe {
         CGWindowListCopyWindowInfo(
             kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
@@ -1757,20 +1797,25 @@ pub(super) fn frontmost_window_id_for_pid(pid: i32) -> Option<u32> {
     if raw_ref.is_null() {
         return None;
     }
+    // SAFETY: `raw_ref` is the non-null +1 array from the copy; the wrapper becomes its only owner.
     let array: CFArray<CFTypeRef> = unsafe { CFArray::wrap_under_create_rule(raw_ref as _) };
     let dict_type_id = CFDictionary::<*const c_void, *const c_void>::type_id();
 
     for item in array.iter() {
         let item = *item;
+        // SAFETY: the array keeps this entry alive during the iteration.
         if unsafe { CFGetTypeID(item) } != dict_type_id {
             continue;
         }
         let dict: CFDictionary<*const c_void, *const c_void> =
+            // SAFETY: the type ID above matched a dictionary; the get rule retains it.
             unsafe { CFDictionary::wrap_under_get_rule(item as _) };
 
         let get_num = |key: &str| -> i64 {
             let k = CFString::new(key);
             dict.find(k.as_concrete_TypeRef() as *const c_void)
+                // SAFETY: the dictionary keeps the value alive, and it is only wrapped as a number
+                // after its type ID matches.
                 .and_then(|v| unsafe {
                     let v = *v;
                     if CFGetTypeID(v) == CFNumber::type_id() {
@@ -1827,6 +1872,9 @@ pub(super) fn is_chromium_electron(bundle_id: Option<&str>) -> bool {
 pub(super) fn bundle_id_for_pid(pid: i32) -> Option<String> {
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
+    // SAFETY: the class and selectors are public AppKit API with the declared argument and return
+    // types. Every returned object is null-checked and stays autoreleased for this scope, and the
+    // UTF-8 buffer is copied before its string can go away.
     unsafe {
         let cls = objc2::runtime::AnyClass::get(c"NSRunningApplication")?;
         let app: *mut AnyObject = msg_send![cls, runningApplicationWithProcessIdentifier: pid];
@@ -2502,6 +2550,7 @@ mod tests {
         unsafe extern "C" {
             fn CGEventSourceCounterForEventType(state: i32, event_type: u32) -> u32;
         }
+        // SAFETY: takes plain values and only reads a system counter.
         let human_moves = unsafe { CGEventSourceCounterForEventType(1, 5) };
         let pointer = CGEvent::new(private_source("fixture").unwrap())
             .unwrap()
@@ -2551,6 +2600,7 @@ mod tests {
         let after = CGEvent::new(private_source("fixture-after").unwrap())
             .unwrap()
             .location();
+        // SAFETY: takes plain values and only reads a system counter.
         if unsafe { CGEventSourceCounterForEventType(1, 5) } == human_moves {
             assert_eq!(
                 (after.x, after.y),

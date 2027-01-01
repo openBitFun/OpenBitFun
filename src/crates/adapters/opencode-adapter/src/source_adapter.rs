@@ -272,17 +272,18 @@ impl OpenCodePluginRuntimeAdapter {
 
         if projections.is_empty() {
             projections.push(OpenCodeProjection::Invalid(
-                OpenCodeInvalidProjection::package(
-                    &package_uri,
-                    &source.package_id,
-                    &source.version,
-                    &source.content_hash,
-                    "opencode.package_no_supported_entry",
-                    "files",
-                    "managed package has no recognized OpenCode config or local plugin entry"
-                        .to_string(),
+                OpenCodeInvalidProjection::package(OpenCodePackageParams {
+                    package_uri: &package_uri,
+                    package_id: &source.package_id,
+                    version: &source.version,
+                    content_hash: &source.content_hash,
+                    code: "opencode.package_no_supported_entry",
+                    field: "files",
+                    message:
+                        "managed package has no recognized OpenCode config or local plugin entry"
+                            .to_string(),
                     observed_at_ms,
-                ),
+                }),
             ));
         }
 
@@ -321,14 +322,7 @@ impl OpenCodePluginRuntimeAdapter {
         Ok(adapter)
     }
 
-    fn custom_tool_dispatch_targets(
-        &self,
-    ) -> Vec<(
-        PluginSourceRef,
-        String,
-        PluginCapabilityRef,
-        Vec<(PluginTargetRef, PluginRiskLevel)>,
-    )> {
+    fn custom_tool_dispatch_targets(&self) -> Vec<CustomToolDispatchTarget> {
         self.projections
             .iter()
             .filter_map(OpenCodeProjection::custom_tool_dispatch_target)
@@ -520,19 +514,20 @@ impl PluginRuntimeAdapter for OpenCodePluginRuntimeAdapter {
     }
 }
 
+/// A custom tool the host may dispatch to: its source, the tool id, the capability it provides and
+/// the permission targets it touches.
+pub(crate) type CustomToolDispatchTarget = (
+    PluginSourceRef,
+    String,
+    PluginCapabilityRef,
+    Vec<(PluginTargetRef, PluginRiskLevel)>,
+);
+
 pub fn load_opencode_package_adapter(
     input: PluginPackageInput,
     activation: Option<PluginActivationAuthority>,
     observed_at_ms: u64,
-) -> PortResult<(
-    Arc<dyn PluginRuntimeAdapter>,
-    Vec<(
-        PluginSourceRef,
-        String,
-        PluginCapabilityRef,
-        Vec<(PluginTargetRef, PluginRiskLevel)>,
-    )>,
-)> {
+) -> PortResult<(Arc<dyn PluginRuntimeAdapter>, Vec<CustomToolDispatchTarget>)> {
     let adapter = match activation {
         Some(authority) => {
             OpenCodePluginRuntimeAdapter::from_activated_package(input, authority, observed_at_ms)?
@@ -581,14 +576,7 @@ impl OpenCodeProjection {
         }
     }
 
-    fn custom_tool_dispatch_target(
-        &self,
-    ) -> Option<(
-        PluginSourceRef,
-        String,
-        PluginCapabilityRef,
-        Vec<(PluginTargetRef, PluginRiskLevel)>,
-    )> {
+    fn custom_tool_dispatch_target(&self) -> Option<CustomToolDispatchTarget> {
         let Self::Local(projection) = self else {
             return None;
         };
@@ -858,6 +846,18 @@ struct OpenCodeInvalidProjection {
     observed_at_ms: u64,
 }
 
+/// Arguments of [`OpenCodeInvalidProjection::package`].
+struct OpenCodePackageParams<'a> {
+    package_uri: &'a str,
+    package_id: &'a str,
+    version: &'a str,
+    content_hash: &'a str,
+    code: &'a str,
+    field: &'a str,
+    message: String,
+    observed_at_ms: u64,
+}
+
 impl OpenCodeInvalidProjection {
     fn with_package_identity(mut self, version: &str, content_hash: &str) -> Self {
         self.source.version = Some(version.to_string());
@@ -870,16 +870,17 @@ impl OpenCodeInvalidProjection {
         self
     }
 
-    fn package(
-        package_uri: &str,
-        package_id: &str,
-        version: &str,
-        content_hash: &str,
-        code: &str,
-        field: &str,
-        message: String,
-        observed_at_ms: u64,
-    ) -> Self {
+    fn package(params: OpenCodePackageParams<'_>) -> Self {
+        let OpenCodePackageParams {
+            package_uri,
+            package_id,
+            version,
+            content_hash,
+            code,
+            field,
+            message,
+            observed_at_ms,
+        } = params;
         let plugin_id = stable_plugin_id(
             "opencode.package",
             &sanitize_plugin_id_component(package_id),

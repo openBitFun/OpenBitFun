@@ -382,18 +382,28 @@ async fn check_project(mode: &str, test: &str) -> OpenBitFunResult<()> {
             answer = data["response"].as_str().unwrap().to_owned();
             return Ok(());
         }
-        host.admit_dialog_turn(session, "turn", &client, prompt, prompt, None, None)
-            .await
-            .map_err(OpenBitFunError::service)?;
+        host.admit_dialog_turn(AdmitDialogTurnParams {
+            session,
+            turn: "turn",
+            client: &client,
+            input: prompt,
+            original_input: prompt,
+            metadata: None,
+            storage: None,
+        })
+        .await
+        .map_err(OpenBitFunError::service)?;
         host.prompt_agent_stream(
-            &client,
-            prompt.into(),
-            Some(project.display().to_string()),
-            None,
-            session.into(),
-            Some("turn"),
-            None,
-            Some(timeout),
+            PromptAgentStreamParams {
+                client_id: &client,
+                prompt: prompt.into(),
+                workspace_path: Some(project.display().to_string()),
+                remote_connection_id: None,
+                openbitfun_session_id: session.into(),
+                admitted_turn: Some("turn"),
+                session_storage_path: None,
+                timeout_seconds: Some(timeout),
+            },
             |event| {
                 if let AcpClientStreamEvent::AgentText(text) = event {
                     answer.push_str(&text);

@@ -32,6 +32,8 @@ use tokio::sync::watch;
 mod desktop_pointer;
 #[cfg(any(feature = "runner", target_env = "ohos"))]
 mod file_dialogs;
+#[cfg(feature = "runner")]
+mod window_capture;
 
 /// A boxed, sendable future.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
@@ -206,6 +208,19 @@ impl Backend {
         }
         let _ = title;
         Err(format!("{UNSUPPORTED_IN_NATIVE_HOST}: desktop_pointer"))
+    }
+
+    /// Silent in-process PNG capture of this application's own visible main
+    /// window. Returns JSON `{ mimeType, dataBase64, width, height, sourceWidth,
+    /// sourceHeight, scaleFactor, captureMethod }`.
+    pub async fn capture_window(options_json: String) -> Result<String, String> {
+        #[cfg(feature = "runner")]
+        return window_capture::capture_window(&options_json).await;
+        #[cfg(not(feature = "runner"))]
+        {
+            let _ = options_json;
+            Err(format!("{UNSUPPORTED_IN_NATIVE_HOST}: capture_window"))
+        }
     }
 
     /// Runs one backend command. `argsJson` is the JSON of the args object

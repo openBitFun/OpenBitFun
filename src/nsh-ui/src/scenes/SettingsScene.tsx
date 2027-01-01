@@ -41,6 +41,7 @@ import { STATIC_MARKDOWN_OPTIONS, createMarkdownCodeActions, createMarkdownStyle
 import { readChatCatalogForDevice } from "../modelStore";
 import { modelPickerCatalog } from "../ui/modelPickerCatalog";
 import { backendConnection, entryDeviceId, fleetActive, invokeCommand, windowShellId } from "../bridge";
+import { controllerPort } from "../controller/controllerPort";
 import { fleetDeviceById, fleetDevices, refreshFleetNavigator } from "../fleetStore";
 import { confirmBtwClose, setConfirmBtwClose } from "../btwStore";
 import { isCommandUnavailable } from "../hostCommands";
@@ -50,7 +51,6 @@ import { isRemoteWorkspace } from "../shared/workspaceUtils";
 import { errorMessageOf } from "../shared/errorUtils";
 import { SnapshotColumns, SnapshotMetrics, SnapshotWorkspaceRow, UnidentifiedSnapshots } from "./SnapshotStorageView";
 import { ImageGenerationSettings } from "./ImageGenerationSettings";
-import { ThemeIconDialog } from "./ThemeIconDialog";
 import { ThemeMediaDialog } from "./ThemeMediaDialog";
 import type { UsageActivityCell, UsageActivityView } from "../usageActivity";
 import { StateMark, deviceGlyphIcon, stateColor } from "../ui/fleet";
@@ -477,7 +477,6 @@ import {
   sectionOfField,
   sectionTitle,
   setSectionNotice,
-  settingsLoaded,
   settingsNotice,
   settingsValues,
   settingsValuesCurrent,
@@ -554,7 +553,7 @@ import { AppearancePreviewCard, PageHeader } from "../../../../design-system/pac
 import { Empty } from "../../../../design-system/packages/nsh-ui/src/feedback";
 import { FieldChoiceRow } from "../../../../design-system/packages/nsh-ui/src/formLayout";
 import { NavigationHeading, NavigationItem } from "../../../../design-system/packages/nsh-ui/src/navigation";
-import { applyAppearance, canImportLocalThemeMedia, chooseAppearancePreset, currentAppearanceSelection, deleteCustomTheme, setFollowSystemAppearance } from "../themeStore";
+import { applyAppearance, chooseAppearancePreset, currentAppearanceSelection, deleteCustomTheme, setFollowSystemAppearance } from "../themeStore";
 import { SIDEBAR_NAV_ENTRIES, sidebarNavEntryById } from "../sidebarNavigation";
 import {
   clearSidebarPinsWriteIssue,
@@ -581,6 +580,7 @@ import {
   clearAccountSyncWriteError,
   loadAccountSync,
   setAccountSyncEnabled,
+  themesDeviceLocal,
 } from "../accountSyncStore";
 import { openAccountAuthModal } from "../ui/AccountAuthModal";
 import { Icon, type IconName } from "../ui/icons";
@@ -1399,6 +1399,29 @@ function appearancePresetLabel(preset: AppearancePreset): string {
   return key ? tr(key) : preset.label;
 }
 
+function appearanceThemeOptions(): ReadonlyArray<SelectDropdownOption<string>> {
+  const custom: SelectDropdownOption<string>[] = [];
+  const builtin: SelectDropdownOption<string>[] = [];
+  for (const preset of appearancePresets()) {
+    const option: SelectDropdownOption<string> = {
+      value: preset.id,
+      label: appearancePresetLabel(preset),
+      accessibilityLabel: `appearance-theme-${preset.id}`,
+    };
+    (preset.id.startsWith("custom-") ? custom : builtin).push(option);
+  }
+  return [
+    ...custom,
+    {
+      value: "system",
+      label: tr("settings.appearance.systemTheme"),
+      separator: custom.length > 0,
+      accessibilityLabel: "appearance-theme-system",
+    },
+    ...builtin,
+  ];
+}
+
 const FONT_LEVEL_KEYS: Record<FontLevel, MessageKey> = {
   compact: "settings.appearance.fontCompact",
   small: "settings.appearance.fontSmall",
@@ -1609,16 +1632,21 @@ async function commitDraft(spec: FieldSpec): Promise<boolean> {
     clearDraft(spec);
     return true;
   }
-  const raw = draftOf(spec).trim();
+  const device = deviceContext();
+  const draft = draftOf(spec);
+  const save = async (value: unknown) => {
+    const ok = await writeField(spec, value);
+    if (ok && deviceContext() === device && drafts()[spec.id] === draft) clearDraft(spec);
+    return ok;
+  };
+  const raw = draft.trim();
   if (spec.kind === "number") {
     if (!raw || (spec.clearable && Number(raw) === 0)) {
       if (!spec.clearable) {
         clearDraft(spec);
         return true;
       }
-      const ok = await writeField(spec, null);
-      if (ok) clearDraft(spec);
-      return ok;
+      return save(null);
     }
     const parsed = Number(raw);
     if (!Number.isFinite(parsed)) {
@@ -1627,13 +1655,9 @@ async function commitDraft(spec: FieldSpec): Promise<boolean> {
       if (section) setSectionNotice(section.id, message);
       return false;
     }
-    const ok = await writeField(spec, clampNumber(spec, parsed));
-    if (ok) clearDraft(spec);
-    return ok;
+    return save(clampNumber(spec, parsed));
   }
-  const ok = await writeField(spec, raw);
-  if (ok) clearDraft(spec);
-  return ok;
+  return save(raw);
 }
 
 /**
@@ -4530,7 +4554,7 @@ function ActivityCalendar(props: { activity: UsageActivityView }) {
           {day() ? tr("settings.usage.dayTokens", { date: day()!.key, tokens: formatCount(day()!.tokens) }) : span()}
         </Text>
         <UiTheme.Provider value={componentAppearance()}>
-          <CalendarHeatmapLegend compact colors={usageCalendarColors(true)} start={tr("common.less")} end={tr("common.more")} />
+          <CalendarHeatmapLegend compact colors={usageCalendarColors(true)} start={tr("settings.usage.activityLess")} end={tr("settings.usage.activityMore")} />
         </UiTheme.Provider>
       </View>
       <If when={!usageTotals()}>
@@ -6577,10 +6601,9 @@ function AppearanceSwatchGallery() {
 
 /** Manage saved themes without selecting them first, even while following the system. */
 function CustomThemeList() {
-  const themes = computed(() => customThemes()?.filter(theme => theme.canDelete === true || theme.canSetMedia === true || (theme.canSetIcons && canImportLocalThemeMedia(theme))) ?? []);
+  const themes = computed(() => customThemes()?.filter(theme => theme.canDelete === true || theme.canSetMedia === true) ?? []);
   const pending = signal<CustomTheme | null>(null);
   const mediaTheme = signal<CustomTheme | null>(null);
-  const iconTheme = signal<CustomTheme | null>(null);
   const busy = signal(false);
   const error = signal("");
   // A refreshed catalog or entry switch invalidates the original confirmation.
@@ -6617,11 +6640,6 @@ function CustomThemeList() {
                 borderWidth: space.hair, borderColor: theme().palette.accent ?? palette().borderStrong,
                 backgroundColor: theme().palette.canvas ?? palette().canvas }} />}>
               <If when={active(theme())}><Badge size="xs" label={tr("common.current")} /></If>
-              <If when={theme().canSetIcons && canImportLocalThemeMedia(theme())}>
-                <IconButton icon="layout-grid" size="sm" tooltip={tr("settings.appearance.iconTitle", { name: theme().label })}
-                  accessibilityLabel={tr("settings.appearance.iconTitle", { name: theme().label })}
-                  testID={`appearance-icons-${theme().id}`} disabled={busy()} onPress={() => iconTheme.set(theme())} />
-              </If>
               <If when={theme().canSetMedia === true}>
                 <IconButton icon="image" size="sm" tooltip={background()} accessibilityLabel={background()}
                   testID={`appearance-media-${theme().id}`} disabled={busy()} onPress={() => mediaTheme.set(theme())} />
@@ -6638,9 +6656,6 @@ function CustomThemeList() {
         </Each>
       </SettingsSection>
     </If>
-    <If when={themes().find(theme => theme === iconTheme())}>
-      {theme => <ThemeIconDialog theme={theme()} onClose={() => iconTheme.set(null)} />}
-    </If>
     <If when={themes().find(theme => theme === mediaTheme())}>
       {theme => <ThemeMediaDialog theme={theme()} onClose={() => mediaTheme.set(null)} />}
     </If>
@@ -6654,7 +6669,10 @@ function CustomThemeList() {
       </>}>
       <If when={target()}>
         {theme => <View style={{ gap: space.sm }}>
-          <Text style={textStyle("body")}>{tr("settings.appearance.deleteHint", { name: theme().label })}</Text>
+          <Text style={textStyle("body")}>{tr(
+            themesDeviceLocal() ? "settings.appearance.deleteLocalHint" : "settings.appearance.deleteHint",
+            { name: theme().label, device: fleetDeviceById(entryDeviceId() ?? "")?.name || unnamedHostInline() },
+          )}</Text>
           <If when={active(theme())}>
             <Text style={textStyle("body")}>{tr("settings.appearance.deleteActive", {
               preset: tr(theme().isLight ? "settings.appearance.presetLight" : "settings.appearance.presetDark"),
@@ -6733,14 +6751,7 @@ function AppearanceSection() {
                   <SelectDropdown size="sm" align="end" fullWidth
                     value={currentAppearanceSelection()} testID="appearance-builtin-theme-select"
                     accessibilityLabel={tr("settings.appearance.chooseTheme")}
-                    options={[
-                      { value: "system", label: tr("settings.appearance.systemTheme"), accessibilityLabel: "appearance-theme-system" },
-                      ...appearancePresets().map(preset => ({
-                        value: preset.id,
-                        label: appearancePresetLabel(preset),
-                        accessibilityLabel: `appearance-theme-${preset.id}`,
-                      })),
-                    ]}
+                    options={appearanceThemeOptions()}
                     onChange={value => {
                       if (value === "system") applyAppearance(value);
                       else if (isAppearanceId(value)) chooseAppearancePreset(value);
@@ -7862,7 +7873,8 @@ function AccountSyncSection() {
           )}
         </If>
         <SettingsGroup id="account-sync" title={tr("settings.sync.title")} hideTitle={true}>
-          <SettingsRow label={tr("settings.sync.title")} description={tr("settings.sync.body")} first={true}>
+          <SettingsRow label={tr("settings.sync.title")}
+            description={tr(themesDeviceLocal() ? "settings.sync.bodyLocalThemes" : "settings.sync.body")} first={true}>
             <ToggleSwitch
               value={accountSync()?.enabled !== false}
               disabled={accountSyncBusy()}
@@ -8288,7 +8300,9 @@ function snapshotStorageAvailable(): boolean {
     && (!fleetActive() || !deviceContext() || deviceContext() === entryDeviceId())) {
     return true;
   }
-  if (!fleetActive()) return false;
+  if (!fleetActive()) {
+    return controllerPort() === null && windowShellId() === "browser";
+  }
   const target = deviceContext() || entryDeviceId() || "";
   if (!target) return false;
   return fleetDeviceById(target)?.hostCapabilities?.includes("snapshot_storage_v1") === true;
@@ -9578,7 +9592,7 @@ function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string;
   const { pageId, deviceId } = props;
   // SmoothSwap animates the entire page. A second fade only belongs to a
   // delayed body that replaces the loading message after the page arrives.
-  const loadingAtMount = !untracked(settingsLoaded);
+  const loadingAtMount = !untracked(settingsValuesCurrent);
   if (settingsScrollDevice !== deviceId) {
     settingsScrollDevice = deviceId;
     settingsPageOffsets.clear();
@@ -9600,12 +9614,13 @@ function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string;
   let lastRestoration = 0;
   const page = () => settingsPageEntry(pageId);
   const showBack = () => settingsCompact() && !props.shellBackButton;
-  const showSync = () => settingsScopeOf(pageId) === "preferences" && accountSyncCaptionShown();
+  const showSync = () => settingsScopeOf(pageId) === "preferences" && accountSyncCaptionShown()
+    && (pageId !== "appearance" || themesDeviceLocal());
   const showTarget = () => pageId === "desktop-control" && Boolean(scopeDeviceName() || computerUseStatus()?.platform);
   const stopRestoring = () => { restoring = false; };
   const restore = () => {
     if (activeSettingsAnchor()) stopRestoring();
-    if (!restoring || !settingsLoaded() || !viewport || viewportHeight <= 0) return;
+    if (!restoring || !settingsValuesCurrent() || !viewport || viewportHeight <= 0) return;
     const y = Math.min(saved, Math.max(0, contentHeight - viewportHeight));
     if (y <= 0 || y === lastRestoration) return;
     lastRestoration = y;
@@ -9623,7 +9638,7 @@ function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string;
       onScrollDragStart={stopRestoring}
       onScroll={event => {
         if (activeSettingsAnchor() || Math.abs(event.offset.y - saved) < 1) stopRestoring();
-        if (!restoring && settingsLoaded() && settingsScrollDevice === deviceId) {
+        if (!restoring && settingsValuesCurrent() && settingsScrollDevice === deviceId) {
           settingsPageOffsets.set(pageId, Math.max(0, event.offset.y));
         }
       }}>
@@ -9650,7 +9665,7 @@ function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string;
                 </If>
                 <If when={showSync()}>
                   <Text accessibilityLabel="settings-synced" style={textStyle("caption", { color: palette().textMuted })}>
-                    {tr("settings.synced")}
+                    {tr(pageId === "appearance" ? "settings.appearance.syncScope" : "settings.synced")}
                   </Text>
                 </If>
               </View>
@@ -9667,7 +9682,7 @@ function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string;
           {notice => <FloatingNotice tone={settingsNoticeTone(notice())} message={localizeHostError(notice())}
             onDismiss={() => settingsNotice.set("")} />}
         </If>
-        <If when={settingsLoaded()} else={<Text style={textStyle("caption")}>{tr("settings.loading")}</Text>}>
+        <If when={settingsValuesCurrent()} else={<Text style={textStyle("caption")}>{tr("settings.loading")}</Text>}>
           <View style={loadingAtMount ? subtleCrossfadeMotion().style : undefined}>
             <ConfigFormCompactContext.Provider value={compactForm}>
               <SettingsTextSelectionContext.Provider value={true}>
@@ -9764,7 +9779,7 @@ export function SettingsScene(props: { dockedNavigation?: boolean; shellBackButt
     <View
       testID="settings-scene"
       onLayout={trackSettingsWidth}
-      style={{ flex: 1, minHeight: 0, flexDirection: "row", backgroundColor: activeSkin() ? "transparent" : palette().canvas }}
+      style={{ flex: 1, minHeight: 0, flexDirection: "row" }}
     >
       <If when={!settingsCompact() && !props.dockedNavigation}>
         <View

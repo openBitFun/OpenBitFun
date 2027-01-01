@@ -2754,8 +2754,11 @@ function RemoteFileBrowserModal() {
             size={compactLayout() ? "md" : "sm"}
             tooltip={tr("ssh.refreshDirectory")}
             accessibilityLabel="remote-browser-refresh"
-            disabled={browserLoading() || !browserCurrentPath()}
-            onPress={() => void loadRemoteDirectory(browserCurrentPath())}
+            disabled={browserLoading() || (!browserCurrentPath() && !browserPathInput().trim())}
+            onPress={() => {
+              const target = browserPathInput().trim() || browserCurrentPath();
+              if (target) void loadRemoteDirectory(target);
+            }}
           />
         </View>
 

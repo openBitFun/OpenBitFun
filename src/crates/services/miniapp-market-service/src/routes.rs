@@ -3055,6 +3055,7 @@ mod tests {
             Bytes::from(package),
         )
         .await
+        .map(drop)
         .unwrap();
         let mut screenshot = Cursor::new(Vec::new());
         image::DynamicImage::new_rgba8(800, 400)
@@ -3067,6 +3068,7 @@ mod tests {
             Bytes::from(screenshot.into_inner()),
         )
         .await
+        .map(drop)
         .unwrap();
         let submitted = submit_submission(State(state.clone()), headers.clone(), Path(id.clone()))
             .await

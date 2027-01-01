@@ -71,6 +71,8 @@ fn native_read(pid: i32) -> Result<ProcessIdentity, String> {
     }
     let mut info = BsdInfo::default();
     let size = std::mem::size_of::<BsdInfo>() as i32;
+    // SAFETY: `info` is a live `repr(C)` value with the layout of `proc_bsdinfo`, and its exact
+    // size is passed, so the kernel cannot write past it.
     if unsafe { proc_pidinfo(pid, 3, 0, (&mut info as *mut BsdInfo).cast(), size) } != size
         || info.pid != pid as u32
         || info.status == 5
@@ -81,6 +83,7 @@ fn native_read(pid: i32) -> Result<ProcessIdentity, String> {
         );
     }
     let mut path = [0u8; 4096];
+    // SAFETY: `path` is a live buffer passed with its exact length.
     if unsafe { proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) } <= 0 {
         return Err("[PROCESS_IDENTITY_UNAVAILABLE] Cannot read the live executable path".into());
     }

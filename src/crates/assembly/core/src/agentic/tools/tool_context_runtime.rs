@@ -405,17 +405,33 @@ pub(crate) fn build_tool_use_context_for_execution_context(
     }
 }
 
+/// Arguments of [`build_tool_description_context`].
+pub(crate) struct BuildToolDescriptionContextParams<'a> {
+    pub(crate) agent_type: &'a str,
+    pub(crate) workspace: Option<&'a WorkspaceBinding>,
+    pub(crate) workspace_services: Option<&'a WorkspaceServices>,
+    pub(crate) session_id: Option<&'a str>,
+    pub(crate) terminal_port: Option<&'a Arc<dyn TerminalPort>>,
+    pub(crate) remote_exec_port: Option<&'a Arc<dyn RemoteExecPort>>,
+    pub(crate) primary_model_facts: Option<&'a PrimaryModelFacts>,
+    pub(crate) context_vars: &'a HashMap<String, String>,
+    pub(crate) runtime_tool_restrictions: &'a ToolRuntimeRestrictions,
+}
+
 pub(crate) fn build_tool_description_context(
-    agent_type: &str,
-    workspace: Option<&WorkspaceBinding>,
-    workspace_services: Option<&WorkspaceServices>,
-    session_id: Option<&str>,
-    terminal_port: Option<&Arc<dyn TerminalPort>>,
-    remote_exec_port: Option<&Arc<dyn RemoteExecPort>>,
-    primary_model_facts: Option<&PrimaryModelFacts>,
-    context_vars: &HashMap<String, String>,
-    runtime_tool_restrictions: &ToolRuntimeRestrictions,
+    params: BuildToolDescriptionContextParams<'_>,
 ) -> ToolUseContext {
+    let BuildToolDescriptionContextParams {
+        agent_type,
+        workspace,
+        workspace_services,
+        session_id,
+        terminal_port,
+        remote_exec_port,
+        primary_model_facts,
+        context_vars,
+        runtime_tool_restrictions,
+    } = params;
     let mut custom_data = HashMap::new();
     let primary_model_facts = primary_model_facts.cloned().unwrap_or_default();
     for (key, value) in context_vars {
@@ -1775,6 +1791,7 @@ mod call_runtime_tests {
 #[cfg(test)]
 mod context_builder_tests {
     use super::build_tool_description_context;
+    use crate::agentic::tools::tool_context_runtime::BuildToolDescriptionContextParams;
     use crate::agentic::tools::ToolRuntimeRestrictions;
     use std::collections::HashMap;
     use tool_runtime::context::PrimaryModelFacts;
@@ -1790,17 +1807,17 @@ mod context_builder_tests {
         ] {
             for value in ["true", "false"] {
                 let context_vars = HashMap::from([(key.to_string(), value.to_string())]);
-                let context = build_tool_description_context(
-                    "Creative",
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    &context_vars,
-                    &ToolRuntimeRestrictions::default(),
-                );
+                let context = build_tool_description_context(BuildToolDescriptionContextParams {
+                    agent_type: "Creative",
+                    workspace: None,
+                    workspace_services: None,
+                    session_id: None,
+                    terminal_port: None,
+                    remote_exec_port: None,
+                    primary_model_facts: None,
+                    context_vars: &context_vars,
+                    runtime_tool_restrictions: &ToolRuntimeRestrictions::default(),
+                });
                 assert_eq!(context.custom_data[key].as_bool(), Some(value == "true"));
             }
         }
@@ -1814,22 +1831,22 @@ mod context_builder_tests {
             .denied_tool_names
             .insert("Write".to_string());
 
-        let context = build_tool_description_context(
-            "coding",
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(&PrimaryModelFacts::new(
+        let context = build_tool_description_context(BuildToolDescriptionContextParams {
+            agent_type: "coding",
+            workspace: None,
+            workspace_services: None,
+            session_id: None,
+            terminal_port: None,
+            remote_exec_port: None,
+            primary_model_facts: Some(&PrimaryModelFacts::new(
                 "model_1",
                 "vision-model",
                 "anthropic",
                 true,
             )),
-            &context_vars,
-            &runtime_tool_restrictions,
-        );
+            context_vars: &context_vars,
+            runtime_tool_restrictions: &runtime_tool_restrictions,
+        });
 
         assert_eq!(context.agent_type.as_deref(), Some("coding"));
         assert!(context.tool_call_id.is_none());

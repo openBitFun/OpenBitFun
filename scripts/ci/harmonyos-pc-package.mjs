@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
+import { isPreviewVersion } from '../release-channel.mjs';
 
 // On the 2.0.0 line, reserve slots 900–998 for previews and 999 for stable.
-const preview = '2.0.0-preview.2';
 const previewBase = 200000900;
 
 export function harmonyReleaseVersion(tag, source) {
   const version = tag ? tag.slice(1) : source;
-  const projected = version === preview && source === '2.0.0';
+  const projected = isPreviewVersion(version) && source === '2.0.0';
   if (tag && (tag !== 'v' + version || (version !== source && !projected))) {
     throw new Error('Tag and source version do not match');
   }
@@ -15,7 +15,7 @@ export function harmonyReleaseVersion(tag, source) {
 }
 
 export function harmonyVersionCode(version) {
-  if (version === preview) return previewBase + 2;
+  if (isPreviewVersion(version)) return previewBase + Number(version.split('.').at(-1));
   const parts = /^([1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.([1-9]\d*))?$/.exec(version);
   if (!parts) throw new Error('Invalid HarmonyOS desktop version: ' + version);
   const [, major, minor, patch] = parts.map(Number);

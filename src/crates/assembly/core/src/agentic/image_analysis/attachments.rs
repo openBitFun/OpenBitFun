@@ -428,6 +428,13 @@ pub(crate) fn test_image() -> ImageContextData {
     }
 }
 
+async fn persist_attachment(path: &Path, bytes: Vec<u8>) -> OpenBitFunResult<()> {
+    JsonFileStore
+        .write_bytes_atomic_strict(path, bytes)
+        .await
+        .map_err(|error| OpenBitFunError::io(format!("Failed to save image attachment: {error}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,11 +549,4 @@ mod tests {
         }
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
-}
-
-async fn persist_attachment(path: &Path, bytes: Vec<u8>) -> OpenBitFunResult<()> {
-    JsonFileStore
-        .write_bytes_atomic_strict(path, bytes)
-        .await
-        .map_err(|error| OpenBitFunError::io(format!("Failed to save image attachment: {error}")))
 }

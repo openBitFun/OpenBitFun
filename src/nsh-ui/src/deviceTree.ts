@@ -9,11 +9,11 @@
 
 import { batch, computed, signal, type Signal } from "nsh";
 import { getSessionModeCatalog, listSessions, type SessionPage, type SessionSummary } from "./api";
-import { backendConnection, fleetActive } from "./bridge";
+import { backendConnection, entryDeviceId, fleetActive } from "./bridge";
 import { sessionsWithUnsavedBoards } from "./sessionWhiteboard";
 import { sessionsWithDrafts } from "./composerDraftStore";
 import { localDeviceId } from "./devicePrefsStore";
-import { fleetDevices, reconcileLiveSessionTitle } from "./fleetStore";
+import { fleetDevices, fleetSessionRow, reconcileLiveSessionTitle } from "./fleetStore";
 import { unnamedHostLabel } from "./shared/deviceScope";
 import type { FleetDevice, FleetRouteKind } from "./fleetTypes";
 import { tr } from "./i18n";
@@ -38,6 +38,7 @@ import {
   isSessionArchived,
   navigateScene,
   onSessionCreated,
+  onSessionHistoryChanged,
   onSessionTitlePatched,
   rememberWorkspaceSessionSummaries,
   secondarySessionDevice,
@@ -46,9 +47,11 @@ import {
   runStep,
   selectSession,
   selectWorkspace,
+  sessionKey,
   sessionLastActivityMs,
   sessions,
   splitPaneOpen,
+  visibleSessionKeys,
   workspaceDirectoryUnavailable,
   workspaces,
 } from "./state";
@@ -149,6 +152,8 @@ function workspaceLabel(workspace: { name?: string; rootPath?: string }): string
 // ── Session pages beyond what the navigator lists ───────────────────────────
 
 interface WorkspacePage {
+  deviceId: string;
+  workspaceId: string;
   rows: SessionSummary[];
   total: number;
   count: number;
@@ -252,7 +257,7 @@ export function loadWorkspaceSessions(
             return resolved === row.sessionName ? row : { ...row, sessionName: resolved };
           });
         const total = Math.max(rows.length, page.totalTopLevelCount ?? 0);
-        pages.update(all => ({ ...all, [key]: { rows, total, count } }));
+        pages.update(all => ({ ...all, [key]: { deviceId, workspaceId, rows, total, count } }));
         rememberWorkspaceSessionSummaries(effectiveDevice, rows, connection);
       }
       return page;
@@ -283,6 +288,20 @@ export function refreshLoadedWorkspacePage(deviceId: string, workspaceId: string
 // Once a local workspace loses focus, its cached page takes over from sessions().
 onSessionCreated(({ deviceId, workspaceId }) => {
   if (!fleetActive()) refreshLoadedWorkspacePage(deviceId, workspaceId);
+});
+
+// A settled turn can belong to a page outside the active workspace or the
+// fleet preview. Refresh just that loaded page after persistence.
+onSessionHistoryChanged((sessionId, deviceId) => {
+  const fleet = fleetActive();
+  if (fleet && (!deviceId || fleetSessionRow(deviceId, sessionId))) return;
+  const catalogue = catalogues.get(backendConnection());
+  if (!catalogue) return;
+  // Use the original page request. Older rows can omit workspaceId.
+  const device = fleet ? deviceId : (localDeviceId() ?? "");
+  const page = Object.values(catalogue.pages()).find(item => item.deviceId === device &&
+    (fleet || item.workspaceId !== activeWorkspaceId()) && item.rows.some(row => row.sessionId === sessionId));
+  if (page) refreshLoadedWorkspacePage(page.deviceId, page.workspaceId);
 });
 
 /** Without the fleet layer: a workspace other than the open one reads its own catalogue when unfolded. */
@@ -332,7 +351,15 @@ function fleetPreviewMark(
   if (row.status === "waiting" || (row.needsAttention && !row.failed && row.status !== "error")) {
     return "needs_you";
   }
-  if (live?.kind === "running" || row.status === "running") return "working";
+  if (row.status === "running") return "working";
+  if (live?.kind === "running") {
+    // A peer stream may have been dropped by fleet_subscribe, even if
+    // another chat on that device is now open. Only a new host receipt
+    // supersedes it. Visible panes and the entry still get turn events.
+    const receipt = row.unread || row.failed || row.status === "error";
+    if (!receipt || deviceId === entryDeviceId() || visibleSessionKeys().includes(sessionKey(row.sessionId, deviceId))
+      || isSessionAcknowledged(row.sessionId, row.lastActivityMs, deviceId)) return "working";
+  }
   if (live?.kind === "queued") return "queued";
   const acked = isSessionAcknowledged(row.sessionId, row.lastActivityMs, deviceId);
   if (acked) return "idle";

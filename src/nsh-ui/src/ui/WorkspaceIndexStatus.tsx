@@ -190,9 +190,11 @@ export function WorkspaceIndexStatus(props: {
   });
 
   function Indicator() {
-    return <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexShrink: 1 }}>
+    return <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexShrink: 1, minWidth: 0 }}>
       <StatusDot kind={details()?.kind ?? (failure() ? "warning" : "muted")} pulse={details()?.busy} />
-      <Text style={textStyle("caption", { color: palette().textMuted, tabular: true })}>{summary()}</Text>
+      <Text style={{ ...textStyle("caption", { color: palette().textMuted, tabular: true }), flexShrink: 1, minWidth: 0 }}>
+        {summary()}
+      </Text>
     </View>;
   }
 

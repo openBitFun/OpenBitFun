@@ -460,21 +460,23 @@ async fn title_model_failover_uses_the_session_binding_and_does_not_repeat_model
             .await
             .unwrap(),
         );
-        let mut ai = AIConfig::default();
-        ai.models = ["aux", "selected", "admitted", "global-primary"]
-            .into_iter()
-            .map(|id| AIModelConfig {
-                id: id.into(),
-                name: id.into(),
-                model_name: id.into(),
-                provider: "openai".into(),
-                base_url: endpoint.clone(),
-                request_url: Some(endpoint.clone()),
-                api_key: "fixture-key".into(),
-                enabled: true,
-                ..Default::default()
-            })
-            .collect();
+        let mut ai = AIConfig {
+            models: ["aux", "selected", "admitted", "global-primary"]
+                .into_iter()
+                .map(|id| AIModelConfig {
+                    id: id.into(),
+                    name: id.into(),
+                    model_name: id.into(),
+                    provider: "openai".into(),
+                    base_url: endpoint.clone(),
+                    request_url: Some(endpoint.clone()),
+                    api_key: "fixture-key".into(),
+                    enabled: true,
+                    ..Default::default()
+                })
+                .collect(),
+            ..AIConfig::default()
+        };
         ai.default_models.primary = Some("global-primary".into());
         ai.task_models.session_title = TaskModelSelection::Fixed {
             model_id: "aux".into(),

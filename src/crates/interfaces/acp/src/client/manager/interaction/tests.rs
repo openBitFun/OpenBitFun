@@ -122,7 +122,15 @@ async fn interaction_uses_the_turn_mailbox_even_with_automatic_approval() -> Ope
         RequestPermissionOutcome::Cancelled
     ));
     service
-        .admit_dialog_turn("session", "turn", client, "pick", "pick", None, None)
+        .admit_dialog_turn(AdmitDialogTurnParams {
+            session: "session",
+            turn: "turn",
+            client,
+            input: "pick",
+            original_input: "pick",
+            metadata: None,
+            storage: None,
+        })
         .await
         .unwrap();
     let mut ordinary = request();

@@ -137,7 +137,7 @@ pub(crate) enum QueuedTurnExecution {
     #[default]
     Standard,
     FreshExternalSubagent(ExternalSubagentDelegationQueuedExecution),
-    HiddenSubagent(HiddenSubagentQueuedExecution),
+    HiddenSubagent(Box<HiddenSubagentQueuedExecution>),
 }
 
 #[derive(Debug, Clone)]
@@ -468,6 +468,18 @@ impl CancellationEffects<QueuedTurn> for DialogScheduler {
         }
         Ok(())
     }
+}
+
+/// Arguments of [`DialogScheduler::deliver_background_result`].
+pub struct DeliverBackgroundResultParams {
+    pub session_id: String,
+    pub agent_type: String,
+    pub workspace_path: Option<String>,
+    pub remote_connection_id: Option<String>,
+    pub remote_ssh_host: Option<String>,
+    pub content: String,
+    pub display_content: Option<String>,
+    pub user_message_metadata: Option<serde_json::Value>,
 }
 
 impl DialogScheduler {
@@ -812,15 +824,18 @@ impl DialogScheduler {
     /// unrelated future message.
     pub async fn deliver_background_result(
         &self,
-        session_id: String,
-        agent_type: String,
-        workspace_path: Option<String>,
-        remote_connection_id: Option<String>,
-        remote_ssh_host: Option<String>,
-        content: String,
-        display_content: Option<String>,
-        user_message_metadata: Option<serde_json::Value>,
+        params: DeliverBackgroundResultParams,
     ) -> Result<(), String> {
+        let DeliverBackgroundResultParams {
+            session_id,
+            agent_type,
+            workspace_path,
+            remote_connection_id,
+            remote_ssh_host,
+            content,
+            display_content,
+            user_message_metadata,
+        } = params;
         let _operation_guard = self.lock_session_operation(&session_id).await;
         let session_agent_type = self
             .resolve_session_agent_type(
@@ -1155,12 +1170,14 @@ impl DialogScheduler {
             image_contexts: None,
             enqueued_at: SystemTime::now(),
             _settlement_registration: None,
-            execution: QueuedTurnExecution::HiddenSubagent(HiddenSubagentQueuedExecution {
-                request,
-                timeout_seconds,
-                result_tx: result_tx.clone(),
-                cancellation: cancellation.clone(),
-            }),
+            execution: QueuedTurnExecution::HiddenSubagent(Box::new(
+                HiddenSubagentQueuedExecution {
+                    request,
+                    timeout_seconds,
+                    result_tx: result_tx.clone(),
+                    cancellation: cancellation.clone(),
+                },
+            )),
         };
 
         self.submit_queued_turn(
@@ -3512,14 +3529,16 @@ impl AgentLifecycleDeliveryPort for DialogScheduler {
 
         DialogScheduler::deliver_background_result(
             self,
-            request.session_id,
-            request.agent_type,
-            request.workspace_path,
-            request.remote_connection_id,
-            request.remote_ssh_host,
-            request.content,
-            request.display_content,
-            metadata,
+            DeliverBackgroundResultParams {
+                session_id: request.session_id,
+                agent_type: request.agent_type,
+                workspace_path: request.workspace_path,
+                remote_connection_id: request.remote_connection_id,
+                remote_ssh_host: request.remote_ssh_host,
+                content: request.content,
+                display_content: request.display_content,
+                user_message_metadata: metadata,
+            },
         )
         .await
         .map_err(|error| PortError::new(PortErrorKind::Backend, error))
@@ -3724,6 +3743,7 @@ pub fn clear_thread_goal_continuation_abort(session_id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agentic::CompleteDialogTurnParams;
     include!("host_message_queue_tests.rs");
     use crate::agentic::core::{ProcessingPhase, SessionConfig};
     use crate::agentic::events::{EventQueue, EventQueueConfig, EventRouter};
@@ -3992,21 +4012,21 @@ mod tests {
             .expect("mark parent turn active");
 
         scheduler
-            .deliver_background_result(
-                session_id.to_string(),
-                "Standard".to_string(),
-                None,
-                None,
-                None,
-                "Background Bash command completed".to_string(),
-                None,
-                Some(serde_json::json!({
+            .deliver_background_result(DeliverBackgroundResultParams {
+                session_id: session_id.to_string(),
+                agent_type: "Standard".to_string(),
+                workspace_path: None,
+                remote_connection_id: None,
+                remote_ssh_host: None,
+                content: "Background Bash command completed".to_string(),
+                display_content: None,
+                user_message_metadata: Some(serde_json::json!({
                     "kind": "background_result",
                     "sourceKind": "bash_command",
                     "parentSessionId": session_id,
                     "parentDialogTurnId": turn_id,
                 })),
-            )
+            })
             .await
             .expect("inject background Bash result");
 
@@ -4055,16 +4075,16 @@ mod tests {
                     }],
                     ..Default::default()
                 },
-                scheduler.deliver_background_result(
-                    session_id.to_string(),
-                    "external::opencode::agentic::generation-v1".to_string(),
-                    None,
-                    None,
-                    None,
-                    "Background Bash command completed".to_string(),
-                    None,
-                    None,
-                ),
+                scheduler.deliver_background_result(DeliverBackgroundResultParams {
+                    session_id: session_id.to_string(),
+                    agent_type: "external::opencode::agentic::generation-v1".to_string(),
+                    workspace_path: None,
+                    remote_connection_id: None,
+                    remote_ssh_host: None,
+                    content: "Background Bash command completed".to_string(),
+                    display_content: None,
+                    user_message_metadata: None,
+                }),
             )
             .await
             .expect("lifecycle delivery must follow the persisted logical session route");

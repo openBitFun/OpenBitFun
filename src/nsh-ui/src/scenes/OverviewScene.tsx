@@ -10,14 +10,16 @@ import { formatCount, formatTokens } from "../format";
 import { homeUsageActivity, loadAccountActivity, overviewLoading, overviewResourceCounts,
   overviewUsageMetrics, usageActivityNote, usageSummary } from "../homeStore";
 import { tr } from "../i18n";
+import { openSettingsPage } from "../settingsNav";
 import { skillsTab } from "../skillsCatalogStore";
 import { deviceContext, navigateScene } from "../state";
 import { compactLayout, componentAppearance, layout, palette, space, textStyle, uiFontScale, uiFontWeight } from "../theme";
 import { paintTransition, desktopWheelLineHeight } from "../ui/motion";
 import { FloatingNotice } from "../ui/overlays";
-import { Button } from "../ui/primitives";
+import { Button, resolveTooltip } from "../ui/primitives";
 import { CaptionDragStrip } from "../ui/titleBar";
 import { UsageCalendar } from "../ui/UsageCalendar";
+import type { UsageActivityCell } from "../usageActivity";
 
 function OverviewSection(props: { title: string; actions?: JSX.Element; children: JSX.Element }) {
   return <View style={{ gap: space.md, minWidth: 0 }}>
@@ -87,11 +89,11 @@ function OverviewUsage() {
     return period ? `${label} · ${days(period)}` : label;
   };
   const items = () => [
-    { label: usageLabel(tr("overview.totalTokens")), value: usage() ? formatTokens(usage()!.totalTokens) || "0" : "—" },
-    { label: usageLabel(tr("settings.usage.requests")), value: usage() ? formatCount(usage()!.totalRequests) : "—" },
-    { label: tr("overview.peakTokens"), value: homeUsageActivity() ? formatTokens(metrics().peakTokens) || "0" : "—" },
-    { label: tr("overview.longestStreak"), value: homeUsageActivity() ? days(metrics().longestStreak) : "—" },
-    { label: tr("overview.currentStreak"), value: homeUsageActivity() ? days(metrics().currentStreak) : "—" },
+    { label: usageLabel(tr("overview.totalTokens")), value: usage() ? formatTokens(usage()!.totalTokens) || "0" : "—", hasData: Boolean(usage()) },
+    { label: usageLabel(tr("settings.usage.requests")), value: usage() ? formatCount(usage()!.totalRequests) : "—", hasData: Boolean(usage()) },
+    { label: tr("overview.peakTokens"), value: homeUsageActivity() ? formatTokens(metrics().peakTokens) || "0" : "—", hasData: Boolean(homeUsageActivity()) },
+    { label: tr("overview.longestStreak"), value: homeUsageActivity() ? days(metrics().longestStreak) : "—", hasData: Boolean(homeUsageActivity()) },
+    { label: tr("overview.currentStreak"), value: homeUsageActivity() ? days(metrics().currentStreak) : "—", hasData: Boolean(homeUsageActivity()) },
   ];
   // Keep the two window totals together above the three activity metrics on narrow screens.
   return <View role="group" accessibilityLabel={tr("overview.usage")}
@@ -108,7 +110,7 @@ function OverviewUsage() {
         paddingHorizontal: space.xs,
         borderLeftWidth: index() === 0 || (split() && index() === 2) ? 0 : 1, borderColor: palette().borderSubtle,
       }) }}>
-        <Text style={textStyle("body", { tabular: true })}>{overviewLoading() ? "…" : item().value}</Text>
+        <Text style={textStyle("body", { tabular: true })}>{overviewLoading() && !item().hasData ? "…" : item().value}</Text>
         <Text style={{ ...textStyle("caption"), textAlign: list() ? "left" : "center", flexShrink: 1, minWidth: 0 }}>{item().label}</Text>
       </View>
     }</Each>
@@ -117,8 +119,10 @@ function OverviewUsage() {
 
 /** Desktop Home assembles its entry points and the selected runtime's overview. */
 export function OverviewScene() {
+  const hoveredDay = signal<UsageActivityCell | null>(null);
   effect(() => {
     const target = deviceContext() || undefined;
+    hoveredDay.set(null);
     void loadAccountActivity(true, target);
   });
   const openSkills = (tab: "installed" | "marketplace") => navigateScene("skills", () => skillsTab.set(tab));
@@ -164,14 +168,29 @@ export function OverviewScene() {
           </OverviewSection>
           <OverviewSection title={tr("overview.activity")} actions={
             <Button label={tr("settings.page.activity")} size="sm" variant="ghost"
-              onPress={() => navigateScene("settings", () => void import("./SettingsScene").then(mod => mod.requestSettingsPage("activity")))} />
+              onPress={() => navigateScene("settings", () => openSettingsPage("activity"))} />
           }>
             <If when={homeUsageActivity()} else={
               <If when={usageActivityNote()}>{note => <FloatingNotice tone="warning" message={note()} />}</If>
             }>
-              {activity => <Card testID="overview-activity" appearance="plain" padding={space.lg}>
-                <UsageCalendar activity={activity()} compact={compactLayout()} label="overview-activity-heatmap" />
-              </Card>}
+              {activity => {
+                const span = () => activity().startDate && activity().endDate
+                  ? `${activity().startDate} – ${activity().endDate}` : tr("settings.usage.lastSixMonths");
+                return <Card testID="overview-activity" appearance="plain" padding={space.lg}>
+                  <View style={{ gap: space.sm }}>
+                    <UsageCalendar activity={activity()} compact={compactLayout()} label="overview-activity-heatmap"
+                      onHoverDay={hoveredDay.set} />
+                    <Text
+                      tooltip={resolveTooltip(activity().timeZone ? tr("settings.usage.activityPeriod", { zone: activity().timeZone }) : undefined)}
+                      style={textStyle("caption", { color: hoveredDay() ? palette().text : palette().textSecondary, tabular: true })}
+                    >
+                      {hoveredDay()
+                        ? tr("settings.usage.dayTokens", { date: hoveredDay()!.key, tokens: formatCount(hoveredDay()!.tokens) })
+                        : span()}
+                    </Text>
+                  </View>
+                </Card>;
+              }}
             </If>
           </OverviewSection>
         </View>

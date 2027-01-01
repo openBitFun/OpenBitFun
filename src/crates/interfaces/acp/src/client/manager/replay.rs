@@ -33,17 +33,33 @@ pub(super) struct History {
     tools: AcpToolCallTracker,
 }
 
+/// Arguments of [`load`].
+pub(super) struct LoadReplayParams<'a, 's> {
+    pub(super) service: &'a super::AcpClientService,
+    pub(super) client: &'a std::sync::Arc<super::AcpClientConnection>,
+    pub(super) connection: &'a ConnectionTo<Agent>,
+    pub(super) remote_id: &'a str,
+    pub(super) cwd: &'a Path,
+    pub(super) active: &'a mut ActiveSession<'s, Agent>,
+    pub(super) session_id: &'a str,
+    pub(super) repair_history: bool,
+    pub(super) servers: Vec<agent_client_protocol::schema::McpServer>,
+}
+
 pub(super) async fn load(
-    service: &super::AcpClientService,
-    client: &std::sync::Arc<super::AcpClientConnection>,
-    connection: &ConnectionTo<Agent>,
-    remote_id: &str,
-    cwd: &Path,
-    active: &mut ActiveSession<'_, Agent>,
-    session_id: &str,
-    repair_history: bool,
-    servers: Vec<agent_client_protocol::schema::McpServer>,
+    params: LoadReplayParams<'_, '_>,
 ) -> Result<(LoadSessionResponse, History), Error> {
+    let LoadReplayParams {
+        service,
+        client,
+        connection,
+        remote_id,
+        cwd,
+        active,
+        session_id,
+        repair_history,
+        servers,
+    } = params;
     let response = connection
         .send_request(LoadSessionRequest::new(remote_id.to_owned(), cwd).mcp_servers(servers))
         .block_task();

@@ -30,9 +30,10 @@ pub use execution::{
 pub use handoff_context::AcpHandoffExcerpt;
 pub use manager::{
     AcpClientListing, AcpClientPermissionResponse, AcpClientService, AcpDelegationModels,
-    AcpSessionConfigValue, CreateAcpFlowSessionRecordResponse, FleetAcpDevice, FleetAcpPeers,
-    GetAcpClientsRequest, SetAcpSessionConfigOptionRequest, SetAcpSessionModelRequest,
-    SubmitAcpPermissionResponseRequest,
+    AcpSessionConfigValue, AdmitDialogTurnParams, CreateAcpFlowSessionRecordResponse,
+    FleetAcpDevice, FleetAcpPeers, GetAcpClientsRequest, PromptAgentParams,
+    PromptAgentStreamParams, SetAcpSessionConfigOptionRequest, SetAcpSessionModelRequest,
+    SteerIfRunningParams, SubmitAcpPermissionResponseRequest,
 };
 pub use session_options::{
     AcpAvailableCommand, AcpPlanEntry, AcpSessionConfigKind, AcpSessionConfigOption,

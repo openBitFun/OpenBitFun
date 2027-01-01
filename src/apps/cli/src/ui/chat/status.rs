@@ -24,7 +24,7 @@ fn format_token_count(value: usize) -> String {
     let fraction = rounded_hundredths % 100;
     if fraction == 0 {
         format!("{whole}{suffix}")
-    } else if fraction % 10 == 0 {
+    } else if fraction.is_multiple_of(10) {
         format!("{whole}.{}{suffix}", fraction / 10)
     } else {
         format!("{whole}.{fraction:02}{suffix}")

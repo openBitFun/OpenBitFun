@@ -7,7 +7,6 @@ import {
   agentSearchQuery,
   agentSourceFilter,
   agentsCatalogError,
-  agentsLoadedKey,
   agentsLoading,
   agentsNotice,
   allCatalogAgents,
@@ -64,7 +63,8 @@ import { formatCount, formatPlural } from "../format";
 import { localizeHostError, tr } from "../i18n";
 import { loadModels, modelOptionText, storedModels } from "../modelSettingsStore";
 import { ensurePools, pools } from "../poolStore";
-import { activeWorkspace, activeWorkspaceId, deviceContext } from "../state";
+import { watchLibraryCatalogScope } from "../skillsCatalogStore";
+import { activeWorkspaceId, deviceContext } from "../state";
 import {
   compactLayout,
   layout,
@@ -265,7 +265,7 @@ function AgentRow(props: { item: AgentCatalogItem }) {
               accessibilityLabel={`agent-start-thread-${props.item.id}`}
               size={compactLayout() ? "lg" : "sm"}
               boxSize={compactLayout() ? layout.touchTarget : undefined}
-              onPress={() => startThreadWithMode(props.item.id)}
+              onPress={() => startThreadWithMode(props.item)}
             />
           </If>
           <MoreMenu
@@ -1047,26 +1047,14 @@ export function AgentsScene(props: { embedded?: boolean }) {
       ensurePools();
     });
   });
-  let enteredScene = false;
-  effect(() => {
-    const device = deviceContext();
-    const workspace = activeWorkspace();
-    const key = `${device || "local"}:${workspace?.id ?? "none"}:${workspace?.rootPath ?? ""}`;
-    if (!enteredScene || untracked(() => agentsLoadedKey()) !== key) {
-      enteredScene = true;
-      void loadAgentsCatalog(key);
-    }
-  });
+  watchLibraryCatalogScope(() => void loadAgentsCatalog());
   let lastLifecycle = untracked(() => lifecycle());
   effect(() => {
     const state = lifecycle();
     const regained = state === "active" && lastLifecycle !== "active";
     lastLifecycle = state;
     if (!regained) return;
-    const device = untracked(() => deviceContext());
-    const workspace = untracked(() => activeWorkspace());
-    const key = `${device || "local"}:${workspace?.id ?? "none"}:${workspace?.rootPath ?? ""}`;
-    void loadAgentsCatalog(key);
+    untracked(() => { void loadAgentsCatalog(); });
   });
 
   const openCreate = () => {
@@ -1159,8 +1147,9 @@ export function AgentsScene(props: { embedded?: boolean }) {
 
   return (
     <View
+      testID="agents-scene"
       onLayout={trackStudioWidth}
-      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}
     >
       <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }}>
         <If

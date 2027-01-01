@@ -115,6 +115,7 @@ impl MigrationLock {
         let path = layout.lock_path();
         let file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(&path)
@@ -226,6 +227,7 @@ fn windows_extended_path(path: &Path) -> std::io::Result<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use super::*;
 
     #[cfg(windows)]

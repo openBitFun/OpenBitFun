@@ -46,6 +46,8 @@ pub enum PeerHostCapability {
     TargetedSessionRollback,
     /// `get_token_usage_statistics` is implemented.
     TokenUsageStatistics,
+    /// Isolated editor completions can carry request-scoped model usage.
+    EditorAiUsageV1,
     /// Explicit cross-provider model channels and native failover are supported.
     ModelChannelRoutingV1,
     ResponsesWebsocketV1,
@@ -172,6 +174,7 @@ impl PeerHostCapability {
         Self::ControlConversationResetV1,
         Self::TargetedSessionRollback,
         Self::TokenUsageStatistics,
+        Self::EditorAiUsageV1,
         Self::ModelChannelRoutingV1,
         Self::ResponsesWebsocketV1,
         Self::MiniappAgentContextFilesV1,
@@ -244,6 +247,7 @@ impl PeerHostCapability {
             Self::BtwModelDefaultsV1 => "btw_model_defaults_v1",
             Self::TargetedSessionRollback => "targeted_session_rollback",
             Self::TokenUsageStatistics => "token_usage_statistics",
+            Self::EditorAiUsageV1 => "editor_ai_usage_v1",
             Self::ModelChannelRoutingV1 => "model_channel_routing_v1",
             Self::ResponsesWebsocketV1 => "responses_websocket_v1",
             Self::MiniappAgentContextFilesV1 => "miniapp_agent_context_files_v1",
@@ -323,6 +327,7 @@ const DESKTOP_CAPABILITIES: &[PeerHostCapability] = &[
     PeerHostCapability::ControlConversationResetV1,
     PeerHostCapability::TargetedSessionRollback,
     PeerHostCapability::TokenUsageStatistics,
+    PeerHostCapability::EditorAiUsageV1,
     PeerHostCapability::ModelChannelRoutingV1,
     PeerHostCapability::ResponsesWebsocketV1,
     PeerHostCapability::MiniappAgentContextFilesV1,
@@ -394,6 +399,7 @@ const CLI_CAPABILITIES: &[PeerHostCapability] = &[
     PeerHostCapability::BtwModelDefaultsV1,
     PeerHostCapability::TargetedSessionRollback,
     PeerHostCapability::TokenUsageStatistics,
+    PeerHostCapability::EditorAiUsageV1,
     PeerHostCapability::ModelChannelRoutingV1,
     PeerHostCapability::ResponsesWebsocketV1,
     PeerHostCapability::ProductControlV1,

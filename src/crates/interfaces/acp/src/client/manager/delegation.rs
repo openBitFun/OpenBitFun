@@ -609,8 +609,8 @@ impl Child {
             biased;
             _ = cancel.cancelled() => Err(OpenBitFunError::cancelled("Delegation cancelled")),
             result = service.prompt_with_origin(
-                &self.target, prompt, Some(workspace), remote, child.id.clone(), None, None,
-                Some(Origin { turn, chain, depth: self.depth, native_parent: self.native_parent.clone() }), selection,
+                PromptWithOriginParams { client_id: &self.target, prompt, workspace_path: Some(workspace), remote_connection_id: remote, openbitfun_session_id: child.id.clone(), session_storage_path: None, timeout: None,
+                origin: Some(Origin { turn, chain, depth: self.depth, native_parent: self.native_parent.clone() }), selection },
             ) => result,
         };
         child.close().await;

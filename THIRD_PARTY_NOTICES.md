@@ -21,12 +21,9 @@ source for the modified sidecar is published at https://github.com/bobleer/rustd
 
 ## QuickJS JIT standard library
 
-The desktop NSH runner uses [quickjs-jit-stdlib 0.15.3](https://github.com/quickjs-jit/quickjs-jit/tree/fcb78cb24ec33fc4dc33aaab45edaed7a8874b5f/stdlib)
-with a compatibility update for RustCrypto RSA 0.10.0. It includes modified
-[LLRT](https://github.com/awslabs/llrt) modules from revision
+The desktop NSH runner uses [quickjs-jit-stdlib 0.15.5](https://crates.io/crates/quickjs-jit-stdlib/0.15.5).
+It includes modified [LLRT](https://github.com/awslabs/llrt) modules from revision
 `d9fd873e793c6551c5d92b2e31480f3279e3cd8d` under the Apache License 2.0.
-The source distribution retains the license, NOTICE and provenance in
-`third_party/quickjs-jit-stdlib`.
 
 LLRT
 Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
@@ -390,6 +387,38 @@ The complete upstream Apache-2.0 license follows:
 ```
 
 The FlowChat figure guest also bundles D3, TopoJSON Client, US Atlas, Lucide and Floating UI. Their notices accompany the built frontend in `third-party/visualize-NOTICES.txt`. The release source includes Natural Earth regional map layers and records their upstream and distributed SHA-256 hashes in `scripts/visualize-regional-atlas.json`.
+
+## Winc
+
+- Project: Winc
+- Source: https://github.com/DEEIX-AI/Winc
+- Version: v0.1.970 (commit b16b8282d8cbdbe6b7a2ec3e5e1d893231bf9fdf)
+- License: Apache License, Version 2.0
+- Copyright: Copyright 2026 Chenyme and DEEIX AI
+
+Parts of the workspace tools (Changes, Files, Terminal and the pane around them)
+are adapted from this version of Winc and modified: they were moved behind
+OpenBitFun's Rust services and rewritten for its NSH UI. They cover partial
+staging and stash handling (`src/crates/services/services-integrations/src/git/`),
+path trees and document outlines (`src/crates/services/services-core/src/`), and
+the toolbar folding and terminal arrangement rules
+(`src/nsh-ui/src/ui/foldingTools.ts`, `src/nsh-ui/src/terminalLayout.ts`). Each file
+states its origin. No material from later versions of Winc, which use another
+license, is included.
+
+Applicable upstream notice:
+
+> winc
+> Copyright 2026 Chenyme and DEEIX AI
+>
+> This product is licensed under the Apache License, Version 2.0.
+> See the LICENSE file for the full license text.
+>
+> Website: https://winc.si
+> Source: https://github.com/DEEIX-AI/Winc
+
+The Windows Terminal binaries that notice also names are not redistributed here.
+The complete Apache-2.0 license text is given under "GenOffice" above.
 
 ## EasyTier (OpenBitFun Link fork)
 

@@ -29,4 +29,6 @@ pub use listing::{
 pub use service::FileSystemService;
 pub use types::{DirectoryScanResult, DirectoryStats, FileSearchOptions, FileSystemConfig};
 
-pub use openbitfun_services_core::filesystem::sort_directory_nodes;
+pub use openbitfun_services_core::document_outline::{document_outline, DocumentOutline};
+pub use openbitfun_services_core::filesystem::{sort_directory_nodes, DirectoryChain};
+pub use openbitfun_services_core::path_tree::{build_search_tree, SearchTreeFile, SearchTreeRow};

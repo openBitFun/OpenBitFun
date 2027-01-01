@@ -34,7 +34,7 @@ function applyIdentityPatch(content: string, patch: Record<string, unknown>): st
 }
 
 /** An assistant host with one primary assistant, its IDENTITY.md and two sessions. */
-function assistantHost(emptySessionGate?: Promise<void>) {
+function assistantHost(emptySessionGate?: Promise<void>, directoryUnavailable = false) {
   const base = createBackend();
   const originalInvoke = base.handlers["openbitfun.invoke"];
   const recorded: Recorded[] = [];
@@ -53,6 +53,7 @@ function assistantHost(emptySessionGate?: Promise<void>) {
         {
           id: "asst-1",
           name: "Muse",
+          directoryUnavailable,
           rootPath: "/tmp/assistants/asst-1",
           workspaceKind: "assistant",
           identity: { name: "Muse", vibe: "Calm", creature: "Fox", avatar: "joystick-ink-mint", emoji: "🦊" },
@@ -102,6 +103,79 @@ function assistantHost(emptySessionGate?: Promise<void>) {
   };
   return { backend: base, recorded, files };
 }
+
+for (const source of ["catalog", "navigator"]) {
+  test(`an unavailable assistant cannot send a quick message to the previous workspace (${source})`, async () => {
+    const { backend } = assistantHost(undefined, source === "catalog");
+    const unavailable = {
+      workspaceId: "asst-1", name: "Muse", rootPath: "/tmp/assistants/asst-1",
+      kind: "assistant", directoryUnavailable: true, sessions: [],
+    };
+    const host = fleetObpHost(backend, {
+      fleet: { protocol: 1, cursorState: {}, deviceId: "desktop" },
+      navigator: {
+        revision: 1, full: true, removedDeviceIds: [],
+        devices: [fleetDeviceRow("desktop", "Desktop", [
+          { workspaceId: "other", name: "Other", rootPath: "/other", sessions: [], isHostCurrent: true },
+          ...(source === "navigator" ? [unavailable] : []),
+        ], { isClientDevice: true })],
+      },
+    });
+    const app = await open("./fixtures/libraryApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+    await app.waitFor("On Desktop");
+    await app.press("assistant-card-asst-1");
+    await app.type("assistant-quick-prompt", "Only for Muse");
+    await app.press("assistant-quick-send");
+    expect(app.value("assistant-quick-prompt")).toBe("Only for Muse");
+    await app.waitFor("Folder unavailable");
+    expect(host.fleetCalls.some(call => ["create_session", "submit_user_message"].includes(call.command))).toBe(false);
+  });
+}
+
+test("unsent quick messages stay with their assistant and device", async () => {
+  const { backend } = assistantHost();
+  const host = fleetObpHost(backend, {
+    fleet: { protocol: 1, cursorState: {}, deviceId: "desktop" },
+    navigator: {
+      revision: 1, full: true, removedDeviceIds: [],
+      devices: [
+        fleetDeviceRow("desktop", "Desktop", [], { isClientDevice: true }),
+        fleetDeviceRow("peer", "Laptop", []),
+      ],
+    },
+  });
+  const app = await open("./fixtures/libraryApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+  await app.waitFor("On Desktop");
+  await app.press("assistant-card-asst-1");
+  await app.type("assistant-quick-prompt", "Personal note for Muse");
+  await app.press("assistants-back");
+  await app.press("assistant-card-asst-2");
+  const composer = () => ({ text: app.value("assistant-quick-prompt"), send: app.enabled("assistant-quick-send") });
+  const otherAssistant = composer();
+  await app.type("assistant-quick-prompt", "Scout draft");
+  await app.press("assistant-tab-sessions");
+  await app.press("assistant-tab-persona");
+  expect(app.value("assistant-quick-prompt")).toBe("Scout draft");
+  await app.press("assistants-back");
+  await app.press("library-scope-chip");
+  await app.press("library-scope-peer");
+  await app.waitFor("On Laptop");
+  await app.press("assistant-card-asst-1");
+  const otherDevice = composer();
+  await app.press("assistants-back");
+  await app.press("library-scope-chip");
+  await app.press("library-scope-desktop");
+  await app.waitFor("On Desktop");
+  await app.press("assistant-card-asst-1");
+  expect({ otherAssistant, otherDevice, original: composer() }).toEqual({
+    otherAssistant: { text: "", send: false },
+    otherDevice: { text: "", send: false },
+    original: { text: "Personal note for Muse", send: true },
+  });
+  await app.press("assistants-back");
+  await app.press("assistant-card-asst-2");
+  expect(app.value("assistant-quick-prompt")).toBe("Scout draft");
+});
 
 test("starting chat with an empty assistant opens a writable session", async () => {
   const { backend, recorded } = assistantHost();

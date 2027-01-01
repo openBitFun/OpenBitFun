@@ -443,7 +443,6 @@ pub async fn delete_custom_agent(
             "Failed to clean up config after custom agent deletion: agent_id={}, error={}",
             agent_id, error
         );
-    } else {
     }
 
     if let Err(error) = openbitfun_core::service::config::reload_global_config().await {

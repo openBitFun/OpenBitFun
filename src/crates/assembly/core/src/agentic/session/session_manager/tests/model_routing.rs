@@ -4,6 +4,7 @@ use super::super::{
 use super::support::{configured_reasoning_model, test_manager, test_model, TestWorkspace};
 use crate::agentic::core::{Session, SessionConfig, SessionModelBindingPolicy};
 use crate::agentic::persistence::PersistenceManager;
+use crate::agentic::UpdateSessionModelSelectionInStorageWithRoutingParams;
 use crate::infrastructure::PathManager;
 use crate::service::config::types::{
     AIConfig as ServiceAIConfig, AIModelConfig as ServiceAIModelConfig,
@@ -303,12 +304,14 @@ async fn smart_release_gate_rejects_public_smart_selection_without_changing_old_
         let bytes = std::fs::read(&state_path).unwrap();
         let error = manager
             .update_session_model_selection_in_storage_with_routing(
-                if loaded { None } else { Some(workspace.path()) },
-                &id,
-                "primary",
-                Some("high"),
-                Some("smart"),
-                false,
+                UpdateSessionModelSelectionInStorageWithRoutingParams {
+                    storage_path: if loaded { None } else { Some(workspace.path()) },
+                    session_id: &id,
+                    model_id: "primary",
+                    reasoning_preset: Some("high"),
+                    routing_mode: Some("smart"),
+                    include_internal: false,
+                },
                 |_| Ok(()),
             )
             .await

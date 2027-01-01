@@ -421,27 +421,27 @@ done
     assert_eq!(json!(options.config_options[0])["currentValue"], "plan");
     assert_eq!(options.current_model_id.as_deref(), Some("b"));
     let text = host
-        .prompt_agent(
-            CLIENT,
-            "test".into(),
-            cwd.clone(),
-            None,
-            session.into(),
-            None,
-            Some(5),
-        )
+        .prompt_agent(PromptAgentParams {
+            client_id: CLIENT,
+            prompt: "test".into(),
+            workspace_path: cwd.clone(),
+            remote_connection_id: None,
+            openbitfun_session_id: session.into(),
+            session_storage_path: None,
+            timeout_seconds: Some(5),
+        })
         .await?;
     assert_eq!(text, "remote model B");
     let (prompt, cancelled) = tokio::join!(
-        host.prompt_agent(
-            CLIENT,
-            "wait".into(),
-            cwd.clone(),
-            None,
-            session.into(),
-            None,
-            Some(5)
-        ),
+        host.prompt_agent(PromptAgentParams {
+            client_id: CLIENT,
+            prompt: "wait".into(),
+            workspace_path: cwd.clone(),
+            remote_connection_id: None,
+            openbitfun_session_id: session.into(),
+            session_storage_path: None,
+            timeout_seconds: Some(5)
+        }),
         async {
             tokio::time::timeout(Duration::from_secs(3), pair.waiting.notified())
                 .await

@@ -330,8 +330,13 @@ test('stages GitHub release assets in a flat directory', () => {
   assert.equal(fs.readFileSync(path.join(out, 'installer.exe'), 'utf8'), 'installer');
 });
 
-test('the download table and the updater point to the same signed, staged release', (t) => {
-  const version = '2.0.0-preview.2';
+for (const version of ['2.0.0-preview.2', '2.0.0-preview.3']) {
+  test(`${version} downloads and updater point to the same signed, staged release`, (t) => {
+    checkPreviewRelease(t, version);
+  });
+}
+
+function checkPreviewRelease(t, version) {
   const release = nativeRelease(t, version);
   const tag = `v${version}`;
   const repo = 'GCWing/OpenBitFun';
@@ -410,7 +415,7 @@ test('the download table and the updater point to the same signed, staged releas
   const nightly = releaseNotes({ ...options, tag: 'nightly', body: 'Test build' });
   assert.match(nightly, /\/releases\/download\/nightly\//);
   assert.doesNotMatch(nightly, /\/releases\/download\/v/);
-});
+}
 
 test('partial releases link available files and keep custom notes while platforms arrive', () => {
   const options = { repo: 'example/OpenBitFun', version: '2.0.0', tag: 'v2.0.0', partial: true };
@@ -516,13 +521,13 @@ function run(script, args) {
 }
 
 test('Android download appears only for the matching APK and preserves the HarmonyOS PC row', () => {
-  const options = { repo: 'openBitFun/OpenBitFun', version: '2.0.0-preview.2', tag: 'v2.0.0-preview.2', partial: true };
-  const assets = ['OpenBitFun-PC-2.0.0-preview.2-arm64-signed.app.zip', 'OpenBitFun-Mobile-1.0.0-android.apk'];
+  const options = { repo: 'openBitFun/OpenBitFun', version: '2.0.0-preview.3', tag: 'v2.0.0-preview.3', partial: true };
+  const assets = ['OpenBitFun-PC-2.0.0-preview.3-arm64-signed.app.zip', 'OpenBitFun-Mobile-1.0.0-android.apk'];
   const initial = releaseNotes({ ...options, assets, body: '## Changes' });
   assert.doesNotMatch(initial, /\.apk|Beta\.1/);
-  assets.push('OpenBitFun-Mobile-2.0.0-preview.2-android.apk');
+  assets.push('OpenBitFun-Mobile-2.0.0-preview.3-android.apk');
   const updated = releaseNotes({ ...options, assets, body: initial });
-  assert.match(updated, /\/v2\.0\.0-preview\.2\/OpenBitFun-Mobile-2\.0\.0-preview\.2-android\.apk/);
+  assert.match(updated, /\/v2\.0\.0-preview\.3\/OpenBitFun-Mobile-2\.0\.0-preview\.3-android\.apk/);
   assert.match(updated, /uninstalling Beta\.1/);
   assert.match(updated, /HarmonyOS PC/);
   assert.match(updated, /## Changes/);

@@ -551,10 +551,22 @@ switcher in the main flow.
   registry, so it prints the count of stored `app.keybindings` overrides and says
   why it offers no editor rather than writing keys nothing here consumes.
 - `src/scenes/*`: one scene per product area. `src/terminalStore.ts` owns the
-  single terminal session for the app run and replays `terminal_get_history`
+  terminal sessions of the app run and replays `terminal_get_history`
   before live output, dropping live events at or below the replayed cursor. A tab
   opened without a name follows the title the shell sets (`terminal_event`
   `TitleChanged` or the widget's `onTitleChange`); one a profile named keeps it.
+  Several terminals can be on screen: output, size and input are bound to a terminal
+  id, and `terminalId` is only the one with the keyboard. `src/terminalLayout.ts`
+  holds the arrangement (groups, tabs, split panes) as pure operations keyed by
+  terminal id, stored per device and workspace in
+  `openbitfun.nsh.terminal-layout.v1`. The host's list decides which shells exist; a
+  view too small for the arrangement shows one terminal and leaves it stored.
+- `src/explorerStore.ts`, `src/gitChanges.ts` and `src/gitPatch.ts` hold what the
+  Files and Changes tools remember on this surface (folding, view choice, selected
+  lines). Directory chains, outlines, search trees, change groups and counts come
+  from the host; `isCommandUnavailable` turns an older host into a stated limit.
+- `src/ui/foldingTools.ts`: a row of tools that folds into "⋯" one by one. Use it for
+  a toolbar that runs out of room instead of a second, narrow toolbar.
 - A message body is Markdown, drawn by `TextView` from `nsh/base` rather than by a
   `Text`: it is the reader the desktop's transcript uses too, so headings, code
   blocks and tables arrive as blocks, and a streamed reply is reparsed in place
@@ -631,6 +643,11 @@ switcher in the main flow.
   `GitScene` trust/init recovery, working copy staging/unstaging/AI commit,
   branches CRUD, history graph local vs remote `git_get_graph` skip, and
   `SpacesScene` list/inspect/stop-worker/delete/create.
+- `test/git-changes.test.tsx`, `test/files-explorer.test.tsx`,
+  `test/aux-pane-shell.test.tsx` and `test/terminal-layout.test.tsx`: the inspector's
+  tools (change tree and partial staging, folder chains with outline and search tree,
+  folding tabs and the remembered pane, split terminals and groups), each with an
+  older host or a phone where it differs.
 - `test/parity-actions.test.tsx`: the session ⋯ (session tree rows and the session
   header: rename, archive, copy ID, export, storage folder, delete with a confirmation,
   routed to the session's device), the workspace ⋯ in the tree, recently closed
@@ -661,7 +678,7 @@ switcher in the main flow.
 ## Commands
 
 ```bash
-# `pnpm install` installs pinned nsh (v0.11.1) to ~/.nsh/bin and links node_modules/.bin/nsh.
+# `pnpm install` installs pinned nsh (v0.12.0) to ~/.nsh/bin and links node_modules/.bin/nsh.
 # Use `pnpm exec nsh ...` directly, or export PATH="$HOME/.nsh/bin:$PATH" for bare `nsh`:
 export PATH="$HOME/.nsh/bin:$PATH"
 
@@ -783,8 +800,8 @@ reason to say the keyboard never arrives.
   bytes; a scheme change replays them). A shell has one size while several views can
   show it (the full-width tool and the inspector, a scene transition, a remount for
   new font metrics): `registerTerminalViewport` in `terminalStore.ts` gives it the
-  size of the view mounted last or focused since, and drops resizes from views that
-  are gone. Sending every view's resize let a background view's size win, and the
+  size of the view of that shell mounted last or focused since, and drops resizes
+  from views that are gone. Sending every view's resize let a background view's size win, and the
   visible view's lines wrapped over the next row.
 - Synthesized `Return`, `Backspace` and arrow keys do not reach `Terminal.onData` in
   this webview, so "press Return to run what I typed" cannot be verified by

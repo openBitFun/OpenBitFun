@@ -209,9 +209,9 @@ pub async fn html_preview_create(
     request: HtmlPreviewCreateRequest,
 ) -> Result<HtmlPreviewCreateResponse, String> {
     let is_peer = request.peer_device_mode || request.peer_device_id.is_some();
-    let reader: Arc<dyn PreviewReader>;
+
     let workspace_id;
-    if is_peer {
+    let reader: Arc<dyn PreviewReader> = if is_peer {
         let device_id = request
             .peer_device_id
             .filter(|id| !id.trim().is_empty())
@@ -228,7 +228,7 @@ pub async fn html_preview_create(
         peer.ensure_supported()
             .await
             .map_err(|error| error.message)?;
-        reader = Arc::new(peer);
+        Arc::new(peer)
     } else {
         workspace_id = match request.workspace_id.filter(|id| !id.trim().is_empty()) {
             Some(id) => id,
@@ -257,12 +257,12 @@ pub async fn html_preview_create(
                 }
             }
         };
-        reader = Arc::new(
+        Arc::new(
             resolve_html_preview_source(&workspace_id, &request.file_path)
                 .await
                 .map_err(|error| error.message)?,
-        );
-    }
+        )
+    };
     start_preview(
         reader,
         HtmlPreviewResourceRequest {

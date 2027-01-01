@@ -1287,7 +1287,6 @@ async fn shutdown_mcp_servers() {
 async fn run_interactive(
     config: CliConfig,
     default_agent: String,
-    _workspace_str: String,
     shared: bool,
     agent_override: Option<String>,
     model_id: Option<String>,
@@ -1613,7 +1612,6 @@ async fn run_cli() -> Result<()> {
             run_interactive(
                 config,
                 agent,
-                ".".to_string(),
                 use_shared_runtime,
                 cli.agent.clone(),
                 cli.model.clone(),
@@ -1937,8 +1935,6 @@ async fn run_cli() -> Result<()> {
 
         None => {
             // Default: interactive TUI with startup page
-            let workspace_str = ".".to_string();
-
             let default_agent = config.behavior.default_agent.clone();
 
             // Resolve --continue / --session into a session override spec.
@@ -1951,7 +1947,6 @@ async fn run_cli() -> Result<()> {
             run_interactive(
                 config,
                 default_agent,
-                workspace_str,
                 use_shared_runtime,
                 cli.agent.clone(),
                 cli.model.clone(),

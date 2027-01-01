@@ -149,11 +149,11 @@ pub(crate) async fn run_manual(check_only: bool) -> Result<UpdateOutcome> {
     if let Ok(exe) = std::env::current_exe() {
         cleanup_previous_windows_binaries(&exe);
     }
-    let _lock = if check_only || current_platform().is_none() {
-        None
-    } else if std::env::current_exe()
-        .ok()
-        .is_some_and(|exe| is_homebrew_binary(&exe) || is_development_binary(&exe))
+    let _lock = if check_only
+        || current_platform().is_none()
+        || std::env::current_exe()
+            .ok()
+            .is_some_and(|exe| is_homebrew_binary(&exe) || is_development_binary(&exe))
     {
         None
     } else {
@@ -349,7 +349,7 @@ impl InstallLock {
             use std::os::windows::fs::OpenOptionsExt;
             options.share_mode(0);
         }
-        let file = options.open(&path).with_context(|| {
+        let file = options.open(path).with_context(|| {
             format!(
                 "open installation lock {}; check directory permissions",
                 path.display()
@@ -1245,6 +1245,7 @@ fn extract_tar_gz_archive(archive: &[u8], destination: &Path) -> Result<()> {
         .context("extract CLI update tar.gz archive")
 }
 
+#[cfg(any(windows, test))]
 fn extract_zip_archive(archive: &[u8], destination: &Path) -> Result<()> {
     let mut zip =
         zip::ZipArchive::new(Cursor::new(archive)).context("open CLI update zip archive")?;
@@ -1252,7 +1253,7 @@ fn extract_zip_archive(archive: &[u8], destination: &Path) -> Result<()> {
         let mut entry = zip
             .by_index(index)
             .with_context(|| format!("read zip entry #{index}"))?;
-        let Some(relative) = entry.enclosed_name().map(PathBuf::from) else {
+        let Some(relative) = entry.enclosed_name() else {
             return Err(anyhow!(
                 "CLI update zip contains an unsafe path: {}",
                 entry.name()
@@ -1680,7 +1681,8 @@ fn validate_entrypoint(executable: &Path) -> Result<()> {
 }
 
 fn validate_plugin_host_resources(directory: &Path) -> Result<()> {
-    for entry in ["extension-host.js"] {
+    {
+        let entry = "extension-host.js";
         let path = directory.join(entry);
         if !path.is_file() {
             return Err(anyhow!(
@@ -1699,7 +1701,8 @@ fn copy_plugin_host_resources(source: &Path, destination: &Path) -> Result<()> {
             destination.display()
         )
     })?;
-    for entry in ["extension-host.js"] {
+    {
+        let entry = "extension-host.js";
         fs::copy(source.join(entry), destination.join(entry))
             .with_context(|| format!("stage plugin Host resource {entry}"))?;
     }

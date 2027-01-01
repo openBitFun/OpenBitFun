@@ -552,7 +552,7 @@ mod tests {
         });
 
         let loaded = collect_product_loaded_deferred_tool_specs(
-            &[run_code_result.clone()],
+            std::slice::from_ref(&run_code_result),
             &["mcp__threejs__show_threejs_scene".to_string()],
         );
 

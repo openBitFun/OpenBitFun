@@ -1,6 +1,6 @@
 import { computed, signal } from "nsh";
 import type { UiIconArtwork, UiIconResolver } from "../../../design-system/packages/nsh-ui/src/appearance";
-import { isLibraryIconName } from "../../../design-system/packages/nsh-ui/src/iconArtwork";
+import { iconAliasCanonical, isLibraryIconName } from "../../../design-system/packages/nsh-ui/src/iconArtwork";
 import { getEntryConfig } from "./api";
 import { backendConnection, entryDeviceId } from "./bridge";
 import type { Skin } from "./theme";
@@ -86,17 +86,39 @@ function pathArtwork(path: string, fill: boolean, weight: Skin["iconStyle"]): Ui
   };
 }
 
+/** Merge inherited session icons with a pane's overrides so overriding one
+ * alias (e.g. `trash`) also supersedes its inherited sibling (`delete`). */
+export function mergeSkinIcons(base?: Skin["icons"], pane?: Skin["icons"]): Skin["icons"] {
+  if (!base || !pane) return pane ?? base;
+  const overridden = new Set(Object.keys(pane).map(iconAliasCanonical));
+  const merged: NonNullable<Skin["icons"]> = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (!overridden.has(iconAliasCanonical(key))) merged[key as keyof typeof merged] = value;
+  }
+  return { ...merged, ...pane };
+}
+
 /** Only named catalog glyphs may be replaced. The backend validates path
  * geometry. Independently keep markup and non-local image URLs out of NSH. */
 export function createSkinIconResolver(skin?: Skin): UiIconResolver | undefined {
   const icons = skin?.icons;
   if (!icons || typeof icons !== "object" || Array.isArray(icons)) return;
   const paths = new Map<string, UiIconArtwork>();
+  const canonicalOwners = new Map<string, string>();
+  for (const key of Object.keys(icons)) {
+    if (!isLibraryIconName(key)) continue;
+    const canonical = iconAliasCanonical(key);
+    if (!canonicalOwners.has(canonical) || key === canonical) {
+      canonicalOwners.set(canonical, key);
+    }
+  }
   return name => {
-    if (!Object.hasOwn(icons, name) || !isLibraryIconName(name)) return;
-    const cached = paths.get(name);
+    if (!isLibraryIconName(name)) return;
+    const owner = Object.hasOwn(icons, name) ? name : canonicalOwners.get(iconAliasCanonical(name));
+    if (!owner) return;
+    const cached = paths.get(owner);
     if (cached) return cached;
-    const icon = icons[name];
+    const icon = icons[owner as keyof typeof icons];
     if (!icon || typeof icon !== "object" || Array.isArray(icon)) return;
     if ("src" in icon) {
       if ("path" in icon || typeof icon.src !== "string" || !/^skin-icon:[a-f0-9]{64}$/.test(icon.src)) return;
@@ -105,7 +127,7 @@ export function createSkinIconResolver(skin?: Skin): UiIconResolver | undefined 
     if (typeof icon.path !== "string" || !/^[ \t\r\n]*[Mm][ \t\r\n+\-.]*\d[MmLlHhVvCcSsQqTtAaZzEe0-9.,+\- \t\r\n]+$/.test(icon.path)
       || (icon.fill !== undefined && typeof icon.fill !== "boolean")) return;
     const artwork = pathArtwork(icon.path, !!icon.fill, skin.iconStyle);
-    paths.set(name, artwork);
+    paths.set(owner, artwork);
     return artwork;
   };
 }

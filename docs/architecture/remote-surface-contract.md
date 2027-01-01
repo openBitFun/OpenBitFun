@@ -87,11 +87,13 @@ Peer 立场语义：
 
 ## 4. 能力协商
 
-`PeerHostCapability` 是类型化的能力 id 列表（`PeerHostCapability::ALL`，当前共 63 项）；`advertised_by(host)` 给出每种宿主发布的子集：
+运行时通过 `PeerHostCapability::ALL` 定义所有能力标识，通过 `advertised_by(host)` 选择各宿主声明的子集。完整列表以生成的能力矩阵为准。
 
-- **Desktop**（62 项）：发布除 `terminal_cursor_replay_v1` 之外的全部能力（Desktop 推送 `terminal_event`，而 `terminal_cursor_replay_v1` 仅标识 CLI 的游标拉取路径）；
-- **CLI**（53 项）：发布 `terminal_cursor_replay_v1` 与全部共享运行时能力，省略 Desktop 专属能力（MiniApp 相关能力 `miniapp_agent_context_files_v1` / `miniapp_agent_images_v1` / `miniapp_market_listing_id_v1` / `miniapp_market_summaries_v1`、宿主原生与展示控制 `product_control_native_v1` / `product_control_presentation_v1`、`computer_use_sharing_v1`、PR 审查发起/修复/覆盖重试 `pull_request_review_launch_v1` / `review_remediation_v1` / `review_coverage_retry_v1`）；
-- **Cloud**：返回空集（云节点在自身 OBP `hello` 中独立声明 `superagent_v1`）。
+- **Desktop** 推送 `terminal_event`，省略仅用于 CLI 游标拉取的 `terminal_cursor_replay_v1`。
+- **CLI** 发布 `terminal_cursor_replay_v1` 与共享运行时能力，省略 Desktop 专属能力（MiniApp 相关能力 `miniapp_agent_context_files_v1` / `miniapp_agent_images_v1` / `miniapp_market_listing_id_v1` / `miniapp_market_summaries_v1`、宿主原生与展示控制 `product_control_native_v1` / `product_control_presentation_v1`、`computer_use_sharing_v1`、PR 审查发起/修复/覆盖重试 `pull_request_review_launch_v1` / `review_remediation_v1` / `review_coverage_retry_v1`）。
+- **Cloud** 在此注册表返回空集，由云节点在自己的 OBP `hello` 中独立声明 `superagent_v1`。
+
+Desktop 和 CLI 共享 `editor_ai_stream` 实现。握手响应的 `hostCapabilities` 包含 `editor_ai_usage_v1` 时，`editor-ai://completed` 可以携带对应 `requestId` 的 `usage`。输入、输出和总量能核对时才返回此字段。缓存命中和写入已包含在输入中。调用方应按请求匹配完成事件，不能把缺失的用量当作零。
 
 Desktop 与 CLI 都在 OBP `hello` 握手响应中发布 `host_capabilities`（直接来自 `advertised_by(host)`）、`host_kind` 以及 `registry_digest`（来自 `remote_surface::digest()`），不再使用已退役的 `peer_mode_ping`、`capability_map` 或 `surface_registry_digest`。完整能力矩阵导出在 `src/crates/contracts/product-domains/src/generated/remote-surface-registry.json`（`capabilities.{ids,desktop,cli}` 与 `digest`）；NSH 前端生成物 `src/nsh-ui/src/generated/peerSurface.ts` 导出 `REMOTE_SURFACE_REGISTRY_DIGEST`、`PEER_CONTROLLER_LOCAL_COMMANDS`、`PEER_OWNER_ONLY_EVENT_PREFIXES`、`FLEET_ENTRY_COMMANDS`、`FleetOwnerEntity` 与 `FLEET_OWNER_KEYS`（已移除原 Web UI 的 `PEER_HOST_CAPABILITY_IDS`、`PEER_HOST_ADVERTISED_CAPABILITIES` 与 `PeerHostCapabilityId`）。
 

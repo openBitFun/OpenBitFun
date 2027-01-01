@@ -132,8 +132,11 @@ impl Drop for SubmittingGuard<'_> {
     }
 }
 
+/// Cancellation switches of the running calls.
+type CancelSwitches = HashMap<(String, String, String), watch::Sender<bool>>;
+
 struct CancelGuard<'a> {
-    map: &'a std::sync::Mutex<HashMap<(String, String, String), watch::Sender<bool>>>,
+    map: &'a std::sync::Mutex<CancelSwitches>,
     key: (String, String, String),
 }
 
@@ -2244,7 +2247,8 @@ impl Engine {
                     drop(state);
                     self.publish_card(slot, &record, None);
                 }
-                self.refresh_jobs(slot, &[input.job_id.clone()]).await;
+                self.refresh_jobs(slot, std::slice::from_ref(&input.job_id))
+                    .await;
                 json!({ "jobId": input.job_id, "promptId": input.prompt_id, "answered": true, "answer": answer })
             }
             Err(error) => tool_error("device_error", error.message()),
@@ -2315,7 +2319,8 @@ impl Engine {
                     drop(state);
                     self.publish_card(slot, &record, None);
                 }
-                self.refresh_jobs(slot, &[input.job_id.clone()]).await;
+                self.refresh_jobs(slot, std::slice::from_ref(&input.job_id))
+                    .await;
                 json!({ "jobId": input.job_id, "promptId": input.prompt_id, "answered": true, "answer": answer })
             }
             Err(error) => tool_error("device_error", error.message()),

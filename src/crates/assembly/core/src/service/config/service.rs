@@ -264,7 +264,9 @@ impl ConfigService {
         if changed {
             self.after_config_change(SOURCES_PATH).await;
         }
-        Ok(SkillMarketSaveResult::Saved { settings })
+        Ok(SkillMarketSaveResult::Saved {
+            settings: Box::new(settings),
+        })
     }
 
     /// Project the permissions page from one committed device configuration.
@@ -2055,11 +2057,15 @@ mod tests {
             let backup = service.create_backup().await.unwrap();
             let raw_backup: serde_json::Value =
                 serde_json::from_slice(&tokio::fs::read(backup).await.unwrap()).unwrap();
-            let mut local = GlobalConfig::default();
-            local.mcp_servers =
-                Some(serde_json::json!({"mcpServers": {"fixture": {"command": "fixture"}}}));
-            local.acp_clients =
-                Some(serde_json::json!({"acpClients": {"fixture": {"command": "fixture"}}}));
+            let mut local = GlobalConfig {
+                mcp_servers: Some(
+                    serde_json::json!({"mcpServers": {"fixture": {"command": "fixture"}}}),
+                ),
+                acp_clients: Some(
+                    serde_json::json!({"acpClients": {"fixture": {"command": "fixture"}}}),
+                ),
+                ..GlobalConfig::default()
+            };
             local.app.keybindings = Some(serde_json::json!({"version": 1, "overrides": {}}));
             local.plugin = vec![PluginDeclarationConfig::Spec("fixture-plugin".to_string())];
             local

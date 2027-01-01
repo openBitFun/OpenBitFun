@@ -172,15 +172,15 @@ pub(crate) fn review_report_tool(turn: &DialogTurnData) -> Option<&ToolItemData>
         .iter()
         .rev()
         .flat_map(|round| round.tool_items.iter().rev())
-        .find_map(|item| {
+        .find(|item| {
             if item.is_subagent_item == Some(true)
                 || item.subagent_session_id.is_some()
                 || item.parent_task_tool_id.is_some()
             {
-                return None;
+                return false;
             }
             let (name, _) = effective_tool_invocation(&item.tool_name, &item.tool_call.input);
-            (name == "submit_code_review" && item.tool_result.is_some()).then_some(item)
+            name == "submit_code_review" && item.tool_result.is_some()
         })
 }
 

@@ -44,6 +44,8 @@ where
 {
     let token = crate::computer_use::control_session::dispatch_token();
     let work = move || crate::computer_use::control_session::with_token(token, || catch_only(f));
+    // SAFETY: `pthread_main_np` takes no arguments and only reports whether this is the main
+    // thread.
     unsafe {
         if pthread_main_np() != 0 {
             work()
@@ -68,6 +70,8 @@ where
 {
     let token = crate::computer_use::control_session::dispatch_token();
     let work = move || crate::computer_use::control_session::with_token(token, || catch_only(f));
+    // SAFETY: `pthread_main_np` takes no arguments and only reports whether this is the main
+    // thread.
     unsafe {
         if pthread_main_np() != 0 {
             work()
@@ -119,6 +123,8 @@ unsafe extern "C" {
 
 /// Mouse location in Quartz global coordinates (same space as `CGEvent` / `CGWarpMouseCursorPosition`).
 pub(super) fn quartz_mouse_location() -> OpenBitFunResult<(f64, f64)> {
+    // SAFETY: a null source is allowed. The +1 event is null-checked, only read while it is owned,
+    // and released once.
     unsafe {
         let ev = CGEventCreate(std::ptr::null());
         if ev.is_null() {
@@ -133,6 +139,7 @@ pub(super) fn quartz_mouse_location() -> OpenBitFunResult<(f64, f64)> {
 }
 
 pub(super) fn ax_trusted() -> bool {
+    // SAFETY: takes no arguments and only reads the trust state.
     unsafe { AXIsProcessTrusted() }
 }
 
@@ -140,12 +147,14 @@ pub(super) fn request_ax_prompt() {
     let key = CFString::new("AXTrustedCheckOptionPrompt");
     let val = CFBoolean::true_value();
     let dict = CFDictionary::from_CFType_pairs(&[(key.as_CFType(), val.as_CFType())]);
+    // SAFETY: `dict` is a live dictionary that maps the documented prompt key to a boolean.
     unsafe {
         AXIsProcessTrustedWithOptions(dict.as_concrete_TypeRef() as *const _);
     }
 }
 
 pub(super) fn request_screen_capture() -> bool {
+    // SAFETY: takes no arguments; the system presents the prompt itself.
     unsafe { CGRequestScreenCaptureAccess() }
 }
 

@@ -199,12 +199,22 @@ pub(crate) fn start_native(app: &HostHandle) {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct TrackedNormalTurn {
+    pub session_id: String,
+    pub turn_id: String,
+    pub subagent_sessions: HashSet<String>,
+    pub terminal_status: Option<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct DesktopMiniApps {
     pub channel: ipc::HostChannel,
     pub instances: MiniAppInstances,
     shells: Mutex<HashMap<String, ShellLease>>,
     sessions: Mutex<HashMap<String, HashSet<String>>>,
+    normal_sessions: Mutex<HashMap<String, HashSet<String>>>,
+    normal_turns: Mutex<HashMap<String, Vec<TrackedNormalTurn>>>,
     confirmed_transfers: Mutex<HashSet<String>>,
     launches: tokio::sync::Mutex<()>,
     operations: Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
@@ -682,7 +692,7 @@ fn changed(app: &HostHandle) {
 
 async fn local_workspace(app: &HostHandle, path: Option<String>) -> Result<Option<String>, String> {
     if let Some(path) = path.filter(|path| !path.is_empty()) {
-        let state = crate::host::State::from(app.state::<AppState>());
+        let state = app.state::<AppState>();
         let target =
             crate::api::path_target::resolve_desktop_path_target(&state, &path, None, None).await?;
         let local = target
@@ -700,7 +710,7 @@ async fn record(
     app_id: &str,
     workspace_path: Option<String>,
 ) -> Result<launcher::LaunchRecord, String> {
-    let state = crate::host::State::from(app.state::<AppState>());
+    let state = app.state::<AppState>();
     let miniapp = state
         .miniapp_manager
         .get(app_id)
@@ -754,7 +764,7 @@ async fn open_window(
 ) -> Result<Ticket, String> {
     let workspace = local_workspace(app, record.workspace_path.clone()).await?;
     let miniapp = miniapp_api::get_miniapp(
-        crate::host::State::from(app.state()),
+        app.state(),
         miniapp_api::GetMiniAppRequest {
             app_id: record.app_id.clone(),
             appearance_mode: Some(crate::appearance::AppearanceConfig::miniapp_mode().into()),
@@ -1050,8 +1060,8 @@ async fn stop_instance(app: &HostHandle, instance_id: &str) -> Result<(), String
         .is_some_and(|permission| permission.enabled)
     {
         crate::api::miniapp_agent_api::miniapp_agent_cancel_stale_runs(
-            crate::host::State::from(app.state()),
-            crate::host::State::from(app.state()),
+            app.state(),
+            app.state(),
             crate::api::miniapp_agent_api::MiniAppAgentCancelStaleRunsRequest {
                 app_id: instance.app_id.clone(),
             },
@@ -1059,9 +1069,16 @@ async fn stop_instance(app: &HostHandle, instance_id: &str) -> Result<(), String
         .await?;
     }
     miniapp_api::cancel_miniapp_streams(&instance.app_id);
-    miniapp_api::miniapp_worker_stop(crate::host::State::from(app.state()), instance.app_id)
-        .await?;
+    miniapp_api::miniapp_worker_stop(app.state(), instance.app_id).await?;
     host.sessions
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(instance_id);
+    host.normal_sessions
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(instance_id);
+    host.normal_turns
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .remove(instance_id);
@@ -1138,7 +1155,7 @@ async fn dispatch(app: &HostHandle, method: &str, params: Value) -> Result<Value
         let record = launcher::read_record(&path)?;
         let workspace = local_workspace(app, record.workspace_path.clone()).await?;
         let miniapp = miniapp_api::get_miniapp(
-            crate::host::State::from(app.state()),
+            app.state(),
             miniapp_api::GetMiniAppRequest {
                 app_id: record.app_id.clone(),
                 appearance_mode: Some(crate::appearance::AppearanceConfig::miniapp_mode().into()),
@@ -1182,9 +1199,7 @@ async fn dispatch(app: &HostHandle, method: &str, params: Value) -> Result<Value
         host.liveness_wake.notify_one();
         sdk::sync_event_subscriptions(app);
         changed(app);
-        let locale =
-            crate::api::i18n_api::i18n_get_current_language(crate::host::State::from(app.state()))
-                .await?;
+        let locale = crate::api::i18n_api::i18n_get_current_language(app.state()).await?;
         let transfer_confirmed = host
             .confirmed_transfers
             .lock()
@@ -1298,16 +1313,22 @@ async fn dispatch(app: &HostHandle, method: &str, params: Value) -> Result<Value
             Ok(json!(Ticket { instance, view }))
         }
         "permissions" => {
-            let sessions = host
+            let mut sessions = host
                 .sessions
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .get(&instance_id)
                 .cloned()
                 .unwrap_or_default();
-            let pending = crate::api::agentic_api::list_pending_permission_requests(
-                crate::host::State::from(app.state()),
-            )?;
+            if let Some(normal) = host
+                .normal_sessions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&instance_id)
+            {
+                sessions.extend(normal.iter().cloned());
+            }
+            let pending = crate::api::agentic_api::list_pending_permission_requests(app.state())?;
             let own: Vec<_> = pending
                 .into_iter()
                 .filter(|request| sessions.contains(&request.session_id))
@@ -1321,7 +1342,7 @@ async fn dispatch(app: &HostHandle, method: &str, params: Value) -> Result<Value
                     return Err("Unsupported MiniApp permission response".into());
                 }
                 crate::api::agentic_api::respond_permission(
-                    crate::host::State::from(app.state()),
+                    app.state(),
                     serde_json::from_value(json!({"requestId":request_id,"reply":reply}))
                         .map_err(|e| e.to_string())?,
                 )
@@ -1362,6 +1383,165 @@ async fn dispatch(app: &HostHandle, method: &str, params: Value) -> Result<Value
         }
         _ => Err("Unsupported MiniApp shell operation".into()),
     }
+}
+
+async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    app: HostHandle,
+    mut stream: S,
+    endpoint: ipc::Endpoint,
+) {
+    let request = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        ipc::read::<ipc::Request, _>(&mut stream),
+    )
+    .await;
+    let response = match request {
+        Ok(Ok(request)) if request.authorized(&endpoint) => {
+            dispatch(&app, &request.method, request.params).await
+        }
+        _ => Err("MiniApp IPC authentication or protocol negotiation failed".into()),
+    };
+    let _ = ipc::write(&mut stream, &response).await;
+}
+
+pub(crate) fn install(app: &HostHandle) -> Result<(), String> {
+    let host = app.state::<DesktopMiniApps>();
+    #[cfg(unix)]
+    let dir = tempfile::Builder::new()
+        .prefix("obf-miniapp-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(unix)]
+    let address = dir.path().join("host.sock").to_string_lossy().into_owned();
+    #[cfg(windows)]
+    let address = format!("\\\\.\\pipe\\openbitfun-miniapp-{}", uuid::Uuid::new_v4());
+    let endpoint = ipc::Endpoint {
+        protocol_version: MINIAPP_PRESENTATION_PROTOCOL,
+        address,
+        token: format!("{}{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4()),
+        host_epoch: host.instances.snapshot().host_epoch,
+    };
+    #[cfg(unix)]
+    let listener = tokio::net::UnixListener::bind(&endpoint.address).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let first = tokio::net::windows::named_pipe::ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(&endpoint.address)
+        .map_err(|e| e.to_string())?;
+    let data_dir = app
+        .state::<AppState>()
+        .miniapp_manager
+        .path_manager()
+        .user_data_dir();
+    ipc::private_json(&host.channel.endpoint_path(&data_dir), &endpoint)?;
+    *host.endpoint.lock().unwrap_or_else(|p| p.into_inner()) = Some(endpoint.clone());
+    #[cfg(unix)]
+    {
+        *host.socket_dir.lock().unwrap_or_else(|p| p.into_inner()) = Some(dir);
+    }
+    let handle = app.clone();
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(serve(handle.clone(), stream, endpoint.clone()));
+        }
+        #[cfg(windows)]
+        {
+            let mut server = first;
+            loop {
+                if server.connect().await.is_err() {
+                    break;
+                }
+                let next = match tokio::net::windows::named_pipe::ServerOptions::new()
+                    .create(&endpoint.address)
+                {
+                    Ok(next) => next,
+                    Err(_) => break,
+                };
+                tokio::spawn(serve(handle.clone(), server, endpoint.clone()));
+                server = next;
+            }
+        }
+    });
+    let handle = app.clone();
+    tokio::spawn(async move {
+        loop {
+            let state = handle.state::<DesktopMiniApps>();
+            let has_active = !state.instances.snapshot().instances.is_empty()
+                || !state
+                    .shells
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_empty();
+            if !has_active {
+                // Park completely when no MiniApps are running; wake on launch.
+                sdk::sync_event_subscriptions(&handle);
+                state.liveness_wake.notified().await;
+                continue;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            let state = handle.state::<DesktopMiniApps>();
+            // The native UI renders no MiniApp tabs, so tab views are never renewed.
+            {
+                let _guard = state.launches.lock().await;
+                // Expired/crashed shells and failed initial presentations must
+                // obey the same final-view shutdown rule as an explicit close.
+                for instance in state.instances.snapshot().instances {
+                    if !instance.has_views() {
+                        if let Err(error) = stop_instance(&handle, &instance.instance_id).await {
+                            log::warn!(
+                                "Failed to stop an unpresented MiniApp: instance_id={}, error={}",
+                                instance.instance_id,
+                                error
+                            );
+                        }
+                    }
+                }
+            }
+            let snapshot = state.instances.snapshot();
+            state
+                .shells
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .retain(|id, _| snapshot.instances.iter().any(|i| i.accepts_view(id)));
+            sdk::sync_event_subscriptions(&handle);
+            emit_snapshot_if_changed(&handle, false);
+        }
+    });
+    let handle = app.clone();
+    app.listen_value("miniapp-deleted", move |_event, payload| {
+        let Some(app_id) = payload["id"].as_str() else {
+            return;
+        };
+        let host = handle.state::<DesktopMiniApps>();
+        for instance in host
+            .instances
+            .snapshot()
+            .instances
+            .into_iter()
+            .filter(|instance| instance.app_id == app_id)
+        {
+            host.instances.retire(&instance.instance_id);
+            host.sessions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&instance.instance_id);
+        }
+        let snapshot = host.instances.snapshot();
+        host.shells
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|id, _| snapshot.instances.iter().any(|i| i.accepts_view(id)));
+        miniapp_api::cancel_miniapp_streams(app_id);
+        changed(&handle);
+    });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1741,163 +1921,4 @@ mod tests {
         );
         worker.kill().await;
     }
-}
-
-async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
-    app: HostHandle,
-    mut stream: S,
-    endpoint: ipc::Endpoint,
-) {
-    let request = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        ipc::read::<ipc::Request, _>(&mut stream),
-    )
-    .await;
-    let response = match request {
-        Ok(Ok(request)) if request.authorized(&endpoint) => {
-            dispatch(&app, &request.method, request.params).await
-        }
-        _ => Err("MiniApp IPC authentication or protocol negotiation failed".into()),
-    };
-    let _ = ipc::write(&mut stream, &response).await;
-}
-
-pub(crate) fn install(app: &HostHandle) -> Result<(), String> {
-    let host = app.state::<DesktopMiniApps>();
-    #[cfg(unix)]
-    let dir = tempfile::Builder::new()
-        .prefix("obf-miniapp-")
-        .tempdir()
-        .map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(unix)]
-    let address = dir.path().join("host.sock").to_string_lossy().into_owned();
-    #[cfg(windows)]
-    let address = format!("\\\\.\\pipe\\openbitfun-miniapp-{}", uuid::Uuid::new_v4());
-    let endpoint = ipc::Endpoint {
-        protocol_version: MINIAPP_PRESENTATION_PROTOCOL,
-        address,
-        token: format!("{}{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4()),
-        host_epoch: host.instances.snapshot().host_epoch,
-    };
-    #[cfg(unix)]
-    let listener = tokio::net::UnixListener::bind(&endpoint.address).map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    let first = tokio::net::windows::named_pipe::ServerOptions::new()
-        .first_pipe_instance(true)
-        .create(&endpoint.address)
-        .map_err(|e| e.to_string())?;
-    let data_dir = app
-        .state::<AppState>()
-        .miniapp_manager
-        .path_manager()
-        .user_data_dir();
-    ipc::private_json(&host.channel.endpoint_path(&data_dir), &endpoint)?;
-    *host.endpoint.lock().unwrap_or_else(|p| p.into_inner()) = Some(endpoint.clone());
-    #[cfg(unix)]
-    {
-        *host.socket_dir.lock().unwrap_or_else(|p| p.into_inner()) = Some(dir);
-    }
-    let handle = app.clone();
-    tokio::spawn(async move {
-        #[cfg(unix)]
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(serve(handle.clone(), stream, endpoint.clone()));
-        }
-        #[cfg(windows)]
-        {
-            let mut server = first;
-            loop {
-                if server.connect().await.is_err() {
-                    break;
-                }
-                let next = match tokio::net::windows::named_pipe::ServerOptions::new()
-                    .create(&endpoint.address)
-                {
-                    Ok(next) => next,
-                    Err(_) => break,
-                };
-                tokio::spawn(serve(handle.clone(), server, endpoint.clone()));
-                server = next;
-            }
-        }
-    });
-    let handle = app.clone();
-    tokio::spawn(async move {
-        loop {
-            let state = handle.state::<DesktopMiniApps>();
-            let has_active = !state.instances.snapshot().instances.is_empty()
-                || !state
-                    .shells
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .is_empty();
-            if !has_active {
-                // Park completely when no MiniApps are running; wake on launch.
-                sdk::sync_event_subscriptions(&handle);
-                state.liveness_wake.notified().await;
-                continue;
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-            let state = handle.state::<DesktopMiniApps>();
-            // The native UI renders no MiniApp tabs, so tab views are never renewed.
-            {
-                let _guard = state.launches.lock().await;
-                // Expired/crashed shells and failed initial presentations must
-                // obey the same final-view shutdown rule as an explicit close.
-                for instance in state.instances.snapshot().instances {
-                    if !instance.has_views() {
-                        if let Err(error) = stop_instance(&handle, &instance.instance_id).await {
-                            log::warn!(
-                                "Failed to stop an unpresented MiniApp: instance_id={}, error={}",
-                                instance.instance_id,
-                                error
-                            );
-                        }
-                    }
-                }
-            }
-            let snapshot = state.instances.snapshot();
-            state
-                .shells
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .retain(|id, _| snapshot.instances.iter().any(|i| i.accepts_view(id)));
-            sdk::sync_event_subscriptions(&handle);
-            emit_snapshot_if_changed(&handle, false);
-        }
-    });
-    let handle = app.clone();
-    app.listen_value("miniapp-deleted", move |_event, payload| {
-        let Some(app_id) = payload["id"].as_str() else {
-            return;
-        };
-        let host = handle.state::<DesktopMiniApps>();
-        for instance in host
-            .instances
-            .snapshot()
-            .instances
-            .into_iter()
-            .filter(|instance| instance.app_id == app_id)
-        {
-            host.instances.retire(&instance.instance_id);
-            host.sessions
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(&instance.instance_id);
-        }
-        let snapshot = host.instances.snapshot();
-        host.shells
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .retain(|id, _| snapshot.instances.iter().any(|i| i.accepts_view(id)));
-        miniapp_api::cancel_miniapp_streams(app_id);
-        changed(&handle);
-    });
-    Ok(())
 }

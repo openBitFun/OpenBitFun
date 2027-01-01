@@ -569,17 +569,17 @@ export function reviewNotesMessage(notes: ReviewNote[]): string {
 
 /**
  * Sends a session's notes to its agent as one message (`send` is the session's
- * own `sendTurn`, so the host decides whether it steers or queues), then clears
- * them. Notes without text stay.
+ * own `sendTurn`, so the host decides whether it steers or queues). Only remove
+ * notes the host accepted that have not been edited while awaiting its reply.
  */
-export async function sendReviewNotes(sessionKey: string, send: (text: string) => Promise<unknown>): Promise<void> {
+export async function sendReviewNotes(sessionKey: string, send: (text: string) => Promise<boolean>): Promise<void> {
   const notes = reviewNotesFor(sessionKey).filter(note => note.text.trim());
   if (notes.length === 0 || sendingReviewNotes()) return;
   sendingReviewNotes.set(true);
   try {
-    await send(reviewNotesMessage(notes));
-    const sent = new Set(notes.map(note => note.id));
-    reviewNotes.update(current => current.filter(note => !sent.has(note.id)));
+    if (!await send(reviewNotesMessage(notes))) return;
+    const sent = new Set(notes);
+    reviewNotes.update(current => current.filter(note => !sent.has(note)));
   } finally {
     sendingReviewNotes.set(false);
   }

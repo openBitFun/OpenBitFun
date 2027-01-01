@@ -79,8 +79,11 @@ impl Drop for InflightGuard {
     }
 }
 
+/// Answers by the key they were asked for, with the time they arrived.
+type ProbeCache = HashMap<(String, String), (Instant, ProbeFacts)>;
+
 fn insert_cached(
-    entries: &Mutex<HashMap<(String, String), (Instant, ProbeFacts)>>,
+    entries: &Mutex<ProbeCache>,
     ttl: Duration,
     key: (String, String),
     facts: ProbeFacts,
@@ -106,7 +109,7 @@ fn insert_cached(
 /// `(account_id, device_id)`.
 pub(crate) struct InfoProbes {
     ttl: Duration,
-    entries: Arc<Mutex<HashMap<(String, String), (Instant, ProbeFacts)>>>,
+    entries: Arc<Mutex<ProbeCache>>,
     inflight: Arc<Mutex<HashMap<(String, String), ProbeFlight>>>,
 }
 
@@ -229,7 +232,9 @@ impl InfoProbes {
                 if let Some((facts, fresh)) = self.cached_with_stale(&key) {
                     known.insert(device_id.clone(), facts);
                     if !fresh {
-                        let _ = self.start_or_join_probe(streams, key);
+                        // The probe runs on its own task; only its refresh of the
+                        // cache is wanted here.
+                        drop(self.start_or_join_probe(streams, key));
                     }
                     continue;
                 }

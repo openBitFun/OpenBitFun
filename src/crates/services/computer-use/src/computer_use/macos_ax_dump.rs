@@ -82,12 +82,18 @@ pub(super) const K_AX_VALUE_CF_RANGE: u32 = 4;
 /// drop them with `CFRelease`. The cache is internally locked.
 #[derive(Copy, Clone)]
 pub(crate) struct AxRef(pub AXUIElementRef);
+// SAFETY: AX elements are immutable CF handles whose reference counting is thread-safe, and
+// messages to them are dispatched to the thread their process requires.
 unsafe impl Send for AxRef {}
+// SAFETY: shared access only copies the pointer; see `Send` for the thread-safety of the object
+// behind it.
 unsafe impl Sync for AxRef {}
 
 impl AxRef {
     fn release(self) {
         if !self.0.is_null() {
+            // SAFETY: the cache owned one reference to this non-null element, and its entry is
+            // being discarded.
             unsafe { core_foundation::base::CFRelease(self.0 as CFTypeRef) };
         }
     }
@@ -151,6 +157,8 @@ pub(crate) fn cached_ref(
     if reference.0.is_null() {
         return None;
     }
+    // SAFETY: the cache still owns this element and its lock is held; the new reference belongs to
+    // the returned target.
     unsafe { CFRetain(reference.0 as CFTypeRef) };
     Some(RetainedCachedTarget(reference))
 }
@@ -172,15 +180,19 @@ impl RetainedCachedTarget {
     }
 
     pub(crate) fn role(&self) -> Option<String> {
+        // SAFETY: `self` holds a reference to the element.
         unsafe { read_cf_string_attr(self.0 .0, "AXRole") }
     }
 
     pub(crate) fn is_focused(&self) -> bool {
+        // SAFETY: `self` holds a reference to the element.
         (unsafe { read_cf_bool_attr(self.0 .0, "AXFocused") }) == Some(true)
     }
 
     /// Read the native range in UTF-16 units without retrieving the field value.
     pub(super) fn text_selection(&self) -> Option<(isize, CFRange)> {
+        // SAFETY: `self` holds a reference to the element. The wrappers own the copied values, and
+        // the range is only read after both the type ID and the `AXValue` kind match `CFRange`.
         unsafe {
             let count =
                 CFType::wrap_under_create_rule(ax_copy_attr(self.0 .0, "AXNumberOfCharacters")?);
@@ -216,10 +228,12 @@ impl RetainedCachedTarget {
     /// put, so directed keys vanish while the call reports success.
     pub(crate) fn is_web_text_input(&self) -> bool {
         (self.is_text_input() || self.role().as_deref() == Some("AXComboBox"))
+            // SAFETY: `self` holds a reference to the element.
             && unsafe { has_web_area_ancestor(self.0 .0) }
     }
 
     pub(crate) fn same_element(&self, other: AxRef) -> bool {
+        // SAFETY: `self` holds one element and the caller keeps the non-null `other` alive.
         !other.0.is_null() && unsafe { CFEqual(self.0 .0 as CFTypeRef, other.0 as CFTypeRef) != 0 }
     }
 
@@ -230,13 +244,16 @@ impl RetainedCachedTarget {
         matches!(
             self.role().as_deref(),
             Some("AXButton" | "AXCheckBox" | "AXRadioButton" | "AXLink")
+        // SAFETY: `self` holds a reference to the element.
         ) && unsafe { read_cf_bool_attr(self.0 .0, "AXEnabled") } != Some(false)
+            // SAFETY: `self` holds a reference to the element.
             && unsafe { read_action_names(self.0 .0) }
                 .iter()
                 .any(|action| action == "AXPress")
     }
 
     pub(crate) fn frame_global(&self) -> Option<(f64, f64, f64, f64)> {
+        // SAFETY: `self` holds a reference to the element.
         unsafe { read_global_frame(self.0 .0) }
     }
 }
@@ -255,6 +272,7 @@ pub(crate) fn validate_bound_target(pid: i32, target: AxRef) -> OpenBitFunResult
     super::control_session::input_allowed().map_err(OpenBitFunError::tool)?;
     let bound = super::macos_capture::bound_window_id(pid).map_err(OpenBitFunError::tool)?;
     let mut actual_pid = 0;
+    // SAFETY: the caller keeps `target` alive, and the pid out-pointer is a live local.
     if unsafe { AXUIElementGetPid(target.0, &mut actual_pid) } != 0 || actual_pid != pid {
         return Err(OpenBitFunError::tool(
             "AX_TARGET_MISMATCH: Accessibility target belongs to a different application",
@@ -296,11 +314,15 @@ mod file_panel_tests {
         // For this fixture, keep its real AX tree and read only the lookup key.
         let mut queue: VecDeque<_> = roots
             .iter()
+            // SAFETY: `root` keeps its element alive; the new reference is owned by the returned
+            // target.
             .map(|root| RetainedCachedTarget(AxRef(unsafe { CFRetain(root.reference().0) })))
             .collect();
         for _ in 0..512 {
             let target = queue.pop_front()?;
             let element = target.reference().0;
+            // SAFETY: `target` keeps `element` alive. The children are only wrapped as an array
+            // after the type check, and each one is retained before the array is dropped.
             unsafe {
                 if read_cf_string_attr(element, attribute).as_deref() == Some(value) {
                     return Some(target);
@@ -350,18 +372,22 @@ mod file_panel_tests {
             .auxiliary
             .iter()
             .any(|overlay| overlay.window.window_id == panel as u64));
+        // SAFETY: takes a plain pid; the target takes over the +1 reference.
         let app = RetainedCachedTarget(AxRef(unsafe { AXUIElementCreateApplication(pid) }));
+        // SAFETY: `app` keeps the application element alive for this lookup.
         let bound_root = unsafe {
             super::super::macos_ax_ui::try_window_element_by_id(app.reference().0, window)
         }
         .expect("bound window must have an AX root");
         let roots: Vec<_> = std::iter::once(bound_root)
+            // SAFETY: `app` keeps the application element alive for this lookup.
             .chain(unsafe { popup_ax_roots(app.reference().0, pid, window) })
             .map(|root| RetainedCachedTarget(AxRef(root)))
             .collect();
         // Search is present in each file-list layout and served by the same proxy.
         let search = find_target(&roots, "AXIdentifier", "Search")
             .expect("fixture search field must be in the observed panel");
+        // SAFETY: `search` keeps the element alive for this lookup.
         let proxy = unsafe { super::super::macos_ax_ui::ax_window_id(search.reference().0) };
         assert_ne!(
             proxy,
@@ -375,6 +401,7 @@ mod file_panel_tests {
 
         let cancel = find_target(&roots, "AXIdentifier", "CancelButton")
             .expect("native file panel cancel button");
+        // SAFETY: `app` keeps the application element alive for this lookup.
         let sibling_root = unsafe {
             super::super::macos_ax_ui::try_window_element_by_id(app.reference().0, sibling)
         }
@@ -429,6 +456,8 @@ fn role_chain_reaches_web_area(mut next_role: impl FnMut() -> Option<String>) ->
 
 unsafe fn has_web_area_ancestor(element: AXUIElementRef) -> bool {
     let mut current: Option<CFTypeRef> = None;
+    // SAFETY: the caller keeps `element` alive. `current` owns one copied ancestor at a time,
+    // released only after its own parent has been copied.
     let found = role_chain_reaches_web_area(|| unsafe {
         let child = current.map_or(element, |owned| owned as AXUIElementRef);
         let parent = ax_copy_attr(child, "AXParent");
@@ -439,6 +468,7 @@ unsafe fn has_web_area_ancestor(element: AXUIElementRef) -> bool {
         read_cf_string_attr(current? as AXUIElementRef, "AXRole")
     });
     if let Some(owned) = current {
+        // SAFETY: the walk stopped while still owning this ancestor; this is its last use.
         unsafe { ax_release(owned) };
     }
     found
@@ -448,6 +478,8 @@ pub(crate) fn element_window_id(target: AxRef) -> Option<u32> {
     if target.0.is_null() {
         return None;
     }
+    // SAFETY: the caller keeps `target` alive and it was null-checked. The walk holds one owned
+    // reference in `current` at a time and releases it on every exit.
     unsafe {
         // Remote AppKit file-panel descendants report an off-screen proxy's
         // window ID. Resolve their enclosing AXSheet/AXWindow first: its ID is
@@ -497,6 +529,7 @@ pub(crate) fn element_window_id(target: AxRef) -> Option<u32> {
 }
 
 pub(crate) fn is_application_menu_item(target: AxRef) -> bool {
+    // SAFETY: the caller keeps `target` alive for this attribute read.
     unsafe {
         matches!(
             read_cf_string_attr(target.0, "AXRole").as_deref(),
@@ -540,6 +573,8 @@ pub(crate) fn retained_target_at_point(
     let window_id = super::macos_capture::bound_window_id(pid).map_err(OpenBitFunError::tool)?;
     super::control_session::target_allowed(&format!("pid:{pid}/window:{window_id}"))
         .map_err(OpenBitFunError::tool)?;
+    // SAFETY: `app` is null-checked and released right after the hit test. `hit` is a +1 reference
+    // that is released on failure and otherwise owned by the returned target.
     unsafe {
         let app = AXUIElementCreateApplication(pid);
         if app.is_null() {
@@ -588,6 +623,8 @@ pub(crate) fn retained_target_at_point(
 /// Caller must check window ownership before using this destination.
 pub(super) fn focused_text_target(pid: i32) -> OpenBitFunResult<Option<RetainedCachedTarget>> {
     super::control_session::input_allowed().map_err(OpenBitFunError::tool)?;
+    // SAFETY: `app` is null-checked and released right after the copy. `value` is a +1 reference
+    // that is released on failure and otherwise owned by the returned target.
     unsafe {
         let app = AXUIElementCreateApplication(pid);
         if app.is_null() {
@@ -638,6 +675,8 @@ pub(crate) fn focused_text_target_mismatch(pid: i32, x: f64, y: f64) -> OpenBitF
 //    to keep the older locate path self-contained and untouched) ──────────
 
 unsafe fn ax_release(v: CFTypeRef) {
+    // SAFETY: the reference is a live CF object owned by the caller, who gives up that ownership
+    // here; null is skipped because `CFRelease` rejects it.
     unsafe {
         if !v.is_null() {
             core_foundation::base::CFRelease(v);
@@ -646,6 +685,9 @@ unsafe fn ax_release(v: CFTypeRef) {
 }
 
 unsafe fn ax_copy_attr(elem: AXUIElementRef, key: &str) -> Option<CFTypeRef> {
+    // SAFETY: the caller keeps `elem` alive for this call. `k` and `val` outlive the synchronous
+    // copy, and a non-null `val` is a +1 reference that is either released here or handed to the
+    // caller.
     unsafe {
         let mut val: CFTypeRef = std::ptr::null();
         let k = CFString::new(key);
@@ -672,6 +714,8 @@ unsafe fn ax_copy_attr(elem: AXUIElementRef, key: &str) -> Option<CFTypeRef> {
 /// `CFNumber`, on bool attributes is a `CFBoolean`, and on geometric
 /// attributes is an opaque `AXValueRef` — none of which are strings.
 unsafe fn cfstring_to_string(cf: CFTypeRef) -> Option<String> {
+    // SAFETY: the caller passes null or a live CF object. The type ID is checked before the cast,
+    // and the get rule retains the string for as long as it is used.
     unsafe {
         if cf.is_null() {
             return None;
@@ -691,6 +735,8 @@ unsafe fn cfstring_to_string(cf: CFTypeRef) -> Option<String> {
 /// else (e.g. an AXUIElementRef returned for `AXValue` on a tab group)
 /// becomes `None` rather than blowing up.
 unsafe fn cf_to_display_string(cf: CFTypeRef) -> Option<String> {
+    // SAFETY: the caller passes null or a live CF object. Every cast follows a matching type ID
+    // check, and each getter writes into a local of the requested type.
     unsafe {
         if cf.is_null() {
             return None;
@@ -747,6 +793,8 @@ unsafe fn cf_to_display_string(cf: CFTypeRef) -> Option<String> {
 }
 
 unsafe fn read_cf_string_attr(elem: AXUIElementRef, key: &str) -> Option<String> {
+    // SAFETY: the caller keeps `elem` alive; the copied value is owned here and released after
+    // being converted.
     unsafe {
         let v = ax_copy_attr(elem, key)?;
         let s = cfstring_to_string(v);
@@ -759,6 +807,8 @@ unsafe fn read_cf_string_attr(elem: AXUIElementRef, key: &str) -> Option<String>
 /// (used for `AXValue`, which on macOS can be almost anything depending on
 /// the role).
 unsafe fn read_cf_value_attr(elem: AXUIElementRef, key: &str) -> Option<String> {
+    // SAFETY: the caller keeps `elem` alive; the copied value is owned here and released after
+    // being converted.
     unsafe {
         let v = ax_copy_attr(elem, key)?;
         let s = cf_to_display_string(v);
@@ -768,6 +818,8 @@ unsafe fn read_cf_value_attr(elem: AXUIElementRef, key: &str) -> Option<String> 
 }
 
 unsafe fn cf_to_bool(v: CFTypeRef) -> Option<bool> {
+    // SAFETY: the caller passes null or a live CF object. Every cast follows a matching type ID
+    // check, and the number is written into a local of the requested type.
     unsafe {
         if v.is_null() {
             return None;
@@ -794,6 +846,8 @@ unsafe fn cf_to_bool(v: CFTypeRef) -> Option<bool> {
 }
 
 unsafe fn read_cf_bool_attr(elem: AXUIElementRef, key: &str) -> Option<bool> {
+    // SAFETY: the caller keeps `elem` alive; the copied value is owned here and released after
+    // being converted.
     unsafe {
         let v = ax_copy_attr(elem, key)?;
         let out = cf_to_bool(v);
@@ -825,6 +879,8 @@ struct BulkNodeAttrs {
 /// True when a slot returned by `AXUIElementCopyMultipleAttributeValues` is an
 /// `AXValue` sentinel carrying an `AXError` (`kAXValueAXErrorType == 5`).
 unsafe fn is_ax_error_sentinel(v: CFTypeRef) -> bool {
+    // SAFETY: the caller passes null or a live CF object; its `AXValue` kind is only read after the
+    // type ID matches.
     unsafe {
         !v.is_null() && CFGetTypeID(v) == AXValueGetTypeID() && AXValueGetType(v as AXValueRef) == 5
     }
@@ -849,6 +905,8 @@ unsafe fn read_node_attrs_bulk(elem: AXUIElementRef) -> BulkNodeAttrs {
         "AXPosition",
         "AXSize",
     ];
+    // SAFETY: the caller keeps `elem` alive. The key array and `out_arr` outlive the synchronous
+    // copy; the wrapper owns the result and keeps every slot alive while it is converted.
     unsafe {
         let keys: Vec<CFString> = ATTR_NAMES.iter().map(|s| CFString::new(s)).collect();
         let arr = CFArray::from_CFTypes(&keys);
@@ -970,6 +1028,9 @@ unsafe fn read_children_attr_with_recovery(
     attr_name: &str,
     has_unreadable_elements: &mut bool,
 ) -> Vec<AXUIElementRef> {
+    // SAFETY: the caller keeps `elem` alive. Each result is wrapped or released exactly once,
+    // values are type-checked before being treated as arrays, and children are retained before
+    // their array is dropped.
     unsafe {
         let mut out = Vec::new();
         let k = CFString::new(attr_name);
@@ -1062,8 +1123,10 @@ unsafe fn read_children_attr_with_recovery(
 /// Returns `Some(point)` only if `v` is a non-null AXValueRef encoding a
 /// CGPoint. Safe to call on any CFTypeRef — non-AXValue inputs return `None`.
 unsafe fn ax_value_to_point(v: CFTypeRef) -> Option<CGPoint> {
+    // SAFETY: the caller passes a live CF object. `AXValueGetValue` only runs once the object is
+    // known to be an `AXValue` of this kind, so it writes exactly one value of the local's type.
     unsafe {
-        if v.is_null() {
+        if v.is_null() || CFGetTypeID(v) != AXValueGetTypeID() {
             return None;
         }
         let av = v as AXValueRef;
@@ -1079,8 +1142,10 @@ unsafe fn ax_value_to_point(v: CFTypeRef) -> Option<CGPoint> {
 }
 
 unsafe fn ax_value_to_size(v: CFTypeRef) -> Option<CGSize> {
+    // SAFETY: the caller passes a live CF object. `AXValueGetValue` only runs once the object is
+    // known to be an `AXValue` of this kind, so it writes exactly one value of the local's type.
     unsafe {
-        if v.is_null() {
+        if v.is_null() || CFGetTypeID(v) != AXValueGetTypeID() {
             return None;
         }
         let av = v as AXValueRef;
@@ -1099,9 +1164,14 @@ unsafe fn ax_value_to_size(v: CFTypeRef) -> Option<CGSize> {
 }
 
 unsafe fn read_global_frame(elem: AXUIElementRef) -> Option<(f64, f64, f64, f64)> {
+    // SAFETY: the caller keeps `elem` alive. Both copied attributes are owned here and released
+    // exactly once on every path.
     unsafe {
         let pos = ax_copy_attr(elem, "AXPosition")?;
-        let size = ax_copy_attr(elem, "AXSize")?;
+        let Some(size) = ax_copy_attr(elem, "AXSize") else {
+            ax_release(pos);
+            return None;
+        };
         let pt = ax_value_to_point(pos);
         let sz = ax_value_to_size(size);
         ax_release(pos);
@@ -1113,6 +1183,8 @@ unsafe fn read_global_frame(elem: AXUIElementRef) -> Option<(f64, f64, f64, f64)
 }
 
 unsafe fn read_action_names(elem: AXUIElementRef) -> Vec<String> {
+    // SAFETY: the caller keeps `elem` alive. `names` receives a +1 array which the create rule
+    // takes over; its entries are action-name strings the array keeps alive while they are read.
     unsafe {
         let mut names: CFArrayRef = std::ptr::null();
         let st = AXUIElementCopyActionNames(elem, &mut names);
@@ -1161,6 +1233,8 @@ fn enabled_pids() -> &'static Mutex<std::collections::HashSet<i32>> {
 /// the tree needs a settle delay). Native Cocoa apps reject the attribute
 /// and return `false` — they pay no settle cost.
 unsafe fn enable_chromium_accessibility(app_element: AXUIElementRef) -> bool {
+    // SAFETY: the caller keeps `app_element` alive, and the attribute names and values outlive each
+    // synchronous write.
     unsafe {
         // Try the modern attribute first (no screen-reader side effects).
         let key = CFString::new("AXManualAccessibility");
@@ -1256,6 +1330,7 @@ pub(super) fn dump_app_ax(pid: i32, opts: DumpOpts) -> OpenBitFunResult<AppState
     let scope = openbitfun_agent_tools::computer_use_control::ObservationScope::from_control(
         &super::control_session::snapshot(),
     );
+    // SAFETY: takes a plain pid and dereferences nothing; the +1 result is null-checked before use.
     let app = unsafe { AXUIElementCreateApplication(pid) };
     if app.is_null() {
         return Err(OpenBitFunError::tool(format!(
@@ -1274,6 +1349,7 @@ pub(super) fn dump_app_ax(pid: i32, opts: DumpOpts) -> OpenBitFunResult<AppState
         .map(|s| s.contains(&pid))
         .unwrap_or(false);
     if !already_enabled {
+        // SAFETY: `app` was null-checked and is owned by this function.
         let enabled = unsafe { enable_chromium_accessibility(app) };
         if enabled {
             pump_run_loop_briefly(CHROMIUM_SETTLE_SECONDS);
@@ -1292,27 +1368,36 @@ pub(super) fn dump_app_ax(pid: i32, opts: DumpOpts) -> OpenBitFunResult<AppState
         .and_then(|id| id.parse::<u32>().ok());
     let root = if opts.focus_window_only {
         if let Some(window_id) = bound_window {
+            // SAFETY: `app` was null-checked and is owned by this function.
             match unsafe { super::macos_ax_ui::try_window_element_by_id(app, window_id) } {
                 Some(window) => window,
                 None => {
+                    // SAFETY: this function owns `app` and returns without using it again.
                     unsafe { ax_release(app as CFTypeRef) };
                     return Err(OpenBitFunError::tool("AX_BOUND_WINDOW_UNAVAILABLE: Accessibility cannot identify the captured window; another application window was not substituted"));
                 }
             }
         } else {
+            // SAFETY: `app` is owned by this function; either branch yields a separately owned
+            // root.
             unsafe {
                 try_focused_window(app)
                     .unwrap_or_else(|| CFRetain(app as CFTypeRef) as AXUIElementRef)
             }
         }
     } else {
+        // SAFETY: `app` is owned by this function; the root gets its own reference.
         unsafe { CFRetain(app as CFTypeRef) as AXUIElementRef }
     };
     let window_title = if opts.focus_window_only {
+        // SAFETY: `root` is an owned reference.
         unsafe { read_cf_string_attr(root, "AXTitle") }
     } else {
+        // SAFETY: `app` is still owned by this function.
         unsafe { try_focused_window(app) }.and_then(|window| {
+            // SAFETY: `window` was returned with an owned reference.
             let title = unsafe { read_cf_string_attr(window, "AXTitle") };
+            // SAFETY: `window` was returned with an owned reference and only its title is kept.
             unsafe { ax_release(window as CFTypeRef) };
             title
         })
@@ -1325,6 +1410,7 @@ pub(super) fn dump_app_ax(pid: i32, opts: DumpOpts) -> OpenBitFunResult<AppState
     };
 
     // We're done with the app handle for now (root is independently retained).
+    // SAFETY: this is the last use of the reference from the create call; `root` holds its own.
     unsafe { ax_release(app as CFTypeRef) };
 
     let mut nodes: Vec<AxNode> = Vec::new();
@@ -1353,13 +1439,16 @@ pub(super) fn dump_app_ax(pid: i32, opts: DumpOpts) -> OpenBitFunResult<AppState
     while let Some(cur) = queue.pop_front() {
         if cur.depth > max_depth || visited >= max_nodes {
             truncated = true;
+            // SAFETY: the popped entry owned this reference and is discarded.
             unsafe { ax_release(cur.elem as CFTypeRef) };
             continue;
         }
         visited += 1;
 
         let idx = nodes.len() as u32;
+        // SAFETY: the current element is owned by the queue entry that was just popped.
         let attrs = unsafe { read_node_attrs_bulk(cur.elem) };
+        // SAFETY: the current element is owned by the queue entry that was just popped.
         let actions = unsafe { read_action_names(cur.elem) };
 
         let role = attrs.role.unwrap_or_default();
@@ -1409,16 +1498,22 @@ pub(super) fn dump_app_ax(pid: i32, opts: DumpOpts) -> OpenBitFunResult<AppState
         };
         let mut seen_refs: Vec<AXUIElementRef> = Vec::new();
         for attr_name in child_attrs {
+            // SAFETY: the current element is owned by the queue entry that was just popped. The
+            // children come back individually retained.
             let children = unsafe {
                 read_children_attr_with_recovery(cur.elem, attr_name, &mut has_unreadable_elements)
             };
             for child in children {
+                // SAFETY: `child` is owned by this loop and every element in `seen_refs` is owned
+                // by the queue entry created for it.
                 let duplicate = unsafe {
                     seen_refs
                         .iter()
                         .any(|known| CFEqual(*known as CFTypeRef, child as CFTypeRef) != 0)
                 };
                 if duplicate {
+                    // SAFETY: `child` is a duplicate; its own reference is given up and it is not
+                    // queued.
                     unsafe { ax_release(child as CFTypeRef) };
                     continue;
                 }
@@ -1434,6 +1529,7 @@ pub(super) fn dump_app_ax(pid: i32, opts: DumpOpts) -> OpenBitFunResult<AppState
     // Drain anything we didn't walk (depth-cap or node-cap overflow).
     while let Some(q) = queue.pop_front() {
         truncated = true;
+        // SAFETY: the drained entry owned this reference and is discarded.
         unsafe { ax_release(q.elem as CFTypeRef) };
     }
 
@@ -1519,6 +1615,7 @@ equivalents, or AXPress the menu first.\n",
 /// Prefer the focused/main application window, excluding system sharing chrome. Returns a
 /// retained ref the caller must release (or hand to the cache).
 unsafe fn try_focused_window(app: AXUIElementRef) -> Option<AXUIElementRef> {
+    // SAFETY: the caller keeps `app` alive, as the callee requires.
     unsafe { super::macos_ax_ui::try_frontmost_window_element(app) }
 }
 

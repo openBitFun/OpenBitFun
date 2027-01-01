@@ -26,7 +26,7 @@ pub(super) async fn start(
 ) -> Response {
     let ip = client_ip(&headers, connect.map(|axum::Extension(info)| info.0));
     if let Err(response) = gateway.admit_sign_in(&headers, &ip, false) {
-        return response;
+        return *response;
     }
     let Some(device) = serde_json::from_slice::<VerifyDevice>(&body)
         .ok()
@@ -87,7 +87,7 @@ pub(super) async fn poll(
 ) -> Response {
     let ip = client_ip(&headers, connect.map(|axum::Extension(info)| info.0));
     if let Err(response) = gateway.check_sign_in_origin(&headers) {
-        return response;
+        return *response;
     }
     let Ok(request) = serde_json::from_slice::<GitHubAuthPollRequest>(&body) else {
         return api_error(

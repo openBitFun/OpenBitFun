@@ -12,6 +12,8 @@ import { backendConnection, entryDeviceId, fleetActive, invokeCommand } from "./
 import { enUSMessages, type MessageKey } from "./locales/en-US";
 import { zhCNMessages } from "./locales/zh-CN";
 import { zhTWMessages } from "./locales/zh-TW";
+import { isFileContentTooLarge } from "./shared/errorUtils";
+import { PAIRING_REVOKED, SESSION_REQUIRED } from "./webSocketConnection";
 
 export type AppLocale = "zh-CN" | "en-US" | "zh-TW";
 export type { MessageKey };
@@ -800,6 +802,7 @@ function localizeHostErrorForLocale(locale: AppLocale, raw: unknown, source: Err
   const text = extractRawErrorMessage(raw);
   if (!text) return "";
 
+  if (isFileContentTooLarge(text)) return trForLocale(locale, "files.contentTooLarge");
   if (text.includes("miniapp_inline (another OpenBitFun host owns MiniApps for this profile")) {
     return trForLocale(locale, "spaces.p4.profileBusy");
   }
@@ -808,6 +811,12 @@ function localizeHostErrorForLocale(locale: AppLocale, raw: unknown, source: Err
   }
   if (text.includes("OpenBitFun CLI dispatch runner is not installed on this device")) {
     return trForLocale(locale, "devices.dispatchCliMissing");
+  }
+  if (/\[?dispatch_job_not_found\]?/i.test(text)) {
+    return trForLocale(locale, "deviceJobs.jobNotFound");
+  }
+  if (/No Git remotes were found/i.test(text)) {
+    return trForLocale(locale, "git.pr.noRemotes");
   }
   const acpError = localizeAcpError(locale, text);
   if (acpError !== null) return acpError;
@@ -875,4 +884,13 @@ function localizeHostErrorForLocale(locale: AppLocale, raw: unknown, source: Err
  */
 export function localizeHostError(raw: unknown, source: ErrorSource = "service"): string {
   return localizeHostErrorForLocale(currentLocale(), raw, source);
+}
+
+/** Keep unknown startup diagnostics, including protocol mismatch details, intact. */
+export function localizeConnectionError(message: string): string {
+  if (message === SESSION_REQUIRED) {
+    return tr("shell.backend.sessionRequired", { action: tr("devices.obp.openBrowser") });
+  }
+  if (message === PAIRING_REVOKED) return tr("shell.backend.pairingRevoked");
+  return message;
 }

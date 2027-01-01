@@ -1140,20 +1140,20 @@ fn business_actions_and_grants_are_scoped_without_tool_name_aliases() {
         )
     };
     assert_eq!(
-        evaluate(write.clone(), &[grant.clone()]),
+        evaluate(write.clone(), std::slice::from_ref(&grant)),
         PermissionIntentPlan::Allowed
     );
     assert!(matches!(
         evaluate(
             PermissionIntent::new("process.write_input", vec!["exec:2".into()]),
-            &[grant.clone()]
+            std::slice::from_ref(&grant)
         ),
         PermissionIntentPlan::RequiresApproval(_)
     ));
     assert!(matches!(
         evaluate(
             PermissionIntent::new("terminal.control", vec!["exec:1".into()]),
-            &[grant.clone()]
+            std::slice::from_ref(&grant)
         ),
         PermissionIntentPlan::RequiresApproval(_)
     ));
@@ -1369,7 +1369,7 @@ fn ast_unsupported_commands_still_accept_deliberate_exact_and_full_access_rules(
         plan_permission_intents(
             vec![intent.clone()],
             &policy,
-            &[grant.clone()],
+            std::slice::from_ref(&grant),
             PermissionResourceCaseSensitivity::Sensitive
         ),
         PermissionIntentPlan::Allowed

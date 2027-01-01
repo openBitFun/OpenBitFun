@@ -5,6 +5,9 @@
 mod context_estimate;
 mod image_history;
 
+use crate::agentic::background_delivery::FinalizeBackgroundDeliveryParams;
+use crate::agentic::execution::ExecuteRoundWithLifecycleParams;
+use crate::agentic::tools::tool_context_runtime::BuildToolDescriptionContextParams;
 pub(super) use image_history::ImageHistory;
 
 use super::context_budget::{request_budget_with_override, CompressionTriggerBudget};
@@ -778,6 +781,18 @@ pub struct ExecutionEngine {
     pub(crate) model_pools: Arc<super::model_pool::ModelPoolRuntime>,
 }
 
+/// Arguments of [`ExecutionEngine::build_ai_message_prefix_for_send`].
+pub(super) struct BuildAiMessagePrefixForSendParams<'a> {
+    pub(super) messages: &'a [Message],
+    pub(super) provider: &'a str,
+    pub(super) image_context: ToolUseContext,
+    pub(super) current_turn_id: &'a str,
+    pub(super) history: ImageHistory,
+    pub(super) attach_images: bool,
+    pub(super) view_image_unavailable: bool,
+    pub(super) prepended_reminders: &'a [&'a str],
+}
+
 impl ExecutionEngine {
     const MAX_COMPRESSION_OVERFLOW_ATTEMPTS: usize = 4;
     const MAX_MAIN_CONTEXT_OVERFLOW_RECOVERIES: usize = 2;
@@ -798,7 +813,6 @@ impl ExecutionEngine {
             output_schema: context
                 .get(openbitfun_runtime_ports::OUTPUT_SCHEMA_CONTEXT_KEY)
                 .and_then(|schema| serde_json::from_str(schema).ok()),
-            ..Default::default()
         }
     }
 
@@ -2201,17 +2215,18 @@ impl ExecutionEngine {
             input.context.workspace_services.clone(),
         );
         image_context.session_id = Some(input.context.session_id.clone());
-        let (mut final_ai_messages, _) = Self::build_ai_message_prefix_for_send(
-            input.messages,
-            &input.ai_client.config.format,
-            image_context,
-            &input.context.dialog_turn_id,
-            ImageHistory::for_turn(input.messages, input.omit_replayed_uploads),
-            input.primary_model_facts.supports_image_inputs,
-            input.view_image_unavailable,
-            input.prepended_reminders,
-        )
-        .await?;
+        let (mut final_ai_messages, _) =
+            Self::build_ai_message_prefix_for_send(BuildAiMessagePrefixForSendParams {
+                messages: input.messages,
+                provider: &input.ai_client.config.format,
+                image_context,
+                current_turn_id: &input.context.dialog_turn_id,
+                history: ImageHistory::for_turn(input.messages, input.omit_replayed_uploads),
+                attach_images: input.primary_model_facts.supports_image_inputs,
+                view_image_unavailable: input.view_image_unavailable,
+                prepended_reminders: input.prepended_reminders,
+            })
+            .await?;
 
         final_ai_messages.push(AIMessage::user(render_system_reminder(input.reminder_text)));
         final_ai_messages.push(AIMessage::user(Self::FINALIZE_USER_FOLLOWUP.to_string()));
@@ -2282,30 +2297,36 @@ impl ExecutionEngine {
         attach_images: bool,
         prepended_reminders: &[&str],
     ) -> OpenBitFunResult<Vec<AIMessage>> {
-        Self::build_ai_message_prefix_for_send(
+        Self::build_ai_message_prefix_for_send(BuildAiMessagePrefixForSendParams {
             messages,
             provider,
-            ToolUseContext::for_tool_listing(workspace.cloned(), workspace_services.cloned()),
+            image_context: ToolUseContext::for_tool_listing(
+                workspace.cloned(),
+                workspace_services.cloned(),
+            ),
             current_turn_id,
-            ImageHistory::new(messages),
+            history: ImageHistory::new(messages),
             attach_images,
-            false,
+            view_image_unavailable: false,
             prepended_reminders,
-        )
+        })
         .await
         .map(|(messages, _)| messages)
     }
 
     pub(super) async fn build_ai_message_prefix_for_send(
-        messages: &[Message],
-        provider: &str,
-        image_context: ToolUseContext,
-        current_turn_id: &str,
-        history: ImageHistory,
-        attach_images: bool,
-        view_image_unavailable: bool,
-        prepended_reminders: &[&str],
+        params: BuildAiMessagePrefixForSendParams<'_>,
     ) -> OpenBitFunResult<(Vec<AIMessage>, image_history::UploadReplay)> {
+        let BuildAiMessagePrefixForSendParams {
+            messages,
+            provider,
+            image_context,
+            current_turn_id,
+            history,
+            attach_images,
+            view_image_unavailable,
+            prepended_reminders,
+        } = params;
         let limits = ImageLimits::for_provider(provider);
 
         let trimmed_reminders = prepended_reminders
@@ -2872,15 +2893,17 @@ impl ExecutionEngine {
         );
 
         let tool_description_context = tool_context_runtime::build_tool_description_context(
-            &context.agent_type,
-            context.workspace.as_ref(),
-            context.workspace_services.as_ref(),
-            Some(&context.session_id),
-            context.terminal_port.as_ref(),
-            context.remote_exec_port.as_ref(),
-            Some(&primary_model_facts),
-            &tool_manifest_context_vars,
-            &context.runtime_tool_restrictions,
+            BuildToolDescriptionContextParams {
+                agent_type: &context.agent_type,
+                workspace: context.workspace.as_ref(),
+                workspace_services: context.workspace_services.as_ref(),
+                session_id: Some(&context.session_id),
+                terminal_port: context.terminal_port.as_ref(),
+                remote_exec_port: context.remote_exec_port.as_ref(),
+                primary_model_facts: Some(&primary_model_facts),
+                context_vars: &tool_manifest_context_vars,
+                runtime_tool_restrictions: &context.runtime_tool_restrictions,
+            },
         );
         let tool_manifest = if enable_tools {
             let manifest = self
@@ -3619,15 +3642,17 @@ impl ExecutionEngine {
             .unwrap_or(true);
         let initial_image_requirement = if selected_pool.is_some() {
             let description_context = tool_context_runtime::build_tool_description_context(
-                &agent_type,
-                context.workspace.as_ref(),
-                context.workspace_services.as_ref(),
-                Some(&context.session_id),
-                context.terminal_port.as_ref(),
-                context.remote_exec_port.as_ref(),
-                None,
-                &context.context,
-                &context.runtime_tool_restrictions,
+                BuildToolDescriptionContextParams {
+                    agent_type: &agent_type,
+                    workspace: context.workspace.as_ref(),
+                    workspace_services: context.workspace_services.as_ref(),
+                    session_id: Some(&context.session_id),
+                    terminal_port: context.terminal_port.as_ref(),
+                    remote_exec_port: context.remote_exec_port.as_ref(),
+                    primary_model_facts: None,
+                    context_vars: &context.context,
+                    runtime_tool_restrictions: &context.runtime_tool_restrictions,
+                },
             );
             Self::resolve_image_input_requirement(
                 &initial_messages,
@@ -3850,15 +3875,17 @@ impl ExecutionEngine {
         }
 
         let tool_description_context = tool_context_runtime::build_tool_description_context(
-            &agent_type,
-            context.workspace.as_ref(),
-            context.workspace_services.as_ref(),
-            Some(&context.session_id),
-            context.terminal_port.as_ref(),
-            context.remote_exec_port.as_ref(),
-            Some(&primary_model_facts),
-            &execution_context_vars,
-            &context.runtime_tool_restrictions,
+            BuildToolDescriptionContextParams {
+                agent_type: &agent_type,
+                workspace: context.workspace.as_ref(),
+                workspace_services: context.workspace_services.as_ref(),
+                session_id: Some(&context.session_id),
+                terminal_port: context.terminal_port.as_ref(),
+                remote_exec_port: context.remote_exec_port.as_ref(),
+                primary_model_facts: Some(&primary_model_facts),
+                context_vars: &execution_context_vars,
+                runtime_tool_restrictions: &context.runtime_tool_restrictions,
+            },
         );
 
         let tool_manifest = if enable_tools {
@@ -4216,7 +4243,7 @@ impl ExecutionEngine {
                     } else {
                         let routing_started = std::time::Instant::now();
                         let mut fallback_reason = routing_setup_failure.clone();
-                        let requested_route = if turn_router.is_some() {
+                        let requested_route = if let Some(turn_router) = turn_router.as_ref() {
                             if self
                                 .round_executor
                                 .is_dialog_turn_cancelled(&dialog_turn_id)
@@ -4277,7 +4304,7 @@ impl ExecutionEngine {
                             let decision = tokio::select! {
                                 biased;
                                 _ = cancel.cancelled() => return Err(OpenBitFunError::cancelled("Dialog cancelled during routing")),
-                                result = turn_router.as_ref().expect("turn router checked above").select_model(request) => result,
+                                result = turn_router.select_model(request) => result,
                             };
                             match decision {
                                 Ok(route) => route,
@@ -4521,15 +4548,17 @@ impl ExecutionEngine {
                             primary_model_facts.supports_image_inputs;
                         let description_context =
                             tool_context_runtime::build_tool_description_context(
-                                &agent_type,
-                                context.workspace.as_ref(),
-                                context.workspace_services.as_ref(),
-                                Some(&context.session_id),
-                                context.terminal_port.as_ref(),
-                                context.remote_exec_port.as_ref(),
-                                Some(&primary_model_facts),
-                                &execution_context_vars,
-                                &context.runtime_tool_restrictions,
+                                BuildToolDescriptionContextParams {
+                                    agent_type: &agent_type,
+                                    workspace: context.workspace.as_ref(),
+                                    workspace_services: context.workspace_services.as_ref(),
+                                    session_id: Some(&context.session_id),
+                                    terminal_port: context.terminal_port.as_ref(),
+                                    remote_exec_port: context.remote_exec_port.as_ref(),
+                                    primary_model_facts: Some(&primary_model_facts),
+                                    context_vars: &execution_context_vars,
+                                    runtime_tool_restrictions: &context.runtime_tool_restrictions,
+                                },
                             );
                         if enable_tools {
                             let manifest = self
@@ -5123,36 +5152,37 @@ impl ExecutionEngine {
                     self.persist_omit_replayed_uploads(&context.session_id, true)
                         .await;
                 }
-                let (ai_messages, uploads) = Self::build_ai_message_prefix_for_send(
-                    &request_messages,
-                    &ai_client.config.format,
-                    image_context,
-                    &context.dialog_turn_id,
-                    ImageHistory {
-                        omit_uploads: omit_replayed_uploads,
-                        ..send_pressure.image_history
-                    },
-                    primary_supports_image_understanding,
-                    view_image_unavailable,
-                    &send_prepended_reminders,
-                )
-                .await?;
+                let (ai_messages, uploads) =
+                    Self::build_ai_message_prefix_for_send(BuildAiMessagePrefixForSendParams {
+                        messages: &request_messages,
+                        provider: &ai_client.config.format,
+                        image_context,
+                        current_turn_id: &context.dialog_turn_id,
+                        history: ImageHistory {
+                            omit_uploads: omit_replayed_uploads,
+                            ..send_pressure.image_history
+                        },
+                        attach_images: primary_supports_image_understanding,
+                        view_image_unavailable,
+                        prepended_reminders: &send_prepended_reminders,
+                    })
+                    .await?;
                 let round_lifecycle =
                     active_round_lifecycle.get_or_insert_with(ModelRoundLifecycle::new);
                 round_lifecycle.routing = routing_decision;
                 let attempts_before_member = round_lifecycle.attempts_started();
                 let round_result = match self
                     .round_executor
-                    .execute_round_with_lifecycle(
-                        ai_client.clone(),
-                        round_context,
+                    .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                        ai_client: ai_client.clone(),
+                        context: round_context,
                         ai_messages,
-                        tool_definitions.clone(),
-                        Some(context_window),
-                        round_lifecycle,
-                        Some(self.session_manager.as_ref()),
-                        pool_attempt.as_ref(),
-                    )
+                        tool_definitions: tool_definitions.clone(),
+                        context_window: Some(context_window),
+                        lifecycle: round_lifecycle,
+                        session_manager: Some(self.session_manager.as_ref()),
+                        pool_attempt: pool_attempt.as_ref(),
+                    })
                     .await
                 {
                     Ok(result) => {
@@ -6044,14 +6074,16 @@ impl ExecutionEngine {
                 .unwrap_or_else(|| Message::assistant(String::new()));
             Some(
                 super::background_delivery::finalize_background_delivery(
-                    self.session_manager.as_ref(),
-                    &context.session_id,
-                    &context.dialog_turn_id,
-                    initial,
-                    task_completed,
-                    effective_finish_reason,
-                    &final_message,
-                    &messages,
+                    FinalizeBackgroundDeliveryParams {
+                        session_manager: self.session_manager.as_ref(),
+                        session_id: &context.session_id,
+                        turn_id: &context.dialog_turn_id,
+                        initial,
+                        success: task_completed,
+                        finish_reason: effective_finish_reason,
+                        final_message: &final_message,
+                        messages: &messages,
+                    },
                 )
                 .await,
             )
@@ -6295,11 +6327,13 @@ mod tests {
         RequestReasoningTokenPolicy, ToolCall, ToolResult,
     };
     use crate::agentic::execution::context_budget::model_budget;
+    use crate::agentic::execution::BuildAiMessagePrefixForSendParams;
     use crate::agentic::persistence::PersistenceManager;
     use crate::agentic::session::{
         ContextCompressor, PromptCachePolicy, SessionContextStore, SessionManager,
         SessionManagerConfig, TokenAnchor, TokenAnchorInput,
     };
+    use crate::agentic::tools::tool_context_runtime::BuildToolDescriptionContextParams;
     use crate::agentic::tools::{ResolvedToolManifest, ToolRuntimeRestrictions, ToolUseContext};
     use crate::agentic::workspace::{local_workspace_services, WorkspaceBinding};
     use crate::infrastructure::PathManager;
@@ -6357,11 +6391,19 @@ mod tests {
             }]),
         });
         assert_eq!(
-            ExecutionEngine::routing_capability_fallback(&[image.clone()], &primary, &economy),
+            ExecutionEngine::routing_capability_fallback(
+                std::slice::from_ref(&image),
+                &primary,
+                &economy
+            ),
             Some("economy_model_cannot_read_images")
         );
         assert_eq!(
-            ExecutionEngine::routing_capability_fallback(&[image.clone()], &primary, &primary),
+            ExecutionEngine::routing_capability_fallback(
+                std::slice::from_ref(&image),
+                &primary,
+                &primary
+            ),
             None
         );
         assert_eq!(
@@ -6455,7 +6497,7 @@ mod tests {
         }
         for provider in ["openai", "responses", "anthropic", "gemini"] {
             let messages = ExecutionEngine::build_ai_messages_for_send(
-                &[source.clone()],
+                std::slice::from_ref(&source),
                 provider,
                 None,
                 None,
@@ -6494,7 +6536,7 @@ mod tests {
             assert_eq!(find_geometry(&wire), Some(observation.clone()), "{provider}: screenshot ref and projection geometry must remain attached to these pixels");
         }
         let text_only = ExecutionEngine::build_ai_messages_for_send(
-            &[source.clone()],
+            std::slice::from_ref(&source),
             "openai",
             None,
             None,
@@ -6912,14 +6954,16 @@ mod tests {
                 Requirement::None
             );
             let (outgoing, _) = ExecutionEngine::build_ai_message_prefix_for_send(
-                messages,
-                "openai",
-                context.clone(),
-                "turn",
-                super::ImageHistory::new(messages),
-                false,
-                !available,
-                &[],
+                BuildAiMessagePrefixForSendParams {
+                    messages,
+                    provider: "openai",
+                    image_context: context.clone(),
+                    current_turn_id: "turn",
+                    history: super::ImageHistory::new(messages),
+                    attach_images: false,
+                    view_image_unavailable: !available,
+                    prepended_reminders: &[],
+                },
             )
             .await
             .unwrap();
@@ -6938,18 +6982,19 @@ mod tests {
             );
             assert!(!text.contains(&frame.data_base64));
         }
-        let (native, _) = ExecutionEngine::build_ai_message_prefix_for_send(
-            std::slice::from_ref(&message),
-            "openai",
-            context.clone(),
-            "turn",
-            super::ImageHistory::new(std::slice::from_ref(&message)),
-            true,
-            false,
-            &[],
-        )
-        .await
-        .unwrap();
+        let (native, _) =
+            ExecutionEngine::build_ai_message_prefix_for_send(BuildAiMessagePrefixForSendParams {
+                messages: std::slice::from_ref(&message),
+                provider: "openai",
+                image_context: context.clone(),
+                current_turn_id: "turn",
+                history: super::ImageHistory::new(std::slice::from_ref(&message)),
+                attach_images: true,
+                view_image_unavailable: false,
+                prepended_reminders: &[],
+            })
+            .await
+            .unwrap();
         assert_eq!(
             native[0].tool_image_attachments.as_ref().unwrap()[0].data_base64,
             frame.data_base64
@@ -7254,34 +7299,36 @@ mod tests {
         assert!(legacy.estimate_tokens_with_reasoning(false) > live_tokens);
         let legacy: Message =
             serde_json::from_value(serde_json::to_value(legacy).unwrap()).unwrap();
-        let (pending, _) = ExecutionEngine::build_ai_message_prefix_for_send(
-            std::slice::from_ref(&legacy),
-            "openai",
-            context.clone(),
-            "inspection",
-            super::ImageHistory::new(std::slice::from_ref(&legacy)),
-            true,
-            false,
-            &[],
-        )
-        .await
-        .unwrap();
+        let (pending, _) =
+            ExecutionEngine::build_ai_message_prefix_for_send(BuildAiMessagePrefixForSendParams {
+                messages: std::slice::from_ref(&legacy),
+                provider: "openai",
+                image_context: context.clone(),
+                current_turn_id: "inspection",
+                history: super::ImageHistory::new(std::slice::from_ref(&legacy)),
+                attach_images: true,
+                view_image_unavailable: false,
+                prepended_reminders: &[],
+            })
+            .await
+            .unwrap();
         assert_eq!(
             pending[0].tool_image_attachments.as_ref().unwrap()[0].data_base64,
             frame.data_base64
         );
-        let (outgoing, _) = ExecutionEngine::build_ai_message_prefix_for_send(
-            &restored,
-            "openai",
-            context.clone(),
-            "followup",
-            super::ImageHistory::new(&restored),
-            true,
-            false,
-            &[],
-        )
-        .await
-        .unwrap();
+        let (outgoing, _) =
+            ExecutionEngine::build_ai_message_prefix_for_send(BuildAiMessagePrefixForSendParams {
+                messages: &restored,
+                provider: "openai",
+                image_context: context.clone(),
+                current_turn_id: "followup",
+                history: super::ImageHistory::new(&restored),
+                attach_images: true,
+                view_image_unavailable: false,
+                prepended_reminders: &[],
+            })
+            .await
+            .unwrap();
         assert_eq!(
             outgoing[0].tool_image_attachments.as_ref().unwrap()[0].data_base64,
             frame.data_base64
@@ -7293,18 +7340,19 @@ mod tests {
 
         let mut answered = restored;
         answered.push(Message::assistant("I see the workspace".into()));
-        let (outgoing, _) = ExecutionEngine::build_ai_message_prefix_for_send(
-            &answered,
-            "openai",
-            context,
-            "followup",
-            super::ImageHistory::new(&answered),
-            true,
-            false,
-            &[],
-        )
-        .await
-        .unwrap();
+        let (outgoing, _) =
+            ExecutionEngine::build_ai_message_prefix_for_send(BuildAiMessagePrefixForSendParams {
+                messages: &answered,
+                provider: "openai",
+                image_context: context,
+                current_turn_id: "followup",
+                history: super::ImageHistory::new(&answered),
+                attach_images: true,
+                view_image_unavailable: false,
+                prepended_reminders: &[],
+            })
+            .await
+            .unwrap();
         assert!(outgoing[0].tool_image_attachments.is_none());
         let text = outgoing[0].content.as_deref().unwrap();
         assert!(text.contains("Workspace screenshot"));
@@ -7327,14 +7375,16 @@ mod tests {
         let client = server.client();
         for turn in ["initial", "followup"] {
             let (messages, _) = ExecutionEngine::build_ai_message_prefix_for_send(
-                &history,
-                "openai",
-                ToolUseContext::for_tool_listing(None, None),
-                turn,
-                super::ImageHistory::new(&history),
-                true,
-                true,
-                &[],
+                BuildAiMessagePrefixForSendParams {
+                    messages: &history,
+                    provider: "openai",
+                    image_context: ToolUseContext::for_tool_listing(None, None),
+                    current_turn_id: turn,
+                    history: super::ImageHistory::new(&history),
+                    attach_images: true,
+                    view_image_unavailable: true,
+                    prepended_reminders: &[],
+                },
             )
             .await
             .unwrap();
@@ -7720,17 +7770,17 @@ mod tests {
         let agent = crate::agentic::agents::get_agent_registry()
             .get_agent(mode, None)
             .unwrap();
-        let tc = build_tool_description_context(
-            agent.id(),
-            context.workspace.as_ref(),
-            context.workspace_services.as_ref(),
-            Some(&context.session_id),
-            None,
-            None,
-            None,
-            &context.context,
-            &context.runtime_tool_restrictions,
-        );
+        let tc = build_tool_description_context(BuildToolDescriptionContextParams {
+            agent_type: agent.id(),
+            workspace: context.workspace.as_ref(),
+            workspace_services: context.workspace_services.as_ref(),
+            session_id: Some(&context.session_id),
+            terminal_port: None,
+            remote_exec_port: None,
+            primary_model_facts: None,
+            context_vars: &context.context,
+            runtime_tool_restrictions: &context.runtime_tool_restrictions,
+        });
         let resolution = resolve_skill_agent_snapshot_for_turn(agent.id(), true, &tc).await;
         engine
             .session_manager
@@ -7882,17 +7932,17 @@ mod tests {
         let agent = crate::agentic::agents::get_agent_registry()
             .get_agent(mode, None)
             .unwrap();
-        let tc = build_tool_description_context(
-            agent.id(),
-            context.workspace.as_ref(),
-            context.workspace_services.as_ref(),
-            Some(&context.session_id),
-            None,
-            None,
-            None,
-            &context.context,
-            &context.runtime_tool_restrictions,
-        );
+        let tc = build_tool_description_context(BuildToolDescriptionContextParams {
+            agent_type: agent.id(),
+            workspace: context.workspace.as_ref(),
+            workspace_services: context.workspace_services.as_ref(),
+            session_id: Some(&context.session_id),
+            terminal_port: None,
+            remote_exec_port: None,
+            primary_model_facts: None,
+            context_vars: &context.context,
+            runtime_tool_restrictions: &context.runtime_tool_restrictions,
+        });
         let resolution = resolve_skill_agent_snapshot_for_turn(agent.id(), true, &tc).await;
         engine
             .session_manager
@@ -8086,8 +8136,10 @@ mod tests {
 
     #[test]
     fn max_rounds_execution_config_projects_the_global_ai_limit() {
-        let mut ai_config = AIConfig::default();
-        ai_config.max_rounds = 37;
+        let ai_config = AIConfig {
+            max_rounds: 37,
+            ..AIConfig::default()
+        };
 
         assert_eq!(
             ExecutionEngineConfig::from_ai_config(&ai_config).max_rounds,
@@ -8395,7 +8447,7 @@ mod tests {
     #[cfg(feature = "external-sources")]
     #[tokio::test]
     async fn local_workspace_services_still_include_local_user_instruction_sources() {
-        let _environment = lock_environment();
+        let _environment = lock_environment().await;
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace_root = temp.path().join("workspace");
         let xdg = temp.path().join("xdg");
@@ -8440,7 +8492,7 @@ mod tests {
     #[cfg(feature = "external-sources")]
     #[tokio::test]
     async fn local_workspace_services_remain_the_project_instruction_io_owner() {
-        let _environment = lock_environment();
+        let _environment = lock_environment().await;
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace_root = temp.path().join("workspace");
         let xdg = temp.path().join("xdg");
@@ -8487,7 +8539,7 @@ mod tests {
     #[cfg(feature = "external-sources")]
     #[tokio::test]
     async fn conditional_rules_persist_once_and_reload_after_compaction() {
-        let _environment = lock_environment();
+        let _environment = lock_environment().await;
         let temp = tempfile::tempdir().expect("tempdir");
         let workspace_root = temp.path().join("workspace");
         let claude = temp.path().join("claude");

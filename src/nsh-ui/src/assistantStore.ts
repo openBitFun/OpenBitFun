@@ -31,6 +31,7 @@ import {
   selectWorkspace,
   startQuickPromptInSession,
   workspaces,
+  workspaceDirectoryUnavailable,
 } from "./state";
 
 export const PERSONA_FILES = ["IDENTITY.md", "SOUL.md", "USER.md"] as const;
@@ -50,6 +51,7 @@ export interface AssistantWorkspaceView {
   rootPath: string;
   assistantId: string;
   workspaceKind: string;
+  directoryUnavailable?: boolean;
   description: string;
   lastAccessedText: string;
   identity: AssistantIdentityView;
@@ -75,7 +77,21 @@ export const personaError = signal("");
 export const personaNotice = signal("");
 const pendingPersonaReset = signal<{ device: string; id: string; rootPath: string } | null>(null);
 export const personaReloadToken = signal(0);
-export const assistantQuickPrompt = signal("");
+const quickDrafts = signal<ReadonlyMap<string, string>>(new Map());
+const quickDraftKey = (device: string, id: string | null) => JSON.stringify([device, id]);
+export const assistantQuickPrompt = computed(() =>
+  quickDrafts().get(quickDraftKey(deviceContext(), selectedAssistantId())) ?? "",
+);
+
+export function setAssistantQuickPrompt(text: string, device = deviceContext(), id = selectedAssistantId()): void {
+  if (!id) return;
+  const key = quickDraftKey(device, id);
+  const next = new Map(quickDrafts());
+  if (text) next.set(key, text);
+  else next.delete(key);
+  quickDrafts.set(next);
+}
+
 export const assistantQuickSending = signal(false);
 export const newAssistantModalOpen = signal(false);
 export const newAssistantNameInput = signal("");
@@ -161,6 +177,7 @@ function mapAssistant(raw: unknown, index: number): AssistantWorkspaceView {
     rootPath,
     assistantId,
     workspaceKind,
+    directoryUnavailable: rec.directoryUnavailable === true || rec.directory_unavailable === true,
     description: readString(rec, ["description"]) || readString(identityRaw, ["vibe", "creature"]),
     lastAccessedText: lastAccessedMs ? formatTimestamp(lastAccessedMs) : "",
     identity: {
@@ -180,6 +197,7 @@ function ensureAssistantInWorkspaces(assistant: AssistantWorkspaceView): void {
         id: assistant.id,
         name: assistant.name,
         rootPath: assistant.rootPath,
+        directoryUnavailable: assistant.directoryUnavailable,
         workspaceKind: assistant.workspaceKind || "assistant",
         identity: { avatar: assistant.identity.avatar },
       }),
@@ -568,6 +586,7 @@ export async function executeAssistantAction(id: string, kind: "reset" | "delete
       await invokeCommand<unknown>("delete_assistant_workspace", {
         workspaceId: id,
       });
+      setAssistantQuickPrompt("", device, id);
       discardPersonaDrafts(device, id);
       forgetWorkspaceView(device, id);
       if (device !== deviceContext()) return;
@@ -617,6 +636,10 @@ export function chatWithAssistant(assistant: AssistantWorkspaceView): void {
   const ticket = ++chatTicket;
   const owner = fleetDeviceContext();
   if (assistantCatalogDevice() && assistantCatalogDevice() !== owner) return;
+  if (assistant.directoryUnavailable || workspaceDirectoryUnavailable(assistant.id)) {
+    assistantsError.set(tr("workspace.directoryUnavailable"));
+    return;
+  }
   ensureAssistantInWorkspaces(assistant);
   const openFleet = () => {
     const deviceId = deviceContext();
@@ -654,6 +677,10 @@ export function chatWithAssistant(assistant: AssistantWorkspaceView): void {
     // A host can finish its fleet handshake during this read. If its identity
     // was unknown at the start, the lookup is valid only on the entry itself.
     if (fleetDeviceContext() !== (owner ?? entryDeviceId())) return;
+    if (workspaceDirectoryUnavailable(assistant.id)) {
+      assistantsError.set(tr("workspace.directoryUnavailable"));
+      return;
+    }
     if (fleetActive()) {
       openFleet();
       return;
@@ -674,10 +701,19 @@ export async function sendQuickPromptToAssistant(): Promise<void> {
   assistantQuickSending.set(true);
   personaError.set("");
   try {
+    const device = deviceContext();
+    if (assistantCatalogDevice() !== device || assistant.directoryUnavailable ||
+      workspaceDirectoryUnavailable(assistant.id, device)) {
+      throw new Error(tr("workspace.directoryUnavailable"));
+    }
     ensureAssistantInWorkspaces(assistant);
     // The quick prompt selects or creates its own thread.
     selectWorkspace(assistant.id, { loadSessions: false });
-    assistantQuickPrompt.set("");
+    // Workspace selection can refuse a target. Never send into the previous project.
+    if (activeWorkspaceId() !== assistant.id || deviceContext() !== device) {
+      throw new Error(tr("workspace.directoryUnavailable"));
+    }
+    setAssistantQuickPrompt("");
     await startQuickPromptInSession(prompt, "Claw");
   } catch (error) {
     personaError.set(errorMessage(error));

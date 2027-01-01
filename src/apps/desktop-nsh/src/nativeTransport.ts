@@ -16,6 +16,7 @@ import trayMark from "../assets/tray-mark.svg";
 interface OptionalBackendMembers {
   onReopen?: (listener: () => void) => () => void;
   desktopPointer?: (title: string) => Promise<string>;
+  captureWindow?: (optionsJson: string) => Promise<string>;
   pickDirectory?: (optionsJson: string) => Promise<string>;
   pickFileDialog?: (optionsJson: string) => Promise<string>;
   saveTextFile?: (optionsJson: string) => Promise<boolean>;
@@ -54,6 +55,9 @@ installBackendConnection(connection);
 const shell = createNshDesktopShell({
   readPointer: typeof optional.desktopPointer === "function"
     ? async title => JSON.parse(await optional.desktopPointer!(title))
+    : undefined,
+  captureWindow: typeof optional.captureWindow === "function"
+    ? async options => JSON.parse(await optional.captureWindow!(JSON.stringify(options ?? {})))
     : undefined,
   trayIcon: trayMark,
   onReopen: optional.onReopen,

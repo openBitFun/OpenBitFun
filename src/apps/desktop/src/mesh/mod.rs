@@ -493,18 +493,14 @@ impl MeshRuntime {
         device_id: &str,
         virtual_ip: Ipv4Addr,
     ) -> ProbeEntry {
-        let known_port = lock(&self.probes)
+        let known = lock(&self.probes)
             .get(device_id)
             .filter(|entry| entry.virtual_ip == virtual_ip.to_string())
-            .and_then(|entry| {
-                if entry.at.elapsed() < PROBE_CACHE_TTL {
-                    return Some(Err(entry.clone()));
-                }
-                entry.result.as_ref().ok().map(|(port, _)| Ok(*port))
-            });
-        let port = match known_port {
-            Some(Err(fresh)) => return fresh,
-            Some(Ok(port)) => Some(port),
+            .cloned();
+        let port = match known {
+            Some(fresh) if fresh.at.elapsed() < PROBE_CACHE_TTL => return fresh,
+            // An expired answer still tells which port to try first.
+            Some(expired) => expired.result.ok().map(|(port, _)| port),
             None => None,
         };
         let target = MeshTarget {

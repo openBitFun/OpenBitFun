@@ -6,12 +6,10 @@ use openbitfun_agent_tools::computer_use_control::{ControlMode, ControlSnapshot,
 async fn native_targets() -> Result<Vec<ShareTarget>, String> {
     #[cfg(target_os = "macos")]
     {
-        return tokio::task::spawn_blocking(
-            crate::computer_use::macos_list_apps::list_share_targets,
-        )
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string());
+        tokio::task::spawn_blocking(crate::computer_use::macos_list_apps::list_share_targets)
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
     }
     #[cfg(target_os = "windows")]
     {

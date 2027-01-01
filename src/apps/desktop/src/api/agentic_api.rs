@@ -4496,6 +4496,38 @@ fn system_time_to_unix_secs(time: std::time::SystemTime) -> u64 {
     }
 }
 
+// @backend-command
+pub async fn ensure_control_conversation(
+    coordinator: State<'_, Arc<ConversationCoordinator>>,
+) -> Result<openbitfun_core::agentic::coordination::ControlConversation, String> {
+    coordinator
+        .ensure_control_conversation()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+// @backend-command
+pub async fn create_control_conversation(
+    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    request: openbitfun_core::agentic::coordination::CreateControlConversationRequest,
+) -> Result<openbitfun_core::agentic::coordination::ControlConversation, String> {
+    coordinator
+        .create_control_conversation(request)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+// @backend-command
+pub async fn record_voice_exchange(
+    coordinator: State<'_, Arc<ConversationCoordinator>>,
+    request: openbitfun_core::agentic::coordination::VoiceExchangeRequest,
+) -> Result<(), String> {
+    coordinator
+        .record_voice_exchange(request)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5532,36 +5564,4 @@ mod tests {
             "Ultimate"
         );
     }
-}
-
-// @backend-command
-pub async fn ensure_control_conversation(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
-) -> Result<openbitfun_core::agentic::coordination::ControlConversation, String> {
-    coordinator
-        .ensure_control_conversation()
-        .await
-        .map_err(|error| error.to_string())
-}
-
-// @backend-command
-pub async fn create_control_conversation(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
-    request: openbitfun_core::agentic::coordination::CreateControlConversationRequest,
-) -> Result<openbitfun_core::agentic::coordination::ControlConversation, String> {
-    coordinator
-        .create_control_conversation(request)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-// @backend-command
-pub async fn record_voice_exchange(
-    coordinator: State<'_, Arc<ConversationCoordinator>>,
-    request: openbitfun_core::agentic::coordination::VoiceExchangeRequest,
-) -> Result<(), String> {
-    coordinator
-        .record_voice_exchange(request)
-        .await
-        .map_err(|error| error.to_string())
 }

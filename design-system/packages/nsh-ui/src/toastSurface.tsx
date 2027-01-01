@@ -1,5 +1,5 @@
 import { platform, signal, View, type JSX, type StyleProp, type ViewRef, type ViewStyle } from "nsh";
-import { sizeToken, space, surfacePaint, TextLabel, token, useAppearance } from "./appearance";
+import { sizeToken, space, SurfaceInk, surfacePaint, TextLabel, token, useAppearance } from "./appearance";
 import { IconButton } from "./controls";
 import type { AlertTone } from "./feedback";
 import { Icon, type LibraryIconName } from "./icon";
@@ -61,6 +61,7 @@ export function ToastSurface(props: {
       borderColor: token(tone() === "neutral" ? "color.border.default" : `color.status.${tone()}.border`),
       backgroundColor: props.surfaceColor ?? token("color.surface.raised"),
       boxShadow: token("shadow.overlay"), pointerEvents: "box-none" }, props.style, paint().style]}>
+    <SurfaceInk.Provider value={() => paint().ink}>
     <View style={{ marginRight: space(2), flexShrink: 0, pointerEvents: "none" }}>
       <Icon name={props.icon ?? toastIcons[tone()]} size={15}
         tint={token(tone() === "neutral" ? "color.content.secondary" : `color.status.${tone()}.content`)} />
@@ -86,5 +87,6 @@ export function ToastSurface(props: {
       <IconButton testID="toast-dismiss" label={props.closeLabel!} name="close" iconSize={12}
         shape="square" size="xs" variant="quiet" onPress={() => props.onDismiss?.()} style={{ marginLeft: space(2) }} />
     </If>
+    </SurfaceInk.Provider>
   </View>;
 }

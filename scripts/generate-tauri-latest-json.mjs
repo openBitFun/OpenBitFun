@@ -20,7 +20,7 @@
 //          [--required-manual-platforms <keys>] [--notes-file <file>]
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { basename, dirname, join } from 'path';
-import { PREVIEW_VERSION } from './release-channel.mjs';
+import { isPreviewVersion } from './release-channel.mjs';
 import {
   classifyDesktopReleaseAsset,
   legacyBridgePlatform,
@@ -36,7 +36,7 @@ const repo = requireArg(args, 'repo');
 const out = requireArg(args, 'out');
 const requiredPlatforms = parseListArg(args['required-platforms'] || '');
 const requiredManualPlatforms = parseListArg(args['required-manual-platforms'] || '');
-const portableWindows = version === PREVIEW_VERSION;
+const portableWindows = isPreviewVersion(version);
 const installerAssetsDir = args['installer-assets-dir'];
 const notesFile = args['notes-file'];
 
@@ -134,9 +134,9 @@ if (portableWindows) {
   }
 }
 
-if (version === PREVIEW_VERSION) {
+if (isPreviewVersion(version)) {
   const legacy = requireArg(args, 'preview-assets-dir');
-  for (const [key, filename] of Object.entries(previewLegacyPackages)) {
+  for (const [key, filename] of Object.entries(previewLegacyPackages(version))) {
     const file = join(legacy, filename);
     if (!existsSync(file) || !existsSync(file + '.sig')) fail(`Missing signed Preview package: ${filename}`);
     platforms[key] = { url: releaseUrl(filename), signature: readFileSync(file + '.sig', 'utf8').trim() };

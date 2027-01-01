@@ -60,6 +60,7 @@ impl Focus {
             && self.loss_epoch == next.loss_epoch
     }
     fn observed_loss_epoch(self, start: bool) -> u64 {
+        // SAFETY: takes plain values only; the native observer is guarded by its own lock.
         unsafe {
             obf_focus_loss_epoch(
                 self.pid,
@@ -72,6 +73,7 @@ impl Focus {
         }
     }
     fn stop_observer(self) {
+        // SAFETY: takes plain values only; the native observer is guarded by its own lock.
         unsafe {
             obf_focus_loss_stop(
                 self.pid,
@@ -440,11 +442,13 @@ mod tests {
     fn only_native_focus_loss_events_invalidate_preparation() {
         // AppKit app deactivation, process deactivation and key-focus loss.
         for (kind, subtype) in [(13, 2), (19, 0), (21, 0x1000), (21, 0x4000)] {
+            // SAFETY: a pure function of two plain integers.
             assert!(unsafe { super::obf_focus_event_is_loss(kind, subtype) });
         }
         // Our own activation, focus-return notifications and content input are
         // not losses and therefore cannot force preparation on every action.
         for (kind, subtype) in [(13, 1), (20, 0), (21, 0x8000), (1, 0), (10, 0)] {
+            // SAFETY: a pure function of two plain integers.
             assert!(!unsafe { super::obf_focus_event_is_loss(kind, subtype) });
         }
     }

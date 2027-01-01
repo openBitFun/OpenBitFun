@@ -232,6 +232,33 @@ test("a session of another device is archived, renamed and deleted there, and it
   });
 });
 
+test("a refused workspace rename keeps the draft available for retry", async () => {
+  const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  let rejected = false;
+  backend.handlers["openbitfun.invoke"] = data => {
+    if ((data as { action?: string }).action === "update_workspace_info" && !rejected) {
+      rejected = true;
+      return { ok: false, error: "Workspace record is read-only" };
+    }
+    return invoke(data);
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await showDevices(app);
+  await app.hover("id:sidebar-workspace-row-workspace-1");
+  await app.press("sidebar-workspace-actions-workspace-1");
+  await app.press("workspace-menu-rename-workspace-1");
+  await app.clear("workspace-rename-input");
+  await app.type("workspace-rename-input", "New project name");
+  await app.press("workspace-rename-save");
+  await app.waitUntil(() => rejected);
+  await app.waitFor("Workspace record is read-only");
+  expect(app.value("workspace-rename-input")).toBe("New project name");
+  await app.press("workspace-rename-save");
+  await app.waitFor("workspace-rename-modal", { state: "gone" });
+  expect(callsOf(backend, "update_workspace_info")[0]?.request).toMatchObject({ name: "New project name" });
+});
+
 test("a workspace row's ⋯ keeps the old workspace menu: terminal, rename, path, assistant reset with a confirmation, close", async () => {
   const backend = createBackend({
     openedWorkspaces: [

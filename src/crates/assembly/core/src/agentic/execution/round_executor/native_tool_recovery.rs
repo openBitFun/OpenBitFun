@@ -72,9 +72,16 @@ impl RoundExecutor {
     ) -> OpenBitFunResult<Vec<Message>> {
         let Some(native) = native else {
             return self
-                .execute_product_tools(
-                    context, round_id, attempt, calls, client, messages, config, None,
-                )
+                .execute_product_tools(ExecuteProductToolsParams {
+                    context,
+                    round_id,
+                    attempt_number: attempt,
+                    tool_calls: calls,
+                    ai_client: client,
+                    ai_messages: messages,
+                    global_config: config,
+                    native_call: None,
+                })
                 .await;
         };
         let mut results = native
@@ -88,16 +95,16 @@ impl RoundExecutor {
             }
             // The durable prefix advances before the next permission or dispatch.
             let next = self
-                .execute_product_tools(
+                .execute_product_tools(ExecuteProductToolsParams {
                     context,
                     round_id,
-                    attempt,
-                    std::slice::from_ref(call),
-                    client,
-                    messages,
-                    config,
-                    Some(native.clone()),
-                )
+                    attempt_number: attempt,
+                    tool_calls: std::slice::from_ref(call),
+                    ai_client: client,
+                    ai_messages: messages,
+                    global_config: config,
+                    native_call: Some(native.clone()),
+                })
                 .await?;
             results.extend(next);
         }

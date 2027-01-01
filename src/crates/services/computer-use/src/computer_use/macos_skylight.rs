@@ -80,6 +80,8 @@ fn ensure_skylight_loaded() {
     static LOADED: OnceLock<()> = OnceLock::new();
     LOADED.get_or_init(|| {
         let path = b"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight\0";
+        // SAFETY: the path is a NUL-terminated literal. Loading this system framework runs only its
+        // own initializers, and the handle is intentionally kept for the process lifetime.
         unsafe {
             libc::dlopen(
                 path.as_ptr() as *const c_char,
@@ -92,6 +94,8 @@ fn ensure_skylight_loaded() {
 /// Look up a symbol by name via RTLD_DEFAULT (after loading SkyLight).
 fn find_sym(name: &[u8]) -> Option<*mut c_void> {
     ensure_skylight_loaded();
+    // SAFETY: every caller passes a NUL-terminated literal, and `RTLD_DEFAULT` needs no open
+    // handle.
     let ptr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr() as *const c_char) };
     if ptr.is_null() {
         None
@@ -105,6 +109,8 @@ fn find_sym(name: &[u8]) -> Option<*mut c_void> {
 /// # Safety
 /// Caller guarantees T matches the symbol's actual signature.
 unsafe fn as_fn<T: Copy>(ptr: *mut c_void) -> T {
+    // SAFETY: the caller guarantees that `T` is the function pointer type of this symbol, so it has
+    // the size of the pointer being copied.
     unsafe { std::mem::transmute_copy::<*mut c_void, T>(&ptr) }
 }
 
@@ -112,26 +118,34 @@ unsafe fn as_fn<T: Copy>(ptr: *mut c_void) -> T {
 
 fn post_to_pid_fn() -> Option<PostToPidFn> {
     static SYM: OnceLock<Option<PostToPidFn>> = OnceLock::new();
+    // SAFETY: the function type declared above mirrors the C signature of `SLEventPostToPid`.
     *SYM.get_or_init(|| find_sym(b"SLEventPostToPid\0").map(|p| unsafe { as_fn(p) }))
 }
 
 fn set_auth_msg_fn() -> Option<SetAuthMsgFn> {
     static SYM: OnceLock<Option<SetAuthMsgFn>> = OnceLock::new();
+    // SAFETY: the function type declared above mirrors the C signature of
+    // `SLEventSetAuthenticationMessage`.
     *SYM.get_or_init(|| find_sym(b"SLEventSetAuthenticationMessage\0").map(|p| unsafe { as_fn(p) }))
 }
 
 fn set_window_loc_fn() -> Option<SetWindowLocFn> {
     static SYM: OnceLock<Option<SetWindowLocFn>> = OnceLock::new();
+    // SAFETY: the function type declared above mirrors the C signature of
+    // `CGEventSetWindowLocation`.
     *SYM.get_or_init(|| find_sym(b"CGEventSetWindowLocation\0").map(|p| unsafe { as_fn(p) }))
 }
 
 fn set_int_field_fn() -> Option<SetIntFieldFn> {
     static SYM: OnceLock<Option<SetIntFieldFn>> = OnceLock::new();
+    // SAFETY: the function type declared above mirrors the C signature of
+    // `SLEventSetIntegerValueField`.
     *SYM.get_or_init(|| find_sym(b"SLEventSetIntegerValueField\0").map(|p| unsafe { as_fn(p) }))
 }
 
 fn connection_id_fn() -> Option<ConnectionIDFn> {
     static SYM: OnceLock<Option<ConnectionIDFn>> = OnceLock::new();
+    // SAFETY: the function type declared above mirrors the C signature of `CGSMainConnectionID`.
     *SYM.get_or_init(|| find_sym(b"CGSMainConnectionID\0").map(|p| unsafe { as_fn(p) }))
 }
 
@@ -143,21 +157,26 @@ fn copy_associated_windows_fn() -> Option<CopyAssociatedWindowsFn> {
 
 fn factory_msg_send_fn() -> Option<FactoryMsgSendFn> {
     static SYM: OnceLock<Option<FactoryMsgSendFn>> = OnceLock::new();
+    // SAFETY: the type is the exact signature of the one factory method this pointer is used to
+    // call, as `objc_msgSend` requires.
     *SYM.get_or_init(|| find_sym(b"objc_msgSend\0").map(|p| unsafe { as_fn(p) }))
 }
 
 fn post_event_record_to_fn() -> Option<PostEventRecordToFn> {
     static SYM: OnceLock<Option<PostEventRecordToFn>> = OnceLock::new();
+    // SAFETY: the function type declared above mirrors the C signature of `SLPSPostEventRecordTo`.
     *SYM.get_or_init(|| find_sym(b"SLPSPostEventRecordTo\0").map(|p| unsafe { as_fn(p) }))
 }
 
 fn get_front_process_fn() -> Option<GetFrontProcessFn> {
     static SYM: OnceLock<Option<GetFrontProcessFn>> = OnceLock::new();
+    // SAFETY: the function type declared above mirrors the C signature of `_SLPSGetFrontProcess`.
     *SYM.get_or_init(|| find_sym(b"_SLPSGetFrontProcess\0").map(|p| unsafe { as_fn(p) }))
 }
 
 fn get_process_for_pid_fn() -> Option<GetProcessForPIDFn> {
     static SYM: OnceLock<Option<GetProcessForPIDFn>> = OnceLock::new();
+    // SAFETY: the function type declared above mirrors the C signature of `GetProcessForPID`.
     *SYM.get_or_init(|| find_sym(b"GetProcessForPID\0").map(|p| unsafe { as_fn(p) }))
 }
 
@@ -178,8 +197,10 @@ pub(super) fn is_focus_without_raise_available() -> bool {
 fn objc_class(name: &CStr) -> *mut c_void {
     type GetClassFn = unsafe extern "C" fn(*const c_char) -> *mut c_void;
     static SYM: OnceLock<Option<GetClassFn>> = OnceLock::new();
+    // SAFETY: the function type declared above mirrors the C signature of `objc_getClass`.
     let f = *SYM.get_or_init(|| find_sym(b"objc_getClass\0").map(|p| unsafe { as_fn(p) }));
     match f {
+        // SAFETY: `name` is a NUL-terminated `CStr`; an unknown class yields null.
         Some(f) => unsafe { f(name.as_ptr()) },
         None => std::ptr::null_mut(),
     }
@@ -188,8 +209,11 @@ fn objc_class(name: &CStr) -> *mut c_void {
 fn sel_register(name: &CStr) -> *mut c_void {
     type SelRegFn = unsafe extern "C" fn(*const c_char) -> *mut c_void;
     static SYM: OnceLock<Option<SelRegFn>> = OnceLock::new();
+    // SAFETY: the function type declared above mirrors the C signature of `sel_registerName`.
     let f = *SYM.get_or_init(|| find_sym(b"sel_registerName\0").map(|p| unsafe { as_fn(p) }));
     match f {
+        // SAFETY: `name` is a NUL-terminated `CStr`, which the runtime copies when it registers the
+        // selector.
         Some(f) => unsafe { f(name.as_ptr()) },
         None => std::ptr::null_mut(),
     }
@@ -209,8 +233,11 @@ fn class_responds_to_selector(cls: *mut c_void, sel: *mut c_void) -> bool {
     type RespondsToFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool;
     static SYM: OnceLock<Option<RespondsToFn>> = OnceLock::new();
     let f =
+        // SAFETY: the function type declared above mirrors the C signature of
+        // `class_respondsToSelector`.
         *SYM.get_or_init(|| find_sym(b"class_respondsToSelector\0").map(|p| unsafe { as_fn(p) }));
     match f {
+        // SAFETY: both pointers were checked non-null and come from the Objective-C runtime.
         Some(f) => unsafe { f(cls, sel) },
         None => false,
     }
@@ -326,6 +353,9 @@ pub(super) fn post_to_pid(pid: i32, event_ptr: *mut c_void, attach_auth_message:
         if class_responds_to_selector(cls, sel) {
             if let Some(factory_fn) = factory {
                 if let Some(record) = owned_record.as_mut() {
+                    // SAFETY: `cls` was just confirmed to implement `sel`, whose signature is
+                    // `FactoryMsgSendFn`. The record holds a complete event copied by the system
+                    // and stays alive until the event has been posted.
                     let msg = unsafe {
                         factory_fn(
                             cls,
@@ -337,6 +367,9 @@ pub(super) fn post_to_pid(pid: i32, event_ptr: *mut c_void, attach_auth_message:
                     };
                     if !msg.is_null() {
                         if let Some(set_auth) = set_auth_msg_fn() {
+                            // SAFETY: the caller passes a live `CGEventRef` that it owns for the
+                            // duration of this call, and `msg` is the non-null message object just
+                            // created for it.
                             unsafe { set_auth(event_ptr, msg) };
                         }
                     }
@@ -345,6 +378,8 @@ pub(super) fn post_to_pid(pid: i32, event_ptr: *mut c_void, attach_auth_message:
         }
     }
 
+    // SAFETY: the caller passes a live `CGEventRef` that it owns for the duration of this call; an
+    // exited pid is reported by the system and touches no memory here.
     unsafe { post_fn(pid, event_ptr) };
     true
 }
@@ -354,6 +389,8 @@ pub(super) fn post_to_pid(pid: i32, event_ptr: *mut c_void, attach_auth_message:
 pub(super) fn set_window_location(event_ptr: *mut c_void, x: f64, y: f64) -> bool {
     match set_window_loc_fn() {
         Some(f) => {
+            // SAFETY: the caller passes a live `CGEventRef` that it owns for the duration of this
+            // call; the coordinates are plain values.
             unsafe { f(event_ptr, x, y) };
             true
         }
@@ -366,6 +403,8 @@ pub(super) fn set_window_location(event_ptr: *mut c_void, x: f64, y: f64) -> boo
 pub(super) fn set_integer_field(event_ptr: *mut c_void, field: u32, value: i64) -> bool {
     match set_int_field_fn() {
         Some(f) => {
+            // SAFETY: the caller passes a live `CGEventRef` that it owns for the duration of this
+            // call; the field and value are plain integers.
             unsafe { f(event_ptr, field, value) };
             true
         }
@@ -375,6 +414,7 @@ pub(super) fn set_integer_field(event_ptr: *mut c_void, field: u32, value: i64) 
 
 /// Return the SkyLight main connection ID for the current process.
 pub(super) fn main_connection_id() -> Option<u32> {
+    // SAFETY: takes no arguments and returns the connection of this process.
     connection_id_fn().map(|f| unsafe { f() })
 }
 
@@ -437,6 +477,7 @@ pub(super) struct ProcessIdentity(pub(super) [u32; 2]);
 pub(super) fn process_identity(pid: i32) -> Option<ProcessIdentity> {
     let get = get_process_for_pid_fn()?;
     let mut psn = [0u32; 2];
+    // SAFETY: `psn` is a live local of eight bytes, the size of a `ProcessSerialNumber`.
     (unsafe { get(pid, psn.as_mut_ptr().cast()) } == 0).then_some(ProcessIdentity(psn))
 }
 
@@ -480,11 +521,13 @@ pub(super) fn activate_without_raise(target_pid: i32, target_wid: u32) -> bool {
     let mut prev_psn = [0u8; 8];
     let mut target_psn = [0u8; 8];
 
+    // SAFETY: `prev_psn` is a live local of eight bytes, the size of a `ProcessSerialNumber`.
     let ok_prev = unsafe { get_front(prev_psn.as_mut_ptr() as *mut c_void) } == 0;
     if !ok_prev {
         return false;
     }
 
+    // SAFETY: `target_psn` is a live local of eight bytes, the size of a `ProcessSerialNumber`.
     let ok_target = unsafe { get_pid_psn(target_pid, target_psn.as_mut_ptr() as *mut c_void) } == 0;
     if !ok_target {
         return false;

@@ -5,10 +5,116 @@
 // over `host://shell-request` (`miniapp.window.open` / `focus` / `close`).
 
 import { expect, open, test } from "nsh/test";
-import { createBackend } from "./support";
+import { createBackend, fleetDeviceRow } from "./support";
+import { backendConnection, installBackendConnection } from "../src/bridge";
+import { activeCompanionMiniAppClaim, createNormalSessionChatHooks } from "../src/miniAppChatBridge";
+import { createMiniAppWindowSession } from "../src/miniAppWindows";
 import { SpaceFrameSession } from "../src/spaceFrame";
+import { closeSpacePage, openSpace } from "../src/spaceViewStore";
+import { activeWorkspaceKey, deviceContext } from "../src/state";
 
 const DESKTOP = { width: 1440, height: 900, platform: "macos" as const };
+
+for (const fleet of [true, false]) {
+  test("standalone drafts, chat and tab transfer stay on the window host " + (fleet ? "after switching peers" : "without fleet"), async () => {
+    const original = backendConnection();
+    const workspace = activeWorkspaceKey();
+    const owner = fleet ? "desktop" : "";
+    const calls: string[] = [];
+    const targets = new Set<string>();
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    let refuse = true;
+    let shown = false;
+    const showMain = () => { shown = true; };
+    installBackendConnection({
+      kind: "native", ready: async () => ({ version: "2.0", platform: "macos", dataDir: null }),
+      state: () => "connected", error: () => "", lastSeq: () => null, subscribe: () => () => {},
+      fleet: () => fleet ? { protocol: 1, deviceId: owner, cursorState: {} } : null,
+      invoke: async (command, args) => {
+        if (command === "fleet_events") return new Promise(() => {});
+        if (command === "fleet_navigator") return {
+          revision: 1, full: true, removedDeviceIds: [],
+          devices: [
+            fleetDeviceRow("desktop", "Desktop", [], { isClientDevice: true }),
+            fleetDeviceRow("peer", "Peer", [{ workspaceId: "other", name: "Other", rootPath: "/remote", sessions: [] }]),
+          ],
+        };
+        const route = command === "fleet_call"
+          ? args?.request as { command: string; target: string; args: Record<string, unknown> }
+          : { command, target: "", args };
+        if (route.command !== "miniapp_inline") return null;
+        targets.add(route.target);
+        const { method, params } = route.args?.request as {
+          method: string; params: { kind?: string; method?: string; params?: { params?: { value: string } } };
+        };
+        if (method === "poll") return { events: [], cursor: 0 };
+        if (method === "open") {
+          const kind = params.kind ?? "tab";
+          calls.push("open-" + kind);
+          return { instance: { instanceId: "notes" }, view: { viewId: kind }, app: { compiled_html: "<main>Notes</main>" } };
+        }
+        if (method === "rpc") {
+          const value = params.params?.params?.value;
+          calls.push(value ?? params.method!);
+          if (value === "first") await gate;
+          return null;
+        }
+        calls.push(method);
+        if (method === "tab" && refuse) throw new Error("Transfer refused");
+        return null;
+      },
+    });
+    const { session, transferToMain, companionClaimId } = createMiniAppWindowSession(
+      { appId: "notes", name: "Notes", workspacePath: "/local" },
+      { deliver: () => {} },
+    );
+    const write = (value: string) => session.receive(JSON.stringify({
+      method: "worker.call", params: { method: "storage.set", params: { key: "draft", value, coalesce: true } },
+    }));
+    try {
+      await session.open();
+      const first = write("first");
+      const last = write("last");
+      if (fleet) activeWorkspaceKey.set({ deviceId: "peer", workspaceId: "other" });
+      await session.receive(JSON.stringify({ method: "chat.bind", params: { scopeId: "local-notes" } }));
+      expect(activeCompanionMiniAppClaim()?.deviceId).toBe(owner);
+      expect(companionClaimId()).toBeTruthy();
+      if (fleet) {
+        const peer = createNormalSessionChatHooks({
+          appId: "notes", appName: () => "Notes", deviceId: () => "peer", hostMode: () => "standalone", getSession: () => null,
+        });
+        try {
+          peer.claim({});
+          expect(companionClaimId()).toBe(null);
+        } finally {
+          peer.release();
+        }
+      }
+      const transfer = transferToMain(showMain);
+      expect(calls).toEqual(["open-window", "first", "chat.resolveSession"]);
+      resume();
+      await Promise.all([first, last]);
+      await expect(transfer).rejects.toThrow("Transfer refused");
+      expect(shown).toBe(false);
+      expect(openSpace()).toBe(null);
+      refuse = false;
+      await transferToMain(showMain);
+      expect(shown).toBe(true);
+      expect(openSpace()).toMatchObject({ appId: "notes", deviceId: owner, workspacePath: "/local" });
+      if (fleet) expect(deviceContext()).toBe("peer");
+      await session.close();
+      expect(calls).toEqual(["open-window", "first", "chat.resolveSession", "last", "tab", "tab", "open-tab", "close"]);
+      expect([...targets]).toEqual([owner]);
+    } finally {
+      resume();
+      closeSpacePage();
+      if (session.status() !== "closed") await session.close();
+      activeWorkspaceKey.set(workspace);
+      installBackendConnection(original);
+    }
+  });
+}
 
 test("window-mode SpaceFrameSession supports full desktop adapters and blocks private RPCs", async () => {
   const calls: Array<{ method: string; params: Record<string, unknown> }> = [];

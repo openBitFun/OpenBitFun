@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generatedFrom": "src/shared/interactive-capabilities/catalog.json",
-  "catalogDigest": "2d86d71058ee7ed4306eb559c9979ae32409e8aa9b4fab2c2311378d4bba3c1e",
+  "catalogDigest": "fd78bf068ce3adff9e38e7a1d453cc590de54b2959dde2e5e49a2db9b653b27b",
   "count": 152,
   "reasonCounts": {
     "externalAuth": 3,

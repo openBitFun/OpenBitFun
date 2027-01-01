@@ -1,8 +1,5 @@
 //! Terminal presentation adapter. PTYs and history belong to terminal services.
-use crate::peer_host::{
-    args::{get_string, optional_string, request_value},
-    state::PeerHostState,
-};
+use crate::peer_host::args::{get_string, optional_string, request_value};
 use openbitfun_core::service::{
     remote_ssh::{get_remote_workspace_manager, RemoteTerminalManager},
     terminal::{
@@ -63,7 +60,7 @@ async fn remote_session(id: &str) -> Option<RemoteTerminalManager> {
     manager.has_session(id).await.then_some(manager)
 }
 
-pub(crate) async fn create(_state: &PeerHostState, args: &Value) -> Result<Value, String> {
+pub(crate) async fn create(args: &Value) -> Result<Value, String> {
     let request = request_value(args);
     let id =
         optional_string(request, "sessionId").unwrap_or_else(|| uuid::Uuid::new_v4().to_string());

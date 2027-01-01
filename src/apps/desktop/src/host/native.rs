@@ -47,12 +47,15 @@ impl EventMatcher {
     }
 }
 
+type JsonTextListener = Arc<dyn Fn(&str) + Send + Sync>;
+type ValueListener = Arc<dyn Fn(&str, &Value) + Send + Sync>;
+
 #[derive(Clone)]
 enum ListenerCallback {
     /// Receives the serialized JSON payload string (legacy Tauri shape).
-    JsonText(Arc<dyn Fn(&str) + Send + Sync>),
+    JsonText(JsonTextListener),
     /// Receives `(event_name, &payload)` directly without re-serializing JSON.
-    Value(Arc<dyn Fn(&str, &Value) + Send + Sync>),
+    Value(ValueListener),
 }
 
 struct ListenerEntry {

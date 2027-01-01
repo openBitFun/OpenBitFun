@@ -1,0 +1,150 @@
+diff --git a/src/app.rs b/src/app.rs
+index b681be1..4d25470 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -782,10 +782,12 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
+     }
+     // The run has ended (or the UI thread panicked, dropping `done`): the
+     // process ends with the UI thread still waiting, as the doc above says.
+-    let succeeded = ended
+-        .recv()
+-        .is_ok_and(|code| code == std::process::ExitCode::SUCCESS);
+-    std::process::exit(if succeeded { 0 } else { 1 })
++    let code = match ended.recv() {
++        Ok(code) if code == std::process::ExitCode::SUCCESS => 0,
++        Ok(code) if code == std::process::ExitCode::from(75) => 75,
++        _ => 1,
++    };
++    std::process::exit(code)
+ }
+ 
+ /// Whether the app was started with
+@@ -1010,6 +1012,10 @@ fn run_on_this_thread(source: AppSource, options: AppOptions) -> std::process::E
+     nsh_core::restart::run_at_exit();
+     if RESTART.take() {
+         if dev_host {
++            if std::env::var_os("OPENBITFUN_NSH_DEV_SERVER").is_some() {
++                // The desktop:dev launcher owns the dev server and relaunches the runner.
++                return std::process::ExitCode::from(75);
++            }
+             // `nsh run` ends with its host and stops the dev server: a host
+             // started again would be cut off from both, so it only quits.
+             log::warn!("a development host quits on restart; restarting runs in a packaged app");
+diff --git a/src/native/web.rs b/src/native/web.rs
+index ffff139..8661fb7 100644
+--- a/src/native/web.rs
++++ b/src/native/web.rs
+@@ -1835,13 +1835,11 @@ impl WebItem {
+             Ok(())
+         }));
+         let weak = Rc::downgrade(self);
+-        let popup = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
++        let popup = NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
+             let Some(args) = args else { return Ok(()) };
+-            // A new window (`target="_blank"`, `window.open`) opens nothing,
+-            // as on the other platforms: WebView2's own would be a browser
+-            // window of its own, whose pages no handler of this view sees
+-            // (neither the `webview` capability's hosts nor its media,
+-            // nor the downloads the app holds).
++            // Suppress WebView2's standalone browser popup window so every
++            // page stays under this view's capability, media and download
++            // rules; regular non-incognito URI browser pages navigate in place.
+             // SAFETY: a WebView2 call on the live event.
+             unsafe { args.SetHandled(true)? };
+             let Some(item) = weak.upgrade().filter(|item| item.is_active()) else {
+@@ -1852,6 +1850,14 @@ impl WebItem {
+             let url = unsafe { args.Uri(&mut uri).map(|()| take_pwstr(uri)) }.unwrap_or_default();
+             if !item.allows(&url, false) {
+                 item.navigation_refused(&url);
++            } else if item.allows_in_place_new_window()
++                && is_http_or_https_url(&url)
++                && let Some(webview) = sender.or_else(|| item.webview.borrow().clone())
++            {
++                // SAFETY: WebView2 call on the live web view.
++                unsafe {
++                    let _ = webview.Navigate(&HSTRING::from(&url));
++                }
+             }
+             Ok(())
+         }));
+@@ -2862,6 +2868,18 @@ impl WebItem {
+             .is_none_or(|a| a.allows_webviews())
+     }
+ 
++    /// Whether new-window requests (`target="_blank"`, `window.open`) navigate
++    /// this view in place (regular non-incognito URI pages only, keeping
++    /// isolated/incognito views untouched).
++    fn allows_in_place_new_window(&self) -> bool {
++        !self.downloads_blank.get()
++            && self
++                .props
++                .borrow()
++                .as_ref()
++                .is_some_and(|p| !p.incognito && matches!(p.source, WebSource::Uri(_)))
++    }
++
+     /// True when the app may show `url` at the top level (with the web
+     /// view's `allowOrigin` and `allowNavigation`). `allow_inline_html` is
+     /// true only for `NavigationStarting`, where WebView2's `NavigateToString`
+@@ -4693,6 +4711,14 @@ impl WebItem {
+     }
+ }
+ 
++fn is_http_or_https_url(url: &str) -> bool {
++    url.get(..7)
++        .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
++        || url
++            .get(..8)
++            .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
++}
++
+ /// Whether a top-level navigation to `url` is allowed: a local file in the
+ /// folder of the `file://` page the app itself loaded there (`folder`, which
+ /// the `webview` grant, made of web hosts, can't name), the app's own
+diff --git a/src/text.rs b/src/text.rs
+index 8937bcb..00aff9b 100644
+--- a/src/text.rs
++++ b/src/text.rs
+@@ -5497,9 +5497,9 @@ fn font_smoothing_enabled() -> bool {
+ /// Starts from the monitor's ClearType Tuner settings (preserving gamma,
+ /// contrast, grid-fit mode, and aliased mode when font smoothing is
+ /// disabled) and applies minimum gamma and contrast floors matching
+-/// Chromium/Skia. At HiDPI (`scale > 1.0`, i.e. 125% and above), smoothed
++/// Chromium/Skia. At HiDPI (`scale >= 1.49`, starting at 150%), smoothed
+ /// text uses symmetric antialiasing (`DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC`)
+-/// so curves and strokes stay smooth on both axes; at 100% DPI (`scale <= 1.0`),
++/// so curves and strokes stay smooth on both axes; at 100% and 125% DPI,
+ /// it leaves the mode as `DWRITE_RENDERING_MODE_DEFAULT` so DirectWrite follows
+ /// each font's `gasp` table and keeps horizontal CJK/Latin strokes on crisp
+ /// 1 px rows at small UI sizes.
+@@ -5517,7 +5517,7 @@ pub(crate) fn rendering_params(hwnd: HWND, scale: f32) -> Option<IDWriteRenderin
+         // monitor handle (or null when unavailable).
+         unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }
+     };
+-    let symmetric = scale > 1.01;
++    let symmetric = scale >= 1.49;
+     let key = (monitor.0 as isize, symmetric);
+     if let Some(cached) = RENDERING_PARAMS.with_borrow(|m| m.get(&key).cloned()) {
+         return Some(cached);
+@@ -11542,7 +11542,7 @@ mod tests {
+             || !font_smoothing_enabled();
+ 
+         let params_1x = rendering_params(HWND::default(), 1.0).expect("1x rendering params");
+-        let params_hidpi = rendering_params(HWND::default(), 1.25).expect("1.25x rendering params");
++        let params_hidpi = rendering_params(HWND::default(), 1.5).expect("1.5x rendering params");
+         // SAFETY: COM calls on live rendering params objects.
+         unsafe {
+             for (params, expected_mode) in [
+@@ -11574,9 +11574,9 @@ mod tests {
+         }
+         assert_ne!(params_1x.as_raw(), params_hidpi.as_raw());
+         // Cached on repeat calls per scale tier; rebuilt after invalidation.
+-        let again_1x = rendering_params(HWND::default(), 1.0).unwrap();
+-        assert_eq!(params_1x.as_raw(), again_1x.as_raw());
+-        let again_hidpi = rendering_params(HWND::default(), 1.5).unwrap();
++        let params_125 = rendering_params(HWND::default(), 1.25).unwrap();
++        assert_eq!(params_1x.as_raw(), params_125.as_raw());
++        let again_hidpi = rendering_params(HWND::default(), 2.0).unwrap();
+         assert_eq!(params_hidpi.as_raw(), again_hidpi.as_raw());
+         let gen_before = rendering_params_generation();
+         invalidate_rendering_params();

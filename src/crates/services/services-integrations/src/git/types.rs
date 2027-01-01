@@ -524,7 +524,8 @@ mod tests {
     #[test]
     fn any_field_change_changes_the_fingerprint() {
         let base = sample().fingerprint();
-        let variants: Vec<Box<dyn Fn(&mut GitStatus)>> = vec![
+        type Change = Box<dyn Fn(&mut GitStatus)>;
+        let variants: Vec<Change> = vec![
             Box::new(|s| s.staged.push(file("e.rs", "A", Some("A"), None))),
             Box::new(|s| s.staged[0].status = "A".to_string()),
             Box::new(|s| s.staged[0].index_status = None),

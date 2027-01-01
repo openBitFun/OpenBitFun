@@ -5,7 +5,7 @@
 // - `invokeCommand`: `get_global_skill_settings`, `set_global_skill_disabled`,
 //   `list_skill_market`, `search_skill_market`, `download_skill_market`, `read_file_content`
 
-import { computed, signal } from "nsh";
+import { computed, effect, signal, untracked } from "nsh";
 import { backendConnection, invokeCommand, invokeRawCommand } from "./bridge";
 import { tr } from "./i18n";
 import { currentDeviceScopeKey } from "./shared/deviceScope";
@@ -344,6 +344,28 @@ export function skillsCatalogContextKey(): string {
   return `${currentDeviceScopeKey()}:${workspace?.id ?? activeWorkspaceId() ?? "none"}:${workspace?.rootPath || activeWorkspaceRoot() || ""}`;
 }
 
+/** Revisit A even when B's catalog never finished loading. */
+export function watchLibraryCatalogScope(refresh: () => void): void {
+  let previous: { key: string; connection: ReturnType<typeof backendConnection> } | undefined;
+  effect(() => {
+    const key = skillsCatalogContextKey();
+    const connection = backendConnection();
+    if (previous?.key === key && previous.connection === connection) return;
+    previous = { key, connection };
+    untracked(refresh);
+  });
+}
+
+let installedScope: { key: string; connection: ReturnType<typeof backendConnection> } | undefined;
+
+function installedScopeCurrent(scope: typeof installedScope): boolean {
+  return scope === installedScope && scope?.key === skillsCatalogContextKey() && scope.connection === backendConnection();
+}
+
+function skillRowCurrent(skill: SkillRecord): boolean {
+  return installedScopeCurrent(installedScope) && installedSkills().includes(skill);
+}
+
 export async function loadSkillsCatalog(forceRefresh = false): Promise<void> {
   const ticket = ++skillsLoadTicket;
   const settingsRevision = skillSettingsRevision;
@@ -352,10 +374,23 @@ export async function loadSkillsCatalog(forceRefresh = false): Promise<void> {
   const workspacePath = workspace?.rootPath || activeWorkspaceRoot() || null;
   const isRemote = isRemoteWorkspace(workspace);
   const key = skillsCatalogContextKey();
+  const connection = backendConnection();
 
   skillsLoading.set(true);
   skillsError.set(null);
   confirmDeleteSkillKey.set(null);
+  if (installedScope?.key !== key || installedScope.connection !== connection) {
+    installedScope = { key, connection };
+    skillsLoadedKey.set(null);
+    installedSkills.set([]);
+    skillDiagnostics.set([]);
+    skillCatalogHasDiagnostics.set(false);
+    disabledSkillKeys.set([]);
+    directSkillManagementVersion.set(undefined);
+    directSkillManagementSupported.set(false);
+    togglingSkillKey.set(null);
+    closeSkillInspector();
+  }
 
   const [configsRes, settingsRes] = await Promise.allSettled([
     invokeRawCommand<unknown>("get_skill_configs", {
@@ -370,7 +405,7 @@ export async function loadSkillsCatalog(forceRefresh = false): Promise<void> {
     ),
   ]);
 
-  if (ticket !== skillsLoadTicket || key !== skillsCatalogContextKey()) return;
+  if (ticket !== skillsLoadTicket || key !== skillsCatalogContextKey() || connection !== backendConnection()) return;
 
   skillCatalogHasDiagnostics.set(false);
   if (configsRes.status === "fulfilled") {
@@ -416,9 +451,9 @@ export async function loadSkillsCatalog(forceRefresh = false): Promise<void> {
 }
 
 export async function toggleSkillGlobalDisabled(skill: SkillRecord, nextEnabled: boolean): Promise<void> {
-  if (togglingSkillKey() || !canToggleInstalledSkill(skill)) return;
-  const scope = skillsCatalogContextKey();
-  const current = () => scope === skillsCatalogContextKey();
+  if (togglingSkillKey() || !skillRowCurrent(skill) || !canToggleInstalledSkill(skill)) return;
+  const scope = installedScope;
+  const current = () => installedScopeCurrent(scope);
   const workspace = activeWorkspace();
   const workspaceId = workspace?.id ?? activeWorkspaceId() ?? undefined;
   const workspacePath = workspace?.rootPath || activeWorkspaceRoot() || undefined;
@@ -459,11 +494,12 @@ export async function toggleSkillGlobalDisabled(skill: SkillRecord, nextEnabled:
   } catch (error) {
     if (current()) skillsNotice.set(error instanceof Error ? error.message : String(error));
   } finally {
-    togglingSkillKey.set(null);
+    if (scope === installedScope) togglingSkillKey.set(null);
   }
 }
 
 export function closeSkillInspector(): void {
+  inspectTicket++;
   inspectedSkillKey.set(null);
   inspectedSkillContent.set(null);
   inspectedSkillLoading.set(false);
@@ -471,6 +507,7 @@ export function closeSkillInspector(): void {
 }
 
 export async function inspectSkill(skill: SkillRecord): Promise<void> {
+  if (!skillRowCurrent(skill)) return;
   const ticket = ++inspectTicket;
   inspectedSkillKey.set(skill.key);
   inspectedSkillContent.set(null);
@@ -505,8 +542,8 @@ export async function inspectSkill(skill: SkillRecord): Promise<void> {
 }
 
 export async function removeInstalledSkill(skill: SkillRecord): Promise<void> {
-  if (!canDeleteInstalledSkill(skill)) return;
-  const device = deviceContext();
+  if (!skillRowCurrent(skill) || !canDeleteInstalledSkill(skill)) return;
+  const scope = installedScope;
   const workspace = activeWorkspace();
   const workspaceId = workspace?.id ?? activeWorkspaceId() ?? null;
   const workspacePath = workspace?.rootPath || activeWorkspaceRoot() || null;
@@ -519,7 +556,7 @@ export async function removeInstalledSkill(skill: SkillRecord): Promise<void> {
       workspacePath: workspacePath ?? null,
       expectedImportId: null,
     });
-    if (device !== deviceContext()) return;
+    if (!installedScopeCurrent(scope)) return;
     confirmDeleteSkillKey.set(null);
     if (inspectedSkillKey() === skill.key) {
       closeSkillInspector();
@@ -527,11 +564,34 @@ export async function removeInstalledSkill(skill: SkillRecord): Promise<void> {
     skillsNotice.set(tr("skills.store.deleted", { name: skill.name }));
     await loadSkillsCatalog(true);
   } catch (error) {
-    if (device === deviceContext()) skillsNotice.set(error instanceof Error ? error.message : String(error));
+    if (installedScopeCurrent(scope)) skillsNotice.set(error instanceof Error ? error.message : String(error));
   }
 }
 
+let folderTicket = 0;
+let folderScope: string | undefined;
+let folderConnection: ReturnType<typeof backendConnection> | undefined;
+
+/** Directory paths and validation results belong to the runtime that read them. */
+export function syncFolderInstallScope(): void {
+  const key = skillsCatalogContextKey();
+  const connection = backendConnection();
+  if (key === folderScope && connection === folderConnection) return;
+  folderScope = key;
+  folderConnection = connection;
+  setFolderPathValue("");
+  folderLevel.set("user");
+  installDrawerOpen.set(false);
+}
+
+function folderOperationCurrent(ticket: number): boolean {
+  return ticket === folderTicket && folderScope === skillsCatalogContextKey() && folderConnection === backendConnection();
+}
+
 export function setFolderPathValue(path: string): void {
+  folderTicket++;
+  validatingFolder.set(false);
+  addingFolderSkill.set(false);
   folderPathInput.set(path);
   folderValidation.set(null);
   folderInstallError.set(null);
@@ -543,18 +603,21 @@ export async function browseFolderForSkill(): Promise<void> {
     folderInstallError.set(folderInstallUnsupportedReason());
     return;
   }
+  const ticket = folderTicket;
   try {
     const { pickDirectoryForDevice } = await import("./sshRemoteStore");
+    if (!folderOperationCurrent(ticket)) return;
     await pickDirectoryForDevice({
       title: tr("skills.folderSource"),
       initialPath: folderPathInput().trim() || undefined,
       onSelect: picked => {
+        if (!folderOperationCurrent(ticket)) return;
         setFolderPathValue(picked);
         void validateFolderSkillPath();
       },
     });
   } catch (error) {
-    folderInstallError.set(error instanceof Error ? error.message : String(error));
+    if (folderOperationCurrent(ticket)) folderInstallError.set(error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -573,7 +636,10 @@ export async function validateFolderSkillPath(): Promise<void> {
   const workspaceId = remoteWorkspace ? null : (workspace?.id ?? activeWorkspaceId() ?? null);
   const workspacePath = remoteWorkspace ? null : (workspace?.rootPath || activeWorkspaceRoot() || null);
 
+  if (addingFolderSkill() || !folderOperationCurrent(folderTicket)) return;
+  const ticket = ++folderTicket;
   validatingFolder.set(true);
+  folderValidation.set(null);
   folderInstallError.set(null);
   try {
     const result = await invokeRawCommand<{
@@ -587,6 +653,7 @@ export async function validateFolderSkillPath(): Promise<void> {
       workspaceId: workspaceId ?? null,
       workspacePath: workspacePath ?? null,
     });
+    if (!folderOperationCurrent(ticket)) return;
     folderValidation.set({
       valid: Boolean(result?.valid),
       name: result?.name,
@@ -597,12 +664,13 @@ export async function validateFolderSkillPath(): Promise<void> {
         : result?.error,
     });
   } catch (error) {
+    if (!folderOperationCurrent(ticket)) return;
     folderValidation.set({
       valid: false,
       error: error instanceof Error ? error.message : String(error),
     });
   } finally {
-    validatingFolder.set(false);
+    if (folderOperationCurrent(ticket)) validatingFolder.set(false);
   }
 }
 
@@ -631,7 +699,8 @@ export async function installFolderSkill(): Promise<void> {
     return;
   }
 
-  const device = deviceContext();
+  if (!folderOperationCurrent(folderTicket) || !folderValidation()?.valid || addingFolderSkill()) return;
+  const ticket = ++folderTicket;
   addingFolderSkill.set(true);
   folderInstallError.set(null);
   try {
@@ -644,17 +713,16 @@ export async function installFolderSkill(): Promise<void> {
       targetName: null,
       expectedSourceFingerprint: null,
     });
-    if (device !== deviceContext()) return;
+    if (!folderOperationCurrent(ticket)) return;
     const addedName = folderValidation()?.name || sourcePath;
-    folderPathInput.set("");
-    folderValidation.set(null);
+    setFolderPathValue("");
     installDrawerOpen.set(false);
     skillsNotice.set(tr("skills.store.installed", { name: addedName, level: tr(level === "project" ? "common.project" : "common.user") }));
     await loadSkillsCatalog(true);
   } catch (error) {
-    folderInstallError.set(error instanceof Error ? error.message : String(error));
+    if (folderOperationCurrent(ticket)) folderInstallError.set(error instanceof Error ? error.message : String(error));
   } finally {
-    addingFolderSkill.set(false);
+    if (folderOperationCurrent(ticket)) addingFolderSkill.set(false);
   }
 }
 

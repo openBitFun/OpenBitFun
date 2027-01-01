@@ -252,15 +252,16 @@ async fn remote_workspace_load_publishes_an_empty_project_set_and_keeps_user_age
         registry.user_custom_agents_loaded(),
         "a remote workspace must not leave user-level custom agents unloaded"
     );
-    let project_subagents = registry.read_project_subagents();
-    let published = project_subagents
-        .get(remote.id.as_str())
-        .expect("remote workspace publishes a project set so queries stop rescanning");
-    assert!(
-        published.is_empty(),
-        "remote hosts have no locally discoverable project agents"
-    );
-    drop(project_subagents);
+    {
+        let project_subagents = registry.read_project_subagents();
+        let published = project_subagents
+            .get(remote.id.as_str())
+            .expect("remote workspace publishes a project set so queries stop rescanning");
+        assert!(
+            published.is_empty(),
+            "remote hosts have no locally discoverable project agents"
+        );
+    }
 
     let unknown = String::from("workspace-does-not-exist");
     registry.load_custom_agents(Some(&unknown)).await;
@@ -1792,30 +1793,30 @@ async fn external_routes_use_the_same_workspace_id_for_all_operations() {
         .collect(),
     );
 
-    assert!(registry.is_external_subagent_route("canonical-profile", Some(&workspace_alias)));
+    assert!(registry.is_external_subagent_route("canonical-profile", Some(workspace_alias)));
     let binding = registry
-        .resolve_primary_agent_for_turn("canonical-profile", Some(&workspace_alias), true, None)
+        .resolve_primary_agent_for_turn("canonical-profile", Some(workspace_alias), true, None)
         .expect("workspace ID should resolve the installed external generation");
     assert_eq!(binding.runtime_agent_key, runtime_key);
     drop(binding);
     let routed_entry = registry
-        .find_external_route_entry("canonical-profile", &workspace_alias)
+        .find_external_route_entry("canonical-profile", workspace_alias)
         .expect("model lookup should resolve the logical id through the external route");
     assert_eq!(routed_entry.agent.id(), runtime_key);
     assert_eq!(
         registry
-            .model_preference_for_agent("canonical-profile", Some(&workspace_alias))
+            .model_preference_for_agent("canonical-profile", Some(workspace_alias))
             .expect("external logical id should resolve a model fallback")
             .as_deref(),
         Some(default_model_id_for_builtin_agent("canonical-profile"))
     );
     assert!(registry
-        .get_modes_info_for_workspace(Some(&workspace_alias), true)
+        .get_modes_info_for_workspace(Some(workspace_alias), true)
         .await
         .iter()
         .any(|agent| agent.id == "canonical-profile"));
 
-    registry.release_external_subagent_workspace(&workspace_alias);
+    registry.release_external_subagent_workspace(workspace_alias);
     assert!(!registry.is_external_subagent_route("canonical-profile", Some(workspace)));
 }
 

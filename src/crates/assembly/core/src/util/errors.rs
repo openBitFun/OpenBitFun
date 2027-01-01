@@ -366,6 +366,17 @@ impl From<&str> for OpenBitFunError {
     }
 }
 
+#[cfg(feature = "agent-runtime")]
+impl From<openbitfun_agent_tools::computer_use_host::error::ComputerUseError> for OpenBitFunError {
+    fn from(error: openbitfun_agent_tools::computer_use_host::error::ComputerUseError) -> Self {
+        use openbitfun_agent_tools::computer_use_host::error::ComputerUseError;
+        match error {
+            ComputerUseError::Tool(message) => Self::Tool(message),
+            ComputerUseError::Service(message) => Self::Service(message),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,16 +425,5 @@ mod tests {
                 .count(),
             1
         );
-    }
-}
-
-#[cfg(feature = "agent-runtime")]
-impl From<openbitfun_agent_tools::computer_use_host::error::ComputerUseError> for OpenBitFunError {
-    fn from(error: openbitfun_agent_tools::computer_use_host::error::ComputerUseError) -> Self {
-        use openbitfun_agent_tools::computer_use_host::error::ComputerUseError;
-        match error {
-            ComputerUseError::Tool(message) => Self::Tool(message),
-            ComputerUseError::Service(message) => Self::Service(message),
-        }
     }
 }

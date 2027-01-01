@@ -14,6 +14,7 @@ use crate::api::app_state::AppState;
 use crate::host::{HostHandle, State};
 use crate::runtime::DesktopRuntimeContext;
 use log::{error, warn};
+use openbitfun_acp::client::SteerIfRunningParams;
 use openbitfun_agent_runtime::sdk::{
     AgentDialogTurnExecution, AgentDialogTurnRequest, AgentSubmissionSource,
     AgentTurnCancellationRequest, AgentTurnInterruptionRequest,
@@ -236,15 +237,15 @@ pub async fn submit_user_message(
                     .as_ref()
                     .is_some_and(|m| m.get("acpHandoff").is_some());
             if let Some((running, event)) = service
-                .steer_if_running(
-                    &session_id,
-                    &client_id,
-                    &turn_id,
-                    &request.text,
-                    display_text.as_deref(),
-                    request.send_during_turn,
+                .steer_if_running(SteerIfRunningParams {
+                    session: &session_id,
+                    client: &client_id,
+                    id: &turn_id,
+                    text: &request.text,
+                    display: display_text.as_deref(),
+                    policy: request.send_during_turn,
                     has_context,
-                )
+                })
                 .await?
             {
                 if let Some(event) = event {
@@ -480,8 +481,8 @@ pub async fn get_session_mode_catalog(
     let remote_connection_id = request.remote_connection_id;
     let remote_ssh_host = request.remote_ssh_host;
     let modes = crate::api::agentic_api::get_available_modes(
-        state.clone(),
-        runtime.clone(),
+        state,
+        runtime,
         startup_trace,
         Some(crate::api::agentic_api::GetAvailableModesRequest {
             include_subagent_counts: None,

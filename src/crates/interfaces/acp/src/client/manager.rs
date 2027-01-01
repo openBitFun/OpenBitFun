@@ -1,4 +1,7 @@
 mod catalog;
+use crate::client::manager::replay::LoadReplayParams;
+use crate::client::session_persistence::PrepareDialogTurnParams;
+use crate::client::session_persistence::UpdateRemoteSessionStateParams;
 use catalog::CatalogAgent;
 pub use catalog::{AcpClientListing, GetAcpClientsRequest};
 pub(super) mod delegation;
@@ -20,6 +23,7 @@ use std::sync::{
     Arc,
 };
 use std::time::{Duration, Instant};
+pub use steering::SteerIfRunningParams;
 
 use agent_client_protocol::schema::{
     AgentCapabilities, CancelNotification, ClientCapabilities, CloseSessionRequest, ErrorCode,
@@ -439,7 +443,7 @@ struct AcpSessionHandle {
 }
 
 enum AcpMetadataRead {
-    Snapshot(AcpSessionOptions),
+    Snapshot(Box<AcpSessionOptions>),
     Protocol(OwnedMutexGuard<AcpRemoteSession>),
 }
 
@@ -460,7 +464,7 @@ impl AcpSessionHandle {
         let mut metadata = self.metadata.clone();
         loop {
             if let Some(snapshot) = metadata.borrow_and_update().clone() {
-                return AcpMetadataRead::Snapshot(snapshot);
+                return AcpMetadataRead::Snapshot(Box::new(snapshot));
             }
             tokio::select! {
                 session = self.protocol.clone().lock_owned() => return AcpMetadataRead::Protocol(session),
@@ -600,6 +604,80 @@ impl AcpRemoteSession {
     }
 }
 
+/// Arguments of [`AcpClientService::admit_dialog_turn`].
+pub struct AdmitDialogTurnParams<'a> {
+    pub session: &'a str,
+    pub turn: &'a str,
+    pub client: &'a str,
+    pub input: &'a str,
+    pub original_input: &'a str,
+    pub metadata: Option<serde_json::Value>,
+    pub storage: Option<&'a Path>,
+}
+
+/// Arguments of [`AcpClientService::prompt_agent`].
+pub struct PromptAgentParams<'a> {
+    pub client_id: &'a str,
+    pub prompt: String,
+    pub workspace_path: Option<String>,
+    pub remote_connection_id: Option<String>,
+    pub openbitfun_session_id: String,
+    pub session_storage_path: Option<PathBuf>,
+    pub timeout_seconds: Option<u64>,
+}
+
+/// Arguments of [`AcpClientService::prompt_direct_tool`].
+pub(super) struct PromptDirectToolParams<'a> {
+    pub(super) client_id: &'a str,
+    pub(super) prompt: String,
+    pub(super) workspace_path: Option<String>,
+    pub(super) remote_connection_id: Option<String>,
+    pub(super) session_id: String,
+    pub(super) deadline: Option<tokio::time::Instant>,
+    pub(super) selection: Option<AcpModelSelection>,
+}
+
+/// Arguments of [`AcpClientService::prompt_with_origin`].
+struct PromptWithOriginParams<'a> {
+    client_id: &'a str,
+    prompt: String,
+    workspace_path: Option<String>,
+    remote_connection_id: Option<String>,
+    openbitfun_session_id: String,
+    session_storage_path: Option<PathBuf>,
+    timeout: Option<PromptTimeout>,
+    origin: Option<delegation::Origin>,
+    selection: Option<AcpModelSelection>,
+}
+
+/// Arguments of [`AcpClientService::prompt_agent_stream`].
+pub struct PromptAgentStreamParams<'a> {
+    pub client_id: &'a str,
+    pub prompt: String,
+    pub workspace_path: Option<String>,
+    pub remote_connection_id: Option<String>,
+    pub openbitfun_session_id: String,
+    pub admitted_turn: Option<&'a str>,
+    pub session_storage_path: Option<PathBuf>,
+    pub timeout_seconds: Option<u64>,
+}
+
+/// Arguments of [`AcpClientService::attach_remote_session`].
+struct AttachRemoteSessionParams<'a> {
+    client: &'a Arc<AcpClientConnection>,
+    session_key: &'a str,
+    permission_cwd: &'a Path,
+    openbitfun_session_id: &'a str,
+    session_storage_path: Option<&'a Path>,
+    session: &'a mut AcpRemoteSession,
+    response: NewSessionResponse,
+    existing: Option<ActiveSession<'static, Agent>>,
+    replay: Option<replay::History>,
+    strategy: AcpRemoteSessionStrategy,
+    last_resume_error: Option<String>,
+    require_restore: bool,
+}
+
 impl AcpClientService {
     pub fn new(
         config_service: Arc<ConfigService>,
@@ -649,14 +727,17 @@ impl AcpClientService {
 
     pub async fn admit_dialog_turn(
         &self,
-        session: &str,
-        turn: &str,
-        client: &str,
-        input: &str,
-        original_input: &str,
-        metadata: Option<serde_json::Value>,
-        storage: Option<&Path>,
+        params: AdmitDialogTurnParams<'_>,
     ) -> Result<Option<serde_json::Value>, String> {
+        let AdmitDialogTurnParams {
+            session,
+            turn,
+            client,
+            input,
+            original_input,
+            metadata,
+            storage,
+        } = params;
         let gate = self.turn_gate(session);
         let _write = gate.lock().await;
         if storage.is_none()
@@ -697,7 +778,15 @@ impl AcpClientService {
             }
             let Some((data, pending)) = self
                 .session_persistence
-                .prepare_dialog_turn(path, session, turn, client, input, original_input, metadata)
+                .prepare_dialog_turn(PrepareDialogTurnParams {
+                    path,
+                    session,
+                    turn,
+                    client,
+                    input,
+                    original_input,
+                    user_metadata: metadata,
+                })
                 .await
                 .map_err(|e| e.to_string())?
             else {
@@ -2096,7 +2185,7 @@ impl AcpClientService {
                 continue;
             }
             match metadata {
-                AcpMetadataRead::Snapshot(options) => return Ok(options),
+                AcpMetadataRead::Snapshot(options) => return Ok(*options),
                 AcpMetadataRead::Protocol(session) => break (resolved, session),
             }
         };
@@ -2313,69 +2402,78 @@ impl AcpClientService {
 
     pub async fn prompt_agent(
         self: &Arc<Self>,
-        client_id: &str,
-        prompt: String,
-        workspace_path: Option<String>,
-        remote_connection_id: Option<String>,
-        openbitfun_session_id: String,
-        session_storage_path: Option<PathBuf>,
-        timeout_seconds: Option<u64>,
+        params: PromptAgentParams<'_>,
     ) -> OpenBitFunResult<String> {
-        self.prompt_with_origin(
+        let PromptAgentParams {
             client_id,
             prompt,
             workspace_path,
             remote_connection_id,
             openbitfun_session_id,
             session_storage_path,
-            timeout_seconds.map(PromptTimeout::SessionSeconds),
-            None,
-            None,
-        )
+            timeout_seconds,
+        } = params;
+        self.prompt_with_origin(PromptWithOriginParams {
+            client_id,
+            prompt,
+            workspace_path,
+            remote_connection_id,
+            openbitfun_session_id,
+            session_storage_path,
+            timeout: timeout_seconds.map(PromptTimeout::SessionSeconds),
+            origin: None,
+            selection: None,
+        })
         .await
     }
 
     pub(super) async fn prompt_direct_tool(
         self: &Arc<Self>,
-        client_id: &str,
-        prompt: String,
-        workspace_path: Option<String>,
-        remote_connection_id: Option<String>,
-        session_id: String,
-        deadline: Option<tokio::time::Instant>,
-        selection: Option<AcpModelSelection>,
+        params: PromptDirectToolParams<'_>,
     ) -> OpenBitFunResult<String> {
-        let default = before_direct_deadline(
-            deadline,
-            self.delegation_default(client_id, remote_connection_id.as_deref()),
-        )
-        .await?;
-        self.prompt_with_origin(
+        let PromptDirectToolParams {
             client_id,
             prompt,
             workspace_path,
             remote_connection_id,
             session_id,
-            None,
-            deadline.map(PromptTimeout::DirectDeadline),
-            None,
-            selection.or_else(|| default.map(Into::into)),
+            deadline,
+            selection,
+        } = params;
+        let default = before_direct_deadline(
+            deadline,
+            self.delegation_default(client_id, remote_connection_id.as_deref()),
         )
+        .await?;
+        self.prompt_with_origin(PromptWithOriginParams {
+            client_id,
+            prompt,
+            workspace_path,
+            remote_connection_id,
+            openbitfun_session_id: session_id,
+            session_storage_path: None,
+            timeout: deadline.map(PromptTimeout::DirectDeadline),
+            origin: None,
+            selection: selection.or_else(|| default.map(Into::into)),
+        })
         .await
     }
 
     async fn prompt_with_origin(
         self: &Arc<Self>,
-        client_id: &str,
-        prompt: String,
-        workspace_path: Option<String>,
-        remote_connection_id: Option<String>,
-        openbitfun_session_id: String,
-        session_storage_path: Option<PathBuf>,
-        timeout: Option<PromptTimeout>,
-        mut origin: Option<delegation::Origin>,
-        selection: Option<AcpModelSelection>,
+        params: PromptWithOriginParams<'_>,
     ) -> OpenBitFunResult<String> {
+        let PromptWithOriginParams {
+            client_id,
+            prompt,
+            workspace_path,
+            remote_connection_id,
+            openbitfun_session_id,
+            session_storage_path,
+            timeout,
+            mut origin,
+            selection,
+        } = params;
         let (timeout_seconds, direct_deadline) = match timeout {
             Some(PromptTimeout::SessionSeconds(seconds)) => (Some(seconds), None),
             Some(PromptTimeout::DirectDeadline(deadline)) => (None, Some(deadline)),
@@ -2489,19 +2587,22 @@ impl AcpClientService {
 
     pub async fn prompt_agent_stream<F>(
         self: &Arc<Self>,
-        client_id: &str,
-        prompt: String,
-        workspace_path: Option<String>,
-        remote_connection_id: Option<String>,
-        openbitfun_session_id: String,
-        admitted_turn: Option<&str>,
-        session_storage_path: Option<PathBuf>,
-        timeout_seconds: Option<u64>,
+        params: PromptAgentStreamParams<'_>,
         mut on_event: F,
     ) -> OpenBitFunResult<()>
     where
         F: FnMut(AcpClientStreamEvent) -> OpenBitFunResult<()> + Send,
     {
+        let PromptAgentStreamParams {
+            client_id,
+            prompt,
+            workspace_path,
+            remote_connection_id,
+            openbitfun_session_id,
+            admitted_turn,
+            session_storage_path,
+            timeout_seconds,
+        } = params;
         if self.executions.is_cancelling(&openbitfun_session_id) {
             return on_event(AcpClientStreamEvent::Cancelled);
         }
@@ -3183,17 +3284,17 @@ impl AcpClientService {
                             client,
                             strategy.startup_phase_name(),
                             SESSION_LOAD_TIMEOUT,
-                            replay::load(
-                                self,
+                            replay::load(LoadReplayParams {
+                                service: self,
                                 client,
-                                &cx,
+                                connection: &cx,
                                 remote_id,
                                 cwd,
-                                receiver,
-                                openbitfun_session_id,
+                                active: receiver,
+                                session_id: openbitfun_session_id,
                                 repair_history,
-                                servers.clone(),
-                            ),
+                                servers: servers.clone(),
+                            }),
                         )
                         .await
                         .map(|(response, history)| {
@@ -3250,10 +3351,10 @@ impl AcpClientService {
                 }
             };
 
-            self.attach_remote_session(
+            self.attach_remote_session(AttachRemoteSessionParams {
                 client,
                 session_key,
-                if fleet { Path::new("") } else { cwd },
+                permission_cwd: if fleet { Path::new("") } else { cwd },
                 openbitfun_session_id,
                 session_storage_path,
                 session,
@@ -3261,9 +3362,9 @@ impl AcpClientService {
                 existing,
                 replay,
                 strategy,
-                last_resume_error.clone(),
+                last_resume_error: last_resume_error.clone(),
                 require_restore,
-            )
+            })
             .await?;
             session.delegation = binding;
             if require_restore {
@@ -3335,19 +3436,22 @@ impl AcpClientService {
 
     async fn attach_remote_session(
         &self,
-        client: &Arc<AcpClientConnection>,
-        session_key: &str,
-        permission_cwd: &Path,
-        openbitfun_session_id: &str,
-        session_storage_path: Option<&Path>,
-        session: &mut AcpRemoteSession,
-        response: NewSessionResponse,
-        existing: Option<ActiveSession<'static, Agent>>,
-        replay: Option<replay::History>,
-        strategy: AcpRemoteSessionStrategy,
-        last_resume_error: Option<String>,
-        require_restore: bool,
+        params: AttachRemoteSessionParams<'_>,
     ) -> OpenBitFunResult<()> {
+        let AttachRemoteSessionParams {
+            client,
+            session_key,
+            permission_cwd,
+            openbitfun_session_id,
+            session_storage_path,
+            session,
+            response,
+            existing,
+            replay,
+            strategy,
+            last_resume_error,
+            require_restore,
+        } = params;
         // Older fleet relays reject set_mode, even when their underlying
         // agent advertises modes. Keep their native config path available.
         let modes = match &client.launch {
@@ -3383,15 +3487,15 @@ impl AcpClientService {
         let remote_session_id = active.session_id().to_string();
         if let Some(session_storage_path) = session_storage_path {
             self.session_persistence
-                .update_remote_session_state(
+                .update_remote_session_state(UpdateRemoteSessionStateParams {
                     session_storage_path,
                     openbitfun_session_id,
-                    &client.client_id,
-                    &remote_session_id,
-                    strategy.as_str(),
+                    client: &client.client_id,
+                    remote_session_id: &remote_session_id,
+                    resume_strategy: strategy.as_str(),
                     last_resume_error,
-                    require_restore,
-                )
+                    require_record: require_restore,
+                })
                 .await?;
         }
         if client.connection.read().await.is_some() {
@@ -3464,7 +3568,7 @@ impl AcpClientService {
         // Deterministic ordering prevents `HashMap` iteration order from
         // shuffling `acp__*__prompt` declarations in `tools[]` across restarts
         // or config reloads and invalidating prompt/KV caches.
-        enabled_clients.sort_by(|(left_id, _), (right_id, _)| left_id.cmp(right_id));
+        enabled_clients.sort_by_key(|(left_id, _)| *left_id);
 
         let mut tools = enabled_clients
             .into_iter()
@@ -4932,6 +5036,7 @@ mod recovery_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::session_persistence::UpdateRemoteSessionStateParams;
 
     #[test]
     fn config_refresh_keeps_unsaved_ssh_presets_but_retires_stale_permissions() {
@@ -5021,7 +5126,7 @@ mod tests {
             .await
             .expect("metadata must not wait for the running prompt")
         {
-            AcpMetadataRead::Snapshot(options) => options,
+            AcpMetadataRead::Snapshot(options) => *options,
             AcpMetadataRead::Protocol(_) => panic!("the prompt still owns the protocol"),
         }
     }
@@ -5438,15 +5543,15 @@ mod tests {
 
         // Existing remote session binding survives subsequent ensure_flow_session_record calls.
         persistence
-            .update_remote_session_state(
-                &storage,
-                "sess-lazy-1",
-                "claude-code",
-                "remote-sess-42",
-                "new",
-                None,
-                false,
-            )
+            .update_remote_session_state(UpdateRemoteSessionStateParams {
+                session_storage_path: &storage,
+                openbitfun_session_id: "sess-lazy-1",
+                client: "claude-code",
+                remote_session_id: "remote-sess-42",
+                resume_strategy: "new",
+                last_resume_error: None,
+                require_record: false,
+            })
             .await
             .expect("bind remote");
         persistence

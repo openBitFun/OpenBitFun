@@ -177,6 +177,8 @@ fn detect_terminal_appearance(timeout: Duration) -> Option<Appearance> {
         use std::os::fd::AsRawFd;
 
         let fd = std::io::stdin().as_raw_fd();
+        // SAFETY: `fd` is the process's standard input, which stays open for the whole block.
+        // `fcntl` only reads and writes its status flags, and they are restored afterwards.
         unsafe {
             let flags = libc::fcntl(fd, libc::F_GETFL);
             if flags < 0 {

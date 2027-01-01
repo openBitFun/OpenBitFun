@@ -28,365 +28,6 @@ impl std::fmt::Display for ChannelReplayRequirement {
 }
 impl std::error::Error for ChannelReplayRequirement {}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn an_all_cooling_route_probes_the_soonest_recovery_instead_of_refusing() {
-        use crate::service::config::{ConfigManagerSettings, ConfigService};
-        let dir = tempfile::tempdir().unwrap();
-        let config = Arc::new(
-            ConfigService::with_settings(ConfigManagerSettings {
-                path_manager: Some(Arc::new(
-                    crate::infrastructure::PathManager::with_user_root_for_tests(
-                        dir.path().join("host"),
-                    ),
-                )),
-                auto_save: true,
-                backup_count: 0,
-            })
-            .await
-            .unwrap(),
-        );
-        let member = |id: &str| AIModelConfig {
-            id: id.into(),
-            name: id.into(),
-            provider: "openai".into(),
-            enabled: true,
-            model_name: "fixture".into(),
-            api_key: format!("synthetic-{id}-key"),
-            base_url: format!("https://{id}.invalid"),
-            ..Default::default()
-        };
-        let primary = AIModelConfig {
-            channel_routing: Some(
-                openbitfun_config_contracts::channel_routing::ModelChannelRouting {
-                    fallback_model_ids: vec!["relay".into()],
-                    ..Default::default()
-                },
-            ),
-            ..member("primary")
-        };
-        config
-            .set_config("ai.models", vec![primary.clone(), member("relay")])
-            .await
-            .unwrap();
-        let factory = Arc::new(AIClientFactory::new_for_test(config.clone()));
-        let fingerprint = model_runtime_binding_fingerprint(
-            &config
-                .get_effective_ai_config()
-                .await
-                .unwrap()
-                .models
-                .into_iter()
-                .find(|model| model.id == "primary")
-                .unwrap(),
-        );
-        let (_, source) = factory
-            .prepare_native_routed_model_client("primary", &fingerprint, None, None, None)
-            .await
-            .unwrap();
-        let source = source.unwrap();
-        let now = chrono::Utc::now().timestamp();
-        source.failed("primary", Some(now + 7200)).await;
-        source.failed("relay", Some(now + 600)).await;
-        let probed = source
-            .resolve(&[], None, None, None)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(probed.model_id, "relay");
-        // An excluded member (already failed this round) is never re-probed.
-        let excluded = source
-            .resolve(&["relay".into()], None, None, None)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(excluded.model_id, "primary");
-        assert!(source
-            .resolve(&["relay".into(), "primary".into()], None, None, None)
-            .await
-            .unwrap()
-            .is_none());
-    }
-
-    #[tokio::test]
-    async fn a_late_failure_from_the_previous_key_cannot_cool_down_its_replacement() {
-        use crate::service::config::{ConfigManagerSettings, ConfigService};
-        let dir = tempfile::tempdir().unwrap();
-        let config = Arc::new(
-            ConfigService::with_settings(ConfigManagerSettings {
-                path_manager: Some(Arc::new(
-                    crate::infrastructure::PathManager::with_user_root_for_tests(
-                        dir.path().join("host"),
-                    ),
-                )),
-                auto_save: true,
-                backup_count: 0,
-            })
-            .await
-            .unwrap(),
-        );
-        let model = AIModelConfig {
-            id: "primary".into(),
-            name: "Primary".into(),
-            provider: "openai".into(),
-            enabled: true,
-            model_name: "fixture".into(),
-            api_key: "synthetic-old-key".into(),
-            base_url: "https://primary.invalid".into(),
-            channel_routing: Some(Default::default()),
-            ..Default::default()
-        };
-        config
-            .set_config("ai.models", vec![model.clone()])
-            .await
-            .unwrap();
-        let mut model = config
-            .get_effective_ai_config()
-            .await
-            .unwrap()
-            .models
-            .into_iter()
-            .find(|model| model.id == "primary")
-            .unwrap();
-        let factory = Arc::new(AIClientFactory::new_for_test(config.clone()));
-        let fingerprint = model_runtime_binding_fingerprint(&model);
-        let (_, old) = factory
-            .prepare_native_routed_model_client(&model.id, &fingerprint, None, None, None)
-            .await
-            .unwrap();
-        let old = old.unwrap();
-        model.api_key = "synthetic-new-key".into();
-        config.set_config("ai.models", vec![model]).await.unwrap();
-        old.failed("primary", Some(chrono::Utc::now().timestamp() + 3600))
-            .await;
-        assert!(
-            old.state
-                .cooldown(&old.scope, "primary")
-                .await
-                .unwrap()
-                .is_some_and(|cooldown| cooldown.until > chrono::Utc::now().timestamp()),
-            "fixture must retain the previous key's real cooldown"
-        );
-        let (prepared, _) = factory
-            .prepare_native_routed_model_client("primary", &fingerprint, None, None, None)
-            .await
-            .unwrap();
-        assert_eq!(prepared.client.config.api_key, "synthetic-new-key");
-    }
-    #[test]
-    fn missing_requested_reasoning_cannot_silently_use_the_channel_default() {
-        let config = openbitfun_core_types::AIConfig::try_from(AIModelConfig {
-            id: "backup".into(),
-            provider: "openai".into(),
-            enabled: true,
-            model_name: "backup-model".into(),
-            ..Default::default()
-        })
-        .unwrap();
-        let client = AIClient::new(config);
-        assert!(ChannelClientSource::validate_reasoning_selection(None, &client).is_ok());
-        assert!(ChannelClientSource::validate_reasoning_selection(Some("high"), &client).is_err());
-    }
-    #[test]
-    fn signed_history_cannot_follow_a_changed_endpoint_or_key() {
-        let config = openbitfun_core_types::AIConfig::try_from(AIModelConfig {
-            id: "primary".into(),
-            name: "Primary".into(),
-            provider: "anthropic".into(),
-            enabled: true,
-            api_key: "synthetic-original".into(),
-            base_url: "https://primary.invalid".into(),
-            model_name: "model".into(),
-            ..Default::default()
-        })
-        .unwrap();
-        let client = AIClient::new(config);
-        let mut message = openbitfun_core_types::Message::assistant("Completed".into());
-        message.thinking_signature = Some("signed-state".into());
-        message.model_response_replay = Some(openbitfun_core_types::ModelResponseReplay {
-            protocol: "anthropic".into(),
-            channel_origin: Some("primary".into()),
-            channel_fingerprint: Some(client.channel_replay_fingerprint()),
-            account_origin: None,
-            items: vec![],
-        });
-        let history = vec![message];
-        assert!(
-            ChannelClientSource::validate_replay_binding(&history, "primary", &client, true)
-                .is_ok()
-        );
-        for (key, endpoint, channel) in [
-            (
-                "synthetic-replacement",
-                "https://primary.invalid",
-                "primary",
-            ),
-            ("synthetic-original", "https://backup.invalid", "primary"),
-            ("synthetic-original", "https://primary.invalid", "backup"),
-        ] {
-            let mut changed = client.clone();
-            changed.config.api_key = key.into();
-            changed.config.base_url = endpoint.into();
-            assert!(ChannelClientSource::validate_replay_binding(
-                &history, channel, &changed, true
-            )
-            .is_err());
-            let mut projected = history.clone();
-            assert_eq!(
-                ChannelClientSource::project_replay_for_target(
-                    &mut projected,
-                    channel,
-                    &changed,
-                    None
-                ),
-                1
-            );
-            assert!(projected[0].thinking_signature.is_none());
-            assert!(projected[0].model_response_replay.is_none());
-            assert_eq!(projected[0].content, history[0].content);
-            assert!(ChannelClientSource::validate_replay_binding(
-                &projected, channel, &changed, true
-            )
-            .is_ok());
-        }
-        let mut changed_model = client.clone();
-        changed_model.config.model = "another-model".into();
-        let mut mixed = history.clone();
-        let mut other = history[0].clone();
-        other
-            .model_response_replay
-            .as_mut()
-            .unwrap()
-            .channel_fingerprint = Some(changed_model.channel_replay_fingerprint());
-        mixed.push(other);
-        assert_eq!(
-            ChannelClientSource::project_replay_for_target(&mut mixed, "primary", &client, None),
-            1
-        );
-        assert_eq!(
-            serde_json::to_value(&mixed[0]).unwrap(),
-            serde_json::to_value(&history[0]).unwrap()
-        );
-        assert!(mixed[1].thinking_signature.is_none());
-        let mut legacy = history[0].clone();
-        legacy.model_response_replay = None;
-        assert!(ChannelClientSource::validate_replay_binding(
-            &[legacy.clone()],
-            "primary",
-            &client,
-            true
-        )
-        .is_err());
-        assert!(
-            ChannelClientSource::validate_replay_binding(&[legacy], "primary", &client, false)
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn replay_projection_preserves_legacy_seat_provenance_but_drops_unknown_state() {
-        let client = AIClient::new(
-            openbitfun_core_types::AIConfig::try_from(AIModelConfig::default()).unwrap(),
-        );
-        let account = openbitfun_core_types::ModelAccountOrigin {
-            provider: "codex".into(),
-            account_id: "account-a".into(),
-            upstream_account_id: Some("seat-a".into()),
-        };
-        let mut message = openbitfun_core_types::Message::assistant("Saved answer".into());
-        message.thinking_signature = Some("original-signature".into());
-        message.reasoning_content = Some("Signed reasoning".into());
-        let mut unknown = vec![message.clone()];
-        assert_eq!(
-            ChannelClientSource::project_replay_for_target(&mut unknown, "primary", &client, None),
-            1
-        );
-        assert!(unknown[0].reasoning_content.is_none());
-        message.model_response_replay = Some(openbitfun_core_types::ModelResponseReplay {
-            protocol: "openai_responses".into(),
-            channel_origin: None,
-            channel_fingerprint: None,
-            account_origin: Some(account.clone()),
-            items: vec![],
-        });
-        let before = serde_json::to_value(&message).unwrap();
-        let mut projected = vec![message];
-        assert_eq!(
-            ChannelClientSource::project_replay_for_target(
-                &mut projected,
-                "primary",
-                &client,
-                Some(&account)
-            ),
-            0
-        );
-        assert_eq!(serde_json::to_value(&projected[0]).unwrap(), before);
-        let changed = openbitfun_core_types::ModelAccountOrigin {
-            upstream_account_id: Some("replacement-seat".into()),
-            ..account
-        };
-        assert_eq!(
-            ChannelClientSource::project_replay_for_target(
-                &mut projected,
-                "primary",
-                &client,
-                Some(&changed)
-            ),
-            1
-        );
-        assert!(projected[0].model_response_replay.is_none());
-    }
-
-    #[test]
-    fn auxiliary_requests_drop_signed_history_from_another_identity() {
-        let client = AIClient::new(
-            openbitfun_core_types::AIConfig::try_from(AIModelConfig {
-                id: "primary".into(),
-                name: "Primary".into(),
-                provider: "anthropic".into(),
-                enabled: true,
-                api_key: "synthetic-current".into(),
-                base_url: "https://primary.invalid".into(),
-                model_name: "model".into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        );
-        let signed = |fingerprint: Option<String>| {
-            let mut message = openbitfun_core_types::Message::assistant("Answer".into());
-            message.thinking_signature = Some("sig".into());
-            message.reasoning_content = Some("Signed reasoning".into());
-            message.model_response_replay =
-                fingerprint.map(|fingerprint| openbitfun_core_types::ModelResponseReplay {
-                    protocol: "anthropic".into(),
-                    channel_origin: Some("primary".into()),
-                    channel_fingerprint: Some(fingerprint),
-                    account_origin: None,
-                    items: vec![],
-                });
-            message
-        };
-        let mut history = vec![
-            signed(Some(client.channel_replay_fingerprint())),
-            signed(Some("other-credential".into())),
-            // Legacy history written before replay provenance existed.
-            signed(None),
-        ];
-        assert_eq!(
-            ChannelClientSource::project_replay_for_client(&mut history, &client),
-            2
-        );
-        assert_eq!(history[0].thinking_signature.as_deref(), Some("sig"));
-        for message in &history[1..] {
-            assert!(message.thinking_signature.is_none());
-            assert!(message.reasoning_content.is_none());
-            assert_eq!(message.content.as_deref(), Some("Answer"));
-        }
-    }
-}
-
 pub(crate) struct ChannelClientSource {
     factory: Arc<AIClientFactory>,
     members: Vec<AIModelConfig>,
@@ -892,6 +533,365 @@ impl ChannelClientSource {
             {
                 log::warn!("Failed to persist channel cooldown: {error}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn an_all_cooling_route_probes_the_soonest_recovery_instead_of_refusing() {
+        use crate::service::config::{ConfigManagerSettings, ConfigService};
+        let dir = tempfile::tempdir().unwrap();
+        let config = Arc::new(
+            ConfigService::with_settings(ConfigManagerSettings {
+                path_manager: Some(Arc::new(
+                    crate::infrastructure::PathManager::with_user_root_for_tests(
+                        dir.path().join("host"),
+                    ),
+                )),
+                auto_save: true,
+                backup_count: 0,
+            })
+            .await
+            .unwrap(),
+        );
+        let member = |id: &str| AIModelConfig {
+            id: id.into(),
+            name: id.into(),
+            provider: "openai".into(),
+            enabled: true,
+            model_name: "fixture".into(),
+            api_key: format!("synthetic-{id}-key"),
+            base_url: format!("https://{id}.invalid"),
+            ..Default::default()
+        };
+        let primary = AIModelConfig {
+            channel_routing: Some(
+                openbitfun_config_contracts::channel_routing::ModelChannelRouting {
+                    fallback_model_ids: vec!["relay".into()],
+                    ..Default::default()
+                },
+            ),
+            ..member("primary")
+        };
+        config
+            .set_config("ai.models", vec![primary.clone(), member("relay")])
+            .await
+            .unwrap();
+        let factory = Arc::new(AIClientFactory::new_for_test(config.clone()));
+        let fingerprint = model_runtime_binding_fingerprint(
+            &config
+                .get_effective_ai_config()
+                .await
+                .unwrap()
+                .models
+                .into_iter()
+                .find(|model| model.id == "primary")
+                .unwrap(),
+        );
+        let (_, source) = factory
+            .prepare_native_routed_model_client("primary", &fingerprint, None, None, None)
+            .await
+            .unwrap();
+        let source = source.unwrap();
+        let now = chrono::Utc::now().timestamp();
+        source.failed("primary", Some(now + 7200)).await;
+        source.failed("relay", Some(now + 600)).await;
+        let probed = source
+            .resolve(&[], None, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(probed.model_id, "relay");
+        // An excluded member (already failed this round) is never re-probed.
+        let excluded = source
+            .resolve(&["relay".into()], None, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(excluded.model_id, "primary");
+        assert!(source
+            .resolve(&["relay".into(), "primary".into()], None, None, None)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_late_failure_from_the_previous_key_cannot_cool_down_its_replacement() {
+        use crate::service::config::{ConfigManagerSettings, ConfigService};
+        let dir = tempfile::tempdir().unwrap();
+        let config = Arc::new(
+            ConfigService::with_settings(ConfigManagerSettings {
+                path_manager: Some(Arc::new(
+                    crate::infrastructure::PathManager::with_user_root_for_tests(
+                        dir.path().join("host"),
+                    ),
+                )),
+                auto_save: true,
+                backup_count: 0,
+            })
+            .await
+            .unwrap(),
+        );
+        let model = AIModelConfig {
+            id: "primary".into(),
+            name: "Primary".into(),
+            provider: "openai".into(),
+            enabled: true,
+            model_name: "fixture".into(),
+            api_key: "synthetic-old-key".into(),
+            base_url: "https://primary.invalid".into(),
+            channel_routing: Some(Default::default()),
+            ..Default::default()
+        };
+        config
+            .set_config("ai.models", vec![model.clone()])
+            .await
+            .unwrap();
+        let mut model = config
+            .get_effective_ai_config()
+            .await
+            .unwrap()
+            .models
+            .into_iter()
+            .find(|model| model.id == "primary")
+            .unwrap();
+        let factory = Arc::new(AIClientFactory::new_for_test(config.clone()));
+        let fingerprint = model_runtime_binding_fingerprint(&model);
+        let (_, old) = factory
+            .prepare_native_routed_model_client(&model.id, &fingerprint, None, None, None)
+            .await
+            .unwrap();
+        let old = old.unwrap();
+        model.api_key = "synthetic-new-key".into();
+        config.set_config("ai.models", vec![model]).await.unwrap();
+        old.failed("primary", Some(chrono::Utc::now().timestamp() + 3600))
+            .await;
+        assert!(
+            old.state
+                .cooldown(&old.scope, "primary")
+                .await
+                .unwrap()
+                .is_some_and(|cooldown| cooldown.until > chrono::Utc::now().timestamp()),
+            "fixture must retain the previous key's real cooldown"
+        );
+        let (prepared, _) = factory
+            .prepare_native_routed_model_client("primary", &fingerprint, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(prepared.client.config.api_key, "synthetic-new-key");
+    }
+    #[test]
+    fn missing_requested_reasoning_cannot_silently_use_the_channel_default() {
+        let config = openbitfun_core_types::AIConfig::try_from(AIModelConfig {
+            id: "backup".into(),
+            provider: "openai".into(),
+            enabled: true,
+            model_name: "backup-model".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let client = AIClient::new(config);
+        assert!(ChannelClientSource::validate_reasoning_selection(None, &client).is_ok());
+        assert!(ChannelClientSource::validate_reasoning_selection(Some("high"), &client).is_err());
+    }
+    #[test]
+    fn signed_history_cannot_follow_a_changed_endpoint_or_key() {
+        let config = openbitfun_core_types::AIConfig::try_from(AIModelConfig {
+            id: "primary".into(),
+            name: "Primary".into(),
+            provider: "anthropic".into(),
+            enabled: true,
+            api_key: "synthetic-original".into(),
+            base_url: "https://primary.invalid".into(),
+            model_name: "model".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let client = AIClient::new(config);
+        let mut message = openbitfun_core_types::Message::assistant("Completed".into());
+        message.thinking_signature = Some("signed-state".into());
+        message.model_response_replay = Some(openbitfun_core_types::ModelResponseReplay {
+            protocol: "anthropic".into(),
+            channel_origin: Some("primary".into()),
+            channel_fingerprint: Some(client.channel_replay_fingerprint()),
+            account_origin: None,
+            items: vec![],
+        });
+        let history = vec![message];
+        assert!(
+            ChannelClientSource::validate_replay_binding(&history, "primary", &client, true)
+                .is_ok()
+        );
+        for (key, endpoint, channel) in [
+            (
+                "synthetic-replacement",
+                "https://primary.invalid",
+                "primary",
+            ),
+            ("synthetic-original", "https://backup.invalid", "primary"),
+            ("synthetic-original", "https://primary.invalid", "backup"),
+        ] {
+            let mut changed = client.clone();
+            changed.config.api_key = key.into();
+            changed.config.base_url = endpoint.into();
+            assert!(ChannelClientSource::validate_replay_binding(
+                &history, channel, &changed, true
+            )
+            .is_err());
+            let mut projected = history.clone();
+            assert_eq!(
+                ChannelClientSource::project_replay_for_target(
+                    &mut projected,
+                    channel,
+                    &changed,
+                    None
+                ),
+                1
+            );
+            assert!(projected[0].thinking_signature.is_none());
+            assert!(projected[0].model_response_replay.is_none());
+            assert_eq!(projected[0].content, history[0].content);
+            assert!(ChannelClientSource::validate_replay_binding(
+                &projected, channel, &changed, true
+            )
+            .is_ok());
+        }
+        let mut changed_model = client.clone();
+        changed_model.config.model = "another-model".into();
+        let mut mixed = history.clone();
+        let mut other = history[0].clone();
+        other
+            .model_response_replay
+            .as_mut()
+            .unwrap()
+            .channel_fingerprint = Some(changed_model.channel_replay_fingerprint());
+        mixed.push(other);
+        assert_eq!(
+            ChannelClientSource::project_replay_for_target(&mut mixed, "primary", &client, None),
+            1
+        );
+        assert_eq!(
+            serde_json::to_value(&mixed[0]).unwrap(),
+            serde_json::to_value(&history[0]).unwrap()
+        );
+        assert!(mixed[1].thinking_signature.is_none());
+        let mut legacy = history[0].clone();
+        legacy.model_response_replay = None;
+        assert!(ChannelClientSource::validate_replay_binding(
+            &[legacy.clone()],
+            "primary",
+            &client,
+            true
+        )
+        .is_err());
+        assert!(
+            ChannelClientSource::validate_replay_binding(&[legacy], "primary", &client, false)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn replay_projection_preserves_legacy_seat_provenance_but_drops_unknown_state() {
+        let client = AIClient::new(
+            openbitfun_core_types::AIConfig::try_from(AIModelConfig::default()).unwrap(),
+        );
+        let account = openbitfun_core_types::ModelAccountOrigin {
+            provider: "codex".into(),
+            account_id: "account-a".into(),
+            upstream_account_id: Some("seat-a".into()),
+        };
+        let mut message = openbitfun_core_types::Message::assistant("Saved answer".into());
+        message.thinking_signature = Some("original-signature".into());
+        message.reasoning_content = Some("Signed reasoning".into());
+        let mut unknown = vec![message.clone()];
+        assert_eq!(
+            ChannelClientSource::project_replay_for_target(&mut unknown, "primary", &client, None),
+            1
+        );
+        assert!(unknown[0].reasoning_content.is_none());
+        message.model_response_replay = Some(openbitfun_core_types::ModelResponseReplay {
+            protocol: "openai_responses".into(),
+            channel_origin: None,
+            channel_fingerprint: None,
+            account_origin: Some(account.clone()),
+            items: vec![],
+        });
+        let before = serde_json::to_value(&message).unwrap();
+        let mut projected = vec![message];
+        assert_eq!(
+            ChannelClientSource::project_replay_for_target(
+                &mut projected,
+                "primary",
+                &client,
+                Some(&account)
+            ),
+            0
+        );
+        assert_eq!(serde_json::to_value(&projected[0]).unwrap(), before);
+        let changed = openbitfun_core_types::ModelAccountOrigin {
+            upstream_account_id: Some("replacement-seat".into()),
+            ..account
+        };
+        assert_eq!(
+            ChannelClientSource::project_replay_for_target(
+                &mut projected,
+                "primary",
+                &client,
+                Some(&changed)
+            ),
+            1
+        );
+        assert!(projected[0].model_response_replay.is_none());
+    }
+
+    #[test]
+    fn auxiliary_requests_drop_signed_history_from_another_identity() {
+        let client = AIClient::new(
+            openbitfun_core_types::AIConfig::try_from(AIModelConfig {
+                id: "primary".into(),
+                name: "Primary".into(),
+                provider: "anthropic".into(),
+                enabled: true,
+                api_key: "synthetic-current".into(),
+                base_url: "https://primary.invalid".into(),
+                model_name: "model".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let signed = |fingerprint: Option<String>| {
+            let mut message = openbitfun_core_types::Message::assistant("Answer".into());
+            message.thinking_signature = Some("sig".into());
+            message.reasoning_content = Some("Signed reasoning".into());
+            message.model_response_replay =
+                fingerprint.map(|fingerprint| openbitfun_core_types::ModelResponseReplay {
+                    protocol: "anthropic".into(),
+                    channel_origin: Some("primary".into()),
+                    channel_fingerprint: Some(fingerprint),
+                    account_origin: None,
+                    items: vec![],
+                });
+            message
+        };
+        let mut history = vec![
+            signed(Some(client.channel_replay_fingerprint())),
+            signed(Some("other-credential".into())),
+            // Legacy history written before replay provenance existed.
+            signed(None),
+        ];
+        assert_eq!(
+            ChannelClientSource::project_replay_for_client(&mut history, &client),
+            2
+        );
+        assert_eq!(history[0].thinking_signature.as_deref(), Some("sig"));
+        for message in &history[1..] {
+            assert!(message.thinking_signature.is_none());
+            assert!(message.reasoning_content.is_none());
+            assert_eq!(message.content.as_deref(), Some("Answer"));
         }
     }
 }

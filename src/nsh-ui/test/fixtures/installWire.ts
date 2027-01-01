@@ -58,6 +58,10 @@ const shell = createNshDesktopShell({
     }
     return typeof value === "string" && value ? value : null;
   },
+  captureWindow: async options => {
+    const text = await host.call<string>("openbitfun.wireCaptureWindow", options ?? {});
+    return JSON.parse(text);
+  },
 });
 
 installWindowShell(shell);

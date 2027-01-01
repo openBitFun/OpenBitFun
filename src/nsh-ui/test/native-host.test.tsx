@@ -7,8 +7,9 @@ import { expect, open, test } from "nsh/test";
 // @ts-ignore host.js is an untyped plain ES module loaded by the web player.
 import { createHost } from "../host.js";
 import { mainWindowChrome } from "../src/nshDesktopShell";
+import { announcedShellOperations } from "../src/nshShellRequests";
 import { createTextChunkCoalescer } from "../src/textChunkCoalescer";
-import { layout, space } from "../src/theme";
+import { APPEARANCE_ID_STORAGE_KEY, layout, space } from "../src/theme";
 import { showAllSessions, openSession, createBackend, type Backend } from "./support";
 
 const DESKTOP = { width: 1440, height: 900, platform: "macos" as const };
@@ -109,6 +110,18 @@ test("the native wire carries every command as its Tauri args and never touches 
   // A `request` command arrives wrapped as Tauri received it.
   const configRead = wire.invokes.find(call => call.command === "get_config");
   expect(Object.keys(configRead?.args ?? {})).toEqual(["request"]);
+});
+
+test("a native desktop migrates its own cached appearance preset to the local backend", async () => {
+  const backend = createBackend({ configs: { appearance: { selection: "system" } } });
+  const wire = wireHost(backend);
+  const preset = "openbitfun-midnight";
+  const app = await open("./fixtures/nativeApp.tsx", {
+    ...DESKTOP, storage: { [APPEARANCE_ID_STORAGE_KEY]: preset }, host: { handlers: wire.handlers },
+  });
+  await app.waitUntil(() => backend.settingsWrites.some(write => write.path === "appearance.selection"));
+  expect(backend.settingsWrites.filter(write => write.path === "appearance.selection"))
+    .toEqual([{ path: "appearance.selection", value: preset }]);
 });
 
 test("session export uses Save As on the controller and cancellation stays silent", async () => {
@@ -723,4 +736,72 @@ test("account menu omits duplicate Settings and opens the LAN WebUI modal with Q
 
   await app.press("label:lan-webui-open-browser");
   await app.waitUntil(() => app.openedUrls().includes(lanOwnerUrl));
+});
+
+test("window.capture shell request captures a visible main window silently and refuses when hidden", async () => {
+  const backend = createBackend();
+  const wire = wireHost(backend);
+  const captureCalls: unknown[] = [];
+  wire.handlers["openbitfun.wireCaptureWindow"] = data => {
+    captureCalls.push(data);
+    return JSON.stringify({
+      mimeType: "image/png",
+      dataBase64: "iVBORw0KGgo=",
+      width: 1280,
+      height: 800,
+      sourceWidth: 2560,
+      sourceHeight: 1600,
+      scaleFactor: 2,
+      captureMethod: "macos-window-server",
+    });
+  };
+  const app = await open("./fixtures/nativeApp.tsx", { ...DESKTOP, host: { handlers: wire.handlers } });
+  await showAllSessions(app, "NSH skeleton");
+
+  await app.waitUntil(() => wire.invokes.some(call => call.command === "host_shell_attach"));
+  const attach = wire.invokes.find(call => call.command === "host_shell_attach");
+  const ops = (attach?.args.request as { ops?: string[] } | undefined)?.ops ?? [];
+  expect(ops).toContain("window.capture");
+
+  // Announced operations omit window.capture when a shell has no captureWindow bridge.
+  expect(announcedShellOperations({ id: "browser" } as never)).not.toContain("window.capture");
+
+  await app.host.send(
+    "openbitfun.wireEvents",
+    wire.batch([{ event: "host://shell-request", payload: { id: 61, op: "window.capture", args: { maxDimension: 1280 } } }]),
+  );
+  const reply61 = () =>
+    wire.invokes.find(call => call.command === "host_shell_respond" && (call.args.request as { id?: number })?.id === 61);
+  await app.waitUntil(() => Boolean(reply61()));
+  expect(captureCalls).toHaveLength(1);
+  expect(captureCalls[0]).toMatchObject({ maxDimension: 1280 });
+  expect(reply61()?.args.request).toEqual({
+    id: 61,
+    ok: true,
+    value: {
+      mimeType: "image/png",
+      dataBase64: "iVBORw0KGgo=",
+      width: 1280,
+      height: 800,
+      sourceWidth: 2560,
+      sourceHeight: 1600,
+      scaleFactor: 2,
+      captureMethod: "macos-window-server",
+      windowMode: "normal",
+    },
+  });
+
+  // Hide the main window and verify capture refuses loudly without invoking native capture.
+  await app.window("main").pressClose();
+  await app.waitUntil(() => app.window("main").state()?.visible === false);
+  await app.host.send(
+    "openbitfun.wireEvents",
+    wire.batch([{ event: "host://shell-request", payload: { id: 62, op: "window.capture", args: {} } }]),
+  );
+  const reply62 = () =>
+    wire.invokes.find(call => call.command === "host_shell_respond" && (call.args.request as { id?: number })?.id === 62);
+  await app.waitUntil(() => Boolean(reply62()));
+  expect(captureCalls).toHaveLength(1);
+  expect((reply62()?.args.request as { ok?: boolean }).ok).toBe(false);
+  expect(String((reply62()?.args.request as { error?: string }).error)).toContain("hidden or minimized");
 });

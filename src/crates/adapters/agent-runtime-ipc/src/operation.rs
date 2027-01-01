@@ -391,7 +391,7 @@ pub enum RuntimeIpcOperationResult {
         revert: AgentSessionRevertResult,
     },
     SessionUsage {
-        usage: SessionUsageReport,
+        usage: Box<SessionUsageReport>,
     },
     SessionLineage {
         snapshot: Option<AgentSessionLineageSnapshot>,
@@ -423,6 +423,29 @@ pub enum RuntimeIpcOperationResult {
     WorkspaceDiff {
         snapshot: WorkspaceDiffSnapshot,
     },
+}
+
+/// Temporary serialization boundary for a pre-ID Shared Runtime (protocol 18).
+/// Paths here are projections of an already selected host-owned workspace, never
+/// lookup keys in current code. Remove when support for protocol 18 sunsets.
+pub fn legacy_workspace_operation(
+    operation: RuntimeIpcOperation,
+    workspace_root: &str,
+) -> RuntimeIpcOperation {
+    use RuntimeIpcOperation::{ListSessions, RestoreSession};
+    match operation {
+        ListSessions { mut request } => {
+            request.workspace_id = None;
+            request.workspace_path = workspace_root.to_owned();
+            ListSessions { request }
+        }
+        RestoreSession { mut request } => {
+            request.workspace_id = None;
+            request.workspace_path = workspace_root.to_owned();
+            RestoreSession { request }
+        }
+        other => other,
+    }
 }
 
 #[cfg(test)]
@@ -581,28 +604,5 @@ mod tests {
         assert!(!cancel_rules.requires_idle);
         assert!(!cancel_rules.serializes_session_selection);
         assert!(cancel_rules.side_effecting);
-    }
-}
-
-/// Temporary serialization boundary for a pre-ID Shared Runtime (protocol 18).
-/// Paths here are projections of an already selected host-owned workspace, never
-/// lookup keys in current code. Remove when support for protocol 18 sunsets.
-pub fn legacy_workspace_operation(
-    operation: RuntimeIpcOperation,
-    workspace_root: &str,
-) -> RuntimeIpcOperation {
-    use RuntimeIpcOperation::{ListSessions, RestoreSession};
-    match operation {
-        ListSessions { mut request } => {
-            request.workspace_id = None;
-            request.workspace_path = workspace_root.to_owned();
-            ListSessions { request }
-        }
-        RestoreSession { mut request } => {
-            request.workspace_id = None;
-            request.workspace_path = workspace_root.to_owned();
-            RestoreSession { request }
-        }
-        other => other,
     }
 }

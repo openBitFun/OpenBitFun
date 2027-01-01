@@ -1249,9 +1249,11 @@ fn inspect_workspace(workspace_path: &str) -> Result<DispatchWorkspaceProbe> {
     let RepositoryProbe {
         is_git_repository,
         trust_required,
-    } = is_directory
-        .then(|| classify_repository_probe(git_probe(&canonical, REV_PARSE_INSIDE_WORK_TREE)))
-        .unwrap_or_default();
+    } = if is_directory {
+        classify_repository_probe(git_probe(&canonical, REV_PARSE_INSIDE_WORK_TREE))
+    } else {
+        Default::default()
+    };
     let branch = is_git_repository
         .then(|| git_output(&canonical, &["branch", "--show-current"]))
         .flatten()
@@ -1790,6 +1792,8 @@ mod tests {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
+        // SAFETY: the child only calls `setsid` and reads `errno` between fork and exec; both are
+        // async-signal-safe and allocate nothing.
         unsafe {
             command.pre_exec(|| {
                 if libc::setsid() == -1 {

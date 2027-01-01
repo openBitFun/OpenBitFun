@@ -6,11 +6,92 @@
 
 import { expect, open, test } from "nsh/test";
 import { currentLocale, localizeHostError } from "../src/i18n";
-import { createBackend, fleetDeviceRow, fleetObpHost, type Backend } from "./support";
+import { composerValue, createBackend, fleetDeviceRow, fleetObpHost, openSession, type Backend } from "./support";
 import { SpaceFrameSession, SPACE_FRAME_SHIM, spaceDeliverScript, spaceDocumentBaseUrl } from "../src/spaceFrame";
 
 const DESKTOP = { width: 1440, height: 900, platform: "macos" as const };
 const PHONE = { width: 375, height: 812, platform: "macos" as const };
+
+test("frame drains accepted drafts before releasing the view or reopening on the same device", async () => {
+  for (const failFirst of [false, true]) {
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const order: string[] = [];
+    const replies: unknown[] = [];
+    const frame = (deviceId: string, label: string) => new SpaceFrameSession("drafts", null, {
+      deviceId,
+      deliver: message => replies.push(message),
+      invoke: async (method, params) => {
+        if (method === "poll") return { events: [], cursor: 0 };
+        if (method === "open") {
+          order.push(label + ":open");
+          return { app: { compiled_html: "<input>" }, instance: { instanceId: label }, view: { viewId: label } };
+        }
+        if (method === "rpc") {
+          const request = params.params as { params: { key: string; value: string } };
+          order.push(String(params.viewId) + ":" + request.params.value);
+          if (request.params.value === "a") {
+            await gate;
+            if (failFirst) throw new Error("lease expired");
+          }
+        } else if (method === "close") order.push(label + ":close");
+        return null;
+      },
+    });
+    const old = frame("one", "old");
+    await old.open();
+    const writes = ["a", "ab", "abc", "abcd"].map(value => old.receive(JSON.stringify({
+      id: value, method: "worker.call", params: { method: "storage.set", params: { key: "field", value, coalesce: true } },
+    })));
+    const closing = old.close();
+    const cancelled = frame("one", "cancelled");
+    const cancelledOpen = cancelled.open();
+    await cancelled.close();
+    const next = frame("one", "new");
+    const opening = next.open();
+    const other = frame("two", "other");
+    await other.open();
+    expect(order).toEqual(["old:open", "old:a", "other:open"]);
+    resume();
+    await Promise.all([...writes, closing, cancelledOpen, opening]);
+    expect(order).toEqual(["old:open", "old:a", "other:open", "old:abcd", "old:close", "new:open"]);
+    expect(replies).toEqual([]);
+    expect(old.status()).toBe("closed");
+    await next.close();
+    await other.close();
+  }
+});
+
+test("remounted documents read the last accepted snapshot without combining normal Worker writes", async () => {
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const values: string[] = [];
+  const session = new SpaceFrameSession("drafts", null, {
+    deliver: () => {},
+    invoke: async (method, params) => {
+      if (method === "tab") values.push(method);
+      if (method !== "rpc") return null;
+      const op = params.params as { method: string; params: { value?: string } };
+      const value = op.params.value ?? op.method;
+      values.push(value);
+      if (value === "first") await gate;
+      return null;
+    },
+  });
+  const write = (value: string, coalesce = false) => session.receive(JSON.stringify({
+    method: "worker.call", params: { method: "storage.set", params: { key: coalesce ? "draft" : "other", value, coalesce } },
+  }));
+  const first = write("first", true);
+  const last = write("last", true);
+  const read = session.receive(JSON.stringify({ method: "worker.call", params: { method: "storage.get", params: { key: "draft" } } }));
+  const transfer = session.transferToTab();
+  await Promise.all([write("one"), write("two"), write("three")]);
+  expect(values).toEqual(["first", "one", "two", "three"]);
+  resume();
+  await Promise.all([first, last, read, transfer]);
+  expect(values.slice(-3)).toEqual(["last", "storage.get", "tab"]);
+  await session.close();
+});
 
 test("a second host gives actionable MiniApp guidance without hiding other launch failures", () => {
   const previous = currentLocale();
@@ -66,6 +147,8 @@ function withSpaces(backend: Backend, state: SpacesState, apps = [BOARD]): Backe
         return ok(apps);
       case "miniapp_worker_list_running":
         return ok([]);
+      case "miniapp_presentation":
+        return ok(null);
       case "get_miniapp_versions":
         return ok([1, 2, 3]);
       case "miniapp_account_catalog":
@@ -345,6 +428,15 @@ test("spaces: a Space opens inside the app, versions roll back, and a draft show
   const opened = state.inline.find(call => call.method === "open")!;
   expect(opened.params).toMatchObject({ appId: "space-board", shellCapabilities: ["miniapp_agent_bridge_v1"] });
   await app.waitFor("label:space-frame");
+
+  await app.press("label:space-page-more");
+  await app.press("label:space-page-open-window");
+  const windowRequest = () => backend.calls.find(call => call.action === "miniapp_presentation"
+    && (call.request as { operation: string }).operation === "open")?.request;
+  await app.waitUntil(() => Boolean(windowRequest()));
+  expect(windowRequest()).toMatchObject({
+    operation: "open", appId: "space-board", kind: "window", workspacePath: "/repo",
+  });
 
   // Versions… → Restore calls rollback_miniapp on the Space's device.
   await app.press("label:space-page-more");
@@ -694,6 +786,54 @@ test("frame bridge: 2.0 tab-mode Space supports chat.open, chat.sendMessage, and
   await session.close();
 });
 
+test("a docked MiniApp stays mounted but hidden between tool tabs and is released on close", async () => {
+  const backend = withSpaces(createBackend(), { inline: [], draftSynced: false });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.press("id:session-tools-toggle");
+  await app.press("aux-tab-space");
+  await app.press("label:aux-space-open-space-board");
+  await app.waitFor("label:space-frame");
+  await app.press("aux-tab-files");
+  await app.waitFor("file-search");
+  const dock = () => {
+    const nodes = app.layoutTree();
+    while (nodes.length) {
+      const node = nodes.pop()!;
+      if (node.testID === "miniapp-aux-pane") return node;
+      nodes.push(...node.children);
+    }
+    return null;
+  };
+  expect(dock()?.hidden).toBe(true);
+  await app.press("aux-tab-space");
+  await app.waitFor("label:space-frame");
+  expect(dock()?.hidden).toBe(false);
+  await app.press("aux-space-close-active");
+  await app.waitFor("label:aux-space-open-space-board");
+  await app.press("aux-tab-files");
+  expect(dock()).toBe(null);
+});
+
+test("a docked MiniApp owns typing until the user explicitly returns to chat", async () => {
+  const backend = withSpaces(createBackend(), { inline: [], draftSynced: false });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.type("composer", "draft");
+  await app.press("id:session-tools-toggle");
+  await app.press("aux-tab-space");
+  await app.press("label:aux-space-open-space-board");
+  await app.waitFor("label:aux-space-close-active");
+  await app.keyboard.press("p");
+  expect(composerValue(app)).toBe("draft");
+  await app.type("composer", "x");
+  await app.keyboard.press("y");
+  expect(composerValue(app)).toBe("draftxy");
+  await app.press("aux-close");
+  await app.keyboard.press("z");
+  expect(composerValue(app)).toBe("draftxyz");
+});
+
 test("spaces: a Space docks into the session right sidebar and expands back, and Compact mode opens from the account menu", async () => {
   const state: SpacesState = { inline: [], draftSynced: false };
   const backend = withSpaces(createBackend(), state);
@@ -827,4 +967,619 @@ test("frame bridge: system.saveFile authorizes on the device and exports text or
   });
 
   await session.close();
+});
+
+test("frame bridge: 2.0 chat.bind / submitTurn / cancelTurn / getTurnText and short handoff prevent double-send", async () => {
+  const {
+    activeCompanionMiniAppClaim,
+    closeMiniAppCompanionChat,
+    compactChatOpen,
+    companionChatOpen,
+    createNormalSessionChatHooks,
+    openMiniAppCompanionChat,
+  } = await import("../src/miniAppChatBridge");
+  const {
+    activeSessionId,
+    activeWorkspaceId,
+    activeWorkspaceKey,
+    companionSessionId,
+    companionWorkspaceId,
+  } = await import("../src/state");
+  const { companionMissingSessionNotice, sendCompanionTurn } = await import("../src/companionSessionStore");
+
+  const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const delivered: unknown[] = [];
+  let resolveStatus: "unbound" | "found" | "missing" = "missing";
+  let resolveSessionId: string | null = null;
+  let frameRef: SpaceFrameSession | null = null;
+  const prevMainWsKey = activeWorkspaceKey();
+  const prevMainSessionId = activeSessionId();
+
+  // Main window has its own active session that companion chat MUST NEVER clobber.
+  activeWorkspaceKey.set({ deviceId: "", workspaceId: "ws-main" });
+  activeSessionId.set("sess-main");
+
+  const hooks = createNormalSessionChatHooks({
+    appId: "builtin-ppt-live",
+    appName: () => "PPT Live",
+    deviceId: () => "",
+    hostMode: () => "standalone",
+    getSession: () => frameRef,
+  });
+
+  const session = new SpaceFrameSession("builtin-ppt-live", null, {
+    invoke: async (method, params) => {
+      if (method === "open") {
+        return {
+          instance: { instanceId: "inst-v2" },
+          view: { viewId: "view-v2", kind: "tab" },
+          app: { compiled_html: "<main>PPT</main>", name: "PPT Live" },
+          locale: "zh-CN",
+          appearanceMode: "dark",
+        };
+      }
+      if (method === "poll") {
+        await new Promise(resolve => setTimeout(resolve, 25));
+        return { events: [], cursor: 0 };
+      }
+      if (method === "rpc") {
+        const rpcMethod = String(params.method ?? "");
+        const rpcParams = (params.params ?? {}) as Record<string, unknown>;
+        rpcCalls.push({ method: rpcMethod, params: rpcParams });
+        if (rpcMethod === "chat.resolveSession") {
+          return {
+            status: resolveStatus,
+            sessionId: resolveSessionId,
+            workspaceId: "ws-assistant",
+            workspacePath: "/tmp/assistant",
+            isRemoteWorkspace: false,
+          };
+        }
+        if (rpcMethod === "chat.createSession") {
+          return {
+            sessionId: "sess-ppt-lazy-1",
+            workspaceId: "ws-assistant",
+            workspacePath: "/tmp/assistant",
+            sessionName: "Q4 Strategy",
+            created: true,
+          };
+        }
+        if (rpcMethod === "chat.submitTurn") {
+          return {
+            sessionId: String(rpcParams.sessionId || "sess-ppt-lazy-1"),
+            workspaceId: "ws-assistant",
+            workspacePath: "/tmp/assistant",
+            turnId: "turn-ppt-1",
+            outcome: "started",
+            createdSession: !rpcParams.sessionId,
+          };
+        }
+        if (rpcMethod === "chat.cancelTurn") {
+          return { sessionId: rpcParams.sessionId, turnId: rpcParams.turnId, method: "cancelled" };
+        }
+        if (rpcMethod === "chat.getTurnText") {
+          return { text: "Deck ready", terminalStatus: "completed" };
+        }
+      }
+      return null;
+    },
+    deliver: message => delivered.push(message),
+    chat: hooks,
+    pollWaitMs: 0,
+  });
+  frameRef = session;
+
+  try {
+    await session.open("dark");
+    await session.pageLoaded();
+
+    // 1. Deleted / legacy hidden session resolves as "missing" without failing,
+    //    sets companionMissingSessionNotice, and never touches the main window session.
+    await session.receive(JSON.stringify({
+      jsonrpc: "2.0",
+      id: "bind-missing",
+      method: "chat.bind",
+      params: { scopeId: "deck-old", sessionId: "legacy-deleted", title: "Old Deck" },
+    }));
+    expect(delivered).toContainEqual({
+      jsonrpc: "2.0",
+      id: "bind-missing",
+      result: {
+        status: "missing",
+        sessionId: null,
+        workspaceId: "ws-assistant",
+        workspacePath: "/tmp/assistant",
+        isRemoteWorkspace: false,
+        hostMode: "standalone",
+      },
+    });
+    expect(companionMissingSessionNotice()).toBe(true);
+    expect(companionSessionId()).toBe(null);
+    expect(activeSessionId()).toBe("sess-main");
+    expect(activeWorkspaceId()).toBe("ws-main");
+
+    // 2. Opening companion floating chat does NOT trigger Compact mode or mutate main window.
+    openMiniAppCompanionChat();
+    expect(companionChatOpen()).toBe(true);
+    expect(compactChatOpen()).toBe(false);
+    expect(activeSessionId()).toBe("sess-main");
+
+    // 3. Retired "normal-session" focusSession degrades cleanly without backend auth error.
+    const rpcCountBeforeFocus = rpcCalls.length;
+    await session.receive(JSON.stringify({
+      jsonrpc: "2.0",
+      id: "focus-legacy",
+      method: "chat.focusSession",
+      params: { sessionId: "normal-session" },
+    }));
+    expect(rpcCalls.length).toBe(rpcCountBeforeFocus);
+    expect(delivered).toContainEqual({ jsonrpc: "2.0", id: "focus-legacy", result: null });
+
+    // 4. Short-handshake submission: user sends from companion chat while unbound ->
+    //    lazily creates "sess-ppt-lazy-1", dispatches chat:userMessage, and as soon as
+    //    MiniApp calls chat.submitTurn, sendCompanionTurn resolves "started" immediately
+    //    WITHOUT waiting for chat.completeUserMessage (eliminating 15s double-send).
+    const submitPromise = sendCompanionTurn("Create Q4 strategy deck");
+    await new Promise(resolve => setTimeout(resolve, 15));
+    const dispatched = delivered.find(
+      item => (item as { type?: string; event?: string }).type === "openbitfun:event"
+        && (item as { event?: string }).event === "chat:userMessage",
+    ) as { payload?: { requestId?: string; sessionId?: string } } | undefined;
+    expect(dispatched?.payload?.sessionId).toBe("sess-ppt-lazy-1");
+    expect(dispatched?.payload?.requestId).toBeTruthy();
+
+    await session.receive(JSON.stringify({
+      jsonrpc: "2.0",
+      id: "submit-1",
+      method: "chat.submitTurn",
+      params: {
+        prompt: "Full PPT prompt",
+        displayText: "Create Q4 strategy deck",
+        sessionId: dispatched?.payload?.sessionId,
+        chatRequestId: dispatched?.payload?.requestId,
+      },
+    }));
+
+    const outcome = await submitPromise;
+    expect(outcome).toBe("started");
+    expect(companionSessionId()).toBe("sess-ppt-lazy-1");
+    expect(companionWorkspaceId()).toBe("ws-assistant");
+    expect(activeSessionId()).toBe("sess-main");
+    expect(activeWorkspaceId()).toBe("ws-main");
+    expect(activeCompanionMiniAppClaim()?.boundSessionId).toBe("sess-ppt-lazy-1");
+
+    // 5. Real cancelTurn and getTurnText round-trip to backend RPCs.
+    await session.receive(JSON.stringify({
+      jsonrpc: "2.0",
+      id: "cancel-1",
+      method: "chat.cancelTurn",
+      params: { sessionId: "sess-ppt-lazy-1", turnId: "turn-ppt-1" },
+    }));
+    expect(delivered).toContainEqual({
+      jsonrpc: "2.0",
+      id: "cancel-1",
+      result: { sessionId: "sess-ppt-lazy-1", turnId: "turn-ppt-1", method: "cancelled" },
+    });
+
+    await session.receive(JSON.stringify({
+      jsonrpc: "2.0",
+      id: "text-1",
+      method: "chat.getTurnText",
+      params: { sessionId: "sess-ppt-lazy-1", turnId: "turn-ppt-1" },
+    }));
+    expect(delivered).toContainEqual({
+      jsonrpc: "2.0",
+      id: "text-1",
+      result: { text: "Deck ready", terminalStatus: "completed" },
+    });
+
+    // 6. Switching to a topic with an existing normal session binds directly to it.
+    resolveStatus = "found";
+    resolveSessionId = "sess-existing-7";
+    await session.receive(JSON.stringify({
+      jsonrpc: "2.0",
+      id: "bind-found",
+      method: "chat.bind",
+      params: { scopeId: "deck-existing", sessionId: "sess-existing-7" },
+    }));
+    expect(companionSessionId()).toBe("sess-existing-7");
+    expect(companionMissingSessionNotice()).toBe(false);
+    expect(activeSessionId()).toBe("sess-main");
+
+    // A handler can still be generating a second turn for the previous topic.
+    await session.receive(JSON.stringify({
+      jsonrpc: "2.0", id: "follow-up", method: "chat.submitTurn",
+      params: { prompt: "Check the deck", chatRequestId: dispatched?.payload?.requestId },
+    }));
+    expect(rpcCalls.at(-1)?.params.sessionId).toBe("sess-ppt-lazy-1");
+    expect(companionSessionId()).toBe("sess-existing-7");
+  } finally {
+    hooks.unbind?.();
+    closeMiniAppCompanionChat();
+    activeWorkspaceKey.set(prevMainWsKey);
+    activeSessionId.set(prevMainSessionId);
+    await session.close();
+  }
+});
+
+test("a detached first companion message stays in normal chat after lazy session creation", async () => {
+  const { backendConnection, installBackendConnection } = await import("../src/bridge");
+  const { createNormalSessionChatHooks, detachMiniAppChat, reattachMiniAppChat, miniAppChatDetached } =
+    await import("../src/miniAppChatBridge");
+  const { sendCompanionTurn } = await import("../src/companionSessionStore");
+  const previous = backendConnection();
+  const ordinary: string[] = [], handedOff: string[] = [];
+  const sessionTitles: unknown[] = [];
+  let holdCreation: Promise<void> | undefined;
+  let frame: SpaceFrameSession;
+  const hooks = createNormalSessionChatHooks({
+    appId: "slides", appName: () => "Slides", deviceId: () => "", hostMode: () => "standalone", getSession: () => frame,
+  });
+  frame = new SpaceFrameSession("slides", null, {
+    chat: hooks,
+    invoke: async (action, params) => {
+      if (action === "open") return {
+        instance: { instanceId: "instance" }, view: { viewId: "view" }, app: { compiled_html: "<main>Slides</main>" },
+      };
+      if (action === "poll") return { events: [], cursor: 0 };
+      if (action === "rpc") {
+        sessionTitles.push((params.params as Record<string, unknown>).displayText);
+        await holdCreation;
+        return { sessionId: "new-chat", workspaceId: "ws" };
+      }
+      return null;
+    },
+    deliver: message => {
+      const data = message as { event?: string; payload?: { text: string; requestId: string } };
+      if (data.event !== "chat:userMessage") return;
+      handedOff.push(data.payload!.text);
+      hooks.acceptHandoff?.(data.payload!.requestId);
+    },
+  });
+  installBackendConnection({
+    kind: "websocket", ready: async () => ({ version: "2.0", platform: "linux", dataDir: null }),
+    state: () => "connected", error: () => "", lastSeq: () => null, subscribe: () => () => {},
+    invoke: async (command, args) => {
+      if (command !== "submit_user_message") return null;
+      const { text, turnId } = args?.request as { text: string; turnId: string };
+      ordinary.push(text);
+      return { outcome: "queued", turnId };
+    },
+  });
+  const bind = (scopeId: string) => hooks.bind?.({ scopeId }, {
+    status: "unbound", sessionId: null, workspaceId: "ws", workspacePath: "/repo",
+  });
+  try {
+    await frame.open();
+    await frame.pageLoaded();
+    bind("draft");
+    await hooks.open?.({});
+    detachMiniAppChat();
+    expect(miniAppChatDetached()).toBe(true);
+    await sendCompanionTurn("Ordinary question");
+    expect(sessionTitles).toEqual([undefined]);
+    expect(handedOff).toEqual([]);
+    expect(ordinary).toEqual(["Ordinary question"]);
+    expect(miniAppChatDetached()).toBe(true);
+    reattachMiniAppChat();
+    await sendCompanionTurn("Create slides");
+    expect(handedOff).toEqual(["Create slides"]);
+    bind("another");
+    expect(miniAppChatDetached()).toBe(false);
+    detachMiniAppChat();
+    let resume!: () => void;
+    holdCreation = new Promise(resolve => { resume = resolve; });
+    const pending = sendCompanionTurn("Earlier topic");
+    bind("next");
+    resume();
+    expect(await pending).toBe(null);
+    expect(ordinary).toEqual(["Ordinary question"]);
+    expect(handedOff).toEqual(["Create slides"]);
+    expect(miniAppChatDetached()).toBe(false);
+  } finally {
+    hooks.unbind?.();
+    await frame.close();
+    installBackendConnection(previous);
+  }
+});
+
+for (const method of ["chat.submitTurn", "chat.sendMessage", "agent.run"]) {
+  test(`frame bridge: ${method} only accepts its own MiniApp handoff`, async () => {
+    const { backendConnection, installBackendConnection } = await import("../src/bridge");
+    const { createNormalSessionChatHooks } = await import("../src/miniAppChatBridge");
+    const { activeSessionId, auxOwnerPane, auxPaneOpen, auxPaneTab, composerText, pendingTurnState, sendTurn, turnError } =
+      await import("../src/state");
+    const previous = backendConnection();
+    const previousSession = activeSessionId(), previousOwner = auxOwnerPane();
+    const previousOpen = auxPaneOpen(), previousTab = auxPaneTab();
+    const previousPending = pendingTurnState(), previousError = turnError();
+    const normal: string[] = [], submitted: string[] = [], requests: string[] = [], refused: string[] = [];
+    let frame: SpaceFrameSession;
+    const hooks = createNormalSessionChatHooks({
+      appId: "chat", appName: () => "Chat", deviceId: () => "", hostMode: () => "sidebar", getSession: () => frame,
+    });
+    frame = new SpaceFrameSession("chat", null, {
+      chat: hooks,
+      invoke: async (action, params) => {
+        if (action === "open") return {
+          instance: { instanceId: "instance" }, view: { viewId: "view", kind: "tab" },
+          app: { compiled_html: "<main>Chat</main>" },
+        };
+        if (action === "poll") return { events: [], cursor: 0 };
+        if (action === "rpc") {
+          const { prompt } = params.params as { prompt: string };
+          if (prompt === "Refuse") throw new Error("Agent refused");
+          submitted.push(prompt);
+        }
+        return null;
+      },
+      deliver: message => {
+        const data = message as { event?: string; payload?: { requestId: string }; id: string; error?: unknown };
+        if (data.event === "chat:userMessage") requests.push(data.payload!.requestId);
+        if (data.error) refused.push(data.id);
+      },
+    });
+    const dispatch = (text: string) => {
+      const index = requests.length;
+      const pending = sendTurn(text);
+      expect(requests).toHaveLength(index + 1);
+      return { pending, requestId: requests[index]! };
+    };
+    const submit = (prompt: string, chatRequestId?: string) => frame.receive(JSON.stringify({
+      jsonrpc: "2.0", id: prompt, method, params: { prompt, chatRequestId, sessionId: "session" },
+    }));
+    installBackendConnection({
+      kind: "websocket", ready: async () => ({ version: "2.0", platform: "linux", dataDir: null }),
+      state: () => "connected", error: () => "", lastSeq: () => null, subscribe: () => () => {},
+      invoke: async (command, args) => {
+        if (command !== "submit_user_message") return null;
+        const { text, turnId } = args?.request as { text: string; turnId: string };
+        normal.push(text);
+        return { outcome: "queued", turnId };
+      },
+    });
+    try {
+      await frame.open();
+      await frame.pageLoaded();
+      activeSessionId.set("session");
+      auxOwnerPane.set(0);
+      auxPaneOpen.set(true);
+      auxPaneTab.set("space");
+      hooks.claim({});
+
+      // Passing through retires the same pending request as an eight-second timeout.
+      const first = dispatch("First");
+      hooks.complete({ requestId: first.requestId, passThrough: true });
+      expect(await first.pending).toBe("queued");
+      const next = dispatch("Next");
+      await submit("Late", first.requestId);
+      const unrelated = createNormalSessionChatHooks({
+        appId: "other", appName: () => "Other", deviceId: () => "", hostMode: () => "sidebar", getSession: () => null,
+      });
+      unrelated.complete({ requestId: next.requestId });
+      hooks.complete({ requestId: next.requestId, passThrough: true });
+      expect(await next.pending).toBe("queued");
+      expect(normal).toEqual(["First", "Next"]);
+      expect(submitted).toEqual([]);
+      expect(refused).toEqual(["Late"]);
+
+      // One handler may submit multiple turns before completing. A legacy call
+      // without an id can only take over a single unambiguous pending send.
+      const active = dispatch("Active");
+      const legacy = dispatch("Legacy");
+      await submit("Ambiguous");
+      await submit("Initial", active.requestId);
+      await submit("Ambiguous follow-up");
+      await submit("Follow-up", active.requestId);
+      expect(await active.pending).toBe("started");
+      hooks.complete({ requestId: active.requestId });
+      await submit("After completion", active.requestId);
+      await submit("Legacy");
+      expect(await legacy.pending).toBe("started");
+      hooks.complete({ requestId: legacy.requestId });
+      await submit("Independent");
+      expect(submitted).toEqual(["Initial", "Follow-up", "Legacy", "Independent"]);
+      expect(refused).toEqual(["Late", "Ambiguous", "Ambiguous follow-up", "After completion"]);
+      if (method === "agent.run") {
+        composerText.set("Try this");
+        const rejected = dispatch("Try this");
+        await submit("Refuse", rejected.requestId);
+        expect(await rejected.pending).toBe(null);
+        expect(turnError()).toBe("Agent refused");
+        expect(composerText()).toBe("Try this");
+      }
+    } finally {
+      await frame.close();
+      activeSessionId.set(previousSession);
+      auxOwnerPane.set(previousOwner);
+      auxPaneOpen.set(previousOpen);
+      auxPaneTab.set(previousTab);
+      pendingTurnState.set(previousPending);
+      turnError.set(previousError);
+      installBackendConnection(previous);
+    }
+  });
+}
+
+test("sidebar MiniApp submissions keep the captured session and workspace when the pane switches devices", async () => {
+  const { backendConnection, installBackendConnection } = await import("../src/bridge");
+  const { createNormalSessionChatHooks } = await import("../src/miniAppChatBridge");
+  const {
+    activeSessionDevice, activeSessionId, activeWorkspaceKey, auxOwnerPane, auxPaneOpen, auxPaneTab,
+    composerText, pendingTurnState, sendTurn, turnError,
+  } = await import("../src/state");
+  const previous = backendConnection();
+  const previousSession = activeSessionId(), previousDevice = activeSessionDevice(), previousWorkspace = activeWorkspaceKey();
+  const previousOpen = auxPaneOpen(), previousTab = auxPaneTab(), previousOwner = auxOwnerPane();
+  const previousPending = pendingTurnState(), previousError = turnError();
+  const submitted: Record<string, unknown>[] = [];
+  const refused: string[] = [];
+  let frame: SpaceFrameSession, requestId = "", device = "original";
+  const hooks = createNormalSessionChatHooks({
+    appId: "chat", appName: () => "Chat", deviceId: () => device, hostMode: () => "sidebar", getSession: () => frame,
+  });
+  frame = new SpaceFrameSession("chat", null, {
+    chat: hooks,
+    invoke: async (action, params) => {
+      if (action === "open") return {
+        instance: { instanceId: "instance" }, view: { viewId: "view" }, app: { compiled_html: "<main>Chat</main>" },
+      };
+      if (action === "poll") return { events: [], cursor: 0 };
+      if (action === "rpc") {
+        const target = params.params as Record<string, unknown>;
+        submitted.push(target);
+        return { ...target, turnId: "turn", outcome: "started" };
+      }
+      return null;
+    },
+    deliver: message => {
+      const data = message as { event?: string; payload?: { requestId: string }; id: string; error?: unknown };
+      if (data.event === "chat:userMessage") requestId = data.payload!.requestId;
+      if (data.error) refused.push(data.id);
+    },
+  });
+  const submit = (id: string, method: string, params: Record<string, unknown>) => frame.receive(JSON.stringify({
+    jsonrpc: "2.0", id, method, params: { prompt: "Transformed", ...params },
+  }));
+  const select = (deviceId: string, sessionId: string, workspaceId: string) => {
+    activeWorkspaceKey.set({ deviceId, workspaceId });
+    activeSessionDevice.set(deviceId);
+    activeSessionId.set(sessionId);
+  };
+  installBackendConnection({
+    kind: "websocket", ready: async () => ({ version: "2.0", platform: "linux", dataDir: null }),
+    state: () => "connected", error: () => "", lastSeq: () => null, subscribe: () => () => {},
+    fleet: () => ({ protocol: 1, deviceId: "original", cursorState: {} }),
+    invoke: async command => command === "fleet_navigator" ? { revision: 1, full: true, devices: [], removedDeviceIds: [] } : null,
+  });
+  try {
+    await frame.open();
+    await frame.pageLoaded();
+    auxOwnerPane.set(0);
+    auxPaneOpen.set(true);
+    auxPaneTab.set("space");
+    hooks.claim({});
+    select("original", "shared", "owner-ws");
+    const first = sendTurn("First");
+    expect(requestId).toBeTruthy();
+    select("other", "new", "new-ws");
+    await submit("first", "chat.submitTurn", { chatRequestId: requestId });
+    expect(await first).toBe("started");
+    select("other", "shared", "new-ws");
+    await submit("follow-up", "chat.sendMessage", { sessionId: "shared", chatRequestId: requestId });
+    hooks.complete({ requestId });
+    expect(submitted).toHaveLength(2);
+    for (const target of submitted) expect(target).toMatchObject({ sessionId: "shared", workspaceId: "owner-ws" });
+    expect(pendingTurnState()).toBe(null);
+
+    select("original", "shared", "owner-ws");
+    const legacy = sendTurn("Legacy");
+    select("original", "new", "new-ws");
+    await submit("legacy", "chat.sendMessage", {});
+    expect(await legacy).toBe("started");
+    hooks.complete({ requestId });
+    expect(submitted[2]).toMatchObject({ sessionId: "shared", workspaceId: "owner-ws" });
+    expect(pendingTurnState()).toBe(null);
+
+    select("original", "shared", "owner-ws");
+    composerText.set("Keep this");
+    const conflict = sendTurn("Keep this");
+    await submit("conflict", "chat.submitTurn", { chatRequestId: requestId, workspaceId: "new-ws" });
+    expect(await conflict).toBe(null);
+    expect(composerText()).toBe("Keep this");
+    const moved = sendTurn("Keep this");
+    device = "other";
+    await submit("moved", "chat.submitTurn", { chatRequestId: requestId });
+    expect(await moved).toBe(null);
+    expect(refused).toEqual(["conflict", "moved"]);
+    expect(submitted).toHaveLength(3);
+    expect(composerText()).toBe("Keep this");
+  } finally {
+    await frame.close();
+    activeWorkspaceKey.set(previousWorkspace);
+    activeSessionDevice.set(previousDevice);
+    activeSessionId.set(previousSession);
+    auxOwnerPane.set(previousOwner);
+    auxPaneOpen.set(previousOpen);
+    auxPaneTab.set(previousTab);
+    pendingTurnState.set(previousPending);
+    turnError.set(previousError);
+    installBackendConnection(previous);
+  }
+});
+
+test("sidebar auxPane MiniApp attaches to owning pane and degrades loudly on remote workspaces", async () => {
+  const {
+    createNormalSessionChatHooks,
+    detachMiniAppChat,
+    reattachMiniAppChat,
+    sidebarMiniAppLinkState,
+  } = await import("../src/miniAppChatBridge");
+  const {
+    activeSessionId,
+    activeWorkspaceKey,
+    auxOwnerPane,
+    auxPaneOpen,
+    auxPaneTab,
+    workspaces,
+  } = await import("../src/state");
+
+  const prevWorkspaces = workspaces();
+  const prevWsKey = activeWorkspaceKey();
+  const prevSessionId = activeSessionId();
+  const prevAuxOpen = auxPaneOpen();
+  const prevAuxTab = auxPaneTab();
+  const prevOwner = auxOwnerPane();
+
+  const hooks = createNormalSessionChatHooks({
+    appId: "builtin-ppt-live",
+    appName: () => "PPT Live",
+    deviceId: () => "",
+    hostMode: () => "sidebar",
+    getSession: () => null,
+  });
+
+  try {
+    workspaces.set([
+      { id: "ws-local", name: "Local Repo", rootPath: "/work/local", workspaceKind: "normal" },
+      { id: "ws-remote", name: "SSH Prod", rootPath: "/srv/prod", workspaceKind: "remote", sshHost: "prod.example" },
+    ]);
+    auxPaneOpen.set(true);
+    auxPaneTab.set("space");
+    auxOwnerPane.set(0);
+    hooks.bind?.({ scopeId: "deck-1", title: "PPT Live" }, {
+      status: "unbound",
+      sessionId: null,
+      workspaceId: "ws-local",
+      workspacePath: "/work/local",
+    });
+
+    // Local workspace session -> linked, supports detach & reattach.
+    activeWorkspaceKey.set({ deviceId: "", workspaceId: "ws-local" });
+    activeSessionId.set("sess-local-1");
+    expect(sidebarMiniAppLinkState(0)?.kind).toBe("linked");
+
+    detachMiniAppChat();
+    expect(sidebarMiniAppLinkState(0)?.kind).toBe("detached");
+
+    reattachMiniAppChat();
+    expect(sidebarMiniAppLinkState(0)?.kind).toBe("linked");
+
+    // Remote SSH workspace -> explicitly marked incompatible (never silently passes local paths).
+    activeWorkspaceKey.set({ deviceId: "", workspaceId: "ws-remote" });
+    activeSessionId.set("sess-remote-1");
+    const remoteState = sidebarMiniAppLinkState(0);
+    expect(remoteState?.kind).toBe("incompatible");
+    if (remoteState?.kind === "incompatible") {
+      expect(remoteState.reason).toBe("remote_workspace");
+    }
+  } finally {
+    hooks.unbind?.();
+    workspaces.set(prevWorkspaces);
+    activeWorkspaceKey.set(prevWsKey);
+    activeSessionId.set(prevSessionId);
+    auxPaneOpen.set(prevAuxOpen);
+    auxPaneTab.set(prevAuxTab);
+    auxOwnerPane.set(prevOwner);
+  }
 });

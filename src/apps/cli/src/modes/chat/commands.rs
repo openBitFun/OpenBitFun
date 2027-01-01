@@ -195,7 +195,6 @@ fn consume_selected_native_command_once(
 fn retain_selected_native_command_for_input(selected_command: &mut Option<String>, input: &str) {
     let still_selected = selected_command.as_deref().is_some_and(|selected| {
         input
-            .trim_start()
             .split_whitespace()
             .next()
             .map(|token| token.trim_start_matches('/'))
@@ -922,15 +921,17 @@ impl ChatMode {
             rt_handle.block_on(async {
                 let workspace = self.agent.workspace_id();
                 openbitfun_core::external_sources::expand_external_prompt_command(
-                    workspace.as_deref(),
-                    &invocation.command_name,
-                    &invocation.arguments,
-                    invocation.native_commands.clone(),
-                    invocation.candidate_id.as_deref(),
-                    invocation.content_version.as_deref(),
-                    invocation.native_conflict_key.as_deref(),
-                    invocation.expected_preference_revision,
-                    shell_review_decision.as_ref(),
+                    ExpandExternalPromptCommandParams {
+                        workspace_id: workspace.as_deref(),
+                        name: &invocation.command_name,
+                        arguments: &invocation.arguments,
+                        native_commands: invocation.native_commands.clone(),
+                        expected_candidate_id: invocation.candidate_id.as_deref(),
+                        expected_content_version: invocation.content_version.as_deref(),
+                        expected_native_conflict_key: invocation.native_conflict_key.as_deref(),
+                        expected_preference_revision: invocation.expected_preference_revision,
+                        shell_review_decision: shell_review_decision.as_ref(),
+                    },
                 )
                 .await
                 .map_err(

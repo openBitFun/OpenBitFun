@@ -184,9 +184,16 @@ pub async fn save_page_version_to_relay(
     note: Option<&str>,
 ) -> Result<PageSaveVersionResult> {
     let all_files = collect_page_files(Path::new(web_dir))?;
-    save_page_version_from_collected_files(
-        relay_url, token, slug, visibility, title, note, all_files, None,
-    )
+    save_page_version_from_collected_files(SavePageVersionFromCollectedFilesParams {
+        relay_url,
+        token,
+        slug,
+        visibility,
+        title,
+        note,
+        all_files,
+        update_target: None,
+    })
     .await
 }
 
@@ -201,26 +208,49 @@ pub async fn save_page_version_from_inline_files(
     files: &HashMap<String, String>,
 ) -> Result<PageSaveVersionResult> {
     let all_files = collect_inline_page_files(files)?;
-    save_page_version_from_collected_files(
-        relay_url, token, slug, visibility, title, note, all_files, None,
-    )
+    save_page_version_from_collected_files(SavePageVersionFromCollectedFilesParams {
+        relay_url,
+        token,
+        slug,
+        visibility,
+        title,
+        note,
+        all_files,
+        update_target: None,
+    })
     .await
+}
+
+/// Arguments of [`publish_page_content_on_relay`].
+pub struct PublishPageContentOnRelayParams<'a> {
+    pub relay_url: &'a str,
+    pub token: &'a str,
+    pub slug: &'a str,
+    pub visibility: &'a str,
+    pub title: Option<&'a str>,
+    pub note: Option<&'a str>,
+    pub deploy: bool,
+    pub directory: Option<&'a str>,
+    pub files: Option<&'a HashMap<String, String>>,
 }
 
 /// Save (and optionally deploy) a page from either a local directory or inline files.
 ///
 /// Exactly one of `directory` / `files` must be provided.
 pub async fn publish_page_content_on_relay(
-    relay_url: &str,
-    token: &str,
-    slug: &str,
-    visibility: &str,
-    title: Option<&str>,
-    note: Option<&str>,
-    deploy: bool,
-    directory: Option<&str>,
-    files: Option<&HashMap<String, String>>,
+    params: PublishPageContentOnRelayParams<'_>,
 ) -> Result<PageContentPublishResult> {
+    let PublishPageContentOnRelayParams {
+        relay_url,
+        token,
+        slug,
+        visibility,
+        title,
+        note,
+        deploy,
+        directory,
+        files,
+    } = params;
     let saved = match (directory, files) {
         (Some(dir), None) => {
             save_page_version_to_relay(relay_url, token, dir, slug, visibility, title, note).await?
@@ -242,34 +272,49 @@ pub async fn publish_page_content_on_relay(
     finish_page_publication(relay_url, token, saved, deploy).await
 }
 
+/// Arguments of [`update_page_content_on_relay`].
+pub struct UpdatePageContentOnRelayParams<'a> {
+    pub relay_url: &'a str,
+    pub token: &'a str,
+    pub page: &'a PageInfo,
+    pub title: Option<&'a str>,
+    pub note: Option<&'a str>,
+    pub deploy: bool,
+    pub directory: Option<&'a str>,
+    pub files: Option<&'a HashMap<String, String>>,
+}
+
 /// Replace the content of the inspected Page without changing its access policy.
 /// Keep the inspected generation throughout upload/freeze so a concurrent delete
 /// and recreate cannot silently turn an update into creation or target a new Page.
 pub async fn update_page_content_on_relay(
-    relay_url: &str,
-    token: &str,
-    page: &PageInfo,
-    title: Option<&str>,
-    note: Option<&str>,
-    deploy: bool,
-    directory: Option<&str>,
-    files: Option<&HashMap<String, String>>,
+    params: UpdatePageContentOnRelayParams<'_>,
 ) -> Result<PageContentPublishResult> {
+    let UpdatePageContentOnRelayParams {
+        relay_url,
+        token,
+        page,
+        title,
+        note,
+        deploy,
+        directory,
+        files,
+    } = params;
     let all_files = match (directory, files) {
         (Some(directory), None) => collect_page_files(Path::new(directory))?,
         (None, Some(files)) => collect_inline_page_files(files)?,
         _ => return Err(anyhow!("provide exactly one of directory or files")),
     };
-    let saved = save_page_version_from_collected_files(
+    let saved = save_page_version_from_collected_files(SavePageVersionFromCollectedFilesParams {
         relay_url,
         token,
-        &page.slug,
-        &page.visibility,
+        slug: &page.slug,
+        visibility: &page.visibility,
         title,
         note,
         all_files,
-        Some(page),
-    )
+        update_target: Some(page),
+    })
     .await?;
     finish_page_publication(relay_url, token, saved, deploy).await
 }
@@ -359,16 +404,31 @@ pub fn join_relay_url(relay_url: &str, path: &str) -> String {
     }
 }
 
-async fn save_page_version_from_collected_files(
-    relay_url: &str,
-    token: &str,
-    slug: &str,
-    visibility: &str,
-    title: Option<&str>,
-    note: Option<&str>,
+/// Arguments of [`save_page_version_from_collected_files`].
+struct SavePageVersionFromCollectedFilesParams<'a> {
+    relay_url: &'a str,
+    token: &'a str,
+    slug: &'a str,
+    visibility: &'a str,
+    title: Option<&'a str>,
+    note: Option<&'a str>,
     all_files: Vec<CollectedPageFile>,
-    update_target: Option<&PageInfo>,
+    update_target: Option<&'a PageInfo>,
+}
+
+async fn save_page_version_from_collected_files(
+    params: SavePageVersionFromCollectedFilesParams<'_>,
 ) -> Result<PageSaveVersionResult> {
+    let SavePageVersionFromCollectedFilesParams {
+        relay_url,
+        token,
+        slug,
+        visibility,
+        title,
+        note,
+        all_files,
+        update_target,
+    } = params;
     validate_slug(slug)?;
     validate_visibility(visibility)?;
 
@@ -1318,17 +1378,17 @@ mod tests {
 
     #[tokio::test]
     async fn publish_source_xor_is_enforced() {
-        let err = publish_page_content_on_relay(
-            "http://127.0.0.1:9",
-            "tok",
-            "demo",
-            "public",
-            None,
-            None,
-            false,
-            None,
-            None,
-        )
+        let err = publish_page_content_on_relay(PublishPageContentOnRelayParams {
+            relay_url: "http://127.0.0.1:9",
+            token: "tok",
+            slug: "demo",
+            visibility: "public",
+            title: None,
+            note: None,
+            deploy: false,
+            directory: None,
+            files: None,
+        })
         .await
         .unwrap_err();
         assert!(err.to_string().contains("directory or files"));

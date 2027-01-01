@@ -97,7 +97,7 @@ fn apply_custom_theme(
                 return Err(conflict());
             }
         }
-        // A sync-only asset can stay in its exact slot, never move to
+        // An unavailable asset can stay in its exact slot, never move to
         // another region or silently become a new reference.
         for (path, error) in unavailable {
             if previous
@@ -308,6 +308,21 @@ impl SharedProductControlExecutor {
             .iter()
             .find(|option| option.id == option_id)
             .ok_or_else(|| format!("Unknown option for {capability_id}: {option_id}"))?;
+        let changes_themes = matches!(
+            option.handler,
+            ProductCapabilityOptionHandler::CustomTheme
+                | ProductCapabilityOptionHandler::ThemeMedia
+                | ProductCapabilityOptionHandler::ThemeIcon
+                | ProductCapabilityOptionHandler::DeleteCustomTheme
+        );
+        let previous_appearance = if changes_themes {
+            self.config_service
+                .get_config::<Value>(Some("appearance"))
+                .await
+                .ok()
+        } else {
+            None
+        };
         let applied = configure_config_backed_option(&self.config_service, option, value)
             .await?
             .ok_or_else(|| {
@@ -315,6 +330,11 @@ impl SharedProductControlExecutor {
                     "Option {capability_id}:{option_id} requires a native provider on the executing product host"
                 )
             })?;
+        if let Some(previous) = previous_appearance.as_ref() {
+            self.config_service
+                .prune_unreferenced_skin_assets(previous)
+                .await;
+        }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(json!({
             "catalogDigest": product_control_catalog()?.digest.clone(),
@@ -868,8 +888,8 @@ pub async fn configure_config_backed_option(
             continue;
         };
         if let Err(error) = required {
-            // Account sync carries the seed but leaves private files on their
-            // source device. Only a full theme edit can retain such a reference.
+            // Legacy synced themes can refer to files on another device.
+            // Only a full theme edit can retain such a reference.
             if !matches!(option.handler, ProductCapabilityOptionHandler::CustomTheme)
                 || !matches!(error, OpenBitFunError::Io(_))
             {
@@ -1250,7 +1270,7 @@ mod tests {
             "workspaceMedia":{"kind":"video","src":video},
             "navigation":{"media":image}
         });
-        // The remote seed arrives via settings sync without any host files.
+        // Older builds synced theme parameters without their files.
         assert!(configure_config_backed_option(&service, create, &synced)
             .await
             .is_err());

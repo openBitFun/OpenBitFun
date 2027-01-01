@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Exact version to release without leading 'v' (stable: 2.0.1, beta: 2.0.1-beta.1)."
+        description: "Exact version to release without leading 'v' (stable: 2.0.0-preview.3 or 2.0.1, beta: 2.0.1-beta.1)."
         required: true
         type: string
       release_channel:
@@ -79,9 +79,12 @@ jobs:
             exit 1
           fi
 
-          node --input-type=module -e \
-            "import { validateReleaseVersion } from './scripts/release-channel.mjs'; validateReleaseVersion(process.argv[1], process.argv[2]);" \
-            "${CHANNEL}" "${VERSION}"
+          # Preview builds project the tag version from the base source manifests.
+          SOURCE_VERSION="$(node --input-type=module -e '
+            import { isPreviewVersion, validateReleaseVersion } from "./scripts/release-channel.mjs";
+            const version = validateReleaseVersion(process.argv[1], process.argv[2]);
+            console.log(isPreviewVersion(version) ? version.split("-")[0] : version);
+          ' "$CHANNEL" "$VERSION")"
 
           TAG_NAME="v${VERSION}"
 
@@ -108,9 +111,6 @@ jobs:
           if [[ "${CHANNEL}" == "stable" ]]; then
             git checkout --detach "${TARGET_SHA}"
 
-            # Preview packages project the exact tag at build time, like beta.
-            SOURCE_VERSION="${VERSION}"
-            if [[ "$VERSION" == 2.0.0-preview.2 ]]; then SOURCE_VERSION=2.0.0; fi
             PKG_VERSION="$(jq -r '.version' package.json)"
             if [[ "${PKG_VERSION}" != "${SOURCE_VERSION}" ]]; then
               echo "package.json at ${TARGET_SHA} has version '${PKG_VERSION}', expected '${SOURCE_VERSION}'." >&2

@@ -772,7 +772,10 @@ mod tests {
     }
 
     extern "C" fn capture_result(ctx: *mut c_void, status: i32, data: *const u8, len: usize) {
+        // SAFETY: `ctx` is the boxed sender created for this call, and the backend invokes each
+        // callback exactly once.
         let tx = unsafe { Box::from_raw(ctx.cast::<mpsc::Sender<ResultMessage>>()) };
+        // SAFETY: the backend passes `len` readable bytes that stay valid during the callback.
         let text = unsafe { read_str(data, len) }.unwrap_or_default();
         let _ = tx.send((status, text));
     }
@@ -785,7 +788,10 @@ mod tests {
         last_seq: u64,
         closed: bool,
     ) {
+        // SAFETY: `ctx` is the boxed sender created for this call, and the backend invokes each
+        // callback exactly once.
         let tx = unsafe { Box::from_raw(ctx.cast::<mpsc::Sender<EventsMessage>>()) };
+        // SAFETY: the backend passes `len` readable bytes that stay valid during the callback.
         let text = unsafe { read_str(data, len) }.unwrap_or_default();
         let _ = tx.send((text, count, last_seq, closed));
     }

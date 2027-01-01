@@ -364,7 +364,7 @@ fn install_macos(
 ) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
 
-    std::fs::create_dir_all(&applications).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(applications).map_err(|e| e.to_string())?;
     let bundle = launcher_destination(record, applications, "app", |candidate| {
         read_record(&candidate.join("Contents/Resources/openbitfun-miniapp.json"))
             .is_ok_and(|previous| previous.launch_id == record.launch_id)
@@ -395,7 +395,7 @@ fn install_macos(
     {
         return Ok(bundle);
     }
-    let staging = tempfile::tempdir_in(&applications).map_err(|e| e.to_string())?;
+    let staging = tempfile::tempdir_in(applications).map_err(|e| e.to_string())?;
     let staged_bundle = staging.path().join("MiniApp.app");
     let contents = staged_bundle.join("Contents");
     std::fs::create_dir_all(contents.join("MacOS")).map_err(|e| e.to_string())?;
@@ -798,7 +798,7 @@ mod tests {
             if &chunks[..4] == b"ic09" {
                 assert_eq!(frame.dimensions(), (512, 512));
                 for (x, y, pixel) in frame.enumerate_pixels() {
-                    if x < 50 || x >= 462 || y < 50 || y >= 462 {
+                    if !(50..462).contains(&x) || !(50..462).contains(&y) {
                         assert_eq!(pixel.0[3], 0);
                     }
                 }

@@ -9,11 +9,11 @@ import { computed, signal } from "nsh";
 import { reloadAgentModes } from "./agentModeStore";
 import { readAgentToolMetadata, selectableToolNames as visibleToolNames, type ToolGroupMetadata } from "./agentToolGroups";
 import { getConfig, setConfig } from "./api";
-import { fleetDeviceContext, invokeCommand, invokeRawCommand } from "./bridge";
+import { backendConnection, fleetDeviceContext, invokeCommand, invokeRawCommand } from "./bridge";
 import { tr } from "./i18n";
 import { isRemoteWorkspace } from "./shared/workspaceUtils";
 import { skillsCatalogContextKey } from "./skillsCatalogStore";
-import { activeWorkspace, activeWorkspaceId, activeWorkspaceRoot, deviceContext, startQuickPromptInSession } from "./state";
+import { activeWorkspace, activeWorkspaceId, activeWorkspaceRoot, startQuickPromptInSession } from "./state";
 
 export type AgentKind = "mode" | "subagent";
 export type AgentSource = "builtin" | "user" | "project" | "external";
@@ -206,8 +206,12 @@ export const agentSourceFilter = signal<AgentSourceFilter>("all");
 export const agentSearchQuery = signal("");
 export const confirmDeleteAgentUid = signal<string | null>(null);
 export const builderOpen = signal(false);
-const inspectorScope = signal("");
-export const agentInspectorScopeCurrent = computed(() => inspectorScope() === skillsCatalogContextKey());
+type CatalogScope = { key: string; connection: ReturnType<typeof backendConnection> };
+const inspectorScope = signal<CatalogScope | null>(null);
+export const agentInspectorScopeCurrent = computed(() => {
+  const scope = inspectorScope();
+  return scope?.key === skillsCatalogContextKey() && scope.connection === backendConnection();
+});
 export const builderLoading = signal(false);
 export const builderSaving = signal(false);
 export const builderError = signal<string | null>(null);
@@ -292,18 +296,40 @@ export function effectiveToolCountForAgent(item: AgentCatalogItem): number {
 }
 
 let catalogLoadTicket = 0;
+let inspectorTicket = 0;
+let catalogScope: CatalogScope | undefined;
+
+function catalogCurrent(scope: typeof catalogScope): boolean {
+  return scope === catalogScope && scope?.key === skillsCatalogContextKey() && scope.connection === backendConnection();
+}
+
+function agentRowCurrent(item: AgentCatalogItem): boolean {
+  return catalogCurrent(catalogScope) && allCatalogAgents().includes(item);
+}
 
 export async function loadAgentsCatalog(contextKey?: string): Promise<void> {
+  const key = skillsCatalogContextKey();
+  if (contextKey !== undefined && contextKey !== key) return;
+  const connection = backendConnection();
   const ticket = ++catalogLoadTicket;
   const workspace = activeWorkspace();
   const workspaceId = workspace?.id ?? activeWorkspaceId() ?? undefined;
   const workspacePath = workspace?.rootPath || activeWorkspaceRoot() || undefined;
-  const key = contextKey ?? `local:${workspaceId ?? "none"}:${workspacePath ?? ""}`;
 
   agentsLoading.set(true);
   agentsCatalogError.set(null);
   toolCatalogError.set(null);
   confirmDeleteAgentUid.set(null);
+  if (catalogScope?.key !== key || catalogScope.connection !== connection) {
+    if (builderOpen() && !agentInspectorScopeCurrent()) closeBuilder();
+    catalogScope = { key, connection };
+    agentsLoadedKey.set(null);
+    availableModes.set([]);
+    availableSubagents.set([]);
+    agentToolNames.set([]);
+    agentToolMetadata.set(new Map());
+    agentProfileConfigs.set({});
+  }
 
   const target = fleetDeviceContext();
   const [modesRes, subagentsRes, toolsRes, profilesRes, metadataRes] = await Promise.allSettled([
@@ -320,7 +346,7 @@ export async function loadAgentsCatalog(contextKey?: string): Promise<void> {
     readAgentToolMetadata(target),
   ]);
 
-  if (ticket !== catalogLoadTicket) return;
+  if (ticket !== catalogLoadTicket || key !== skillsCatalogContextKey() || connection !== backendConnection()) return;
 
   const errors: string[] = [];
   if (modesRes.status === "fulfilled") {
@@ -370,9 +396,16 @@ export async function loadAgentsCatalog(contextKey?: string): Promise<void> {
 
   agentsLoadedKey.set(key);
   agentsLoading.set(false);
+  // The Home shortcut can open the builder before the first catalog read.
+  // Fill the pending tool selection while preserving fields typed during the read.
+  if (builderOpen() && builderLoading() && builderDraft().mode === "create" && agentInspectorScopeCurrent()) {
+    builderDraft.update(draft => ({ ...draft, tools: initialToolsFor(draft.kind) }));
+    builderLoading.set(false);
+  }
 }
 
 export async function reloadAgentsCatalog(): Promise<void> {
+  const scope = catalogScope;
   const localWorkspaceId = localAgentWorkspaceId();
   agentsNotice.set(null);
 
@@ -384,33 +417,43 @@ export async function reloadAgentsCatalog(): Promise<void> {
       ? [invokeCommand<unknown>("reload_subagents", { workspaceId: localWorkspaceId })]
       : []),
   ]);
+  if (!catalogCurrent(scope)) return;
   await loadAgentsCatalog();
+  if (!catalogCurrent(scope)) return;
   reloadAgentModes();
   if (!agentsCatalogError()) {
     agentsNotice.set(tr("agents.store.reloaded"));
   }
 }
 
-export function startThreadWithMode(modeId: string): void {
-  void startQuickPromptInSession("", modeId);
+export function startThreadWithMode(item: AgentCatalogItem): void {
+  if (agentRowCurrent(item)) void startQuickPromptInSession("", item.id);
 }
 
 export function closeBuilder(): void {
+  inspectorTicket++;
   builderOpen.set(false);
+  inspectorScope.set(null);
   builderLoading.set(false);
   builderSaving.set(false);
   builderError.set(null);
 }
 
-export function openCreateBotBuilder(defaultKind: AgentKind = "mode"): void {
-  inspectorScope.set(skillsCatalogContextKey());
-  confirmDeleteAgentUid.set(null);
+function initialToolsFor(kind: AgentKind): string[] {
   const availableTools = agentToolNames();
-  const initialTools = defaultKind === "mode"
+  return kind === "mode"
     ? availableTools.slice(0, Math.min(8, availableTools.length))
     : ["LS", "Read", "Glob", "Grep"].filter(tool => availableTools.length === 0 || availableTools.includes(tool));
+}
+
+export function openCreateBotBuilder(defaultKind: AgentKind = "mode"): void {
+  inspectorTicket++;
+  const scope = skillsCatalogContextKey();
+  const waitingForTools = !catalogCurrent(catalogScope) || agentsLoadedKey() !== scope;
+  inspectorScope.set({ key: scope, connection: backendConnection() });
+  confirmDeleteAgentUid.set(null);
   builderError.set(null);
-  builderLoading.set(false);
+  builderLoading.set(waitingForTools);
   builderSaving.set(false);
   builderDraft.set({
     mode: "create",
@@ -420,7 +463,7 @@ export function openCreateBotBuilder(defaultKind: AgentKind = "mode"): void {
     name: "",
     description: "",
     prompt: "",
-    tools: initialTools,
+    tools: waitingForTools ? [] : initialToolsFor(defaultKind),
     readonly: defaultKind === "subagent",
     model: "",
     source: "user",
@@ -440,8 +483,13 @@ export function updateBuilderDraft(patch: Partial<AgentBuilderDraft>): void {
 }
 
 export async function openAgentInspector(item: AgentCatalogItem): Promise<void> {
+  if (!agentRowCurrent(item)) return;
+  const ticket = ++inspectorTicket;
+  const connection = backendConnection();
+  const current = () => ticket === inspectorTicket && builderOpen() &&
+    connection === backendConnection() && agentInspectorScopeCurrent();
   const workspaceId = localAgentWorkspaceId();
-  inspectorScope.set(skillsCatalogContextKey());
+  inspectorScope.set({ key: skillsCatalogContextKey(), connection });
   confirmDeleteAgentUid.set(null);
   builderError.set(null);
   builderSaving.set(false);
@@ -511,7 +559,7 @@ export async function openAgentInspector(item: AgentCatalogItem): Promise<void> 
     void getConfig(`ai.agent_model_selections.subagents.builtin.${item.id}`, true)
       .then(selection => {
         const draft = builderDraft();
-        if (draft.mode !== "configure-subagent" || draft.id !== item.id) return;
+        if (!current() || draft.mode !== "configure-subagent" || draft.id !== item.id) return;
         const token = modelSelectionToToken(selection);
         initialBuiltinSubagentModel = token;
         builderDraft.update(current => ({ ...current, model: token }));
@@ -578,6 +626,7 @@ export async function openAgentInspector(item: AgentCatalogItem): Promise<void> 
         agentId: item.id,
         ...(workspaceId ? { workspaceId } : {}),
       });
+      if (!current()) return;
       const tools = readStringArray(detail, ["tools", "defaultTools"]);
       builderDraft.update(current => ({
         ...current,
@@ -595,6 +644,7 @@ export async function openAgentInspector(item: AgentCatalogItem): Promise<void> 
         subagentId: item.id,
         ...(workspaceId ? { workspaceId } : {}),
       });
+      if (!current()) return;
       const tools = readStringArray(detail, ["tools", "defaultTools"]);
       const loadedModel = item.modelIsExplicit === false ? "" : readOptionalString(detail, ["model"]) ?? model;
       initialEditModel = loadedModel;
@@ -612,9 +662,9 @@ export async function openAgentInspector(item: AgentCatalogItem): Promise<void> 
       }));
     }
   } catch (error) {
-    builderError.set(error instanceof Error ? error.message : String(error));
+    if (current()) builderError.set(error instanceof Error ? error.message : String(error));
   } finally {
-    builderLoading.set(false);
+    if (current()) builderLoading.set(false);
   }
 }
 
@@ -874,13 +924,13 @@ export async function saveBuiltinSubagentModel(): Promise<void> {
 }
 
 export async function deleteCatalogAgent(item: AgentCatalogItem): Promise<void> {
-  if (!isCustomSource(item.source)) return;
+  if (!agentRowCurrent(item) || !isCustomSource(item.source)) return;
   if (!agentCanDelete(item)) {
     agentsNotice.set(tr("agents.store.deleteRemote"));
     return;
   }
   const workspaceId = localAgentWorkspaceId();
-  const device = deviceContext();
+  const scope = catalogScope;
   agentsNotice.set(null);
   try {
     if (item.kind === "mode") {
@@ -894,7 +944,7 @@ export async function deleteCatalogAgent(item: AgentCatalogItem): Promise<void> 
         ...(workspaceId ? { workspaceId } : {}),
       });
     }
-    if (deviceContext() !== device) return;
+    if (!catalogCurrent(scope)) return;
     confirmDeleteAgentUid.set(null);
     if (builderOpen() && builderDraft().id === item.id && builderDraft().kind === item.kind) {
       closeBuilder();
@@ -903,7 +953,7 @@ export async function deleteCatalogAgent(item: AgentCatalogItem): Promise<void> 
     await loadAgentsCatalog();
     reloadAgentModes();
   } catch (error) {
-    if (deviceContext() === device) agentsNotice.set(error instanceof Error ? error.message : String(error));
+    if (catalogCurrent(scope)) agentsNotice.set(error instanceof Error ? error.message : String(error));
   }
 }
 

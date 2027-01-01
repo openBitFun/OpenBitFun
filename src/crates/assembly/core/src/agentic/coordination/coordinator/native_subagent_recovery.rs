@@ -67,18 +67,33 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// Arguments of [`ConversationCoordinator::native_child_metadata`].
+pub(super) struct NativeChildMetadataParams<'a> {
+    pub(super) session: &'a Session,
+    pub(super) agent_type: &'a str,
+    pub(super) context: &'a HashMap<String, String>,
+    pub(super) ceiling: Option<&'a PermissionRuntimeCeiling>,
+    pub(super) policy: DelegationPolicy,
+    pub(super) restrictions: &'a ToolRuntimeRestrictions,
+    pub(super) turn_index: usize,
+    pub(super) deadline: Option<Instant>,
+}
+
 impl ConversationCoordinator {
     pub(super) async fn native_child_metadata(
         &self,
-        session: &Session,
-        agent_type: &str,
-        context: &HashMap<String, String>,
-        ceiling: Option<&PermissionRuntimeCeiling>,
-        policy: DelegationPolicy,
-        restrictions: &ToolRuntimeRestrictions,
-        turn_index: usize,
-        deadline: Option<Instant>,
+        params: NativeChildMetadataParams<'_>,
     ) -> OpenBitFunResult<serde_json::Value> {
+        let NativeChildMetadataParams {
+            session,
+            agent_type,
+            context,
+            ceiling,
+            policy,
+            restrictions,
+            turn_index,
+            deadline,
+        } = params;
         let (model, binding) = self
             .execution_engine
             .resolve_model_id_for_turn(session, turn_index, None, None, ImageInputRequirement::None)

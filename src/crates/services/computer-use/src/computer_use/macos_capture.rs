@@ -83,6 +83,7 @@ unsafe extern "C" {
 /// Process-wide native workspace activation sequence. Zero means the observer
 /// has not reached the main runloop yet and must not be used for cache reuse.
 pub(super) fn activation_epoch() -> u64 {
+    // SAFETY: takes no arguments and reads an atomic counter.
     unsafe { obf_capture_activation_epoch() }
 }
 
@@ -107,10 +108,15 @@ struct CaptureSession {
 }
 // Native state is protected by NSCondition. All Rust accesses additionally use
 // CAPTURE; AppKit presentation is explicitly dispatched to the main queue.
+// SAFETY: the native object guards its state with `NSCondition`, every Rust access also goes
+// through the `CAPTURE` mutex, and AppKit work is dispatched to the main queue, so the handle is
+// not tied to a thread.
 unsafe impl Send for CaptureSession {}
 
 fn error_string(error: &[c_char]) -> String {
     // Every native error write is bounded and NUL terminated; the array starts zeroed.
+    // SAFETY: the buffer starts zeroed and every native write is bounded and NUL-terminated, so a
+    // terminator exists inside the slice.
     unsafe {
         CStr::from_ptr(error.as_ptr())
             .to_string_lossy()
@@ -158,6 +164,8 @@ impl CaptureSession {
     fn start(pid: i32, window_id: Option<u32>) -> Result<Self, String> {
         let mut error = [0; 1024];
         let generation = super::control_session::capture_token()?.generation();
+        // SAFETY: `error` is a live, writable buffer passed with its exact length; the other
+        // arguments are plain values. The returned handle is owned by this session.
         let handle = NonNull::new(unsafe {
             obf_capture_start(
                 pid,
@@ -200,6 +208,9 @@ impl CaptureSession {
         let mut length = 0;
         let (mut width, mut height, mut window_id, mut sequence) = (0, 0, 0, 0);
         let mut bounds = [0.0; 4];
+        // SAFETY: the session owns a live capture handle until it is dropped, every out-pointer
+        // refers to a live local, `bounds` has the four elements the callee writes, and `error` is
+        // a live, writable buffer passed with its exact length.
         let ok = unsafe {
             obf_capture_frame(
                 self.handle.as_ptr(),
@@ -223,10 +234,15 @@ impl CaptureSession {
             ));
         }
         if bytes.is_null() || length != width as usize * height as usize * 4 {
+            // SAFETY: `bytes` is null or the malloc buffer handed over by the frame call; `free`
+            // accepts both.
             unsafe { obf_capture_free(bytes.cast()) };
             return Err("CAPTURE_INVALID_FRAME: Invalid RGBA buffer".into());
         }
+        // SAFETY: `bytes` is non-null and the length was just checked against the frame size, so it
+        // covers the initialized RGBA buffer.
         let rgba = unsafe { std::slice::from_raw_parts(bytes, length).to_vec() };
+        // SAFETY: the pixels were copied, and this buffer was handed over by the frame call.
         unsafe { obf_capture_free(bytes.cast()) };
         Ok(CaptureFrame {
             rgba,
@@ -246,6 +262,7 @@ impl CaptureSession {
 }
 impl Drop for CaptureSession {
     fn drop(&mut self) {
+        // SAFETY: the handle came from `obf_capture_start` and is consumed exactly once, here.
         unsafe { obf_capture_stop(self.handle.as_ptr()) };
     }
 }
@@ -289,6 +306,8 @@ pub(super) fn ensure_capture(pid: i32, mut window_id: Option<u32>) -> Result<(),
         // A bad target request must not destroy a healthy stream. Resolve the
         // new target before releasing the previous one; never overlap streams.
         let mut error = [0; 1024];
+        // SAFETY: `error` is a live, writable buffer passed with its exact length; the other
+        // arguments are plain values.
         let validated_window = unsafe {
             obf_capture_validate_target(
                 pid,
@@ -309,6 +328,8 @@ pub(super) fn ensure_capture(pid: i32, mut window_id: Option<u32>) -> Result<(),
     super::control_session::capture_allowed()?;
     super::control_session::bind_target(format!("pid:{pid}/window:{}", session.window_id))?;
     session.target_revision = super::control_session::observation_scope()?.target_revision;
+    // SAFETY: the session owns a live capture handle until it is dropped, and the argument is a
+    // plain value.
     unsafe { obf_capture_bind_revision(session.handle.as_ptr(), session.target_revision) };
     if let Err(error) = session.check() {
         drop(active);
@@ -581,6 +602,8 @@ pub(super) fn window_bounds(pid: i32, window_id: u32) -> Result<[f64; 4], String
 pub(super) fn note_input(pid: i32) {
     if let Ok(active) = capture().lock() {
         if let Some(session) = active.as_ref().filter(|session| session.pid == pid) {
+            // SAFETY: the session owns a live capture handle until it is dropped, and `active`
+            // keeps the session locked.
             unsafe { obf_capture_mark_input(session.handle.as_ptr()) };
         }
     }
@@ -689,11 +712,13 @@ pub(super) fn show_pointer(gx: f64, gy: f64, click: bool) {
     }
     if let Ok(active) = capture().lock() {
         if let Some(session) = active.as_ref().filter(|s| s.check().is_ok()) {
+            // SAFETY: takes plain values only; the native side moves the drawing to the main queue.
             unsafe { obf_pointer_show(session.window_id, gx, gy, click) };
         }
     }
 }
 pub(super) fn hide_pointer() {
+    // SAFETY: takes no arguments; the native side moves the work to the main queue.
     unsafe { obf_pointer_hide() };
 }
 
@@ -710,6 +735,8 @@ extern "C" fn obf_control_native_stopped(
     let message = if reason.is_null() {
         "CAPTURE_STOPPED".into()
     } else {
+        // SAFETY: the native caller passes a non-null, NUL-terminated string that stays alive until
+        // this callback returns, and the message does not outlive it.
         unsafe { CStr::from_ptr(reason).to_string_lossy() }
     };
     super::control_session::native_stopped_target(

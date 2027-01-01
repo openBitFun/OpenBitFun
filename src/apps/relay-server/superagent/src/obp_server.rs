@@ -801,8 +801,7 @@ where
     let max_hello_record = frontends
         .limits
         .max_inbound_record_bytes
-        .min(HELLO_RECORD_MAX)
-        .max(1024);
+        .clamp(1024, HELLO_RECORD_MAX);
     loop {
         let record = read_record(reader, max_hello_record).await.ok()?;
         let message = inbound.open(&record).and_then(decode_message).ok()?;

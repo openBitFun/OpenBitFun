@@ -1,5 +1,5 @@
 {
-  "digest": "2d86d71058ee7ed4306eb559c9979ae32409e8aa9b4fab2c2311378d4bba3c1e",
+  "digest": "fd78bf068ce3adff9e38e7a1d453cc590de54b2959dde2e5e49a2db9b653b27b",
   "capabilities": [
     {
       "id": "feature.home-search",
@@ -1139,6 +1139,8 @@
         "Manage repository trust and create, bind, promote, recreate, or clean up isolated Git worktrees",
         "按文件精准暂存（Stage）、取消暂存或安全重置到指定提交",
         "Stage selected files, unstage changes, or reset to a chosen commit with safety checks",
+        "储藏未提交的改动，稍后恢复或删除",
+        "Stash uncommitted changes, then restore or drop them later",
         "结合真实改动自动拟定规范提交说明并创建 Git Commit",
         "Generate clear commit messages from actual diffs and create commits after your review",
         "查看本地与远端跟踪分支，新建特性分支、切换分支或清理已合并分支",
@@ -1166,6 +1168,10 @@
         "完成暂存、取消暂存和选定提交重置；危险参数仍经过权限与安全检查",
         "Run git add, git restore, or git reset through ExecCommand",
         "Stage, unstage, or reset to a selected commit; risky arguments still pass permission and safety checks",
+        "通过 ExecCommand 运行 git stash push、git stash list 或 git stash show",
+        "用 git stash apply 或 git stash pop 恢复；git stash drop 会丢失改动，需先确认",
+        "Run git stash push, git stash list, or git stash show through ExecCommand",
+        "Restore with git stash apply or git stash pop; git stash drop loses the changes, so confirm first",
         "通过 ExecCommand 先运行 git status 与 git diff",
         "再运行 git commit 创建经用户确认的提交",
         "Run git status and git diff through ExecCommand first",
@@ -1210,6 +1216,11 @@
           "id": "stage-reset",
           "titleZh": "按文件精准暂存（Stage）、取消暂存或安全重置到指定提交",
           "titleEn": "Stage selected files, unstage changes, or reset to a chosen commit with safety checks"
+        },
+        {
+          "id": "stash",
+          "titleZh": "储藏未提交的改动，稍后恢复或删除",
+          "titleEn": "Stash uncommitted changes, then restore or drop them later"
         },
         {
           "id": "commit",
@@ -3271,7 +3282,7 @@
         "把外观主题改成跟随系统",
         "把界面语言切成英文",
         "帮我删除之前创建的深海主题",
-        "把我上传的 MP4 设为当前主题的会话背景",
+        "把我上传的 MP4 设为当前主题的主区域背景",
         "为当前主题画一个纸飞机发送图标，把左侧栏的设置图标换成我上传的 SVG",
         "Use a graphite sidebar with a yellow cut-corner selection and a frosted tool panel with hazard stripes",
         "Create and apply an industrial skin with yellow accents, cut corners on buttons and the composer, a fine grid, hazard stripes, and a slow scan",
@@ -3280,7 +3291,7 @@
         "Set the theme to follow system appearance",
         "Change the interface language to English",
         "Delete the custom Deep Ocean theme",
-        "Use my uploaded MP4 as the chat background for the current theme",
+        "Use my uploaded MP4 as the main pane background for the current theme",
         "Draw a paper plane for the send icon and use my SVG for Settings in the navigation pane"
       ],
       "destination": {

@@ -140,18 +140,18 @@ impl ExternalHookSourceProvider for OpenCodeHookProvider {
                         plugin_label(directory.kind),
                     );
                     for directory_name in ["plugin", "plugins"] {
-                        discover_plugin_files(
-                            &layer,
+                        discover_plugin_files(DiscoverPluginFilesParams {
+                            layer: &layer,
                             directory_name,
-                            &mut remaining_files,
-                            &mut remaining_entries,
-                            &mut file_limit_reported,
-                            &mut directory_limit_reported,
-                            &mut entry_limit_reported,
-                            &mut sources,
-                            &mut entries,
-                            &mut diagnostics,
-                        )?;
+                            remaining_files: &mut remaining_files,
+                            remaining_entries: &mut remaining_entries,
+                            file_limit_reported: &mut file_limit_reported,
+                            directory_limit_reported: &mut directory_limit_reported,
+                            entry_limit_reported: &mut entry_limit_reported,
+                            sources: &mut sources,
+                            entries: &mut entries,
+                            diagnostics: &mut diagnostics,
+                        })?;
                     }
                 }
             }
@@ -322,18 +322,35 @@ fn plugin_specifier(value: &Value) -> Option<&str> {
         .filter(|value| !value.trim().is_empty())
 }
 
+/// Arguments of [`discover_plugin_files`].
+struct DiscoverPluginFilesParams<'a> {
+    layer: &'a HookLayer,
+    directory_name: &'a str,
+    remaining_files: &'a mut usize,
+    remaining_entries: &'a mut usize,
+    file_limit_reported: &'a mut bool,
+    directory_limit_reported: &'a mut bool,
+    entry_limit_reported: &'a mut bool,
+    sources: &'a mut Vec<ExternalHookSource>,
+    entries: &'a mut Vec<ExternalHookCatalogEntry>,
+    diagnostics: &'a mut Vec<ExternalSourceDiagnostic>,
+}
+
 fn discover_plugin_files(
-    layer: &HookLayer,
-    directory_name: &str,
-    remaining_files: &mut usize,
-    remaining_entries: &mut usize,
-    file_limit_reported: &mut bool,
-    directory_limit_reported: &mut bool,
-    entry_limit_reported: &mut bool,
-    sources: &mut Vec<ExternalHookSource>,
-    entries: &mut Vec<ExternalHookCatalogEntry>,
-    diagnostics: &mut Vec<ExternalSourceDiagnostic>,
+    params: DiscoverPluginFilesParams<'_>,
 ) -> Result<(), ExternalSourceProviderError> {
+    let DiscoverPluginFilesParams {
+        layer,
+        directory_name,
+        remaining_files,
+        remaining_entries,
+        file_limit_reported,
+        directory_limit_reported,
+        entry_limit_reported,
+        sources,
+        entries,
+        diagnostics,
+    } = params;
     if *remaining_entries == 0 {
         report_entry_limit(entry_limit_reported, diagnostics);
         return Ok(());

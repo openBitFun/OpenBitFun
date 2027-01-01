@@ -9,6 +9,7 @@ mod resolution;
 mod support;
 #[cfg(test)]
 mod tests;
+pub use custom::UpdateCustomSubagentDefinitionParams;
 pub(super) mod types;
 pub(super) mod visibility;
 

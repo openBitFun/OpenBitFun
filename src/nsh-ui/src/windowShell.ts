@@ -92,6 +92,30 @@ export interface BinaryFileExport {
   run(options: { title: string; fileName: string; base64: string; mimeType: string }): ReturnType<TextFileExport["run"]>;
 }
 
+export interface WindowCaptureBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface WindowCaptureOptions {
+  maxDimension?: number;
+  bounds?: WindowCaptureBounds;
+  contentBounds?: WindowCaptureBounds;
+}
+
+export interface WindowCaptureResult {
+  mimeType: string;
+  dataBase64: string;
+  width: number;
+  height: number;
+  sourceWidth: number;
+  sourceHeight: number;
+  scaleFactor: number;
+  captureMethod: string;
+}
+
 export interface WindowShell {
   /** `host-page`: the Tauri webview; `nsh-desktop`: a native NSH window; `browser`: a tab of a backend-served page; `mobile`: the phone app. */
   readonly id: "host-page" | "nsh-desktop" | "browser" | "mobile";
@@ -113,6 +137,8 @@ export interface WindowShell {
   pickDirectory(options: { title: string; defaultPath?: string }): Promise<string | null>;
   /** Native OS file open/save dialog returning local filesystem path(s), or `null` on cancel. */
   pickFileDialog?(options: FileDialogOptions): Promise<string | string[] | null>;
+  /** Captures a silent in-process PNG snapshot of the visible native desktop main window. */
+  captureWindow?(options?: WindowCaptureOptions): Promise<WindowCaptureResult>;
   /** Exports text on the device displaying the UI. */
   textFileExport?: TextFileExport;
   binaryFileExport?: BinaryFileExport;

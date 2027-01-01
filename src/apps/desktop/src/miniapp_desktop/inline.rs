@@ -147,7 +147,7 @@ async fn open(app: &HostHandle, params: Value) -> Result<Value, String> {
         .map(str::to_owned)
         .unwrap_or_else(|| crate::appearance::AppearanceConfig::miniapp_mode().into());
     let miniapp = miniapp_api::get_miniapp(
-        crate::host::State::from(app.state()),
+        app.state(),
         miniapp_api::GetMiniAppRequest {
             app_id: app_id.clone(),
             appearance_mode: Some(appearance.clone()),
@@ -189,9 +189,7 @@ async fn open(app: &HostHandle, params: Value) -> Result<Value, String> {
     }
     host.liveness_wake.notify_one();
     changed(app);
-    let locale =
-        crate::api::i18n_api::i18n_get_current_language(crate::host::State::from(app.state()))
-            .await?;
+    let locale = crate::api::i18n_api::i18n_get_current_language(app.state()).await?;
     let mut document = serde_json::to_value(&miniapp).map_err(|e| e.to_string())?;
     if let Some(object) = document.as_object_mut() {
         // The frame needs the compiled document, not the sources it came from.

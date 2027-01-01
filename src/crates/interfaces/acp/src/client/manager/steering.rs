@@ -20,6 +20,17 @@ struct SteeringResponse {
     outcome: String,
 }
 
+/// Arguments of [`AcpClientService::steer_if_running`].
+pub struct SteerIfRunningParams<'a> {
+    pub session: &'a str,
+    pub client: &'a str,
+    pub id: &'a str,
+    pub text: &'a str,
+    pub display: Option<&'a str>,
+    pub policy: Option<ChatInputSendDuringTurn>,
+    pub has_context: bool,
+}
+
 impl AcpClientService {
     /// Cold-start admission may have restored this id after the initial live
     /// steering check. Return the same outcome without publishing another event.
@@ -31,14 +42,17 @@ impl AcpClientService {
     /// A replayed steer returns its original turn without publishing twice.
     pub async fn steer_if_running(
         &self,
-        session: &str,
-        client: &str,
-        id: &str,
-        text: &str,
-        display: Option<&str>,
-        policy: Option<ChatInputSendDuringTurn>,
-        has_context: bool,
+        params: SteerIfRunningParams<'_>,
     ) -> Result<Option<(String, Option<AgenticFrontendEvent>)>, String> {
+        let SteerIfRunningParams {
+            session,
+            client,
+            id,
+            text,
+            display,
+            policy,
+            has_context,
+        } = params;
         if !self.executions.has_session(session) {
             return Ok(None);
         }

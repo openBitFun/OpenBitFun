@@ -2,7 +2,7 @@ import {
   Overlay, Scroll, Text, View, computed, effect, keymap, safeArea, signal, untracked, windowSize,
   type Align, type Bounds, type JSX, type KeyEvent, type Placement, type Point, type ViewRef, type ViewStyle,
 } from "nsh";
-import { focusPaint, lineBoxHeight, selectedRowFontWeight, sizeToken, space, surfacePaint, token, uiFontWeight, useAppearance, type UiAppearance } from "./appearance";
+import { focusPaint, lineBoxHeight, selectedRowFontWeight, sizeToken, space, SurfaceInk, surfacePaint, token, uiFontWeight, useAppearance, type UiAppearance } from "./appearance";
 import { Icon, type LibraryIconName } from "./icon";
 import { MenuConfirmItem, MenuItem, MenuList, MenuSection, MenuSeparator, popupRowInk } from "./menu";
 import {
@@ -372,6 +372,7 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
       } : undefined}
       style={[surfaceStyle()]}
     >
+      <SurfaceInk.Provider value={() => surfacePaint("menu").ink}>
       <If when={Boolean(props.sheet)}>
         <View
           {...(props.sheetMotion?.panHandlers ?? {})}
@@ -579,6 +580,7 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
           </Each>
         </View>
       </Scroll>
+      </SurfaceInk.Provider>
     </MenuList>
   );
 }

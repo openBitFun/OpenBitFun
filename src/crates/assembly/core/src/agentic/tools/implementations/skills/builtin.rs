@@ -189,7 +189,7 @@ async fn ensure_builtin_skills_installed_at(user_skills_root: &Path) -> OpenBitF
         return Err(e.into());
     }
 
-    let _install_lock = acquire_install_lock(&user_skills_root).await?;
+    let _install_lock = acquire_install_lock(user_skills_root).await?;
 
     if let Some(manifest) = read_installed_manifest(&dest_root).await? {
         if manifest.bundle_hash == builtin_skills_bundle_hash() {

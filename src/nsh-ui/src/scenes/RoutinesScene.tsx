@@ -190,14 +190,24 @@ const filterTabOptions = computed<ReadonlyArray<SegmentedTabOption<RoutineFilter
   { value: "paused", label: tr("common.paused"), accessibilityLabel: "routines-filter-paused" },
 ]);
 
-const workspaceSelectOptions = computed<ReadonlyArray<SelectDropdownOption<string>>>(() =>
-  workspaces().map(ws => ({
+const workspaceSelectOptions = computed<ReadonlyArray<SelectDropdownOption<string>>>(() => {
+  const options: SelectDropdownOption<string>[] = workspaces().map(ws => ({
     value: ws.id,
     label: ws.name || ws.rootPath,
     description: ws.rootPath,
     accessibilityLabel: `routine-workspace-option-${ws.id}`,
-  })),
-);
+  }));
+  const original = routineDraft().originalTarget?.workspace;
+  const id = original?.workspaceId ?? "";
+  if (original && !options.some(option => option.value === id)) {
+    options.push({
+      value: id,
+      label: original.workspacePath || id || tr("nav.workspaceFallback"),
+      description: original.remoteSshHost || original.remoteConnectionId || undefined,
+    });
+  }
+  return options;
+});
 
 function runMarkState(status: string | null | undefined): MarkState {
   if (status === "error") return "failed";
@@ -1246,7 +1256,7 @@ function RoutineEditorModal(props: { assistantSessions?: () => SessionSummary[] 
         {/* Target & Delivery */}
         <View style={{ gap: space.md }}>
           <If
-            when={Boolean(routineDraft().preservedTarget) && !routineDraft().assistantWorkspace}
+            when={routineDraft().originalTarget?.kind === "session" && !routineDraft().assistantWorkspace}
             else={
               <View style={{ gap: space.md }}>
                 <LibraryModalField label={tr("routines.targetDelivery")}>
@@ -1507,7 +1517,7 @@ export function RoutinesScene() {
   cleanup(subscribeRoutinesChanged());
 
   return (
-    <View style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: palette().canvas }}>
+    <View testID="task-board-scene" style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
       <CaptionDragStrip />
       <View
         onLayout={event => {

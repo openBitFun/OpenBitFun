@@ -456,7 +456,7 @@ fn media_digest(digest: &str) -> Option<&str> {
     .then_some(digest)
 }
 
-/// Syntactic checks only. A synced preference must not contain a local path,
+/// Syntactic checks only. A saved theme must not contain a local path,
 /// literal address, or URL credentials. The client controls media loading.
 fn media_url(src: &str) -> Option<String> {
     if src.chars().count() > 2048
@@ -1336,7 +1336,7 @@ mod tests {
                 appearance.set_theme_media(&id, "workspace", None).unwrap(),
                 original
             );
-            assert_eq!(appearance.generated_themes, [seed.clone()]);
+            assert_eq!(appearance.generated_themes, std::slice::from_ref(&seed));
             let restored = appearance.custom_themes().next().unwrap().skin.unwrap();
             assert!(restored.uses_image(&image("a")));
             assert!(restored.uses_video(&video("b")));

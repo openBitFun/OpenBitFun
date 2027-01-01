@@ -2,10 +2,99 @@
 //!
 //! This module provides remote file system operations using the SFTP protocol
 
-use crate::remote_ssh::types::{RemoteDirEntry, RemoteFileEntry, RemoteTreeNode};
+use crate::remote_ssh::remote_git::shell_quote_posix;
+use crate::remote_ssh::types::{
+    RemoteDirEntry, RemoteFileEntry, RemoteTreeNode, SSHCommandOptions,
+};
 use anyhow::anyhow;
+use openbitfun_services_core::filesystem::{DirectoryChain, MAX_DIRECTORY_CHAIN_LENGTH};
 use openbitfun_services_core::product_identity::hidden_data_directory;
 use std::sync::Arc;
+
+/// Bytes of quoted paths per command, well below what one SSH request may hold.
+const DIRECTORY_CHAINS_COMMAND_BYTES: usize = 16 * 1024;
+const DIRECTORY_CHAINS_TIMEOUT_MS: u64 = 20_000;
+
+/// Prints, for each argument, its chain of only-child directories, each path
+/// ended by a NUL, and one more NUL after the chain. A pattern that matches
+/// nothing stays as written and fails the existence test.
+const DIRECTORY_CHAINS_SCRIPT: &str = r#"limit=$1; shift
+for directory; do
+  current=${directory%/}; count=0
+  while [ "$count" -lt "$limit" ]; do
+    only=; entries=0
+    for entry in "$current"/* "$current"/.[!.]* "$current"/..?*; do
+      if [ -e "$entry" ] || [ -L "$entry" ]; then
+        entries=$((entries + 1)); only=$entry
+        [ "$entries" -gt 1 ] && break
+      fi
+    done
+    if [ "$entries" -ne 1 ] || [ -L "$only" ] || [ ! -d "$only" ]; then break; fi
+    printf '%s\0' "$only"
+    current=$only; count=$((count + 1))
+  done
+  printf '\0'
+done"#;
+
+/// Runs under `sh`: the login shell of the account may not be a POSIX shell.
+fn directory_chains_command(paths: &[String]) -> String {
+    let mut command = format!(
+        "sh -c {} sh {MAX_DIRECTORY_CHAIN_LENGTH}",
+        shell_quote_posix(DIRECTORY_CHAINS_SCRIPT)
+    );
+    for path in paths {
+        command.push(' ');
+        command.push_str(&shell_quote_posix(path));
+    }
+    command
+}
+
+fn directory_chain_batches(paths: &[String]) -> impl Iterator<Item = &[String]> {
+    let mut rest = paths;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let mut bytes = 0;
+        let count = rest
+            .iter()
+            .take_while(|path| {
+                bytes += shell_quote_posix(path).len() + 1;
+                bytes <= DIRECTORY_CHAINS_COMMAND_BYTES
+            })
+            .count()
+            .max(1);
+        let (batch, remaining) = rest.split_at(count);
+        rest = remaining;
+        Some(batch)
+    })
+}
+
+fn parse_directory_chains(paths: &[String], output: &str) -> anyhow::Result<Vec<DirectoryChain>> {
+    let mut chains = Vec::with_capacity(paths.len());
+    let mut directories = Vec::new();
+    for field in output.split_terminator('\0') {
+        if !field.is_empty() {
+            directories.push(field.to_string());
+            continue;
+        }
+        let Some(path) = paths.get(chains.len()) else {
+            break;
+        };
+        chains.push(DirectoryChain {
+            path: path.clone(),
+            directories: std::mem::take(&mut directories),
+        });
+    }
+    if chains.len() != paths.len() {
+        return Err(anyhow!(
+            "Remote directory chains are incomplete: {} of {} directories answered",
+            chains.len(),
+            paths.len()
+        ));
+    }
+    Ok(chains)
+}
 
 /// Names skipped when listing workspace root for system-prompt preview (still lazy: no descent).
 fn should_skip_dir_in_prompt_preview(name: &str) -> bool {
@@ -482,6 +571,39 @@ impl RemoteFileService {
         }
     }
 
+    /// The chain of only-child directories below each of `paths`, by the rules
+    /// of `read_dir`. One command answers for many directories, so an explorer
+    /// pays one round trip however many rows it shows.
+    pub async fn directory_chains(
+        &self,
+        connection_id: &str,
+        paths: &[String],
+    ) -> anyhow::Result<Vec<DirectoryChain>> {
+        let manager = self.get_manager(connection_id).await?;
+        let mut chains = Vec::with_capacity(paths.len());
+        for batch in directory_chain_batches(paths) {
+            let result = manager
+                .execute_command_with_options(
+                    connection_id,
+                    &directory_chains_command(batch),
+                    SSHCommandOptions {
+                        timeout_ms: Some(DIRECTORY_CHAINS_TIMEOUT_MS),
+                        cancellation_token: None,
+                    },
+                )
+                .await?;
+            if result.interrupted || result.timed_out || result.exit_code != 0 {
+                return Err(anyhow!(
+                    "Failed to read remote directory chains (exit code {}): {}",
+                    result.exit_code,
+                    result.stderr.trim()
+                ));
+            }
+            chains.extend(parse_directory_chains(batch, &result.stdout)?);
+        }
+        Ok(chains)
+    }
+
     /// Build a tree of remote directory structure (full walk; used by file explorer).
     pub async fn build_tree(
         &self,
@@ -874,11 +996,66 @@ fn format_permissions(mode: Option<u32>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        hidden_data_directory, remote_file_entry_from_metadata, remote_file_entry_from_stat_result,
-        remote_posix_basename, staged_upload_path,
+        directory_chain_batches, directory_chains_command, hidden_data_directory,
+        parse_directory_chains, remote_file_entry_from_metadata,
+        remote_file_entry_from_stat_result, remote_posix_basename, staged_upload_path,
     };
     use russh_sftp::client::error::Error as SftpError;
     use russh_sftp::protocol::{Status, StatusCode};
+
+    /// Runs the real command, as the SSH host would.
+    #[cfg(unix)]
+    #[test]
+    fn directory_chains_follow_only_children_and_nothing_else() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        for directory in [
+            "it's/a b/c",
+            "two/x",
+            "two/y",
+            "hidden/only",
+            "empty",
+            "linked",
+        ] {
+            std::fs::create_dir_all(root.join(directory)).unwrap();
+        }
+        std::fs::write(root.join("it's/a b/c/file"), "").unwrap();
+        std::fs::write(root.join("hidden/.keep"), "").unwrap();
+        std::os::unix::fs::symlink(root.join("two"), root.join("linked/two")).unwrap();
+        let path = |name: &str| root.join(name).to_string_lossy().to_string();
+        let paths: Vec<String> = ["it's", "two", "hidden", "empty", "linked", "missing"]
+            .map(path)
+            .to_vec();
+        let output = openbitfun_services_core::process_manager::create_command("sh")
+            .arg("-c")
+            .arg(directory_chains_command(&paths))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let chains =
+            parse_directory_chains(&paths, &String::from_utf8(output.stdout).unwrap()).unwrap();
+        assert_eq!(
+            chains[0].directories,
+            [path("it's/a b"), path("it's/a b/c")]
+        );
+        assert!(chains[1..].iter().all(|chain| chain.directories.is_empty()));
+        assert!(parse_directory_chains(&paths, "\0").is_err());
+    }
+
+    #[test]
+    fn directory_chain_batches_bound_the_command() {
+        let paths: Vec<String> = (0..500)
+            .map(|index| format!("/{}/{index}", "d".repeat(100)))
+            .collect();
+        let batches: Vec<_> = directory_chain_batches(&paths).collect();
+        assert!(batches.len() > 1);
+        assert_eq!(batches.concat(), paths);
+        assert!(batches
+            .iter()
+            .all(|batch| directory_chains_command(batch).len() < 20 * 1024));
+        let long = [format!("/{}", "x".repeat(40_000))];
+        assert_eq!(directory_chain_batches(&long).count(), 1);
+    }
 
     #[test]
     fn staged_upload_stays_beside_its_destination_directory() {
@@ -948,8 +1125,10 @@ mod tests {
 
     #[test]
     fn sftp_special_files_are_not_reported_as_regular_files() {
-        let mut attrs = russh_sftp::protocol::FileAttributes::default();
-        attrs.permissions = Some(0o010644);
+        let attrs = russh_sftp::protocol::FileAttributes {
+            permissions: Some(0o010644),
+            ..Default::default()
+        };
 
         let entry = remote_file_entry_from_metadata("/workspace/pipe", attrs);
 

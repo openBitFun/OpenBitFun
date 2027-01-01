@@ -397,7 +397,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "remote-workspace"))]
 mod remote_guard_tests {
     use super::{paste_files, PasteFilesRequest};
     use crate::service::remote_ssh::workspace_state::init_remote_workspace_manager;

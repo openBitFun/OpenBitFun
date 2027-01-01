@@ -3,6 +3,7 @@
 //! Provides safe file read/write and operations
 
 use super::error::{FileSystemError, FileSystemResult};
+use crate::bounded_fs::{read_bounded_file, BoundedFileRead};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -104,56 +105,31 @@ impl FileOperationService {
     }
 
     pub async fn read_file(&self, file_path: &str) -> FileSystemResult<FileReadResult> {
-        let path = Path::new(file_path);
+        let (size, bytes) = self.read_checked_bytes(file_path, None).await?;
+        Ok(self.decode_file(size, bytes))
+    }
 
-        self.validate_file_access(path, false).await?;
+    /// Applies the caller's byte limit before detecting text or encoding binary data.
+    pub async fn read_file_limited(
+        &self,
+        file_path: &str,
+        max_bytes: u64,
+    ) -> FileSystemResult<FileReadResult> {
+        let (size, bytes) = self.read_checked_bytes(file_path, Some(max_bytes)).await?;
+        Ok(self.decode_file(size, bytes))
+    }
 
-        let metadata = match fs::metadata(path).await {
-            Ok(metadata) => metadata,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(FileSystemError::service(format!(
-                    "File does not exist: {}",
-                    file_path
-                )));
-            }
-            Err(e) => {
-                return Err(FileSystemError::service(format!(
-                    "Failed to read file metadata: {}",
-                    e
-                )));
-            }
-        };
-
-        if metadata.is_dir() {
-            return Err(FileSystemError::service(format!(
-                "Path is a directory: {}",
-                file_path
-            )));
-        }
-
-        let file_size = metadata.len();
-        if file_size > self.max_file_size_mb * 1024 * 1024 {
-            return Err(FileSystemError::service(format!(
-                "File too large: {}MB (max: {}MB)",
-                file_size / (1024 * 1024),
-                self.max_file_size_mb
-            )));
-        }
-
-        let bytes = fs::read(path)
-            .await
-            .map_err(|e| FileSystemError::service(format!("Failed to read file: {}", e)))?;
-
+    fn decode_file(&self, file_size: u64, bytes: Vec<u8>) -> FileReadResult {
         match String::from_utf8(bytes) {
             Ok(content) => {
                 let line_count = content.lines().count();
-                Ok(FileReadResult {
+                FileReadResult {
                     content,
                     encoding: "UTF-8".to_string(),
                     size: file_size,
                     is_binary: false,
                     line_count: Some(line_count),
-                })
+                }
             }
             Err(err) => {
                 let bytes = err.into_bytes();
@@ -162,23 +138,23 @@ impl FileOperationService {
                 if is_binary {
                     use base64::Engine;
                     let engine = base64::engine::general_purpose::STANDARD;
-                    Ok(FileReadResult {
+                    FileReadResult {
                         content: engine.encode(&bytes),
                         encoding: "base64".to_string(),
                         size: file_size,
                         is_binary: true,
                         line_count: None,
-                    })
+                    }
                 } else {
                     let content = String::from_utf8_lossy(&bytes).into_owned();
                     let line_count = content.lines().count();
-                    Ok(FileReadResult {
+                    FileReadResult {
                         content,
                         encoding: "UTF-8-lossy".to_string(),
                         size: file_size,
                         is_binary: false,
                         line_count: Some(line_count),
-                    })
+                    }
                 }
             }
         }
@@ -186,6 +162,27 @@ impl FileOperationService {
 
     /// Reads the exact file bytes without text or binary-content inference.
     pub async fn read_file_bytes(&self, file_path: &str) -> FileSystemResult<Vec<u8>> {
+        self.read_checked_bytes(file_path, None)
+            .await
+            .map(|(_, bytes)| bytes)
+    }
+
+    /// A caller may narrow the configured limit. Never return a truncated prefix.
+    pub async fn read_file_bytes_limited(
+        &self,
+        file_path: &str,
+        max_bytes: u64,
+    ) -> FileSystemResult<Vec<u8>> {
+        self.read_checked_bytes(file_path, Some(max_bytes))
+            .await
+            .map(|(_, bytes)| bytes)
+    }
+
+    async fn read_checked_bytes(
+        &self,
+        file_path: &str,
+        max_bytes: Option<u64>,
+    ) -> FileSystemResult<(u64, Vec<u8>)> {
         let path = Path::new(file_path);
 
         self.validate_file_access(path, false).await?;
@@ -213,18 +210,47 @@ impl FileOperationService {
             )));
         }
 
-        let file_size = metadata.len();
-        if file_size > self.max_file_size_mb * 1024 * 1024 {
-            return Err(FileSystemError::service(format!(
-                "File too large: {}MB (max: {}MB)",
-                file_size / (1024 * 1024),
-                self.max_file_size_mb
-            )));
+        let configured_limit = self.max_file_size_mb.saturating_mul(1024 * 1024);
+        let limit = max_bytes.unwrap_or(configured_limit).min(configured_limit);
+        let too_large = |size| {
+            if let Some(max_bytes) = max_bytes.filter(|&max| size > max) {
+                FileSystemError::service(format!(
+                    "FILE_CONTENT_TOO_LARGE: File exceeds {max_bytes} bytes"
+                ))
+            } else {
+                FileSystemError::service(format!(
+                    "File too large: {}MB (max: {}MB)",
+                    size / (1024 * 1024),
+                    self.max_file_size_mb
+                ))
+            }
+        };
+        if metadata.len() > limit {
+            return Err(too_large(metadata.len()));
+        }
+        if max_bytes.is_none() {
+            let bytes = fs::read(path)
+                .await
+                .map_err(|e| FileSystemError::service(format!("Failed to read file: {e}")))?;
+            return Ok((metadata.len(), bytes));
         }
 
-        fs::read(path)
-            .await
-            .map_err(|e| FileSystemError::service(format!("Failed to read file: {}", e)))
+        // A file may grow after the stat or report no length. Probe one extra
+        // byte on the blocking pool so the actual read is bounded as well.
+        let path = path.to_owned();
+        let result = tokio::task::spawn_blocking(move || {
+            read_bounded_file(&path, usize::try_from(limit).unwrap_or(usize::MAX))
+        })
+        .await
+        .map_err(|e| FileSystemError::service(format!("File read task failed: {e}")))?
+        .map_err(|e| FileSystemError::service(format!("Failed to read file: {e}")))?;
+        match result {
+            BoundedFileRead::Content(mut bytes) => {
+                bytes.shrink_to_fit();
+                Ok((metadata.len(), bytes))
+            }
+            BoundedFileRead::TooLarge => Err(too_large(limit.saturating_add(1))),
+        }
     }
 
     /// SHA-256 (hex, lowercase) of `bytes` using the same normalization as the web editor sync check,
@@ -244,46 +270,7 @@ impl FileOperationService {
         &self,
         file_path: &str,
     ) -> FileSystemResult<String> {
-        let path = Path::new(file_path);
-
-        self.validate_file_access(path, false).await?;
-
-        let metadata = match fs::metadata(path).await {
-            Ok(metadata) => metadata,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(FileSystemError::service(format!(
-                    "File does not exist: {}",
-                    file_path
-                )));
-            }
-            Err(e) => {
-                return Err(FileSystemError::service(format!(
-                    "Failed to read file metadata: {}",
-                    e
-                )));
-            }
-        };
-
-        if metadata.is_dir() {
-            return Err(FileSystemError::service(format!(
-                "Path is a directory: {}",
-                file_path
-            )));
-        }
-
-        let file_size = metadata.len();
-        if file_size > self.max_file_size_mb * 1024 * 1024 {
-            return Err(FileSystemError::service(format!(
-                "File too large: {}MB (max: {}MB)",
-                file_size / (1024 * 1024),
-                self.max_file_size_mb
-            )));
-        }
-
-        let bytes = fs::read(path)
-            .await
-            .map_err(|e| FileSystemError::service(format!("Failed to read file: {}", e)))?;
-
+        let bytes = self.read_file_bytes(file_path).await?;
         Ok(self.editor_sync_sha256_hex_from_raw_bytes(&bytes))
     }
 
@@ -631,7 +618,11 @@ impl FileOperationService {
         Path::new(path).is_file()
     }
 
-    async fn validate_file_access(&self, path: &Path, is_write: bool) -> FileSystemResult<()> {
+    pub(super) async fn validate_file_access(
+        &self,
+        path: &Path,
+        is_write: bool,
+    ) -> FileSystemResult<()> {
         for restricted in &self.restricted_paths {
             if path.starts_with(restricted) {
                 return Err(FileSystemError::service(format!(
@@ -785,6 +776,94 @@ impl FileOperationService {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod limited_read_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_oversized_reads_without_returning_a_prefix_or_changing_other_reads() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_string_lossy();
+        let files = crate::filesystem::FileSystemService::default();
+        assert!(files
+            .read_file_bytes_limited(&path, 0)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let text = "甲\nB";
+        std::fs::write(file.path(), text).unwrap();
+        let size = text.len() as u64;
+        let exact = files.read_file_limited(&path, size).await.unwrap();
+        assert_eq!(exact.content, text);
+        assert_eq!(exact.line_count, Some(2));
+        assert_eq!(exact.size, size);
+        for error in [
+            files.read_file_limited(&path, size - 1).await.unwrap_err(),
+            files
+                .read_file_bytes_limited(&path, size - 1)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("FILE_CONTENT_TOO_LARGE"));
+        }
+        assert_eq!(files.read_file(&path).await.unwrap().content, text);
+        assert_eq!(files.read_file_bytes(&path).await.unwrap(), text.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn limited_reads_preserve_binary_and_lossy_detection_and_exact_bytes() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_string_lossy();
+        let files = FileOperationService::default();
+        for (bytes, encoding, expected) in [
+            ([0, 255], "base64", "AP8="),
+            ([b'A', 255], "UTF-8-lossy", "A\u{fffd}"),
+        ] {
+            std::fs::write(file.path(), bytes).unwrap();
+            let decoded = files.read_file_limited(&path, 2).await.unwrap();
+            assert_eq!(decoded.encoding, encoding);
+            assert_eq!(decoded.content, expected);
+            assert_eq!(
+                files.read_file_bytes_limited(&path, 2).await.unwrap(),
+                bytes
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn actual_read_limit_applies_even_when_reported_length_is_zero() {
+        let path = "/proc/self/status";
+        let files = FileOperationService::default();
+        let ordinary = files.read_file(path).await.unwrap();
+        assert_eq!(ordinary.size, 0);
+        assert!(!ordinary.content.is_empty());
+        let error = files.read_file_bytes_limited(path, 1).await.unwrap_err();
+        assert!(error.to_string().contains("FILE_CONTENT_TOO_LARGE"));
+    }
+
+    #[tokio::test]
+    async fn caller_cannot_relax_configured_access_or_size_limits() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_string_lossy();
+        std::fs::write(file.path(), b"x").unwrap();
+        let restricted = FileOperationService::new(FileOperationOptions {
+            restricted_paths: vec![file.path().to_owned()],
+            ..Default::default()
+        });
+        let error = restricted.read_file_limited(&path, 0).await.unwrap_err();
+        assert!(error.to_string().contains("Access denied"));
+
+        let small = FileOperationService::new(FileOperationOptions {
+            max_file_size_mb: 0,
+            ..Default::default()
+        });
+        let error = small.read_file_bytes_limited(&path, 1).await.unwrap_err();
+        assert!(error.to_string().contains("File too large"));
     }
 }
 

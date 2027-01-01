@@ -1,5 +1,6 @@
 use anyhow::{anyhow, bail, Context, Result};
 use clap::ValueEnum;
+use openbitfun_acp::client::PromptAgentParams;
 use openbitfun_acp::client::{
     AcpClientConfig, AcpClientInfo, AcpClientPermissionMode, AcpClientRequirementProbe,
 };
@@ -403,15 +404,15 @@ pub(crate) async fn run_external_client(
         client_id, workspace_path
     );
     let result = service
-        .prompt_agent(
+        .prompt_agent(PromptAgentParams {
             client_id,
             prompt,
-            Some(workspace_path),
-            None,
-            session_id,
-            None,
-            Some(timeout),
-        )
+            workspace_path: Some(workspace_path),
+            remote_connection_id: None,
+            openbitfun_session_id: session_id,
+            session_storage_path: None,
+            timeout_seconds: Some(timeout),
+        })
         .await
         .map_err(|error| anyhow!(error.to_string()));
 

@@ -240,7 +240,12 @@ fn delayed_read_receipts_cannot_clear_a_newer_result_and_legacy_receipts_still_w
     use openbitfun_services_core::session::apply_session_unread_completion;
     let mut current = metadata("session-a");
     let first = finished_turn("session-a", 0, TurnStatus::Completed, 20);
-    refresh_session_metadata_from_turns(&mut current, "/workspace", &[first.clone()], 20);
+    refresh_session_metadata_from_turns(
+        &mut current,
+        "/workspace",
+        std::slice::from_ref(&first),
+        20,
+    );
     let mut stale = current.clone();
     stale.unread_completion = None;
     let second = finished_turn("session-a", 1, TurnStatus::Completed, 30);

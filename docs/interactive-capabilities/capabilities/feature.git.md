@@ -38,6 +38,10 @@ Inspect diffs, stage, commit (with Amend and AI commit messages), browse branch/
   - Stage selected files, unstage changes, or reset to a chosen commit with safety checks
   - 说明：可以把不同主题的改动分批暂存拆成多次干净提交；涉及丢弃改动的 `reset` 参数会自动触发权限与安全拦截确认。
   - Why & how: Split mixed edits into clean atomic commits by staging selectively; destructive reset flags remain gated by permission checks.
+- **由专用智能体工具控制 / Delegated Agent tool** · `ExecCommand` · 储藏未提交的改动，稍后恢复或删除
+  - Stash uncommitted changes, then restore or drop them later
+  - 说明：可以带说明储藏全部或选中的文件（含未跟踪文件），查看每条储藏改了什么；恢复时如有冲突，储藏会保留。
+  - Why & how: Stash everything or selected files with a message, untracked files included, and inspect what each stash changed; a stash that conflicts when restored is kept.
 - **由专用智能体工具控制 / Delegated Agent tool** · `ExecCommand` · 结合真实改动自动拟定规范提交说明并创建 Git Commit
   - Generate clear commit messages from actual diffs and create commits after your review
   - 说明：智能体会先比对暂存内容与仓库近期提交规范生成标题和正文，并可在「设置 → 设备 → 工作区与 Git」中配置是否附带协作署名。

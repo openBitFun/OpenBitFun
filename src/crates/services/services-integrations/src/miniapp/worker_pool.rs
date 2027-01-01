@@ -176,6 +176,18 @@ pub struct JsWorkerPool {
     event_sink: Option<SharedMiniAppWorkerEventSink>,
 }
 
+/// Arguments of [`JsWorkerPool::call_with_app_dir`].
+pub struct CallWithAppDirParams<'a> {
+    pub worker_key: &'a str,
+    pub app_id: &'a str,
+    pub app_dir: &'a Path,
+    pub worker_revision: &'a str,
+    pub policy_json: &'a str,
+    pub permissions: Option<&'a NodePermissions>,
+    pub method: &'a str,
+    pub params: Value,
+}
+
 impl JsWorkerPool {
     pub fn new(
         miniapps_dir: PathBuf,
@@ -354,15 +366,18 @@ impl JsWorkerPool {
 
     pub async fn call_with_app_dir(
         &self,
-        worker_key: &str,
-        app_id: &str,
-        app_dir: &Path,
-        worker_revision: &str,
-        policy_json: &str,
-        permissions: Option<&NodePermissions>,
-        method: &str,
-        params: Value,
+        params: CallWithAppDirParams<'_>,
     ) -> MiniAppWorkerPoolResult<Value> {
+        let CallWithAppDirParams {
+            worker_key,
+            app_id,
+            app_dir,
+            worker_revision,
+            policy_json,
+            permissions,
+            method,
+            params,
+        } = params;
         let worker = self
             .get_or_spawn_with_app_dir(
                 worker_key,

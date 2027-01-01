@@ -2,6 +2,7 @@ use super::tests::test_client_connection;
 use super::*;
 use crate::client::execution::tests::Journal;
 use crate::client::execution::AcpProjectionJournal;
+use crate::client::manager::steering::SteerIfRunningParams;
 use crate::client::prompt::tests::Harness;
 use crate::client::session_options::AcpSessionConfigKind;
 use crate::client::session_persistence::{
@@ -148,15 +149,15 @@ impl TestSession {
         shown: &str,
     ) -> OpenBitFunResult<Option<serde_json::Value>> {
         self.service
-            .admit_dialog_turn(
-                CHAT,
+            .admit_dialog_turn(AdmitDialogTurnParams {
+                session: CHAT,
                 turn,
-                "opencode",
-                sent,
-                shown,
-                None,
-                Some(self.root.path()),
-            )
+                client: "opencode",
+                input: sent,
+                original_input: shown,
+                metadata: None,
+                storage: Some(self.root.path()),
+            })
             .await
             .map_err(OpenBitFunError::service)
     }
@@ -171,14 +172,16 @@ impl TestSession {
         let path = self.root.path();
         self.service
             .prompt_agent_stream(
-                "opencode",
-                text.to_owned(),
-                Some(path.display().to_string()),
-                None,
-                CHAT.into(),
-                Some(turn),
-                Some(path.into()),
-                timeout,
+                PromptAgentStreamParams {
+                    client_id: "opencode",
+                    prompt: text.to_owned(),
+                    workspace_path: Some(path.display().to_string()),
+                    remote_connection_id: None,
+                    openbitfun_session_id: CHAT.into(),
+                    admitted_turn: Some(turn),
+                    session_storage_path: Some(path.into()),
+                    timeout_seconds: timeout,
+                },
                 on_event,
             )
             .await
@@ -221,15 +224,15 @@ impl TestSession {
 
     async fn prompt(&self, text: &str) -> OpenBitFunResult<String> {
         self.service
-            .prompt_agent(
-                "opencode",
-                text.into(),
-                Some(self.root.path().display().to_string()),
-                None,
-                CHAT.into(),
-                Some(self.root.path().into()),
-                Some(10),
-            )
+            .prompt_agent(PromptAgentParams {
+                client_id: "opencode",
+                prompt: text.into(),
+                workspace_path: Some(self.root.path().display().to_string()),
+                remote_connection_id: None,
+                openbitfun_session_id: CHAT.into(),
+                session_storage_path: Some(self.root.path().into()),
+                timeout_seconds: Some(10),
+            })
             .await
     }
 }
@@ -243,7 +246,15 @@ async fn live_steer_targets_the_running_prompt_once_and_stop_still_works() -> Op
     session.admit("turn", "original").await?;
     let service = &session.service;
     let steer = |id, policy| {
-        service.steer_if_running(CHAT, "opencode", id, "follow-up", None, Some(policy), false)
+        service.steer_if_running(SteerIfRunningParams {
+            session: CHAT,
+            client: "opencode",
+            id,
+            text: "follow-up",
+            display: None,
+            policy: Some(policy),
+            has_context: false,
+        })
     };
     let (stream, ()) = tokio::join!(
         session.stream("turn", "original", None, |_| Ok(())),
@@ -345,15 +356,15 @@ async fn restart_recovers_steering_and_original_submission_receipts() -> OpenBit
                 .supports_steering
                 .store(true, Ordering::Release);
             let (result, _) = tokio::join!(
-                service.steer_if_running(
-                    CHAT,
-                    "opencode",
-                    "s",
-                    "expanded follow-up",
-                    Some("follow-up"),
-                    Some(Immediate),
-                    false
-                ),
+                service.steer_if_running(SteerIfRunningParams {
+                    session: CHAT,
+                    client: "opencode",
+                    id: "s",
+                    text: "expanded follow-up",
+                    display: Some("follow-up"),
+                    policy: Some(Immediate),
+                    has_context: false
+                }),
                 agent.reply(
                     "_session/steering",
                     json!({"result":{"outcome":"injected"}})
@@ -416,15 +427,15 @@ async fn restart_recovers_steering_and_original_submission_receipts() -> OpenBit
         .is_err());
     let (parent, event) = session
         .service
-        .steer_if_running(
-            CHAT,
-            "opencode",
-            "s",
-            "expanded follow-up",
-            Some("follow-up"),
-            Some(Immediate),
-            false,
-        )
+        .steer_if_running(SteerIfRunningParams {
+            session: CHAT,
+            client: "opencode",
+            id: "s",
+            text: "expanded follow-up",
+            display: Some("follow-up"),
+            policy: Some(Immediate),
+            has_context: false,
+        })
         .await
         .unwrap()
         .unwrap();
@@ -823,14 +834,16 @@ async fn missing_record_allows_sending_but_blocks_required_recovery() -> OpenBit
     let session = TestSession::new().await?;
     let mut agent = session.connect(None).await;
     let stream = session.service.prompt_agent_stream(
-        "opencode",
-        "edit once".into(),
-        Some(session.root.path().display().to_string()),
-        None,
-        CHAT.into(),
-        None,
-        Some(session.root.path().into()),
-        Some(10),
+        PromptAgentStreamParams {
+            client_id: "opencode",
+            prompt: "edit once".into(),
+            workspace_path: Some(session.root.path().display().to_string()),
+            remote_connection_id: None,
+            openbitfun_session_id: CHAT.into(),
+            admitted_turn: None,
+            session_storage_path: Some(session.root.path().into()),
+            timeout_seconds: Some(10),
+        },
         |_| Ok(()),
     );
     let (stopped, ()) = tokio::join!(stream, async {
@@ -912,15 +925,15 @@ async fn background_turn_survives_view_detach_and_host_restart() -> OpenBitFunRe
     let metadata = json!({"original_text":"run once"});
     let started = session
         .service
-        .admit_dialog_turn(
-            CHAT,
-            "turn-a",
-            "opencode",
-            "run once",
-            "run once",
-            Some(metadata.clone()),
-            Some(&path),
-        )
+        .admit_dialog_turn(AdmitDialogTurnParams {
+            session: CHAT,
+            turn: "turn-a",
+            client: "opencode",
+            input: "run once",
+            original_input: "run once",
+            metadata: Some(metadata.clone()),
+            storage: Some(&path),
+        })
         .await
         .unwrap()
         .unwrap();
@@ -1403,15 +1416,15 @@ async fn a_prompt_deadline_preserves_its_binding_and_unknown_outcome() -> OpenBi
     let path = session.root.path();
     session.save_history(json!({})).await?;
     let mut agent = session.connect(None).await;
-    let run = session.service.prompt_agent(
-        "opencode",
-        "edit once".into(),
-        Some(path.display().to_string()),
-        None,
-        CHAT.into(),
-        Some(path.into()),
-        Some(1),
-    );
+    let run = session.service.prompt_agent(PromptAgentParams {
+        client_id: "opencode",
+        prompt: "edit once".into(),
+        workspace_path: Some(path.display().to_string()),
+        remote_connection_id: None,
+        openbitfun_session_id: CHAT.into(),
+        session_storage_path: Some(path.into()),
+        timeout_seconds: Some(1),
+    });
     let (result, ()) = tokio::join!(run, async {
         agent
             .reply("session/new", json!({"result":{"sessionId":"original"}}))

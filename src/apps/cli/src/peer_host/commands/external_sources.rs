@@ -1,5 +1,6 @@
 //! External compatibility HostInvoke handlers for CLI Peer Host.
 
+use openbitfun_core::external_sources::ExpandExternalPromptCommandParams;
 use openbitfun_core::external_sources::{
     apply_external_source_control_action, choose_external_mcp_conflict,
     choose_external_subagent_conflict, external_source_discovery_snapshot,
@@ -648,15 +649,17 @@ pub(crate) async fn expand_external_prompt_command_command(
             .encode()
         })?;
     let response = openbitfun_core::external_sources::expand_external_prompt_command(
-        id.as_deref(),
-        &name,
-        arguments,
-        native_commands,
-        Some(&candidate_id),
-        Some(&expected_content_version),
-        expected_native_conflict_key.as_deref(),
-        expected_preference_revision,
-        shell_review_decision.as_ref(),
+        ExpandExternalPromptCommandParams {
+            workspace_id: id.as_deref(),
+            name: &name,
+            arguments,
+            native_commands,
+            expected_candidate_id: Some(&candidate_id),
+            expected_content_version: Some(&expected_content_version),
+            expected_native_conflict_key: expected_native_conflict_key.as_deref(),
+            expected_preference_revision,
+            shell_review_decision: shell_review_decision.as_ref(),
+        },
     )
     .await
     .map_err(|error| {

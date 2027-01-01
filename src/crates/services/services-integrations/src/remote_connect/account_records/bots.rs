@@ -108,14 +108,9 @@ fn should_revoke_local_on_apply(item: &RemoteItem, context: &ApplyContext) -> bo
 }
 
 /// The `bots` binding over the host's bot persistence.
+#[derive(Default)]
 pub struct BotBindingRecords {
     revocation: Option<Arc<dyn BotRevocationHook>>,
-}
-
-impl Default for BotBindingRecords {
-    fn default() -> Self {
-        Self { revocation: None }
-    }
 }
 
 impl BotBindingRecords {

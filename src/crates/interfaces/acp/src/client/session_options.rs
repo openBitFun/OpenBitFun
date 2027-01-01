@@ -469,8 +469,10 @@ mod tests {
 
     #[test]
     fn combined_metadata_distinguishes_empty_commands_from_legacy_absence() {
-        let mut options = AcpSessionOptions::default();
-        options.available_commands = Some(Vec::new());
+        let options = AcpSessionOptions {
+            available_commands: Some(Vec::new()),
+            ..AcpSessionOptions::default()
+        };
         let payload = serde_json::to_value(&options).unwrap();
         assert_eq!(payload["availableCommands"], serde_json::json!([]));
         let restored: AcpSessionOptions = serde_json::from_value(payload).unwrap();

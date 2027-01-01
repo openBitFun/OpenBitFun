@@ -21,20 +21,6 @@ pub struct FrontendWorkbenchHostRequest {
     pub arguments: Option<Value>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn old_workbench_request_round_trips_without_new_fields() {
-        let old = serde_json::json!({ "action": "prepare", "draftId": null });
-        let request: FrontendWorkbenchHostRequest = serde_json::from_value(old.clone()).unwrap();
-        assert!(request.command_id.is_none());
-        assert!(request.arguments.is_none());
-        assert_eq!(serde_json::to_value(request).unwrap(), old);
-    }
-}
-
 pub type FrontendWorkbenchFuture =
     Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'static>>;
 pub type FrontendWorkbenchHandler =
@@ -59,4 +45,18 @@ pub async fn invoke_frontend_workbench(
         );
     };
     handler(request).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_workbench_request_round_trips_without_new_fields() {
+        let old = serde_json::json!({ "action": "prepare", "draftId": null });
+        let request: FrontendWorkbenchHostRequest = serde_json::from_value(old.clone()).unwrap();
+        assert!(request.command_id.is_none());
+        assert!(request.arguments.is_none());
+        assert_eq!(serde_json::to_value(request).unwrap(), old);
+    }
 }

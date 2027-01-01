@@ -213,7 +213,7 @@ export function RemoteDesktopSurface(props: {
         gap: space.xs, borderRadius: radii.sm }}
       activeStyle={{ backgroundColor: palette().accentSoft }}>
       <Icon name={icon} size={19} color={palette().text} />
-      <Text style={{ ...textStyle("caption", { color: palette().textSecondary }), fontSize: 11, numberOfLines: 1 }}>{label}</Text>
+      <Text style={{ ...textStyle("micro", { color: palette().textSecondary }), numberOfLines: 1 }}>{label}</Text>
     </View>
   );
   const compactToolbar = () => isMobileSurface() && (compactLayout() || landscapeRail());

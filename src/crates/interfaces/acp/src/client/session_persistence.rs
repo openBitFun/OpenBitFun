@@ -43,6 +43,28 @@ pub(super) struct AcpSessionPersistence {
     pub(super) manager: PersistenceManager,
 }
 
+/// Arguments of [`AcpSessionPersistence::prepare_dialog_turn`].
+pub(super) struct PrepareDialogTurnParams<'a> {
+    pub(super) path: &'a Path,
+    pub(super) session: &'a str,
+    pub(super) turn: &'a str,
+    pub(super) client: &'a str,
+    pub(super) input: &'a str,
+    pub(super) original_input: &'a str,
+    pub(super) user_metadata: Option<Value>,
+}
+
+/// Arguments of [`AcpSessionPersistence::update_remote_session_state`].
+pub(super) struct UpdateRemoteSessionStateParams<'a> {
+    pub(super) session_storage_path: &'a Path,
+    pub(super) openbitfun_session_id: &'a str,
+    pub(super) client: &'a str,
+    pub(super) remote_session_id: &'a str,
+    pub(super) resume_strategy: &'a str,
+    pub(super) last_resume_error: Option<String>,
+    pub(super) require_record: bool,
+}
+
 impl AcpSessionPersistence {
     pub(super) fn new(path_manager: Arc<PathManager>) -> OpenBitFunResult<Self> {
         Ok(Self {
@@ -344,14 +366,17 @@ impl AcpSessionPersistence {
 
     pub(super) async fn prepare_dialog_turn(
         &self,
-        path: &Path,
-        session: &str,
-        turn: &str,
-        client: &str,
-        input: &str,
-        original_input: &str,
-        user_metadata: Option<Value>,
+        params: PrepareDialogTurnParams<'_>,
     ) -> OpenBitFunResult<Option<(DialogTurnData, bool)>> {
+        let PrepareDialogTurnParams {
+            path,
+            session,
+            turn,
+            client,
+            input,
+            original_input,
+            user_metadata,
+        } = params;
         let record = self
             .manager
             .load_session_metadata(path, session)
@@ -768,14 +793,17 @@ impl AcpSessionPersistence {
 
     pub(super) async fn update_remote_session_state(
         &self,
-        session_storage_path: &Path,
-        openbitfun_session_id: &str,
-        client: &str,
-        remote_session_id: &str,
-        resume_strategy: &str,
-        last_resume_error: Option<String>,
-        require_record: bool,
+        params: UpdateRemoteSessionStateParams<'_>,
     ) -> OpenBitFunResult<()> {
+        let UpdateRemoteSessionStateParams {
+            session_storage_path,
+            openbitfun_session_id,
+            client,
+            remote_session_id,
+            resume_strategy,
+            last_resume_error,
+            require_record,
+        } = params;
         self.update_binding(
             session_storage_path,
             openbitfun_session_id,

@@ -596,10 +596,10 @@ async fn generated_session_is_claimed_before_another_connection_can_restore_it()
     );
     allow_create.notify_one();
     match create_task.await.expect("create task") {
-        RuntimeIpcFrame::Response {
-            result: RuntimeIpcOperationResult::SessionCreated { session },
-            ..
-        } => {
+        RuntimeIpcFrame::Response { result, .. } => {
+            let RuntimeIpcOperationResult::SessionCreated { session } = *result else {
+                panic!("unexpected create response: {result:?}");
+            };
             assert_eq!(
                 session.workspace_path.as_deref(),
                 Some(expected_workspace_path.as_str())
@@ -1008,10 +1008,11 @@ async fn successful_fork_atomically_transfers_control_and_releases_the_source() 
     .await;
     assert!(matches!(
         request(&mut forker, 3, fork_operation("session-a", Some("turn-2"))).await,
-        RuntimeIpcFrame::Response {
-            result: RuntimeIpcOperationResult::SessionForked { session, .. },
-            ..
-        } if session.session_id == "session-fork"
+        RuntimeIpcFrame::Response { result, .. } if matches!(
+            &*result,
+            RuntimeIpcOperationResult::SessionForked { session, .. }
+                if session.session_id == "session-fork"
+        )
     ));
 
     expect_response(
@@ -1227,8 +1228,8 @@ async fn prune_requires_idle_current_controller_and_returns_owner_stats() {
     )
     .await;
     assert!(
-        matches!(request(&mut client, 4, prune()).await, RuntimeIpcFrame::Response {
-        result: RuntimeIpcOperationResult::SessionPruned { prune }, .. } if prune.recent_turns == 2)
+        matches!(request(&mut client, 4, prune()).await, RuntimeIpcFrame::Response { result, .. }
+            if matches!(&*result, RuntimeIpcOperationResult::SessionPruned { prune } if prune.recent_turns == 2))
     );
     expect_response(
         &mut client,
@@ -1529,16 +1530,17 @@ async fn rename_requires_the_controlled_idle_session() {
     )
     .await;
 
-    let calls = handler.calls.lock().expect("calls");
-    assert_eq!(
-        calls
-            .iter()
-            .filter(|operation| matches!(operation, RuntimeIpcOperation::RenameSession { .. }))
-            .count(),
-        1,
-        "only the controlled idle-session rename reaches the Runtime handler"
-    );
-    drop(calls);
+    {
+        let calls = handler.calls.lock().expect("calls");
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|operation| matches!(operation, RuntimeIpcOperation::RenameSession { .. }))
+                .count(),
+            1,
+            "only the controlled idle-session rename reaches the Runtime handler"
+        );
+    }
     drop(client);
     server.finish().await;
 }
@@ -1569,11 +1571,12 @@ async fn undo_can_cancel_the_controlled_active_turn_and_clears_its_projection() 
     .await;
     expect_response(&mut client, 5, rename_operation("session-a", "After undo")).await;
 
-    let calls = handler.calls.lock().expect("calls");
-    assert!(calls
-        .iter()
-        .any(|operation| matches!(operation, RuntimeIpcOperation::UndoSession { .. })));
-    drop(calls);
+    {
+        let calls = handler.calls.lock().expect("calls");
+        assert!(calls
+            .iter()
+            .any(|operation| matches!(operation, RuntimeIpcOperation::UndoSession { .. })));
+    }
     drop(client);
     server.finish().await;
 }

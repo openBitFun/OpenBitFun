@@ -133,12 +133,12 @@ fn refusal(status: StatusCode, code: &str) -> Response {
 }
 
 /// `Ok(())` when the caller may use the route.
-fn authorize(key: &CloudAgentKey, headers: &HeaderMap) -> Result<(), Response> {
+fn authorize(key: &CloudAgentKey, headers: &HeaderMap) -> Result<(), Box<Response>> {
     if key.0.is_none() {
-        return Err(StatusCode::NOT_FOUND.into_response());
+        return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
     }
     if headers.contains_key("x-forwarded-for") || headers.contains_key("x-real-ip") {
-        return Err(refusal(StatusCode::FORBIDDEN, "internal_only"));
+        return Err(Box::new(refusal(StatusCode::FORBIDDEN, "internal_only")));
     }
     let Some(presented) = headers
         .get(header::AUTHORIZATION)
@@ -146,10 +146,10 @@ fn authorize(key: &CloudAgentKey, headers: &HeaderMap) -> Result<(), Response> {
         .and_then(|value| value.strip_prefix("Bearer "))
         .filter(|value| !value.trim().is_empty())
     else {
-        return Err(refusal(StatusCode::UNAUTHORIZED, "unauthorized"));
+        return Err(Box::new(refusal(StatusCode::UNAUTHORIZED, "unauthorized")));
     };
     if !key.matches(presented) {
-        return Err(refusal(StatusCode::FORBIDDEN, "forbidden"));
+        return Err(Box::new(refusal(StatusCode::FORBIDDEN, "forbidden")));
     }
     Ok(())
 }
@@ -175,7 +175,7 @@ async fn register(
     body: axum::body::Bytes,
 ) -> Response {
     if let Err(response) = authorize(&state.key, &headers) {
-        return response;
+        return *response;
     }
     let Ok(request) = serde_json::from_slice::<RegisterRequest>(&body) else {
         return refusal(StatusCode::BAD_REQUEST, "invalid_request");
@@ -227,7 +227,7 @@ async fn unregister(
     body: axum::body::Bytes,
 ) -> Response {
     if let Err(response) = authorize(&state.key, &headers) {
-        return response;
+        return *response;
     }
     let Ok(request) = serde_json::from_slice::<UnregisterRequest>(&body) else {
         return refusal(StatusCode::BAD_REQUEST, "invalid_request");

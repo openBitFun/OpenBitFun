@@ -7,6 +7,7 @@ import { currentRepository, gitCatalog, gitTarget, groupedChanges, readGitCatalo
   repositorySnapshots, watchRepositories, type GitRepositoryEntry } from "./gitRepositories";
 import { openFile, subscribeWorkspaceFileChanges } from "./fileStore";
 import { gitLiveMode, holdGitStatusLive, renewGitStatusLive, repositoryPathKey, type GitStatusChange } from "./gitStatusLive";
+import { formatCount } from "./format";
 import { isCommandUnavailable } from "./hostCommands";
 import { tr } from "./i18n";
 import {
@@ -21,6 +22,7 @@ import { startQuickPromptInSession } from "./state";
 function invokeCommand<T>(action: string, request?: Record<string, unknown>): Promise<T> {
   return invokeBackendCommand<T>(action, request, toolFleetRoute());
 }
+export { invokeCommand as invokeGitCommand };
 
 export type GitRepoState = "idle" | "grouped" | "probing" | "trust_required" | "not_a_repository" | "trusted" | "error";
 export type GitTab = "working" | "branches" | "history" | "worktrees" | "pull-requests";
@@ -89,7 +91,7 @@ export interface GitWorktreeRow {
   isPrunable: boolean;
 }
 
-interface GitOpResult {
+export interface GitOpResult {
   success?: boolean;
   message?: string;
   error?: string;
@@ -546,7 +548,7 @@ export async function trustCurrentRepository(): Promise<void> {
       : await invokeCommand<Record<string, unknown>>("git_trust_repository", request);
     const nextState = String(outcome?.state ?? "");
     if (nextState === "trusted") {
-      gitNotice.set("Repository added to Git safe.directory");
+      gitNotice.set(tr("git.notice.safeDirectoryAdded"));
       await probeAndLoadGit(ws);
       return;
     }
@@ -777,6 +779,8 @@ interface GitDiffInvalidation {
   paths: string[] | null;
 }
 
+/** Counts content changes in the open repository, which can leave its status as it was. */
+export const gitContentRevision = signal(0);
 const pendingDiff = signal(false);
 const readingDiff = signal(false);
 let lastDiffRevision = -1;
@@ -791,6 +795,7 @@ function listenForDiffChanges(): () => void {
     if (typeof event.repositoryPath !== "string" || repositoryPathKey(event.repositoryPath) !== repositoryPathKey(repositoryRoot())) return;
     if (gitRepoState() !== "trusted" || event.revision <= lastDiffRevision) return;
     lastDiffRevision = event.revision;
+    gitContentRevision.update(count => count + 1);
     const file = selectedGitFile();
     if (!file || (event.paths !== null && (file.staged || !event.paths?.includes(file.path)))) return;
     pendingDiff.set(true);
@@ -799,6 +804,7 @@ function listenForDiffChanges(): () => void {
     const device = toolFleetRoute()?.target;
     if (device && meta.origin && device !== meta.origin) return;
     lastDiffRevision = -1;
+    gitContentRevision.update(count => count + 1);
     if (selectedGitFile()) pendingDiff.set(true);
   });
   return () => { stop(); reset(); };
@@ -923,7 +929,7 @@ export async function selectGitFile(target: SelectedGitFile): Promise<void> {
   await loadFileDiff(ws, target);
 }
 
-async function refreshAfterFileAction(ws: WorkspaceRecord, repo?: GitRepositoryEntry): Promise<void> {
+export async function refreshAfterFileAction(ws: WorkspaceRecord, repo?: GitRepositoryEntry): Promise<void> {
   if (workspaceScopeKey(ws) !== currentScopeKey) return;
   if (repo && groupedChanges()) {
     const status = await invokeCommand<GitStatus>("git_get_status", gitTarget(ws, repo));
@@ -949,7 +955,9 @@ export async function stageGitFiles(paths: string[], all = false, repo?: GitRepo
       gitError.set(res.error || res.message || "Failed to stage files");
       return;
     }
-    gitNotice.set(all ? "Staged all changes" : `Staged ${displayRepoFilePath(paths[0])}`);
+    gitNotice.set(all ? tr("git.notice.stagedAll")
+      : paths.length === 1 ? tr("git.notice.stagedFile", { path: displayRepoFilePath(paths[0]) })
+        : tr("git.notice.stagedFiles", { count: formatCount(paths.length) }));
     await refreshAfterFileAction(ws, repo);
   } catch (error) {
     gitError.set(error instanceof Error ? error.message : String(error));
@@ -975,7 +983,9 @@ export async function unstageGitFiles(paths: string[], repo?: GitRepositoryEntry
       return;
     }
     gitNotice.set(
-      paths.length === 1 ? `Unstaged ${displayRepoFilePath(paths[0])}` : `Unstaged ${paths.length} files`,
+      paths.length === 1
+        ? tr("git.notice.unstagedFile", { path: displayRepoFilePath(paths[0]) })
+        : tr("git.notice.unstagedFiles", { count: paths.length }),
     );
     await refreshAfterFileAction(ws, repo);
   } catch (error) {
@@ -1062,7 +1072,7 @@ export async function generateAiCommitMessage(): Promise<void> {
       return;
     }
     gitCommitMessage.set(composed.trim());
-    gitNotice.set("Generated commit message with AI");
+    gitNotice.set(tr("git.notice.generatedCommitMessage"));
   } catch (error) {
     if (scope !== draftKey()) return;
     gitError.set(error instanceof Error ? error.message : String(error));
@@ -1094,10 +1104,61 @@ export async function commitStagedChanges(): Promise<void> {
     }
     gitCommitMessage.set("");
     gitCommitAmend.set(false);
-    gitNotice.set("Committed changes");
+    gitNotice.set(tr("git.notice.committed"));
     await refreshGitAll(ws, probeTicket);
   } catch (error) {
     gitError.set(error instanceof Error ? error.message : String(error));
+  } finally {
+    gitActionBusy.set(false);
+  }
+}
+
+/**
+ * Commits, then pushes. The host reports the two steps apart, so a commit that
+ * was made is never offered again because the push after it failed.
+ */
+export async function commitAndPushStagedChanges(): Promise<void> {
+  const ws = activeWorkspace();
+  const draft = gitCommitMessage();
+  const message = draft.trim();
+  const amend = gitCommitAmend();
+  if (!ws || !message || gitActionBusy()) return;
+  const scope = draftKey();
+  gitActionBusy.set(true);
+  gitError.set("");
+  gitNotice.set("");
+  try {
+    const res = await invokeCommand<GitOpResult & {
+      data?: { committed?: boolean; pushed?: boolean; published?: boolean; remote?: string; branch?: string };
+    }>("git_commit_and_push", { ...gitTarget(ws), message, amend, noVerify: false });
+    const committed = res?.data?.committed === true;
+    if (scope !== draftKey()) {
+      if (committed && drafts.get(scope) === draft) drafts.delete(scope);
+      return;
+    }
+    const failure = res?.success === false ? res.error || res.message || "" : "";
+    if (!committed) {
+      gitError.set(failure || tr("git.commitPush.failed"));
+      return;
+    }
+    // A slow push can finish while the user is composing their next commit.
+    if (gitCommitMessage() === draft && gitCommitAmend() === amend) {
+      gitCommitMessage.set("");
+      gitCommitAmend.set(false);
+    }
+    await refreshGitAll(ws, probeTicket);
+    if (scope !== draftKey()) return;
+    if (res?.success === false) {
+      gitError.set(tr("git.commitPush.pushFailed", { reason: failure || tr("git.push.failed") }));
+    } else {
+      gitNotice.set(res?.data?.published
+        ? tr("git.commitPush.published", { branch: res.data.branch ?? "", remote: res.data.remote ?? "" })
+        : tr("git.commitPush.done"));
+    }
+  } catch (error) {
+    if (scope !== draftKey()) return;
+    gitError.set(isCommandUnavailable(error, "git_commit_and_push")
+      ? tr("git.commitPush.hostOutdated") : error instanceof Error ? error.message : String(error));
   } finally {
     gitActionBusy.set(false);
   }
@@ -1118,7 +1179,7 @@ export async function pullCurrentBranch(): Promise<void> {
       gitError.set(res.error || res.message || "Pull failed");
       return;
     }
-    gitNotice.set(res?.message || "Pulled latest changes");
+    gitNotice.set(res?.message || tr("git.notice.pulled"));
     await refreshGitAll(ws, probeTicket);
   } catch (error) {
     gitError.set(error instanceof Error ? error.message : String(error));
@@ -1237,7 +1298,7 @@ export async function checkoutGitBranch(branchName: string): Promise<void> {
       );
       return;
     }
-    gitNotice.set(`Checked out ${localName}`);
+    gitNotice.set(tr("git.notice.checkedOut", { branch: localName }));
     await refreshGitAll(ws, probeTicket);
   } catch (error) {
     gitError.set(error instanceof Error ? error.message : String(error));
@@ -1637,12 +1698,6 @@ export function setCommitAmend(next: boolean): void {
     const last = gitCommits()[0];
     if (last?.message) gitCommitMessage.set(last.message.trim());
   }
-}
-
-export function toggleCheckedGitPath(path: string): void {
-  checkedGitPaths.update(current =>
-    checkedGitPathSet().has(path) ? current.filter(item => item !== path) : [...current, path],
-  );
 }
 
 /** Drops `paths` from the batch selection in one pass. */

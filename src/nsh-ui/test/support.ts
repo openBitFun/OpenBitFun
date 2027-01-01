@@ -1251,7 +1251,8 @@ const SETTINGS_DESCRIPTOR: Record<string, Record<string, unknown>> = {
 export function createBackend(options: BackendOptions = {}): Backend {
   let accountSyncStatus: Record<string, unknown> | null =
     options.accountSync === undefined
-      ? { enabled: true, phase: "synced", pending: 0, peers: 1, peersOnline: 1, active: true, groups: ["preferences", "permissions"] }
+      ? { enabled: true, phase: "synced", pending: 0, peers: 1, peersOnline: 1, active: true,
+        themesDeviceLocal: true, groups: ["preferences", "permissions"] }
       : options.accountSync;
   const calls: BackendCall[] = [];
   // features (wave 5): what the presentation surface reported back.
@@ -4326,10 +4327,9 @@ export async function openSession(app: ShellNavigator, title: string, options: {
 /** Selects one of the tool tabs in the session's side pane. */
 export async function openSessionToolTab(app: ShellNavigator, tab: "files" | "git" | "terminal" | "browser" | "whiteboard"): Promise<void> {
   if (!app.shows("id:aux-pane-header")) await app.press("id:session-tools-toggle");
-  if (app.shows("id:aux-tab-picker")) {
-    const labels = { files: "Files", git: "Changes", terminal: "Terminal", browser: "Browser", whiteboard: "Whiteboard" };
-    await app.press("id:aux-tab-picker");
-    await app.press(`role:listbox >> label:${labels[tab]}`);
+  if (!app.shows(`aux-tab-${tab}`)) {
+    await app.press("id:aux-tab-more");
+    await app.press(`aux-tab-more-${tab}`);
   } else {
     await app.press(`aux-tab-${tab}`);
   }

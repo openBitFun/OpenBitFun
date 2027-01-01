@@ -25,6 +25,8 @@ mod skills;
 mod snapshot;
 mod soft;
 mod ssh;
+#[cfg(test)]
+mod ssh_workspace_live_tests;
 mod system;
 mod terminal;
 mod terminal_profiles;
@@ -207,7 +209,7 @@ pub(crate) fn dispatch<'a>(
         "get_configs" => Box::pin(config::get_configs(args)),
         "get_image_generation_providers" => Box::pin(config::get_image_generation_providers()),
         "test_image_generation_service" => Box::pin(config::test_image_generation_service(args)),
-        "set_config" => Box::pin(config::set_config(state, args)),
+        "set_config" => Box::pin(config::set_config(args)),
         "export_config" => Box::pin(config::export_config()),
         "import_config" => Box::pin(config::import_config(args)),
         "get_global_config_status" => Box::pin(config::get_global_config_status()),
@@ -384,7 +386,7 @@ pub(crate) fn dispatch<'a>(
         | "bot_channel_import_handoff"
         | "bot_channel_run_turn" => Box::pin(bots::dispatch(command, args)),
         "terminal_execute" => Box::pin(terminal::execute(args)),
-        "terminal_create" => Box::pin(terminal::create(state, args)),
+        "terminal_create" => Box::pin(terminal::create(args)),
         "terminal_write" => Box::pin(terminal::write(args)),
         "terminal_resize" => Box::pin(terminal::resize(args)),
         "terminal_close" => Box::pin(terminal::close(args)),
@@ -409,6 +411,11 @@ pub(crate) fn dispatch<'a>(
         "get_directory_children" | "explorer_get_children" => {
             Box::pin(filesystem::get_directory_children(&state.filesystem_service, &state.workspace_service, args))
         }
+        "get_directory_chains" => {
+            Box::pin(filesystem::get_directory_chains(&state.filesystem_service, &state.workspace_service, args))
+        }
+        "get_document_outline" => Box::pin(filesystem::get_document_outline(args)),
+        "build_search_tree" => Box::pin(filesystem::build_search_tree(args)),
         "get_directory_children_paginated" | "explorer_get_children_paginated" => {
             Box::pin(filesystem::get_directory_children_paginated(&state.filesystem_service, &state.workspace_service, args))
         }
@@ -631,6 +638,14 @@ pub(crate) fn dispatch<'a>(
         | "git_discard_files"
         | "git_reset_to_commit"
         | "git_commit_and_checkout"
+        | "git_get_change_overview"
+        | "git_stage_lines"
+        | "git_commit_and_push"
+        | "git_list_stashes"
+        | "git_get_stash_files"
+        | "git_stash_push"
+        | "git_stash_apply"
+        | "git_stash_drop"
         | "git_cherry_pick"
         | "git_cherry_pick_abort"
         | "git_cherry_pick_continue"
@@ -912,6 +927,9 @@ pub(crate) const HANDLED_COMMANDS: &[&str] = &[
     "workspace_file_upload",
     "html_preview_read_resource",
     "get_directory_children",
+    "get_directory_chains",
+    "get_document_outline",
+    "build_search_tree",
     "get_directory_children_paginated",
     "get_file_tree",
     "explorer_get_children",
@@ -1141,6 +1159,14 @@ pub(crate) const HANDLED_COMMANDS: &[&str] = &[
     "git_discard_files",
     "git_reset_to_commit",
     "git_commit_and_checkout",
+    "git_get_change_overview",
+    "git_stage_lines",
+    "git_commit_and_push",
+    "git_list_stashes",
+    "git_get_stash_files",
+    "git_stash_push",
+    "git_stash_apply",
+    "git_stash_drop",
     "git_cherry_pick",
     "git_cherry_pick_abort",
     "git_cherry_pick_continue",

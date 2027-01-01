@@ -213,11 +213,13 @@ fn read_xml(
 }
 
 fn decode_utf16(bytes: &[u8], little: bool) -> Result<String, DocumentConversionError> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err(malformed("incomplete UTF-16 manifest"));
     }
     let units = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             if little {
                 u16::from_le_bytes([pair[0], pair[1]])

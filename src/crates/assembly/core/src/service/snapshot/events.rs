@@ -291,22 +291,27 @@ impl SnapshotEventEmitter for SnapshotEmitterAdapter {
 }
 
 /// Global event emitter
-static mut GLOBAL_EVENT_EMITTER: Option<Arc<tokio::sync::RwLock<SnapshotEmitterAdapter>>> = None;
+static GLOBAL_EVENT_EMITTER: std::sync::RwLock<
+    Option<Arc<tokio::sync::RwLock<SnapshotEmitterAdapter>>>,
+> = std::sync::RwLock::new(None);
 
 /// Initializes the global event emitter.
 pub fn initialize_snapshot_event_emitter(emitter: Arc<dyn EventEmitter>) {
-    unsafe {
-        GLOBAL_EVENT_EMITTER = Some(Arc::new(tokio::sync::RwLock::new(
-            SnapshotEmitterAdapter::new(Some(emitter)),
-        )));
-    }
+    let adapter = Arc::new(tokio::sync::RwLock::new(SnapshotEmitterAdapter::new(Some(
+        emitter,
+    ))));
+    *GLOBAL_EVENT_EMITTER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(adapter);
     info!("Snapshot global event emitter initialized");
 }
 
 /// Gets the global event emitter.
-#[allow(static_mut_refs)]
 pub fn get_event_emitter() -> Option<Arc<tokio::sync::RwLock<SnapshotEmitterAdapter>>> {
-    unsafe { GLOBAL_EVENT_EMITTER.clone() }
+    GLOBAL_EVENT_EMITTER
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// Helper: emits an event.

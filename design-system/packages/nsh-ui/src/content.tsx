@@ -1,6 +1,6 @@
 import { cleanup, computed, createAnimatedValue, effect, Image, lifecycle, reduceMotion, Scroll, signal, Text, View,
   type AnimatedNode, type ImageProps, type JSX, type ScrollProps, type ScrollRef, type StyleProp, type TextStyle, type ViewProps, type ViewStyle } from "nsh";
-import { ink, sizeToken, space, surfacePaint, TextLabel, token, useAppearance, uiFontWeight } from "./appearance";
+import { ink, sizeToken, space, SurfaceInk, surfacePaint, TextLabel, token, useAppearance, uiFontWeight } from "./appearance";
 import { desktopWheelLineHeight, MOTION_EASE_OUT_BEZIER } from "./motion";
 import { cardFrameStyle } from "./surfaces";
 import { resolveTooltipElement } from "./tooltipBubble";
@@ -53,12 +53,15 @@ export function AvatarGroup(props: { children: JSX.Element; label?: string; over
 export function Card(props: { appearance?: "raised" | "subtle" | "plain"; padding?: number; gap?: number;
   radius?: number; border?: "default" | "subtle" | "none"; clip?: boolean;
   children?: JSX.Element; style?: SurfaceStyle; testID?: string; label?: string }) {
+  const parentInk = SurfaceInk();
   return <View testID={props.testID} accessibilityLabel={props.label} style={[{ minWidth: 0, padding: props.padding ?? sizeToken("layout.card.paddingMd"),
     gap: props.gap ?? sizeToken("layout.card.gapMd"),
     ...cardFrameStyle({ radius: props.radius, surface: props.appearance === "plain" ? "transparent" : props.appearance,
       border: props.border ?? (props.appearance === "plain" ? "none" : "subtle"), style: props.style }),
     overflow: props.clip ? "hidden" : undefined,
-  }, props.style]}>{props.children}</View>;
+  }, props.style]}>
+    <SurfaceInk.Provider value={() => props.appearance === "plain" ? parentInk() : undefined}>{props.children}</SurfaceInk.Provider>
+  </View>;
 }
 
 export function CardHeader(props: { title?: string; description?: string; leading?: JSX.Element; action?: JSX.Element;

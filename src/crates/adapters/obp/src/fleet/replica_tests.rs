@@ -328,6 +328,84 @@ fn each_collection_has_its_own_budget() {
 }
 
 #[test]
+fn retired_settings_are_migrated_before_offline_writes_can_be_resent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replica.json");
+    let legacy = json!({
+        "deviceId": "laptop",
+        "records": [
+            {"collection": "settings", "id": "appearance.selection", "value": "custom-local",
+             "hlc": {"wallMs": 0}},
+            {"collection": "settings", "id": "appearance.generated_themes",
+             "value": [{"name": "Local"}], "hlc": {"wallMs": 1}},
+            {"collection": "settings", "id": "appearance.future", "value": true,
+             "hlc": {"wallMs": 2}}
+        ],
+        "undelivered": [["settings", "appearance.selection"], ["settings", "appearance.future"]]
+    });
+    std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let upgraded = AccountReplica::open("laptop", Some(path.clone()));
+    let pending = upgraded.undelivered();
+    assert_eq!(pending.len(), 3);
+    for key in ["appearance.selection", "appearance.generated_themes"] {
+        let mark = pending.iter().find(|record| record.id == key).unwrap();
+        assert!(mark.is_tombstone() && !mark.hlc.is_seed());
+        assert!(upgraded.put("settings", key, json!("new")).is_err());
+        assert!(upgraded.seed("settings", key, json!("new")).is_err());
+    }
+    assert_eq!(value(&upgraded, "appearance.future"), Some(json!(true)));
+    let disk: ReplicaFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(disk.records, pending);
+    let reopened = AccountReplica::open("laptop", Some(path));
+    assert_eq!(reopened.undelivered(), pending);
+}
+
+#[tokio::test]
+async fn retired_settings_converge_with_an_older_peer_without_relaying_the_value() {
+    let network = Arc::new(Network::default());
+    let (legacy, _) = device(&network, "old");
+    let (current, sync) = device(&network, "new");
+    // Model an older peer's live record, bypassing the new local write policy.
+    let record = ReplicaRecord {
+        collection: "settings".into(),
+        id: "appearance.generated_themes".into(),
+        value: Some(json!([{"name": "Local"}])),
+        hlc: Hlc {
+            wall_ms: now_ms() + 1000,
+            counter: 3,
+            device_id: "old".into(),
+        },
+        blobs: vec![BlobRef {
+            hash: AccountReplica::blob_hash(b"local"),
+            bytes: 5,
+        }],
+    };
+    legacy.store(&mut legacy.lock(), record.clone()).unwrap();
+    legacy
+        .put("settings", "appearance.content_width", json!(880))
+        .unwrap();
+    legacy.put("other", &record.id, json!(true)).unwrap();
+    sync.exchange("old").await.unwrap();
+    let mark = current.get("settings", &record.id).unwrap();
+    assert!(mark.is_tombstone() && mark.blobs.is_empty() && mark.hlc > record.hlc);
+    assert_eq!(
+        value(&current, "appearance.content_width"),
+        Some(json!(880))
+    );
+    assert_eq!(
+        current.get("other", &record.id).unwrap().value,
+        Some(json!(true))
+    );
+    assert_eq!(legacy.digest(), current.digest());
+    assert!(current.undelivered().is_empty());
+    assert!(current.merge(vec![record]).is_empty());
+    let (joined, joining) = device(&network, "joined");
+    joining.exchange("new").await.unwrap();
+    assert_eq!(joined.get("settings", &mark.id).as_ref(), Some(&mark));
+    assert_eq!(joined.digest(), legacy.digest());
+}
+
+#[test]
 fn the_file_round_trips_and_an_old_or_foreign_file_is_tolerated() {
     let dir = tempfile::tempdir().unwrap();
     let path = replica_path(dir.path(), "email-1");

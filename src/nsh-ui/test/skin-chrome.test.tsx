@@ -104,3 +104,26 @@ test("search uses the picker and an auxiliary tab inherits its pane ink and fill
   await app.keyboard.press("escape");
   await app.waitFor("global-search-dialog", { state: "gone" });
 });
+
+test("painted dialogs propagate contrasting ink to body copy and hide the retired settings icon picker", async () => {
+  const lightDialog: CustomTheme = {
+    ...theme, id: "custom-light-dialog", label: "BrightModal", canDelete: true, canSetIcons: true, canImportLocalMedia: true,
+    skin: {
+      ...base,
+      controls: {
+        dialog: { shape: "rounded", background: "#ffffff", foreground: "#121418" },
+      },
+    },
+  };
+  const backend = createBackend({ configs: { appearance: { selection: lightDialog.id, custom_themes: [lightDialog] } } });
+  const app = await open("../App.tsx", { ...desktop, host: { handlers: backend.handlers } });
+  await app.press("Settings");
+  await app.press("nav-settings-page-appearance");
+  await app.waitFor("id:appearance-delete-" + lightDialog.id);
+  expect(app.shows("id:appearance-icons-" + lightDialog.id)).toBe(false);
+  await app.press("id:appearance-delete-" + lightDialog.id);
+  await app.waitFor("id:appearance-delete-confirm");
+  expect(app.spanStyle("text:This will delete “BrightModal” from this device only.").color).toBe("#121418ff");
+  await app.press("id:appearance-delete-cancel");
+  await app.waitFor("id:appearance-delete-confirm", { state: "gone" });
+});

@@ -120,13 +120,33 @@ impl MCPServerManager {
     pub async fn start_server(&self, server_id: &str) -> OpenBitFunResult<()> {
         let _operation_guard = self.try_begin_persisted_server_operation(server_id)?;
         let _lifecycle_guard = self.persisted_lifecycle.read().await;
-        self.start_server_with_external_token(server_id, None).await
+        // An explicit start resets any prior auto-reconnect exhaustion/backoff.
+        self.clear_reconnect_state(server_id).await;
+        self.start_server_with_options(server_id, None, true).await
+    }
+
+    /// Starts a server during an automated reconnect attempt without immediately
+    /// clearing exponential backoff (which resets only after the connection stays stable).
+    pub(super) async fn start_server_for_reconnect(&self, server_id: &str) -> OpenBitFunResult<()> {
+        let _operation_guard = self.try_begin_persisted_server_operation(server_id)?;
+        let _lifecycle_guard = self.persisted_lifecycle.read().await;
+        self.start_server_with_options(server_id, None, false).await
     }
 
     pub(super) async fn start_server_with_external_token(
         &self,
         server_id: &str,
         expected_external_start_token: Option<Arc<()>>,
+    ) -> OpenBitFunResult<()> {
+        self.start_server_with_options(server_id, expected_external_start_token, true)
+            .await
+    }
+
+    async fn start_server_with_options(
+        &self,
+        server_id: &str,
+        expected_external_start_token: Option<Arc<()>>,
+        clear_reconnect_on_success: bool,
     ) -> OpenBitFunResult<()> {
         self.start_reconnect_monitor_if_needed();
         info!("Starting MCP server: id={}", server_id);
@@ -161,21 +181,26 @@ impl MCPServerManager {
                 data_dir: crate::infrastructure::try_get_path_manager_arc()?.user_data_dir(),
             },
         };
-        let connection = match self
-            .runtime
-            .start_process(&config, start_context)
-            .await
-            .inspect_err(|error| {
+        let connection = match self.runtime.start_process(&config, start_context).await {
+            Ok(MCPProcessStartOutcome::AlreadyRunning) => {
+                warn!("MCP server already running: id={}", server_id);
+                return Ok(());
+            }
+            Ok(MCPProcessStartOutcome::Started { connection }) => connection,
+            Err(error) => {
                 error!(
                     "Failed to start MCP server runtime: id={} error={}",
                     server_id, error
                 );
-            })? {
-            MCPProcessStartOutcome::AlreadyRunning => {
-                warn!("MCP server already running: id={}", server_id);
-                return Ok(());
+                if matches!(
+                    MCPServerStartFailure::classify(&error.to_string()),
+                    MCPServerStartFailure::CommandUnavailable
+                        | MCPServerStartFailure::WorkingDirectoryUnavailable
+                ) {
+                    self.runtime.mark_reconnect_exhausted(server_id).await;
+                }
+                return Err(error.into());
             }
-            MCPProcessStartOutcome::Started { connection } => connection,
         };
         let external_workspace_scope = self
             .ephemeral_workspace_scopes
@@ -195,6 +220,7 @@ impl MCPServerManager {
                 .await
                 .contains_key(server_id),
         ) {
+            let _ = self.runtime.stop_process(server_id).await;
             return Err(OpenBitFunError::Configuration(format!(
                 "External MCP server was retired during startup: {}",
                 server_id
@@ -203,6 +229,7 @@ impl MCPServerManager {
         if let Some(expected_token) = expected_external_start_token.as_ref() {
             let start_tokens = self.ephemeral_start_tokens.read().await;
             if !external_start_token_is_current(start_tokens.get(server_id), expected_token) {
+                let _ = self.runtime.stop_process(server_id).await;
                 return Err(OpenBitFunError::Configuration(format!(
                     "External MCP server startup was superseded: {}",
                     server_id
@@ -213,6 +240,10 @@ impl MCPServerManager {
         self.runtime
             .add_connection(server_id.to_string(), connection.clone())
             .await;
+
+        // Clear any stale tools from an earlier connection before publishing the new set
+        // so old MCPToolWrapper instances cannot retain dead MCPConnection references.
+        Self::unregister_mcp_tools(server_id).await;
 
         match self
             .register_mcp_tools(server_id, &config.name, connection.clone())
@@ -230,7 +261,7 @@ impl MCPServerManager {
                     config.name, server_id, e
                 );
                 if external_workspace_scope.is_some() {
-                    self.runtime.remove_connection(server_id).await;
+                    let _ = self.runtime.stop_process(server_id).await;
                     return Err(e);
                 }
             }
@@ -252,7 +283,9 @@ impl MCPServerManager {
         }
 
         info!("MCP server started successfully: id={}", server_id);
-        self.clear_reconnect_state(server_id).await;
+        if clear_reconnect_on_success {
+            self.clear_reconnect_state(server_id).await;
+        }
         Ok(())
     }
 
@@ -314,6 +347,7 @@ impl MCPServerManager {
         info!("Restarting MCP server: id={}", server_id);
         self.runtime_server_config(server_id).await?;
         self.ensure_registered(server_id).await?;
+        self.clear_reconnect_state(server_id).await;
         self.stop_server_unlocked(server_id).await?;
         self.start_server_with_external_token(server_id, None).await
     }
@@ -569,6 +603,7 @@ impl MCPServerManager {
         info!("Shutting down all MCP servers");
 
         let _lifecycle_guard = self.persisted_lifecycle.write().await;
+        self.stop_reconnect_monitor().await;
         for (_, cancelled) in self.ephemeral_retirements.write().await.drain() {
             cancelled.store(true, Ordering::Release);
         }

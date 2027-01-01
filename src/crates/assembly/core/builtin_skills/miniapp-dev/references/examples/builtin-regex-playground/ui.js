@@ -60,6 +60,8 @@ const I18N = {
     library: '常用模式',
     cheatsheet: '速查',
     statusReady: '就绪',
+    statusLoading: '正在读取草稿…',
+    retryRead: '读取失败，重试',
     statusError: '语法错误',
     statusNoMatch: '无匹配',
     statusHits: (n) => `命中 ${n} 处`,
@@ -133,6 +135,8 @@ const I18N = {
     library: '常用模式',
     cheatsheet: '速查',
     statusReady: '就緒',
+    statusLoading: '正在讀取草稿…',
+    retryRead: '讀取失敗，重試',
     statusError: '語法錯誤',
     statusNoMatch: '無匹配',
     statusHits: (n) => `命中 ${n} 處`,
@@ -207,6 +211,8 @@ const I18N = {
     library: 'Pattern library',
     cheatsheet: 'Cheatsheet',
     statusReady: 'Ready',
+    statusLoading: 'Loading draft…',
+    retryRead: 'Read failed. Retry',
     statusError: 'Syntax error',
     statusNoMatch: 'No match',
     statusHits: (n) => `${n} match${n === 1 ? '' : 'es'}`,
@@ -289,14 +295,38 @@ const state = {
 
 // ── Init ─────────────────────────────────────────────
 async function init() {
-  if (dom.statusPill) dom.statusPill.textContent = ui('statusReady');
   applyStaticI18n();
-  buildLibrary();
   buildCheatsheet();
-  bindFlags();
   bindEditorSync();
-  await restore();
+  // Until we know the other fields, there is no complete draft to hand
+  // the host if this document is closed. Keep retry outside the editor.
+  const layout = document.querySelector('main');
+  const controls = layout.querySelectorAll('input, textarea, button.flag, #btn-clear');
+  layout.setAttribute('inert', '');
+  for (const control of controls) control.disabled = true;
+  for (;;) {
+    dom.statusPill.className = 'status status--idle';
+    dom.statusPill.textContent = ui('statusLoading');
+    try {
+      await restore();
+      break;
+    } catch {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'status status--err';
+      retry.textContent = ui('retryRead');
+      dom.statusPill.replaceWith(retry);
+      await new Promise(resolve => retry.addEventListener('click', resolve, { once: true }));
+      retry.replaceWith(dom.statusPill);
+    }
+  }
+  layout.removeAttribute('inert');
+  for (const control of controls) control.disabled = false;
+  buildLibrary();
+  bindFlags();
   bindPersistence();
+  if (earlyEdits) updateInputs(earlyEdits);
+  earlyEdits = null;
   recompute();
   exposeAgentControls();
   if (window.app && typeof window.app.onLocaleChange === 'function') {
@@ -394,8 +424,7 @@ function stepActiveMatch(delta) {
 }
 
 async function restore() {
-  let saved = null;
-  try { saved = await app.storage.get('regex-state'); } catch (_e) { /* ignore */ }
+  const saved = await app.storage.get('regex-state');
   if (saved && typeof saved === 'object') {
     dom.pattern.value = typeof saved.pattern === 'string' ? saved.pattern : '';
     if (typeof saved.text === 'string') dom.testText.value = saved.text;
@@ -409,17 +438,32 @@ async function restore() {
   }
 }
 
-let saveInputs = () => {};
+// A slow host can finish restoring after the user has started typing. Reapply
+// just the edited fields, keeping all other values from storage.
+let earlyEdits = null;
+let saveInputs = patch => { earlyEdits = { ...earlyEdits, ...patch }; };
 
 function bindPersistence() {
-  saveInputs = debounce(() => {
-    app.storage.set('regex-state', {
-      pattern: dom.pattern.value,
-      text: dom.testText.value,
-      replacement: dom.replaceInput.value,
-      flags: Array.from(state.flags),
-    }).catch(() => {});
-  }, 350);
+  // Hand each turn's draft to the host even while the previous reply is
+  // pending. Only the host outlives a document closed without pagehide.
+  let scheduled = false;
+  saveInputs = () => {
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      app.call('storage.set', {
+        key: 'regex-state',
+        coalesce: true,
+        value: {
+          pattern: dom.pattern.value,
+          text: dom.testText.value,
+          replacement: dom.replaceInput.value,
+          flags: Array.from(state.flags),
+        },
+      }).catch(() => {});
+    });
+  };
 }
 
 // UI and Agent operations share the live fields and the same recompute/save
@@ -447,7 +491,7 @@ function updateInputs(patch) {
   }
   if (Object.keys(patch).some((key) => key !== 'replacement')) recompute();
   else renderReplace();
-  saveInputs();
+  saveInputs(patch);
 }
 
 function applyPattern(id) {
@@ -504,14 +548,6 @@ function exposeAgentControls() {
       return { applied: true, state: observeBusinessState() };
     },
   });
-}
-
-function debounce(fn, delay) {
-  let t = null;
-  return (...args) => {
-    if (t) clearTimeout(t);
-    t = setTimeout(() => fn(...args), delay);
-  };
 }
 
 // ── Compile + match ──────────────────────────────────

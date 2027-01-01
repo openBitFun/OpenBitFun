@@ -336,7 +336,7 @@ test("the picker accepts large media, rejects empty or unsupported files and dis
   expect(app.enabled(save)).toBe(true);
   state.theme = { ...theme, canSetMedia: undefined, canDelete: true };
   await app.host.send("openbitfun.event", {
-    event: "account://settings-applied", payload: { keys: ["appearance.generated_themes"] },
+    event: "agentic://openbitfun-control-applied", payload: { capabilityId: "setting.application.appearance", optionId: "custom-theme" },
   });
   await app.waitFor("id:appearance-delete-" + theme.id);
   expect(app.shows(edit)).toBe(false);

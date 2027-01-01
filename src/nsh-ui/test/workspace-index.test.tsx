@@ -48,13 +48,17 @@ test("Files follows the active index task without measuring storage", async () =
   expect(calls.every(call => call.workspaceId === "workspace-1" && !call.includeStorage)).toBe(true);
 });
 
-test("A small repository does not keep showing the initial probe after the policy decision", async () => {
+test("Files identifies the small repository count as the last auto-index check", async () => {
   const { app } = await launch({
     repoStatus: { phase: "preparing", workspaceProbePending: true },
     autoIndex: { decision: "belowThreshold", indexableFiles: 8, threshold: 2000 },
   });
   await openToolScene(app, "files");
-  await app.waitFor("8 files · Auto-indexing starts at 2,000");
+  const message = "Last check found 8 indexable files · Auto-indexing starts at 2,000";
+  await app.waitFor(message);
+  const label = app.layout(message)!;
+  const menu = app.layout("file-actions-menu")!;
+  expect(label.x + label.width).toBeLessThanOrEqual(menu.x + menu.width + 1);
 });
 
 test("Files does not query or open an index when disabled", async () => {
@@ -69,7 +73,7 @@ test("Settings builds below the threshold, rebuilds, and confirms clearing only 
     ...missing, autoIndex: { decision: "belowThreshold", indexableFiles: 75, threshold: 2000 },
   });
   await settings();
-  await app.waitFor("75 files · Auto-indexing starts at 2,000");
+  await app.waitFor("Last check found 75 indexable files · Auto-indexing starts at 2,000");
   await app.waitFor("This workspace uses 1.0 KB · Total 4.0 KB / 2 GiB");
   await app.press("workspace-index-build");
   await app.waitFor("Indexing · 240 / 2,000");

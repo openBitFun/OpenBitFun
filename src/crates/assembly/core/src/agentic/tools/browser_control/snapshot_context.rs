@@ -44,88 +44,6 @@ pub(super) fn parse_snapshot_result(result: &Value) -> Result<Value, String> {
     Ok(parsed)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn actual_dom_shape_falls_back_past_empty_labels_and_retains_refs() {
-        let mut value = json!({"url":"https://example.test", "elements":[
-            {"ref":"@e1", "tag":"button", "ariaLabel":"", "placeholder":"", "text":"保存", "scope":"shadow", "frame_path":"iframe[0]", "backend_node_id":42},
-            {"ref":"@e2", "tag":"input", "ariaLabel":null, "placeholder":" Search ", "text":"", "value":"current query", "disabled":true},
-            {"ref":"@e3", "tag":"input", "ariaLabel":"  ", "placeholder":"", "text":"", "name":"email", "checked":false}
-        ], "offscreen_count":3, "cross_origin_frames":1});
-        let originals = value["elements"].clone();
-        attach_snapshot_text(&mut value);
-        let text = value["snapshot"].as_str().unwrap();
-        for expected in [
-            "保存",
-            "Search",
-            "email",
-            "current query",
-            "[disabled]",
-            "checked=false",
-            "scope=shadow",
-            "iframe[0]",
-            "3 more",
-            "1 cross-origin",
-        ] {
-            assert!(text.contains(expected), "missing {expected}: {text}");
-        }
-        assert_eq!(value["elements"], originals);
-        for element in originals.as_array().unwrap() {
-            assert_eq!(value["refs"][element["ref"].as_str().unwrap()], *element);
-        }
-    }
-
-    #[test]
-    fn malformed_snapshot_is_an_error_but_empty_page_is_valid() {
-        for value in [
-            json!({}),
-            json!({"result":{"value":"bad"}}),
-            json!({"result":{"value":"{}"}}),
-            json!({"result":{"value":"{\"elements\":[{\"ref\":\"@e1\"},{\"ref\":\"@e1\"}]}"}}),
-        ] {
-            assert!(parse_snapshot_result(&value).is_err());
-        }
-        assert!(parse_snapshot_result(&json!({"result":{"value":"{\"elements\":[]}"}})).is_ok());
-    }
-
-    #[test]
-    #[ignore = "run through scripts/test-browser-snapshot.mjs with a real Chromium payload"]
-    fn real_browser_snapshot_survives_rust_presentation() {
-        let path = std::env::var("OPENBITFUN_BROWSER_SNAPSHOT_FIXTURE")
-            .expect("real browser fixture path");
-        let source = std::fs::read_to_string(path).unwrap();
-        let mut parsed = parse_snapshot_result(&json!({"result":{"value":source}})).unwrap();
-        let elements = parsed["elements"].clone();
-        attach_snapshot_text(&mut parsed);
-        let text = parsed["snapshot"].as_str().unwrap();
-        for expected in [
-            "保存",
-            "Search label",
-            "current query",
-            "[disabled]",
-            "checked=true",
-            "Nested",
-            "Shadow frame",
-        ] {
-            assert!(
-                text.contains(expected),
-                "missing actual browser context {expected}: {text}"
-            );
-        }
-        assert!(!parsed.to_string().contains("must-not-appear"));
-        assert_eq!(
-            parsed["refs"].as_object().unwrap().len(),
-            elements.as_array().unwrap().len()
-        );
-        for element in elements.as_array().unwrap() {
-            assert_eq!(parsed["refs"][element["ref"].as_str().unwrap()], *element);
-        }
-    }
-}
-
 pub(super) fn attach_snapshot_text(parsed: &mut Value) {
     let Some(elements) = parsed.get("elements").and_then(|v| v.as_array()) else {
         return;
@@ -241,5 +159,87 @@ pub(super) fn attach_snapshot_text(parsed: &mut Value) {
     if let Some(obj) = parsed.as_object_mut() {
         obj.insert("snapshot".to_string(), json!(lines.join("\n")));
         obj.insert("refs".to_string(), json!(refs));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actual_dom_shape_falls_back_past_empty_labels_and_retains_refs() {
+        let mut value = json!({"url":"https://example.test", "elements":[
+            {"ref":"@e1", "tag":"button", "ariaLabel":"", "placeholder":"", "text":"保存", "scope":"shadow", "frame_path":"iframe[0]", "backend_node_id":42},
+            {"ref":"@e2", "tag":"input", "ariaLabel":null, "placeholder":" Search ", "text":"", "value":"current query", "disabled":true},
+            {"ref":"@e3", "tag":"input", "ariaLabel":"  ", "placeholder":"", "text":"", "name":"email", "checked":false}
+        ], "offscreen_count":3, "cross_origin_frames":1});
+        let originals = value["elements"].clone();
+        attach_snapshot_text(&mut value);
+        let text = value["snapshot"].as_str().unwrap();
+        for expected in [
+            "保存",
+            "Search",
+            "email",
+            "current query",
+            "[disabled]",
+            "checked=false",
+            "scope=shadow",
+            "iframe[0]",
+            "3 more",
+            "1 cross-origin",
+        ] {
+            assert!(text.contains(expected), "missing {expected}: {text}");
+        }
+        assert_eq!(value["elements"], originals);
+        for element in originals.as_array().unwrap() {
+            assert_eq!(value["refs"][element["ref"].as_str().unwrap()], *element);
+        }
+    }
+
+    #[test]
+    fn malformed_snapshot_is_an_error_but_empty_page_is_valid() {
+        for value in [
+            json!({}),
+            json!({"result":{"value":"bad"}}),
+            json!({"result":{"value":"{}"}}),
+            json!({"result":{"value":"{\"elements\":[{\"ref\":\"@e1\"},{\"ref\":\"@e1\"}]}"}}),
+        ] {
+            assert!(parse_snapshot_result(&value).is_err());
+        }
+        assert!(parse_snapshot_result(&json!({"result":{"value":"{\"elements\":[]}"}})).is_ok());
+    }
+
+    #[test]
+    #[ignore = "run through scripts/test-browser-snapshot.mjs with a real Chromium payload"]
+    fn real_browser_snapshot_survives_rust_presentation() {
+        let path = std::env::var("OPENBITFUN_BROWSER_SNAPSHOT_FIXTURE")
+            .expect("real browser fixture path");
+        let source = std::fs::read_to_string(path).unwrap();
+        let mut parsed = parse_snapshot_result(&json!({"result":{"value":source}})).unwrap();
+        let elements = parsed["elements"].clone();
+        attach_snapshot_text(&mut parsed);
+        let text = parsed["snapshot"].as_str().unwrap();
+        for expected in [
+            "保存",
+            "Search label",
+            "current query",
+            "[disabled]",
+            "checked=true",
+            "Nested",
+            "Shadow frame",
+        ] {
+            assert!(
+                text.contains(expected),
+                "missing actual browser context {expected}: {text}"
+            );
+        }
+        assert!(!parsed.to_string().contains("must-not-appear"));
+        assert_eq!(
+            parsed["refs"].as_object().unwrap().len(),
+            elements.as_array().unwrap().len()
+        );
+        for element in elements.as_array().unwrap() {
+            assert_eq!(parsed["refs"][element["ref"].as_str().unwrap()], *element);
+        }
     }
 }

@@ -1,5 +1,7 @@
 use super::super::test_support::{register_test_background_task, test_coordinator};
 use super::super::BackgroundSubagentWaitMode;
+use crate::agentic::WaitForBackgroundSubagentOutcomesParams;
+use crate::agentic::WaitForBackgroundSubagentOutcomesWithSelectionParams;
 use std::time::Duration;
 
 #[tokio::test]
@@ -21,15 +23,15 @@ async fn background_subagent_outcome_is_consumed_only_by_agent_wait() {
         .await;
 
     let result = coordinator
-        .wait_for_background_subagent_outcomes(
-            "parent-session",
-            std::slice::from_ref(&registered.bg_task_id),
-            BackgroundSubagentWaitMode::All,
-            Duration::from_millis(10),
-            "wait-turn-1",
-            None,
-            None,
-        )
+        .wait_for_background_subagent_outcomes(WaitForBackgroundSubagentOutcomesParams {
+            parent_session_id: "parent-session",
+            bg_task_ids: std::slice::from_ref(&registered.bg_task_id),
+            wait_mode: BackgroundSubagentWaitMode::All,
+            timeout: Duration::from_millis(10),
+            delivered_parent_dialog_turn_id: "wait-turn-1",
+            cancellation_token: None,
+            round_injection_preemption_token: None,
+        })
         .await
         .expect("AgentWait should collect the completed outcome");
 
@@ -41,15 +43,15 @@ async fn background_subagent_outcome_is_consumed_only_by_agent_wait() {
     assert!(result.pending_bg_task_ids.is_empty());
 
     let second = coordinator
-        .wait_for_background_subagent_outcomes(
-            "parent-session",
-            std::slice::from_ref(&registered.bg_task_id),
-            BackgroundSubagentWaitMode::All,
-            Duration::from_millis(10),
-            "wait-turn-2",
-            None,
-            None,
-        )
+        .wait_for_background_subagent_outcomes(WaitForBackgroundSubagentOutcomesParams {
+            parent_session_id: "parent-session",
+            bg_task_ids: std::slice::from_ref(&registered.bg_task_id),
+            wait_mode: BackgroundSubagentWaitMode::All,
+            timeout: Duration::from_millis(10),
+            delivered_parent_dialog_turn_id: "wait-turn-2",
+            cancellation_token: None,
+            round_injection_preemption_token: None,
+        })
         .await
         .expect("a consumed outcome should not be delivered twice");
     assert_eq!(second.status.as_str(), "completed");
@@ -78,14 +80,16 @@ async fn agent_wait_returns_valid_results_and_missing_id_diagnostics_together() 
 
     let result = coordinator
         .wait_for_background_subagent_outcomes_with_selection(
-            "parent-session",
-            &[registered.bg_task_id.clone(), "bg-missing".to_string()],
-            false,
-            BackgroundSubagentWaitMode::All,
-            Duration::from_millis(10),
-            "wait-turn",
-            None,
-            None,
+            WaitForBackgroundSubagentOutcomesWithSelectionParams {
+                parent_session_id: "parent-session",
+                bg_task_ids: &[registered.bg_task_id.clone(), "bg-missing".to_string()],
+                select_all_when_empty: false,
+                wait_mode: BackgroundSubagentWaitMode::All,
+                timeout: Duration::from_millis(10),
+                delivered_parent_dialog_turn_id: "wait-turn",
+                cancellation_token: None,
+                round_injection_preemption_token: None,
+            },
         )
         .await
         .expect("a missing ID should not prevent collecting valid results");
@@ -110,14 +114,16 @@ async fn agent_wait_timeout_keeps_missing_id_diagnostics_with_pending_ids() {
 
     let result = coordinator
         .wait_for_background_subagent_outcomes_with_selection(
-            "parent-session",
-            &[pending.bg_task_id.clone(), "bg-missing".to_string()],
-            false,
-            BackgroundSubagentWaitMode::All,
-            Duration::from_millis(1),
-            "wait-turn",
-            None,
-            None,
+            WaitForBackgroundSubagentOutcomesWithSelectionParams {
+                parent_session_id: "parent-session",
+                bg_task_ids: &[pending.bg_task_id.clone(), "bg-missing".to_string()],
+                select_all_when_empty: false,
+                wait_mode: BackgroundSubagentWaitMode::All,
+                timeout: Duration::from_millis(1),
+                delivered_parent_dialog_turn_id: "wait-turn",
+                cancellation_token: None,
+                round_injection_preemption_token: None,
+            },
         )
         .await
         .expect("a missing ID should not prevent waiting for valid pending IDs");
@@ -144,15 +150,15 @@ async fn agent_wait_without_task_ids_collects_unconsumed_session_outcomes() {
         .await;
 
     let result = coordinator
-        .wait_for_background_subagent_outcomes(
-            "parent-session",
-            &[],
-            BackgroundSubagentWaitMode::Any,
-            Duration::from_millis(10),
-            "wait-turn",
-            None,
-            None,
-        )
+        .wait_for_background_subagent_outcomes(WaitForBackgroundSubagentOutcomesParams {
+            parent_session_id: "parent-session",
+            bg_task_ids: &[],
+            wait_mode: BackgroundSubagentWaitMode::Any,
+            timeout: Duration::from_millis(10),
+            delivered_parent_dialog_turn_id: "wait-turn",
+            cancellation_token: None,
+            round_injection_preemption_token: None,
+        })
         .await
         .expect("AgentWait should collect a prior-turn outcome in the same session");
 
@@ -186,15 +192,15 @@ async fn agent_wait_all_times_out_with_returned_partial_results() {
         .await;
 
     let result = coordinator
-        .wait_for_background_subagent_outcomes(
-            "parent-session",
-            &[],
-            BackgroundSubagentWaitMode::All,
-            Duration::from_millis(1),
-            "wait-turn-1",
-            None,
-            None,
-        )
+        .wait_for_background_subagent_outcomes(WaitForBackgroundSubagentOutcomesParams {
+            parent_session_id: "parent-session",
+            bg_task_ids: &[],
+            wait_mode: BackgroundSubagentWaitMode::All,
+            timeout: Duration::from_millis(1),
+            delivered_parent_dialog_turn_id: "wait-turn-1",
+            cancellation_token: None,
+            round_injection_preemption_token: None,
+        })
         .await
         .expect("all selector timeout should return partial results");
 
@@ -204,15 +210,15 @@ async fn agent_wait_all_times_out_with_returned_partial_results() {
     assert_eq!(result.pending_bg_task_ids, vec![pending_task.bg_task_id]);
 
     let retry = coordinator
-        .wait_for_background_subagent_outcomes(
-            "parent-session",
-            std::slice::from_ref(&completed_task.bg_task_id),
-            BackgroundSubagentWaitMode::All,
-            Duration::from_millis(10),
-            "wait-turn-2",
-            None,
-            None,
-        )
+        .wait_for_background_subagent_outcomes(WaitForBackgroundSubagentOutcomesParams {
+            parent_session_id: "parent-session",
+            bg_task_ids: std::slice::from_ref(&completed_task.bg_task_id),
+            wait_mode: BackgroundSubagentWaitMode::All,
+            timeout: Duration::from_millis(10),
+            delivered_parent_dialog_turn_id: "wait-turn-2",
+            cancellation_token: None,
+            round_injection_preemption_token: None,
+        })
         .await
         .expect("returned results should be consumed");
     assert_eq!(retry.status.as_str(), "completed");
@@ -242,15 +248,15 @@ async fn agent_wait_any_returns_partial_results_after_debounce() {
         .await;
 
     let result = coordinator
-        .wait_for_background_subagent_outcomes(
-            "parent-session",
-            &[],
-            BackgroundSubagentWaitMode::Any,
-            Duration::from_secs(6),
-            "wait-turn",
-            None,
-            None,
-        )
+        .wait_for_background_subagent_outcomes(WaitForBackgroundSubagentOutcomesParams {
+            parent_session_id: "parent-session",
+            bg_task_ids: &[],
+            wait_mode: BackgroundSubagentWaitMode::Any,
+            timeout: Duration::from_secs(6),
+            delivered_parent_dialog_turn_id: "wait-turn",
+            cancellation_token: None,
+            round_injection_preemption_token: None,
+        })
         .await
         .expect("any selector should return after the result debounce");
 
@@ -290,29 +296,29 @@ async fn cancelled_agent_wait_keeps_collected_outcomes_available() {
         pending_task.bg_task_id.clone(),
     ];
     let error = coordinator
-        .wait_for_background_subagent_outcomes(
-            "parent-session",
-            &requested_task_ids,
-            BackgroundSubagentWaitMode::All,
-            Duration::from_secs(10),
-            "cancelled-wait-turn",
-            Some(&cancellation),
-            None,
-        )
+        .wait_for_background_subagent_outcomes(WaitForBackgroundSubagentOutcomesParams {
+            parent_session_id: "parent-session",
+            bg_task_ids: &requested_task_ids,
+            wait_mode: BackgroundSubagentWaitMode::All,
+            timeout: Duration::from_secs(10),
+            delivered_parent_dialog_turn_id: "cancelled-wait-turn",
+            cancellation_token: Some(&cancellation),
+            round_injection_preemption_token: None,
+        })
         .await
         .expect_err("cancelled AgentWait should not return a partial result");
     assert!(error.to_string().contains("AgentWait was cancelled"));
 
     let retry = coordinator
-        .wait_for_background_subagent_outcomes(
-            "parent-session",
-            std::slice::from_ref(&completed_task.bg_task_id),
-            BackgroundSubagentWaitMode::All,
-            Duration::from_millis(10),
-            "retry-wait-turn",
-            None,
-            None,
-        )
+        .wait_for_background_subagent_outcomes(WaitForBackgroundSubagentOutcomesParams {
+            parent_session_id: "parent-session",
+            bg_task_ids: std::slice::from_ref(&completed_task.bg_task_id),
+            wait_mode: BackgroundSubagentWaitMode::All,
+            timeout: Duration::from_millis(10),
+            delivered_parent_dialog_turn_id: "retry-wait-turn",
+            cancellation_token: None,
+            round_injection_preemption_token: None,
+        })
         .await
         .expect("a cancelled wait must not consume the completed outcome");
 
@@ -332,15 +338,15 @@ async fn agent_wait_timeout_keeps_background_outcome_pending_without_follow_up()
     .await;
 
     let result = coordinator
-        .wait_for_background_subagent_outcomes(
-            "parent-session",
-            std::slice::from_ref(&registered.bg_task_id),
-            BackgroundSubagentWaitMode::All,
-            Duration::from_millis(1),
-            "wait-turn",
-            None,
-            None,
-        )
+        .wait_for_background_subagent_outcomes(WaitForBackgroundSubagentOutcomesParams {
+            parent_session_id: "parent-session",
+            bg_task_ids: std::slice::from_ref(&registered.bg_task_id),
+            wait_mode: BackgroundSubagentWaitMode::All,
+            timeout: Duration::from_millis(1),
+            delivered_parent_dialog_turn_id: "wait-turn",
+            cancellation_token: None,
+            round_injection_preemption_token: None,
+        })
         .await
         .expect("AgentWait timeout should be returned normally");
 
@@ -363,15 +369,15 @@ async fn steered_agent_wait_returns_pending_tasks_without_cancelling_them() {
     preemption.cancel();
 
     let result = coordinator
-        .wait_for_background_subagent_outcomes(
-            "parent-session",
-            std::slice::from_ref(&registered.bg_task_id),
-            BackgroundSubagentWaitMode::All,
-            Duration::from_secs(10),
-            "steered-wait-turn",
-            None,
-            Some(&preemption),
-        )
+        .wait_for_background_subagent_outcomes(WaitForBackgroundSubagentOutcomesParams {
+            parent_session_id: "parent-session",
+            bg_task_ids: std::slice::from_ref(&registered.bg_task_id),
+            wait_mode: BackgroundSubagentWaitMode::All,
+            timeout: Duration::from_secs(10),
+            delivered_parent_dialog_turn_id: "steered-wait-turn",
+            cancellation_token: None,
+            round_injection_preemption_token: Some(&preemption),
+        })
         .await
         .expect("steering should end AgentWait normally");
 
@@ -406,15 +412,15 @@ async fn steered_agent_wait_returns_and_consumes_available_partial_results() {
     preemption.cancel();
 
     let result = coordinator
-        .wait_for_background_subagent_outcomes(
-            "parent-session",
-            &[],
-            BackgroundSubagentWaitMode::All,
-            Duration::from_secs(10),
-            "steered-wait-turn",
-            None,
-            Some(&preemption),
-        )
+        .wait_for_background_subagent_outcomes(WaitForBackgroundSubagentOutcomesParams {
+            parent_session_id: "parent-session",
+            bg_task_ids: &[],
+            wait_mode: BackgroundSubagentWaitMode::All,
+            timeout: Duration::from_secs(10),
+            delivered_parent_dialog_turn_id: "steered-wait-turn",
+            cancellation_token: None,
+            round_injection_preemption_token: Some(&preemption),
+        })
         .await
         .expect("steering should return collected outcomes");
 
@@ -424,15 +430,15 @@ async fn steered_agent_wait_returns_and_consumes_available_partial_results() {
     assert_eq!(result.pending_bg_task_ids, vec![pending_task.bg_task_id]);
 
     let retry = coordinator
-        .wait_for_background_subagent_outcomes(
-            "parent-session",
-            std::slice::from_ref(&completed_task.bg_task_id),
-            BackgroundSubagentWaitMode::All,
-            Duration::from_millis(10),
-            "retry-wait-turn",
-            None,
-            None,
-        )
+        .wait_for_background_subagent_outcomes(WaitForBackgroundSubagentOutcomesParams {
+            parent_session_id: "parent-session",
+            bg_task_ids: std::slice::from_ref(&completed_task.bg_task_id),
+            wait_mode: BackgroundSubagentWaitMode::All,
+            timeout: Duration::from_millis(10),
+            delivered_parent_dialog_turn_id: "retry-wait-turn",
+            cancellation_token: None,
+            round_injection_preemption_token: None,
+        })
         .await
         .expect("a steered wait should consume returned outcomes");
     assert_eq!(retry.status.as_str(), "completed");

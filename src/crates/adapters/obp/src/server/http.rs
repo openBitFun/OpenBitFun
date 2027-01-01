@@ -202,7 +202,7 @@ pub(crate) fn router(server: Arc<ObpServer>, kind: ListenerKind) -> Router {
 
 async fn miniapp_frame_html(State(state): State<ListenerState>, headers: HeaderMap) -> Response {
     if let Err(response) = state.check_host(&headers) {
-        return response;
+        return *response;
     }
     let mut response = (StatusCode::OK, MINIAPP_FRAME_HTML).into_response();
     let res_headers = response.headers_mut();
@@ -279,7 +279,7 @@ fn page(status: StatusCode, title: &str, message: &str) -> Response {
     response
 }
 
-fn header_str<'a>(headers: &'a HeaderMap, name: header::HeaderName) -> Option<&'a str> {
+fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
@@ -328,7 +328,7 @@ fn direct_loopback(kind: &ListenerKind, peer: Option<SocketAddr>, headers: &Head
 impl ListenerState {
     /// Local listener answers only to loopback names (and private/LAN IP
     /// literals when `allow_lan` is enabled) to block DNS rebinding.
-    fn check_host(&self, headers: &HeaderMap) -> Result<(), Response> {
+    fn check_host(&self, headers: &HeaderMap) -> Result<(), Box<Response>> {
         let ListenerKind::Loopback { port, allow_lan } = self.kind else {
             return Ok(());
         };
@@ -347,7 +347,7 @@ impl ListenerState {
             "OBP local request with a foreign Host refused: host={}",
             host
         );
-        Err(problem(
+        Err(Box::new(problem(
             StatusCode::MISDIRECTED_REQUEST,
             "bad_host",
             if allow_lan {
@@ -355,11 +355,11 @@ impl ListenerState {
             } else {
                 "this listener only answers to 127.0.0.1 or localhost"
             },
-        ))
+        )))
     }
 
     /// A browser request must come from this listener's own origin.
-    fn check_origin(&self, headers: &HeaderMap) -> Result<(), Response> {
+    fn check_origin(&self, headers: &HeaderMap) -> Result<(), Box<Response>> {
         let Some(origin) = header_str(headers, header::ORIGIN) else {
             // Non-browser clients send no Origin; they authenticate by header.
             return Ok(());
@@ -374,11 +374,11 @@ impl ListenerState {
                 origin,
                 expected
             );
-            Err(problem(
+            Err(Box::new(problem(
                 StatusCode::FORBIDDEN,
                 "bad_origin",
                 "cross-origin requests are refused",
-            ))
+            )))
         }
     }
 
@@ -465,10 +465,10 @@ async fn upgrade(
             .await;
     }
     if let Err(response) = state.check_host(&headers) {
-        return response;
+        return *response;
     }
     if let Err(response) = state.check_origin(&headers) {
-        return response;
+        return *response;
     }
     let Some(scope) = state.authenticate(&headers) else {
         return problem(
@@ -528,10 +528,10 @@ async fn upgrade(
 /// upgrade (browsers hide the upgrade response).
 async fn session(State(state): State<ListenerState>, headers: HeaderMap) -> Response {
     if let Err(response) = state.check_host(&headers) {
-        return response;
+        return *response;
     }
     if let Err(response) = state.check_origin(&headers) {
-        return response;
+        return *response;
     }
     let scope = state.authenticate(&headers);
     let mut response = Json(serde_json::json!({
@@ -634,7 +634,7 @@ async fn pair_json(
         );
     }
     if let Err(response) = state.check_origin(&headers) {
-        return response;
+        return *response;
     }
     let issued = super::lock(&state.server.store).redeem_code(&request.code, request.name);
     match issued {
@@ -717,7 +717,7 @@ async fn static_files(
     Query(query): Query<PageQuery>,
 ) -> Response {
     if let Err(response) = state.check_host(&headers) {
-        return response;
+        return *response;
     }
     // The owner launch link: trade the token for a session cookie, then drop
     // it from the address bar.
@@ -774,8 +774,10 @@ async fn static_files(
             .split(',')
             .any(|item| item.trim().split(';').next() == Some(token))
     };
-    let (bytes, encoding) = if accepts_encoding("br") && br_file.is_some() {
-        match tokio::fs::read(br_file.as_ref().unwrap()).await {
+    let (bytes, encoding) = if let Some(br_file) =
+        br_file.as_ref().filter(|_| accepts_encoding("br"))
+    {
+        match tokio::fs::read(br_file).await {
             Ok(bytes) => (bytes, Some("br")),
             Err(error) => {
                 return page(

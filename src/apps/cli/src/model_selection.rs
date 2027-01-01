@@ -19,21 +19,6 @@ pub(crate) fn resolve_mode_model_id(ai_config: &AIConfig) -> Option<String> {
         .and_then(|reference| resolve_model_selector(ai_config, &reference))
 }
 
-/// Resolve the Runtime-owned Session selector to the concrete catalog model
-/// used by CLI display surfaces. A missing selector is limited to the fresh
-/// Session fallback; it does not become Session authority in the Client.
-pub(crate) fn resolve_session_model_display_id(
-    ai_config: &AIConfig,
-    session_selector: Option<&str>,
-) -> Option<String> {
-    let fallback = ai_config.mode_model_reference().ok();
-    let selector = session_selector
-        .map(str::trim)
-        .filter(|selector| !selector.is_empty())
-        .or(fallback.as_deref())?;
-    resolve_model_selector(ai_config, selector)
-}
-
 pub(crate) fn resolve_tui_model_id(
     catalog: &ModelListProjection,
     session_selector: Option<&str>,
@@ -247,34 +232,6 @@ mod tests {
         assert_eq!(
             resolve_mode_model_id(&config_with_selector("explicit-model")).as_deref(),
             Some("explicit-model")
-        );
-    }
-
-    #[test]
-    fn resolves_runtime_session_selectors_to_the_effective_catalog_model() {
-        let config = config_with_selector("fast");
-
-        assert_eq!(
-            resolve_session_model_display_id(&config, Some("primary")).as_deref(),
-            Some("primary-model")
-        );
-        assert_eq!(
-            resolve_session_model_display_id(&config, Some("fast")).as_deref(),
-            Some("fast-model")
-        );
-        assert_eq!(
-            resolve_session_model_display_id(&config, Some("explicit-model")).as_deref(),
-            Some("explicit-model")
-        );
-    }
-
-    #[test]
-    fn missing_runtime_session_selector_uses_the_future_session_default_for_display_only() {
-        let config = config_with_selector("fast");
-
-        assert_eq!(
-            resolve_session_model_display_id(&config, None).as_deref(),
-            Some("fast-model")
         );
     }
 }

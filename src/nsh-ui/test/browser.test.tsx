@@ -7,6 +7,7 @@
 // none.
 
 import { expect, open, test } from "nsh/test";
+import { BROWSER_LOCATION_OBSERVER } from "../src/browserStore";
 import { composerValue, createBackend, fleetDeviceRow, fleetObpHost, fleetSessionRow, openSession, openSessionToolTab, openToolScene } from "./support";
 
 const DESKTOP = { width: 1440, height: 900, platform: "macos" as const };
@@ -175,14 +176,13 @@ test("the Browser scene opens its page through the backend and the shell actuate
   await app.waitUntil(() => wire.fake.some(item => item.action === "load" && item.src === "https://example.com"));
   await app.waitUntil(() => reports(wire, label).filter(report => report.event === "finished").length === 2);
 
-  // Back goes through `browser_webview_eval`, as in React.
+  // Back and forward drive the native WebView handle directly.
   await app.press("browser-back");
-  await app.waitUntil(() => wire.invokes.some(call => call.command === "browser_webview_eval"));
-  expect((wire.invokes.find(call => call.command === "browser_webview_eval")?.args.request as { script: string }).script).toBe(
-    "history.back()",
-  );
-  await pump(app, wire);
-  await app.waitUntil(() => wire.fake.some(item => item.action === "inject"));
+  await app.waitUntil(() => wire.fake.some(item => item.action === "goBack"));
+  await app.waitUntil(() => reports(wire, label).filter(report => report.event === "finished").length === 3);
+  await app.press("browser-forward");
+  await app.waitUntil(() => wire.fake.some(item => item.action === "goForward"));
+  await app.waitUntil(() => reports(wire, label).filter(report => report.event === "finished").length === 4);
 
   // An agent-style sequence, as `native_browser.rs` drives it: navigate,
   // read the title, click, read the page state.
@@ -211,6 +211,104 @@ test("the Browser scene opens its page through the backend and the shell actuate
   expect(missing).toEqual({ id: missing.id, ok: true, value: null });
   expect(invalid.ok).toBe(false);
   expect(String(invalid.error)).toContain("invalid browser webview label");
+});
+
+test("the address and browser.state follow in-page navigation without a new page load", async () => {
+  const wire = browserBackendHost();
+  const app = await open("./fixtures/browserApp.tsx", { ...DESKTOP, host: { handlers: wire.handlers } });
+  await openSession(app, "NSH skeleton");
+  await openToolScene(app, "browser");
+  await app.waitUntil(() => wire.invokes.some(call => call.command === "browser_webview_create"));
+  await pump(app, wire);
+  const label = "embedded-browser-view-1";
+  await app.waitUntil(() => reports(wire, label).some(report => report.event === "finished"));
+  const location = (url: string, target = label) =>
+    app.host.send("openbitfun.fakeLocation", { label: target, url });
+  const state = async (target = label) =>
+    (await ask(app, wire, [{ op: "browser.state", args: { label: target } }]))[0].value;
+
+  const article = "https://openbitfun.com/articles/1?lang=en#details";
+  await location(article);
+  await app.waitUntil(() => app.value("browser-address") === article);
+  expect(await state()).toMatchObject({ url: article, loading: false });
+  expect(reports(wire, label).map(report => report.event)).toEqual(["started", "finished"]);
+  expect(wire.invokes.some(call => call.command === "browser_webview_navigate")).toBe(false);
+
+  // Only a native navigation can change the origin shown in the address field.
+  await location("https://other.example/");
+  expect(await state()).toMatchObject({ url: article });
+
+  const hidden = "embedded-browser-panel-view-hidden";
+  await ask(app, wire, [{ op: "browser.create", args: { label: hidden, url: "https://example.org/" } }]);
+  await app.waitUntil(() => reports(wire, hidden).some(report => report.event === "finished"));
+  await location("https://example.org/#section", hidden);
+  expect(await state(hidden)).toMatchObject({ url: "https://example.org/#section", presented: false });
+  expect(app.value("browser-address")).toBe(article);
+  const mailto = "mailto:example@example.org";
+  await app.host.send("openbitfun.fakeError", {
+    label: hidden, code: "ERR_ACCESS_DENIED", message: `navigation to ${mailto} is not granted`, url: mailto,
+  });
+  expect(app.openedUrls()).toEqual([]);
+  expect(app.shows("browser-notice")).toBe(false);
+
+  // A route change during an edit updates the page, leaving the draft intact.
+  await app.press("Clear address");
+  await app.type("browser-address", "draft.example");
+  const next = "https://openbitfun.com/articles/2";
+  await location(next);
+  expect(await state()).toMatchObject({ url: next });
+  expect(app.value("browser-address")).toBe("draft.example");
+  await app.keyboard.press("Tab");
+  await app.waitUntil(() => app.value("browser-address") === next);
+
+  await app.press("Clear address");
+  await app.press("browser-more");
+  await app.host.send("openbitfun.fakeLocation", { label, url: article, title: "Article", canGoBack: true, canGoForward: true });
+  await app.waitUntil(() => app.value("browser-address") === article);
+
+  // An in-page route change unlocks the Back button and updates the title.
+  expect(app.enabled("browser-back")).toBe(true);
+  expect(app.enabled("browser-forward")).toBe(true);
+  expect(await state()).toMatchObject({ title: "Article" });
+
+  // Clicking a blocked external-scheme link (e.g. bilibili://) on an already-loaded
+  // page shows a notice instead of marking the healthy page as failed.
+  await app.host.send("openbitfun.fakeError", {
+    label,
+    code: "ERR_ACCESS_DENIED",
+    message: "navigation to bilibili://video/BV1 is not granted",
+    url: "bilibili://video/BV1",
+  });
+  await app.waitFor("browser-notice");
+  expect(app.shows("browser-page-error")).toBe(false);
+  expect(reports(wire, label).some(report => report.event === "failed")).toBe(false);
+});
+
+test("an attachment ends only its own pending page load and restores the displayed document", async () => {
+  const wire = browserBackendHost();
+  const app = await open("./fixtures/browserApp.tsx", { ...DESKTOP, host: { handlers: wire.handlers } });
+  await openSession(app, "NSH skeleton");
+  await openToolScene(app, "browser");
+  await app.waitUntil(() => wire.invokes.some(call => call.command === "browser_webview_create"));
+  await pump(app, wire);
+  const label = "embedded-browser-view-1";
+  await app.waitUntil(() => reports(wire, label).some(report => report.event === "finished"));
+  const article = "https://openbitfun.com/article";
+  await app.host.send("openbitfun.fakeLocation", { label, url: article, title: "Article" });
+  await app.waitUntil(() => app.value("browser-address") === article);
+  const url = "https://example.org/file.zip";
+  await app.host.send("openbitfun.fakeDownload", { label, url, navigation: true });
+  await app.waitFor("browser-stop");
+  await app.host.send("openbitfun.fakeDownload", { label, url: "blob:https://example.org/image" });
+  expect(app.shows("browser-stop")).toBe(true);
+  await app.host.send("openbitfun.fakeDownload", { label, url });
+  await app.waitFor("browser-reload");
+  expect(app.value("browser-address")).toBe(article);
+  expect(app.shows("browser-page-error")).toBe(false);
+  expect(reports(wire, label).map(report => report.event)).toEqual(["started", "finished", "started", "failed"]);
+  expect(reports(wire, label).at(-1)?.url).toBe(article);
+  const [page] = await ask(app, wire, [{ op: "browser.state", args: { label } }]);
+  expect(page.value).toMatchObject({ url: article, loading: false, title: "Article" });
 });
 
 test("an agent's page lives hidden, takes DOM input instead of trusted input, and can be presented", async () => {
@@ -336,6 +434,33 @@ test("the inspector's Browser tab sits beside the session and an agent page of t
   expect(app.shows("id:aux-pane-header")).toBe(false);
 });
 
+test("the session composer yields typing to the browser until explicitly focused or the inspector closes", async () => {
+  const wire = browserBackendHost();
+  const app = await open("./fixtures/browserApp.tsx", { ...DESKTOP, host: { handlers: wire.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.type("composer", "draft");
+  await openSessionToolTab(app, "browser");
+  await app.waitUntil(() => wire.invokes.some(call => call.command === "browser_webview_create"));
+  await pump(app, wire);
+  const label = "embedded-browser-view-1";
+  await app.waitUntil(() => reports(wire, label).some(report => report.event === "finished"));
+
+  // A native page owns its input outside the NSH focus tree.
+  const [click] = await ask(app, wire, [
+    { op: "browser.input", args: { label, input: { type: "click", x: 20, y: 40 } } },
+  ]);
+  expect(click.value).toEqual({ delivered: true });
+  await app.keyboard.press("p");
+  expect(composerValue(app)).toBe("draft");
+  await app.type("composer", "x");
+  await app.keyboard.press("y");
+  expect(composerValue(app)).toBe("draftxy");
+  await app.type("browser-address", "q");
+  await app.press("aux-close");
+  await app.keyboard.press("z");
+  expect(composerValue(app)).toBe("draftxyz");
+});
+
 test("the element picker puts the clicked element into the composer as a reference", async () => {
   const wire = browserBackendHost();
   const app = await open("./fixtures/browserApp.tsx", { ...DESKTOP, host: { handlers: wire.handlers } });
@@ -378,8 +503,10 @@ test("a local HTML file typed into the address previews through the workspace an
   await app.keyboard.press("Enter");
   await app.waitFor("browser-html-preview");
   // Read through the workspace's device (a remote workspace routes there), never loaded as a page.
-  const read = wire.invokes.find(call => call.command === "read_file_content")?.args.request as { filePath: string };
-  expect(read.filePath).toBe("/repo/site/index.html");
+  const stat = wire.invokes.find(call => call.command === "get_file_metadata")?.args.request;
+  expect(stat).toMatchObject({ path: "/repo/site/index.html", workspaceId: "workspace-1" });
+  const read = wire.invokes.find(call => call.command === "read_file_content")?.args.request;
+  expect(read).toMatchObject({ filePath: "/repo/site/index.html", maxBytes: 2 * 1024 * 1024 });
   expect(wire.invokes.some(call => call.command === "browser_webview_navigate")).toBe(false);
   expect(app.texts()).toContain("/repo/site/index.html");
   const [hidden] = await ask(app, wire, [{ op: "browser.state", args: { label: "embedded-browser-view-1" } }]);
@@ -389,6 +516,25 @@ test("a local HTML file typed into the address previews through the workspace an
   await app.waitFor("browser-toolbar");
   const [shown] = await ask(app, wire, [{ op: "browser.state", args: { label: "embedded-browser-view-1" } }]);
   expect(shown.value).toMatchObject({ presented: true });
+});
+
+test("an oversized HTML address is rejected from metadata before reading the page", async () => {
+  const wire = browserBackendHost({
+    fileContent: { "/repo/site/large.html": "x".repeat(2 * 1024 * 1024 + 1) },
+  });
+  const app = await open("./fixtures/browserApp.tsx", { ...DESKTOP, host: { handlers: wire.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.waitUntil(() => wire.invokes.some(call => call.command === "host_shell_attach"));
+  await openToolScene(app, "browser");
+  await app.waitFor("browser-toolbar");
+  await app.waitUntil(() => wire.invokes.some(call => call.command === "browser_webview_create"));
+  await pump(app, wire);
+  await app.press("Clear address");
+  await app.type("browser-address", "file:///repo/site/large.html");
+  await app.keyboard.press("Enter");
+  await app.waitFor("large.html is too large to preview here. Open it in your default browser instead.");
+  expect(wire.invokes.some(call => call.command === "read_file_content")).toBe(false);
+  expect(wire.invokes.some(call => call.command === "browser_webview_navigate")).toBe(false);
 });
 
 /** A host page whose backend answers the live view as a desktop holding `pages` does. */
@@ -683,6 +829,9 @@ test("over the fleet, a browser's live view asks the device that runs the sessio
   expect(captures.length).toBeGreaterThan(0);
   expect(app.texts()).toContain("Live view from MacBook");
   expect(host.fleetCalls.some(item => item.command === "browser_webview_create")).toBe(false);
+  // The read-only snapshot has no keyboard input of its own.
+  await app.keyboard.press("x");
+  expect(composerValue(app)).toBe("x");
 });
 
 test("medium-width inspector sheet keeps the embedded browser page visible above the sheet", async () => {
@@ -903,4 +1052,28 @@ test("a stale hung probe does not recreate the replacement web view (#4397)", as
   expect(replies[0][0].value).toMatchObject({ ok: false, code: "ERR_NSH_WEBVIEW_HUNG" });
   expect(replies[1][0].value).toMatchObject({ ok: false, code: "ETIMEDOUT" });
   expect(wire.fake.filter(entry => entry.label === agent && entry.action === "created").length).toBe(2);
+});
+
+test("stop loading drives the native WebView handle and bootstrap script includes window.open shim", async () => {
+  expect(BROWSER_LOCATION_OBSERVER).toContain("window.open");
+  expect(BROWSER_LOCATION_OBSERVER).toContain("about:blank");
+  expect(BROWSER_LOCATION_OBSERVER).toContain("openbitfun:location-change");
+
+  const wire = browserBackendHost();
+  const app = await open("./fixtures/browserApp.tsx", { ...DESKTOP, host: { handlers: wire.handlers } });
+  await openSession(app, "NSH skeleton");
+  await openToolScene(app, "browser");
+  await app.waitUntil(() => wire.invokes.some(call => call.command === "browser_webview_create"));
+  await pump(app, wire);
+  const label = "embedded-browser-view-1";
+  await app.waitUntil(() => reports(wire, label).some(report => report.event === "finished"));
+
+  // Start a navigation (kept in flight before pumping), then press Stop.
+  await app.press("Clear address");
+  await app.type("browser-address", "https://example.com/slow");
+  await app.keyboard.press("Enter");
+  await app.waitFor("browser-stop");
+  await app.press("browser-stop");
+  await app.waitUntil(() => wire.fake.some(item => item.action === "stop"));
+  await app.waitFor("browser-reload");
 });

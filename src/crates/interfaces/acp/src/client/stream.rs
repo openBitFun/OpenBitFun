@@ -21,7 +21,7 @@ pub enum AcpClientStreamEvent {
     },
     AgentText(String),
     AgentThought(String),
-    ToolEvent(ToolEventData),
+    ToolEvent(Box<ToolEventData>),
     ContextUsageUpdated(AcpSessionContextUsage),
     AvailableCommandsUpdated(Vec<AcpAvailableCommand>),
     PlanUpdated(Vec<AcpPlanEntry>),
@@ -295,11 +295,16 @@ fn acp_tool_call_events(
             }),
     );
 
-    let mut events = vec![AcpClientStreamEvent::ToolEvent(ToolEventData::Started {
-        identity: openbitfun_events::ToolEventIdentity::direct(tool_id.clone(), tool_name.clone()),
-        params,
-        timeout_seconds: None,
-    })];
+    let mut events = vec![AcpClientStreamEvent::ToolEvent(Box::new(
+        ToolEventData::Started {
+            identity: openbitfun_events::ToolEventIdentity::direct(
+                tool_id.clone(),
+                tool_name.clone(),
+            ),
+            params,
+            timeout_seconds: None,
+        },
+    ))];
 
     match tool_call.status {
         ToolCallStatus::Completed => {
@@ -309,29 +314,33 @@ fn acp_tool_call_events(
                 Some(tool_call.content),
                 Some(tool_call.locations),
             );
-            events.push(AcpClientStreamEvent::ToolEvent(ToolEventData::Completed {
-                identity: openbitfun_events::ToolEventIdentity::direct(tool_id, tool_name),
-                result,
-                result_for_assistant: None,
-                image_attachments: None,
-                duration_ms: 0,
-                queue_wait_ms: None,
-                preflight_ms: None,
-                confirmation_wait_ms: None,
-                execution_ms: None,
-            }));
+            events.push(AcpClientStreamEvent::ToolEvent(Box::new(
+                ToolEventData::Completed {
+                    identity: openbitfun_events::ToolEventIdentity::direct(tool_id, tool_name),
+                    result,
+                    result_for_assistant: None,
+                    image_attachments: None,
+                    duration_ms: 0,
+                    queue_wait_ms: None,
+                    preflight_ms: None,
+                    confirmation_wait_ms: None,
+                    execution_ms: None,
+                },
+            )));
         }
         ToolCallStatus::Failed => {
-            events.push(AcpClientStreamEvent::ToolEvent(ToolEventData::Failed {
-                identity: openbitfun_events::ToolEventIdentity::direct(tool_id, tool_name),
-                error_detail: None,
-                error: acp_tool_error_text(tool_call.raw_output, tool_call.content),
-                duration_ms: None,
-                queue_wait_ms: None,
-                preflight_ms: None,
-                confirmation_wait_ms: None,
-                execution_ms: None,
-            }));
+            events.push(AcpClientStreamEvent::ToolEvent(Box::new(
+                ToolEventData::Failed {
+                    identity: openbitfun_events::ToolEventIdentity::direct(tool_id, tool_name),
+                    error_detail: None,
+                    error: acp_tool_error_text(tool_call.raw_output, tool_call.content),
+                    duration_ms: None,
+                    queue_wait_ms: None,
+                    preflight_ms: None,
+                    confirmation_wait_ms: None,
+                    execution_ms: None,
+                },
+            )));
         }
         ToolCallStatus::Pending | ToolCallStatus::InProgress => {}
         _ => {}
@@ -357,14 +366,16 @@ fn acp_tool_call_update_events(
         Some(ToolCallStatus::Completed) => {
             let mut events = Vec::new();
             if let Some(raw_input) = snapshot.raw_input {
-                events.push(AcpClientStreamEvent::ToolEvent(ToolEventData::Started {
-                    identity: openbitfun_events::ToolEventIdentity::direct(
-                        tool_id.clone(),
-                        tool_name.clone(),
-                    ),
-                    params: normalize_tool_params(&tool_name, materialize_raw_input(raw_input)),
-                    timeout_seconds: None,
-                }));
+                events.push(AcpClientStreamEvent::ToolEvent(Box::new(
+                    ToolEventData::Started {
+                        identity: openbitfun_events::ToolEventIdentity::direct(
+                            tool_id.clone(),
+                            tool_name.clone(),
+                        ),
+                        params: normalize_tool_params(&tool_name, materialize_raw_input(raw_input)),
+                        timeout_seconds: None,
+                    },
+                )));
             }
             let result = acp_tool_result_value(
                 &tool_name,
@@ -372,44 +383,50 @@ fn acp_tool_call_update_events(
                 update.fields.content,
                 update.fields.locations,
             );
-            events.push(AcpClientStreamEvent::ToolEvent(ToolEventData::Completed {
-                identity: openbitfun_events::ToolEventIdentity::direct(tool_id, tool_name),
-                result,
-                result_for_assistant: None,
-                image_attachments: None,
-                duration_ms: 0,
-                queue_wait_ms: None,
-                preflight_ms: None,
-                confirmation_wait_ms: None,
-                execution_ms: None,
-            }));
+            events.push(AcpClientStreamEvent::ToolEvent(Box::new(
+                ToolEventData::Completed {
+                    identity: openbitfun_events::ToolEventIdentity::direct(tool_id, tool_name),
+                    result,
+                    result_for_assistant: None,
+                    image_attachments: None,
+                    duration_ms: 0,
+                    queue_wait_ms: None,
+                    preflight_ms: None,
+                    confirmation_wait_ms: None,
+                    execution_ms: None,
+                },
+            )));
             events
         }
         Some(ToolCallStatus::Failed) => {
             let mut events = Vec::new();
             if let Some(raw_input) = snapshot.raw_input {
-                events.push(AcpClientStreamEvent::ToolEvent(ToolEventData::Started {
-                    identity: openbitfun_events::ToolEventIdentity::direct(
-                        tool_id.clone(),
-                        tool_name.clone(),
-                    ),
-                    params: normalize_tool_params(&tool_name, materialize_raw_input(raw_input)),
-                    timeout_seconds: None,
-                }));
+                events.push(AcpClientStreamEvent::ToolEvent(Box::new(
+                    ToolEventData::Started {
+                        identity: openbitfun_events::ToolEventIdentity::direct(
+                            tool_id.clone(),
+                            tool_name.clone(),
+                        ),
+                        params: normalize_tool_params(&tool_name, materialize_raw_input(raw_input)),
+                        timeout_seconds: None,
+                    },
+                )));
             }
-            events.push(AcpClientStreamEvent::ToolEvent(ToolEventData::Failed {
-                identity: openbitfun_events::ToolEventIdentity::direct(tool_id, tool_name),
-                error_detail: None,
-                error: acp_tool_error_text(
-                    update.fields.raw_output,
-                    update.fields.content.unwrap_or_default(),
-                ),
-                duration_ms: None,
-                queue_wait_ms: None,
-                preflight_ms: None,
-                confirmation_wait_ms: None,
-                execution_ms: None,
-            }));
+            events.push(AcpClientStreamEvent::ToolEvent(Box::new(
+                ToolEventData::Failed {
+                    identity: openbitfun_events::ToolEventIdentity::direct(tool_id, tool_name),
+                    error_detail: None,
+                    error: acp_tool_error_text(
+                        update.fields.raw_output,
+                        update.fields.content.unwrap_or_default(),
+                    ),
+                    duration_ms: None,
+                    queue_wait_ms: None,
+                    preflight_ms: None,
+                    confirmation_wait_ms: None,
+                    execution_ms: None,
+                },
+            )));
             events
         }
         Some(ToolCallStatus::InProgress) | Some(ToolCallStatus::Pending) | Some(_) => {
@@ -424,21 +441,25 @@ fn acp_tool_call_update_events(
                         })
                     }),
             );
-            vec![AcpClientStreamEvent::ToolEvent(ToolEventData::Started {
-                identity: openbitfun_events::ToolEventIdentity::direct(tool_id, tool_name),
-                params,
-                timeout_seconds: None,
-            })]
+            vec![AcpClientStreamEvent::ToolEvent(Box::new(
+                ToolEventData::Started {
+                    identity: openbitfun_events::ToolEventIdentity::direct(tool_id, tool_name),
+                    params,
+                    timeout_seconds: None,
+                },
+            ))]
         }
         None => snapshot
             .raw_input
             .map(|params| {
                 let params = normalize_tool_params(&tool_name, materialize_raw_input(params));
-                vec![AcpClientStreamEvent::ToolEvent(ToolEventData::Started {
-                    identity: openbitfun_events::ToolEventIdentity::direct(tool_id, tool_name),
-                    params,
-                    timeout_seconds: None,
-                })]
+                vec![AcpClientStreamEvent::ToolEvent(Box::new(
+                    ToolEventData::Started {
+                        identity: openbitfun_events::ToolEventIdentity::direct(tool_id, tool_name),
+                        params,
+                        timeout_seconds: None,
+                    },
+                ))]
             })
             .unwrap_or_default(),
     }
@@ -501,11 +522,11 @@ mod tests {
     use serde_json::json;
 
     fn tool_event(id: &str) -> AcpClientStreamEvent {
-        AcpClientStreamEvent::ToolEvent(ToolEventData::Started {
+        AcpClientStreamEvent::ToolEvent(Box::new(ToolEventData::Started {
             identity: openbitfun_events::ToolEventIdentity::direct(id, "ExecCommand"),
             params: json!({ "cmd": "echo ok" }),
             timeout_seconds: None,
-        })
+        }))
     }
 
     fn event_kinds(events: &[AcpClientStreamEvent]) -> Vec<&'static str> {
@@ -746,17 +767,19 @@ mod tests {
         let first = acp_tool_call_update_events(in_progress, &mut tracker);
         assert!(matches!(
             first.first(),
-            Some(AcpClientStreamEvent::ToolEvent(
-                ToolEventData::Started { .. }
-            ))
+            Some(AcpClientStreamEvent::ToolEvent(event))
+                if matches!(**event, ToolEventData::Started { .. })
         ));
 
         let second = acp_tool_call_update_events(completed, &mut tracker);
         assert_eq!(second.len(), 2);
-        match &second[0] {
-            AcpClientStreamEvent::ToolEvent(ToolEventData::Started {
+        let AcpClientStreamEvent::ToolEvent(event) = &second[0] else {
+            panic!("expected cached Started event, got {:?}", second[0]);
+        };
+        match &**event {
+            ToolEventData::Started {
                 identity, params, ..
-            }) => {
+            } => {
                 assert_eq!(identity.effective_name(), "Edit");
                 assert_eq!(params["file_path"], "src/lib.rs");
                 assert_eq!(params["old_string"], "before");
@@ -765,8 +788,9 @@ mod tests {
             other => panic!("expected cached Started event, got {other:?}"),
         }
         assert!(matches!(
-            second[1],
-            AcpClientStreamEvent::ToolEvent(ToolEventData::Completed { .. })
+            &second[1],
+            AcpClientStreamEvent::ToolEvent(event)
+                if matches!(**event, ToolEventData::Completed { .. })
         ));
     }
 }

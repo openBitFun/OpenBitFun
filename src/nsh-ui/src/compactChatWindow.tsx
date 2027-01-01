@@ -1,17 +1,16 @@
-// Narrow phone-width floating compact chat surface.
-//
-// Shared by two entry points:
-// 1. The bottom-left account menu's "Compact mode" entry.
-// 2. Standalone Agentic MiniApps invoking `app.chat.open(...)` / `toggle(...)`.
-//
-// On native desktop (`nsh/desktop`), runs inside a floating OS window
-// (`Window.open`, level `"floating"`) so it never gets occluded by a MiniApp's
-// native `<WebView>` and can stay pinned beside any workspace or Space. On web
-// and mobile targets without multi-window support, `App.tsx` renders the exact
-// same `CompactChatSurface` inside a narrow floating drawer.
+// Floating compact chat surfaces:
+// 1. Compact Mode (`CompactChatSurface` / `startCompactChatWindow`):
+//    Opened from the bottom-left account menu; hides the main window and
+//    presents the main session surface in a narrow floating window.
+// 2. MiniApp Companion Chat (`MiniAppCompanionSurface` / `startMiniAppCompanionWindow`):
+//    Opened from standalone SpacePage or native MiniApp windows. Runs in its
+//    own floating OS window (or web drawer overlay) bound exclusively to
+//    `COMPANION_SLOT` (Pane 2) — never hides, blanks, or mutates the main window.
 
 import {
   cleanup,
+  computed,
+  effect,
   platform,
   Scroll,
   signal,
@@ -20,33 +19,57 @@ import {
   type JSX,
 } from "nsh";
 import { displays, isAvailable, Window, type WindowOptions, type WindowRef } from "nsh/desktop";
+import { fleetActive } from "./bridge";
+import { fleetNavigator } from "./fleetStore";
 import { tr } from "./i18n";
 import {
+  activeCompanionMiniAppClaim,
   closeCompactChat,
+  closeMiniAppCompanionChat,
   compactChatMode,
   compactChatNativeAvailable,
   compactChatOpen,
   compactChatPinned,
-  ensureNormalSessionForMiniApp,
+  companionChatNativeAvailable,
+  companionChatOpen,
+  companionChatPinned,
+  companionHeaderTitle,
   expandCompactChatToMainWindow,
   installCompactChatHost,
+  installCompanionChatHost,
+  openCompanionSessionInMainWindow,
   setCompactChatPinned,
+  setCompanionChatPinned,
   type CompactChatMode,
 } from "./miniAppChatBridge";
 import {
+  createFreshCompanionSession,
+  selectCompanionSession,
+} from "./companionSessionStore";
+import { MiniAppCompanionSessionScene, SessionsScene } from "./scenes/SessionsScene";
+import { trackCompanionReadView } from "./sessionStatusStore";
+import { dockOpenSpaceInAuxPane, openSpace, spaceHostMode } from "./spaceViewStore";
+import {
   activeSession,
   activeWorkspace,
+  companionSessionDevice,
+  companionSessionId,
+  companionWorkspaceId,
   createSessionInWorkspace,
+  isSessionArchived,
+  sessions,
 } from "./state";
-import { SessionsScene } from "./scenes/SessionsScene";
-import { SessionKeyboardRoot } from "./ui/SessionKeyboard";
-import { DeviceSidebarTree } from "./ui/deviceSidebar";
-import { IconButton, TooltipBubble } from "./ui/primitives";
-import { WindowsChromeTitleBar } from "./ui/titleBar";
 import { elevationShadow, layout, palette, radii, space, textStyle, uiFontWeight } from "./theme";
+import { DeviceSidebarTree } from "./ui/deviceSidebar";
+import { Icon } from "./ui/icons";
 import { desktopWheelLineHeight } from "./ui/motion";
+import { registerEscapeDismiss } from "./ui/overlays";
+import { Button, IconButton, TooltipBubble } from "./ui/primitives";
+import { SessionKeyboardRoot } from "./ui/SessionKeyboard";
+import { WindowsChromeTitleBar } from "./ui/titleBar";
 
 export const COMPACT_CHAT_WINDOW_ID = "openbitfun-compact-chat";
+export const MINIAPP_COMPANION_WINDOW_ID = "openbitfun-miniapp-companion-chat";
 export const COMPACT_CHAT_WIDTH = 400;
 export const COMPACT_CHAT_HEIGHT = 680;
 export const COMPACT_CHAT_MIN_WIDTH = 340;
@@ -60,6 +83,7 @@ export interface CompactChatWindowHandle {
   titleBarLeft(): number;
   titleBarRight(): number;
   isFullscreen?(): boolean;
+  isFocused?(): boolean;
 }
 
 export interface CompactChatWindowDriver {
@@ -86,6 +110,10 @@ const nshCompactChatWindowDriver: CompactChatWindowDriver = {
       titleBarLeft: () => ref.titleBar().left,
       titleBarRight: () => ref.titleBar().right,
       isFullscreen: () => ref.state()?.mode === "fullScreen",
+      isFocused: () => {
+        const state = ref.state();
+        return Boolean(state?.visible && state.focused);
+      },
     };
   },
 };
@@ -104,9 +132,36 @@ export interface CompactChatWindowHostDeps {
   mainWindowBounds?(): { origin: { x: number; y: number }; size: { width: number; height: number } } | null;
 }
 
+export interface CompanionChatWindowHostDeps {
+  mainWindowBounds?(): { origin: { x: number; y: number }; size: { width: number; height: number } } | null;
+}
+
+function floatingHeaderInsets(
+  nativeWindow: boolean | undefined,
+  getHandle: (() => CompactChatWindowHandle | null) | undefined,
+) {
+  const os = platform.os;
+  const titleBarLeft = () => getHandle?.()?.titleBarLeft() ?? 0;
+  const titleBarRight = () => getHandle?.()?.titleBarRight() ?? 0;
+  const isFullscreen = () => getHandle?.()?.isFullscreen?.() ?? false;
+  const hasWindowsTitleBar = () => Boolean(nativeWindow) && os === "windows" && !isFullscreen();
+  const leftInset = () => {
+    if (!nativeWindow || os !== "macos" || isFullscreen()) return space.sm;
+    const left = titleBarLeft();
+    return left > 0 ? Math.max(layout.trafficLightInset, Math.ceil(left) + space.sm) : layout.trafficLightInset;
+  };
+  const rightInset = () =>
+    nativeWindow && os !== "macos" && !hasWindowsTitleBar()
+      ? Math.max(space.sm, Math.ceil(titleBarRight()))
+      : space.sm;
+  const showCloseBtn = () =>
+    !nativeWindow || (os !== "macos" && !hasWindowsTitleBar() && titleBarRight() === 0);
+  return { hasWindowsTitleBar, leftInset, rightInset, showCloseBtn };
+}
+
 /**
  * Shared phone-width normal session surface rendered inside either the native
- * desktop floating window or the web floating side panel.
+ * desktop Compact Mode floating window or its web overlay fallback.
  */
 export function CompactChatSurface(props: {
   nativeWindow?: boolean;
@@ -114,26 +169,11 @@ export function CompactChatSurface(props: {
   onExpand?: () => void;
   onClose?: () => void;
 }) {
-  const os = platform.os;
   const showSessions = signal(false);
-  const titleBarLeft = () => props.getHandle?.()?.titleBarLeft() ?? 0;
-  const titleBarRight = () => props.getHandle?.()?.titleBarRight() ?? 0;
-  const isFullscreen = () => props.getHandle?.()?.isFullscreen?.() ?? false;
-  // On Windows, NSH overlays the native minimize/maximize/close caption buttons on
-  // the client area. Host them in the same chrome title bar strip as the main window
-  // so compact header actions sit cleanly below without overlapping system controls.
-  const hasWindowsTitleBar = () => Boolean(props.nativeWindow) && os === "windows" && !isFullscreen();
-  const leftInset = () => {
-    if (!props.nativeWindow || os !== "macos" || isFullscreen()) return space.sm;
-    const left = titleBarLeft();
-    return left > 0 ? Math.max(layout.trafficLightInset, Math.ceil(left) + space.sm) : layout.trafficLightInset;
-  };
-  const rightInset = () =>
-    props.nativeWindow && os !== "macos" && !hasWindowsTitleBar()
-      ? Math.max(space.sm, Math.ceil(titleBarRight()))
-      : space.sm;
-  const showCloseBtn = () =>
-    !props.nativeWindow || (os !== "macos" && !hasWindowsTitleBar() && titleBarRight() === 0);
+  const { hasWindowsTitleBar, leftInset, rightInset, showCloseBtn } = floatingHeaderInsets(
+    props.nativeWindow,
+    props.getHandle,
+  );
 
   const headerTitle = () => {
     const title = activeSession()?.sessionName?.trim();
@@ -144,7 +184,6 @@ export function CompactChatSurface(props: {
 
   const startFreshSession = async () => {
     showSessions.set(false);
-    await ensureNormalSessionForMiniApp({ preferPrimaryAssistant: false });
     await createSessionInWorkspace(tr("nav.newSession"));
   };
 
@@ -238,10 +277,7 @@ export function CompactChatSurface(props: {
       </View>
 
       <View style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}>
-        <If
-          when={showSessions()}
-          else={<SessionsScene />}
-        >
+        <If when={showSessions()} else={<SessionsScene />}>
           <Scroll wheelLineHeight={desktopWheelLineHeight()} style={{ flex: 1, minHeight: 0 }}>
             <View style={{ paddingVertical: space.sm }}>
               <DeviceSidebarTree onNavigate={() => showSessions.set(false)} />
@@ -253,8 +289,280 @@ export function CompactChatSurface(props: {
   );
 }
 
-/** Floating panel fallback rendered inside `App.tsx` whenever no native desktop compact window host is installed. */
+interface CompanionSessionPickerRow {
+  sessionId: string;
+  deviceId: string;
+  workspaceId: string;
+  title: string;
+  matchesApp: boolean;
+}
+
+function CompanionSessionPicker(props: { onSelect: () => void }) {
+  const rows = computed<CompanionSessionPickerRow[]>(() => {
+    const claim = activeCompanionMiniAppClaim();
+    const targetDevice = companionSessionDevice() || claim?.deviceId || "";
+    const targetWs = companionWorkspaceId() || claim?.boundWorkspaceId || "";
+    const seen = new Set<string>();
+    const out: CompanionSessionPickerRow[] = [];
+
+    for (const row of sessions()) {
+      if (isSessionArchived(row)) continue;
+      const dev = fleetActive() ? (row.deviceId ?? "") : "";
+      if (targetDevice && dev && dev !== targetDevice) continue;
+      if (targetWs && row.workspaceId && row.workspaceId !== targetWs) continue;
+      const key = `${dev}/${row.sessionId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        sessionId: row.sessionId,
+        deviceId: dev,
+        workspaceId: row.workspaceId || targetWs,
+        title: row.sessionName?.trim() || row.sessionId,
+        matchesApp: Boolean(claim?.appId && row.customMetadata?.miniappBinding?.appId === claim.appId),
+      });
+    }
+
+    if (fleetActive()) {
+      const nav = fleetNavigator();
+      const devNode = targetDevice
+        ? nav?.devices.find(d => d.deviceId === targetDevice)
+        : nav?.devices[0];
+      for (const ws of devNode?.workspaces ?? []) {
+        if (targetWs && ws.workspaceId !== targetWs) continue;
+        for (const s of ws.sessions ?? []) {
+          const key = `${s.deviceId}/${s.sessionId}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push({
+            sessionId: s.sessionId,
+            deviceId: s.deviceId,
+            workspaceId: s.workspaceId || ws.workspaceId,
+            title: s.title?.trim() || s.sessionId,
+            matchesApp: false,
+          });
+        }
+      }
+    }
+
+    out.sort((a, b) => Number(b.matchesApp) - Number(a.matchesApp));
+    return out.slice(0, 40);
+  });
+
+  return (
+    <Scroll wheelLineHeight={desktopWheelLineHeight()} style={{ flex: 1, minHeight: 0 }}>
+      <View style={{ padding: space.md, gap: space.xs }}>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingBottom: space.xs }}>
+          <Text style={textStyle("caption", { color: palette().textMuted })}>
+            {tr("shell.compactModeSessions")}
+          </Text>
+          <Button
+            label={tr("nav.newSession")}
+            variant="ghost"
+            size="xs"
+            leadingIcon="plus"
+            accessibilityLabel="companion-picker-new-session"
+            onPress={() => {
+              props.onSelect();
+              void createFreshCompanionSession();
+            }}
+          />
+        </View>
+        <If
+          when={rows().length > 0}
+          else={
+            <Text style={{ ...textStyle("smallBody", { color: palette().textMuted }), paddingVertical: space.md }}>
+              {tr("spaces.chat.noSessions")}
+            </Text>
+          }
+        >
+          <Each of={rows()} key={row => `${row.deviceId}/${row.sessionId}`}>
+            {row => {
+              const selected = () => companionSessionId() === row().sessionId;
+              return (
+                <View
+                  role="button"
+                  accessibilityLabel={`companion-session-pick-${row().sessionId}`}
+                  onPress={() => {
+                    selectCompanionSession(row().sessionId, row().deviceId, row().workspaceId);
+                    props.onSelect();
+                  }}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: space.sm,
+                    paddingHorizontal: space.sm,
+                    paddingVertical: space.sm,
+                    borderRadius: radii.md,
+                    borderCurve: "continuous",
+                    backgroundColor: selected() ? palette().surfaceTertiary : "transparent",
+                    cursor: "pointer",
+                  }}
+                  hoverStyle={{ backgroundColor: palette().panelHover }}
+                >
+                  <Icon
+                    name={row().matchesApp ? "layout-grid" : "message-circle"}
+                    size={14}
+                    color={row().matchesApp ? palette().accent : palette().textMuted}
+                  />
+                  <Text
+                    style={{
+                      ...textStyle("label", { color: palette().text }),
+                      flex: 1,
+                      minWidth: 0,
+                      numberOfLines: 1,
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {row().title}
+                  </Text>
+                </View>
+              );
+            }}
+          </Each>
+        </If>
+      </View>
+    </Scroll>
+  );
+}
+
+/**
+ * Independent MiniApp Companion Floating Chat surface bound exclusively to
+ * `COMPANION_SLOT` (Pane 2). Never mutates or blanks the main window.
+ */
+export function MiniAppCompanionSurface(props: {
+  nativeWindow?: boolean;
+  getHandle?: () => CompactChatWindowHandle | null;
+  onClose?: () => void;
+}) {
+  const showSessions = signal(false);
+  const { hasWindowsTitleBar, leftInset, rightInset, showCloseBtn } = floatingHeaderInsets(
+    props.nativeWindow,
+    props.getHandle,
+  );
+  const canDockInApp = () => Boolean(openSpace()) && spaceHostMode() === "page";
+  // The picker replaces the transcript. Native focus belongs to this window,
+  // while the web overlay shares the page's normal focus check.
+  const viewing = computed(() => !showSessions() && (!props.nativeWindow || props.getHandle?.()?.isFocused?.()));
+  effect(() => {
+    if (viewing()) return trackCompanionReadView(Boolean(props.nativeWindow));
+  });
+
+  return (
+    <SessionKeyboardRoot
+      testID="miniapp-companion-surface"
+      accessibilityLabel="miniapp-companion-surface"
+      style={{
+        flex: 1,
+        minWidth: 0,
+        minHeight: 0,
+        flexDirection: "column",
+        backgroundColor: palette().canvas,
+      }}
+    >
+      <If when={hasWindowsTitleBar()}>
+        <WindowsChromeTitleBar
+          testID="miniapp-companion-windows-title-bar"
+          title={() => activeCompanionMiniAppClaim()?.title || tr("product.name")}
+        />
+      </If>
+      <View
+        testID="miniapp-companion-header"
+        desktop={props.nativeWindow && !hasWindowsTitleBar() ? { windowDrag: true } : undefined}
+        style={{
+          minHeight: layout.topBarHeight,
+          flexShrink: 0,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: space.xs,
+          paddingLeft: leftInset(),
+          paddingRight: rightInset(),
+          borderBottomWidth: 1,
+          borderColor: palette().borderSubtle,
+          backgroundColor: palette().canvas,
+        }}
+      >
+        <IconButton
+          icon="sidebar"
+          size="xs"
+          active={showSessions()}
+          accessibilityLabel="companion-chat-sessions"
+          tooltip={<TooltipBubble text={tr("shell.compactModeSessions")} />}
+          onPress={() => showSessions.update(open => !open)}
+        />
+        <Text
+          style={{
+            ...textStyle("label", { color: palette().text }),
+            fontWeight: uiFontWeight("600"),
+            flex: 1,
+            minWidth: 0,
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {companionHeaderTitle()}
+        </Text>
+        <IconButton
+          icon="plus"
+          size="xs"
+          accessibilityLabel="companion-chat-new-session"
+          tooltip={<TooltipBubble text={tr("nav.newSession")} />}
+          onPress={() => {
+            showSessions.set(false);
+            void createFreshCompanionSession();
+          }}
+        />
+        <If when={canDockInApp()}>
+          <IconButton
+            icon="panel-right"
+            size="xs"
+            accessibilityLabel="companion-chat-dock"
+            tooltip={<TooltipBubble text={tr("spaces.aux.dockToSidebar")} />}
+            onPress={() => dockOpenSpaceInAuxPane()}
+          />
+        </If>
+        <If when={Boolean(props.nativeWindow)}>
+          <IconButton
+            icon="pin"
+            size="xs"
+            active={companionChatPinned()}
+            accessibilityLabel="companion-chat-pin"
+            tooltip={<TooltipBubble text={tr(companionChatPinned() ? "shell.compactModeUnpin" : "shell.compactModePin")} />}
+            onPress={() => setCompanionChatPinned(!companionChatPinned())}
+          />
+        </If>
+        <IconButton
+          icon="maximize"
+          size="xs"
+          accessibilityLabel="companion-chat-open-main"
+          tooltip={<TooltipBubble text={tr("shell.compactModeExpand")} />}
+          onPress={() => openCompanionSessionInMainWindow()}
+        />
+        <If when={showCloseBtn()}>
+          <IconButton
+            icon="close"
+            size="xs"
+            accessibilityLabel="companion-chat-close"
+            tooltip={<TooltipBubble text={tr("common.close")} />}
+            onPress={() => (props.onClose ? props.onClose() : closeMiniAppCompanionChat())}
+          />
+        </If>
+      </View>
+
+      <View style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}>
+        <If when={showSessions()} else={<MiniAppCompanionSessionScene />}>
+          <CompanionSessionPicker onSelect={() => showSessions.set(false)} />
+        </If>
+      </View>
+    </SessionKeyboardRoot>
+  );
+}
+
+/** Floating panel fallback rendered inside `App.tsx` for Compact Mode when no native host is installed. */
 export function CompactChatWebOverlay() {
+  effect(() => {
+    if (!compactChatOpen() || compactChatNativeAvailable()) return;
+    return registerEscapeDismiss(() => closeCompactChat());
+  });
   return (
     <If when={compactChatOpen() && !compactChatNativeAvailable()}>
       <View
@@ -287,11 +595,46 @@ export function CompactChatWebOverlay() {
   );
 }
 
+/** Floating panel fallback rendered inside `App.tsx` for MiniApp Companion Chat on web/mobile. */
+export function MiniAppCompanionWebOverlay() {
+  effect(() => {
+    if (!companionChatOpen() || companionChatNativeAvailable()) return;
+    return registerEscapeDismiss(() => closeMiniAppCompanionChat());
+  });
+  return (
+    <If when={companionChatOpen() && !companionChatNativeAvailable()}>
+      <View
+        testID="miniapp-companion-web-overlay"
+        accessibilityLabel="miniapp-companion-web-overlay"
+        style={{
+          position: "absolute",
+          top: space.md,
+          right: space.md,
+          bottom: space.md,
+          width: COMPACT_CHAT_WIDTH,
+          maxWidth: "92%",
+          zIndex: 26,
+          borderRadius: radii.lg,
+          borderCurve: "continuous",
+          borderWidth: 1,
+          borderColor: palette().border,
+          backgroundColor: palette().canvas,
+          boxShadow: elevationShadow(3),
+          overflow: "hidden",
+          flexDirection: "column",
+        }}
+      >
+        <MiniAppCompanionSurface onClose={() => closeMiniAppCompanionChat()} />
+      </View>
+    </If>
+  );
+}
+
 function initialWindowOrigin(
-  deps: CompactChatWindowHostDeps,
+  mainWindowBounds?: () => { origin: { x: number; y: number }; size: { width: number; height: number } } | null,
 ): { x: number; y: number } | undefined {
   try {
-    const main = deps.mainWindowBounds?.();
+    const main = mainWindowBounds?.();
     const list = displays();
     const primary = list.find(d => d.primary) ?? list[0];
     const work = primary?.visibleBounds;
@@ -320,10 +663,10 @@ function initialWindowOrigin(
 }
 
 const stopCompactChatController = signal<(() => void) | null>(null);
+const stopCompanionChatController = signal<(() => void) | null>(null);
 
 /**
- * Installs the native desktop floating compact chat window controller.
- * Called once from `nshDesktopShell.ts` alongside `startDesktopPresence` and `startMiniAppWindows`.
+ * Installs the native desktop floating Compact Mode window controller.
  */
 export function startCompactChatWindow(
   deps: CompactChatWindowHostDeps,
@@ -360,9 +703,7 @@ export function startCompactChatWindow(
       activeHandle.focus();
       return;
     }
-    const origin = initialWindowOrigin(deps);
-    // Expose the window handle through a signal so bindings inside `CompactChatSurface`
-    // re-evaluate and subscribe to `titleBar()` / `state()` once `open(...)` returns.
+    const origin = initialWindowOrigin(deps.mainWindowBounds);
     const handleSignal = signal<CompactChatWindowHandle | null>(null);
     let handleRef: CompactChatWindowHandle | null = null;
     handleRef = compactWindowDriver.open(
@@ -426,5 +767,100 @@ export function startCompactChatWindow(
     stopCompactChatController.set(null);
   };
   stopCompactChatController.set(stopController);
+  return stopController;
+}
+
+/**
+ * Installs the native desktop floating MiniApp Companion Chat window controller.
+ * Independent from Compact Mode: never hides or blanks the main window.
+ */
+export function startMiniAppCompanionWindow(
+  deps: CompanionChatWindowHostDeps,
+  options: { force?: boolean } = {},
+): () => void {
+  if (!isAvailable && !options.force) return () => undefined;
+  const stop = stopCompanionChatController();
+  if (stop) return stop;
+  let activeHandle: CompactChatWindowHandle | null = null;
+  let closingProgrammatically = false;
+
+  const closeWindow = () => {
+    const handle = activeHandle;
+    activeHandle = null;
+    if (handle) {
+      closingProgrammatically = true;
+      try {
+        handle.close();
+      } finally {
+        closingProgrammatically = false;
+      }
+    }
+  };
+
+  const openWindow = () => {
+    if (activeHandle) {
+      activeHandle.setLevel(companionChatPinned() ? "floating" : "normal");
+      activeHandle.focus();
+      return;
+    }
+    const origin = initialWindowOrigin(deps.mainWindowBounds);
+    const handleSignal = signal<CompactChatWindowHandle | null>(null);
+    let handleRef: CompactChatWindowHandle | null = null;
+    handleRef = compactWindowDriver.open(
+      () => {
+        cleanup(() => {
+          if (activeHandle === handleRef) {
+            activeHandle = null;
+          }
+        });
+        return (
+          <MiniAppCompanionSurface
+            nativeWindow
+            getHandle={() => handleSignal()}
+            onClose={() => closeMiniAppCompanionChat()}
+          />
+        );
+      },
+      {
+        id: MINIAPP_COMPANION_WINDOW_ID,
+        title: activeCompanionMiniAppClaim()?.title || tr("product.name"),
+        defaultSize: { width: COMPACT_CHAT_WIDTH, height: COMPACT_CHAT_HEIGHT },
+        minSize: { width: COMPACT_CHAT_MIN_WIDTH, height: COMPACT_CHAT_MIN_HEIGHT },
+        defaultPosition: origin ?? "center",
+        level: companionChatPinned() ? "floating" : "normal",
+        titleBar: { style: "hidden", height: layout.topBarHeight },
+        resizable: true,
+        closeOnPress: false,
+      },
+      {
+        onClosePress: () => {
+          closeMiniAppCompanionChat();
+        },
+        onClose: () => {
+          activeHandle = null;
+          if (!closingProgrammatically) {
+            companionChatOpen.set(false);
+          }
+        },
+      },
+    );
+    activeHandle = handleRef;
+    handleSignal.set(handleRef);
+  };
+
+  installCompanionChatHost({
+    open: openWindow,
+    close: closeWindow,
+    focus: () => activeHandle?.focus(),
+    setPinned: pinned => activeHandle?.setLevel(pinned ? "floating" : "normal"),
+  });
+
+  const stopController = () => {
+    closeWindow();
+    installCompanionChatHost(null);
+    companionChatOpen.set(false);
+    stopCompanionChatController.set(null);
+  };
+  stopCompanionChatController.set(stopController);
   return stopController;
 }

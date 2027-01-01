@@ -1183,13 +1183,15 @@ async fn bounded_summary_rewrites_old_oversized_summary_from_full_evidence_and_c
     assert_eq!(context.state.summary, accepted);
     assert_eq!(context.state.summarized_through, 5);
     assert_eq!(context.state.entries.len(), 3);
-    let prompts = provider.prompts.lock().unwrap();
-    assert_eq!(prompts.len(), 2);
-    assert_eq!(prompts[0].0, prompts[1].0);
-    assert!(prompts[0].0.contains("TAIL_EVIDENCE"));
-    assert!(prompts[0].0.contains("Earlier background;"));
-    assert!(!prompts[1].0.contains("Repeated background."));
-    assert_eq!((prompts[0].1, prompts[1].1), (64, 32));
+    {
+        let prompts = provider.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[0].0, prompts[1].0);
+        assert!(prompts[0].0.contains("TAIL_EVIDENCE"));
+        assert!(prompts[0].0.contains("Earlier background;"));
+        assert!(!prompts[1].0.contains("Repeated background."));
+        assert_eq!((prompts[0].1, prompts[1].1), (64, 32));
+    }
     let trace = tokio::fs::read_to_string(context.factory.trace_path.as_ref().unwrap())
         .await
         .unwrap();

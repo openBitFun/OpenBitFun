@@ -907,16 +907,16 @@ pub(super) mod tests {
                 ExternalSessionImportMode::Full,
             )
             .unwrap();
-        let legacy = convert_document(
-            "previous-import",
-            &project,
-            &project,
-            "primary",
-            "Previously imported",
-            &existing,
-            true,
-            true,
-        )
+        let legacy = convert_document(ConvertDocumentParams {
+            session_id: "previous-import",
+            workspace: &project,
+            project: &project,
+            agent_id: "primary",
+            session_name: "Previously imported",
+            document: &existing,
+            include_tool_history: true,
+            include_thinking: true,
+        })
         .unwrap();
         store.write_bundle_atomic(&legacy).await.unwrap();
         let warnings = register_catalog(
@@ -1061,7 +1061,7 @@ pub(super) mod tests {
             &OfflineSessionImportStore::new(&root),
             &workspace,
             &workspace,
-            &[workspace.clone()],
+            std::slice::from_ref(&workspace),
             &SourceCatalog::new(catalog("codex", vec![candidate("codex", "a", temp.path())])),
             &AtomicBool::new(true),
         )

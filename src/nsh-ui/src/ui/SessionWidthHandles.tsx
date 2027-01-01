@@ -68,7 +68,7 @@ export function SessionWidthHandles(props: {
     windowFocused();
     return () => finish();
   });
-  effect(() => dragging() ? registerEscapeDismiss(() => finish()) : undefined);
+  effect(() => dragging() ? registerEscapeDismiss(() => finish(), { occludesNativeSurface: false }) : undefined);
   cleanup(() => finish());
 
   function handle(side: Side) {

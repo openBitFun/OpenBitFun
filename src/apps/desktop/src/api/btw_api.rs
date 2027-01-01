@@ -10,6 +10,7 @@ use crate::api::agentic_api::desktop_session_scope;
 use crate::api::app_state::AppState;
 use crate::host::State;
 use crate::runtime::DesktopRuntimeContext;
+use openbitfun_core::agentic::StartBtwTurnParams;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -248,21 +249,21 @@ pub async fn btw_ask_stream(
     let image_contexts = request.image_contexts;
 
     let turn_id = coordinator
-        .start_btw_turn(
-            &request.request_id,
-            &request.session_id,
-            &child_session_id,
-            child_session_name.as_deref(),
-            &request.question,
-            desktop_btw_submission_policy(),
-            model_id.as_deref(),
+        .start_btw_turn(StartBtwTurnParams {
+            request_id: &request.request_id,
+            parent_session_id: &request.session_id,
+            child_session_id: &child_session_id,
+            child_session_name: child_session_name.as_deref(),
+            question: &request.question,
+            submission_policy: desktop_btw_submission_policy(),
+            model_id: model_id.as_deref(),
             image_contexts,
-            request.parent_dialog_turn_id.as_deref(),
-            request.parent_turn_index,
-            request.user_message_metadata,
-            request.initial_model_selection,
-            request.initial_model_target,
-        )
+            parent_dialog_turn_id: request.parent_dialog_turn_id.as_deref(),
+            parent_turn_index: request.parent_turn_index,
+            user_message_metadata: request.user_message_metadata,
+            initial_model_selection: request.initial_model_selection,
+            initial_model_target: request.initial_model_target,
+        })
         .await
         .map_err(|e| e.to_string())?;
 

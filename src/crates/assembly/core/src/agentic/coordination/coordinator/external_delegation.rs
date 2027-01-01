@@ -366,14 +366,16 @@ impl ExternalDelegationTurn {
         let result = self
             .coordinator
             .wait_for_background_subagent_outcomes_with_selection(
-                &self.parent,
-                ids,
-                false,
-                BackgroundSubagentWaitMode::All,
-                timeout,
-                &self.turn,
-                Some(&self.cancellation),
-                None,
+                WaitForBackgroundSubagentOutcomesWithSelectionParams {
+                    parent_session_id: &self.parent,
+                    bg_task_ids: ids,
+                    select_all_when_empty: false,
+                    wait_mode: BackgroundSubagentWaitMode::All,
+                    timeout,
+                    delivered_parent_dialog_turn_id: &self.turn,
+                    cancellation_token: Some(&self.cancellation),
+                    round_injection_preemption_token: None,
+                },
             )
             .await?;
         Ok(serde_json::json!({

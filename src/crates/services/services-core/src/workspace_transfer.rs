@@ -189,6 +189,17 @@ fn valid_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Arguments of [`UploadTransfers::begin_inner`].
+struct BeginInnerParams {
+    id: String,
+    scope: TransferScope,
+    target: UploadTarget,
+    total_bytes: u64,
+    final_hash: String,
+    expected_hash: Option<String>,
+    epoch: u64,
+}
+
 impl UploadTransfers {
     /// Accepted filesystem mutations finish under the runtime owner even if the RPC observer disconnects.
     pub async fn begin(
@@ -209,7 +220,7 @@ impl UploadTransfers {
         let owner = self.clone();
         tokio::spawn(async move {
             owner
-                .begin_inner(
+                .begin_inner(BeginInnerParams {
                     id,
                     scope,
                     target,
@@ -217,7 +228,7 @@ impl UploadTransfers {
                     final_hash,
                     expected_hash,
                     epoch,
-                )
+                })
                 .await
         })
         .await?
@@ -244,16 +255,16 @@ impl UploadTransfers {
         let id = id.to_owned();
         tokio::spawn(async move { owner.finish_inner(&scope, &id).await }).await?
     }
-    async fn begin_inner(
-        &self,
-        id: String,
-        scope: TransferScope,
-        mut target: UploadTarget,
-        total_bytes: u64,
-        final_hash: String,
-        expected_hash: Option<String>,
-        epoch: u64,
-    ) -> Result<UploadStatus> {
+    async fn begin_inner(&self, params: BeginInnerParams) -> Result<UploadStatus> {
+        let BeginInnerParams {
+            id,
+            scope,
+            mut target,
+            total_bytes,
+            final_hash,
+            expected_hash,
+            epoch,
+        } = params;
         if scope.account_id.is_empty() || scope.target_id.is_empty() {
             bail!("Upload requires an authenticated runtime and target scope");
         }
@@ -765,15 +776,15 @@ mod tests {
         transfers.retire_account(&owner.account_id).await.unwrap();
         let id = "d".repeat(64);
         assert!(transfers
-            .begin_inner(
-                id.clone(),
-                owner.clone(),
-                target(&root.path().join("file")),
-                0,
-                hex(&Sha256::digest([])),
-                None,
-                0
-            )
+            .begin_inner(BeginInnerParams {
+                id: id.clone(),
+                scope: owner.clone(),
+                target: target(&root.path().join("file")),
+                total_bytes: 0,
+                final_hash: hex(&Sha256::digest([])),
+                expected_hash: None,
+                epoch: 0
+            })
             .await
             .unwrap_err()
             .to_string()

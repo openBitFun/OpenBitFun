@@ -80,7 +80,7 @@ impl ChatView {
         if self.mcp_selector.captures_mouse(mouse) {
             let action = self.mcp_selector.handle_mouse_event(mouse);
             if let McpAction::Toggle(item) = action {
-                self.pending_mcp_toggle = Some(item);
+                self.pending_mcp_toggle = Some(*item);
             }
             return true;
         }
@@ -177,8 +177,13 @@ impl ChatView {
         }
 
         let mut out: Vec<String> = Vec::new();
-        for line_idx in start.line..=end.line {
-            let line = &self.visible_plain_lines[line_idx];
+        for (line_idx, line) in self
+            .visible_plain_lines
+            .iter()
+            .enumerate()
+            .take(end.line + 1)
+            .skip(start.line)
+        {
             let piece = if start.line == end.line {
                 let b0 = Self::display_col_to_byte_idx(line, start.col);
                 let b1 = Self::display_col_to_byte_idx(line, end.col);

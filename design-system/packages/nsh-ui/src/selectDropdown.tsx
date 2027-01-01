@@ -3,7 +3,7 @@ import {
   type Align, type InputRef, type KeyEvent, type ListRef, type Placement, type StyleProp, type ViewProps, type ViewRef, type ViewStyle,
 } from "nsh";
 import { ListRowContent, listRowHoverBg, popoverWidth } from "./anchoredMenu";
-import { focusPaint, lineBoxHeight, selectedRowFontWeight, sizeToken, space, surfacePaint, textRecipe, token, useAppearance } from "./appearance";
+import { focusPaint, lineBoxHeight, selectedRowFontWeight, sizeToken, space, SurfaceInk, surfacePaint, textRecipe, token, useAppearance } from "./appearance";
 import { SelectTrigger } from "./controls";
 import { createFieldPaint, fieldInk, FieldInk, FieldInput } from "./fieldSurface";
 import { useFieldSurface } from "./formLayout";
@@ -298,6 +298,7 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
         },
       ]}
     >
+      <SurfaceInk.Provider value={() => surfacePaint("picker").ink}>
       <If when={Boolean(props.searchable)}>
         <View
           onMouseEnter={searchPaint.enter} onMouseLeave={searchPaint.leave}
@@ -387,6 +388,7 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
           {opt => renderOption(opt, true)}
         </List>
       </If>
+      </SurfaceInk.Provider>
     </View>
   );
 }

@@ -79,6 +79,7 @@ import { installControlPresenter, presentControlTarget, resolveControlDestinatio
 import { capabilitySearchItems, ensureCapabilityCatalogLoaded } from "./src/capabilitySearch";
 import { installServedBackend } from "./src/servedBackend";
 import { controllerPort } from "./src/controller/controllerPort";
+import { isDesktopLocalShell } from "./src/shared/deviceScope";
 import { SessionActionDialogs } from "./src/ui/sessionActions";
 import { WorkspaceActionDialogs, workspaceGlyphIcon } from "./src/ui/workspaceActions";
 import {
@@ -93,6 +94,7 @@ import { loadLocalDeviceId, localDeviceId } from "./src/devicePrefsStore";
 import { basename, formatPercent } from "./src/format";
 import {
   isAuthRequiredError,
+  localizeConnectionError,
   localizeHostError,
   tr,
   type MessageKey,
@@ -122,6 +124,7 @@ import {
   auxPaneHeight,
   auxPaneMaximized,
   auxPaneOpen,
+  auxPaneRestorePending,
   auxPaneOverlayWidth,
   auxPaneSide,
   auxPaneTab,
@@ -152,6 +155,7 @@ import {
   openSessionList,
   flushShellLayout,
   persistShellLayout,
+  restoreAuxPane,
   recentWorkspaces,
   runningTurns,
   selectSession,
@@ -305,13 +309,14 @@ import {
   type CapsuleFrame,
   desktopWheelLineHeight,
 } from "./src/ui/motion";
+import { createFoldingTools } from "./src/ui/foldingTools";
 import {
   FloatingNotice,
   ContextMenuOverlay,
   DropdownMenu,
-  SelectDropdown,
   ModalDialog,
   ToastHost,
+  overlayToastBottomOffset,
   pushToast,
   registerEscapeDismiss,
   type DropdownMenuItem,
@@ -352,8 +357,8 @@ import { hasComposerDrafts } from "./src/composerDraftStore";
 import { SessionKeyboardRoot } from "./src/ui/SessionKeyboard";
 import { MiniAppAuxPane } from "./src/ui/miniAppFrame";
 import { notePaneToggle, sceneLeft } from "./src/ui/paneTravel";
-import { expandAuxSpaceToPage, openSpace } from "./src/spaceViewStore";
-import { COMPACT_CHAT_WIDTH, CompactChatWebOverlay } from "./src/compactChatWindow";
+import { expandAuxSpaceToPage, openSpace, spaceHostMode } from "./src/spaceViewStore";
+import { COMPACT_CHAT_WIDTH, CompactChatWebOverlay, MiniAppCompanionWebOverlay } from "./src/compactChatWindow";
 import { closeCompactChat, compactChatNativeAvailable, compactChatOpen, openCompactChat } from "./src/miniAppChatBridge";
 import { SessionListScene } from "./src/scenes/SessionListScene";
 import { DeviceActionDialogs } from "./src/deviceActions";
@@ -373,6 +378,7 @@ import {
   auxPaneScopeInfo,
   auxShowScopeSwitcher,
   splitPanesHaveDifferentWorkspaces,
+  toolDeviceId,
   type AuxPaneScopeInfo,
 } from "./src/auxScope";
 import { PhoneTabBar, deviceGlyphIcon, type PhoneTab } from "./src/ui/fleet";
@@ -380,7 +386,7 @@ import { PhoneMaterial } from "./src/ui/phone/PhoneMaterial";
 import { PhoneNavigationBar } from "./src/ui/phone/PhoneNavigationBar";
 import { edgeBackLanding, PhoneEdgeBackGesture } from "./src/ui/phone/PhoneEdgeBackGesture";
 import { WhiteboardRenderer } from "./src/ui/WhiteboardRenderer";
-import { BrowserPageLayer, BrowserScene } from "./src/scenes/BrowserScene";
+import { browserHasInteractiveView, BrowserPageLayer, BrowserScene } from "./src/scenes/BrowserScene";
 import type { SettingsPageId } from "./src/settingsStore";
 import { ensureSettingsModule, openSettingsPage as openSettingsPageLazy, popSettingsCompactSubpage, settingsCompactSubpageTitle, settingsModule } from "./src/settingsNav";
 
@@ -883,8 +889,7 @@ function auxElementForTab(tab: string) {
       return <LazyTerminalScene compact />;
     case "browser":
       return <BrowserScene compact />;
-    case "space":
-      return <MiniAppAuxPane />;
+    case "space": return null; // The docked frame lives outside the tab transition.
     default:
       return <LazyFilesScene compact />;
   }
@@ -1002,9 +1007,6 @@ function AccountAvatar(props: { size: number; testID?: string }) {
   );
 }
 
-const accountMenuOpen = signal(false);
-const accountMenuAnchor = signal<ViewRef | null>(null);
-
 function accountMenuItems(): DropdownMenuItem[] {
   const items: DropdownMenuItem[] = [
     {
@@ -1076,38 +1078,74 @@ function accountMenuItems(): DropdownMenuItem[] {
 
 /** "(B) Bob ⚙": the account menu, and Settings one press away. */
 function AccountRow() {
+  const menuOpen = signal(false);
+  const menuAnchor = signal<ViewRef | null>(null);
+  const closeMenu = () => menuOpen.set(false);
+
+  let lastScene = untracked(activeScene);
+  effect(() => {
+    const scene = activeScene();
+    if (scene !== lastScene) {
+      lastScene = scene;
+      menuOpen.set(false);
+    }
+  });
+  effect(() => {
+    if (searchOpen()) menuOpen.set(false);
+  });
+
   return (
     <View
-      ref={el => accountMenuAnchor.set(el)}
-      style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingLeft: navPanelLeftPadding(), paddingRight: space.sm, paddingBottom: space.sm }}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: space.xs,
+        paddingLeft: navPanelLeftPadding(),
+        paddingRight: space.sm,
+        paddingTop: space.xs,
+        paddingBottom: space.sm,
+        borderTopWidth: layout.chromeBorderWidth,
+        borderColor: palette().chromeBorder,
+      }}
     >
-      <UiTheme.Provider value={componentChromeAppearance()}>
-        <NavigationItem label="account-row" expanded={accountMenuOpen()}
-          style={{ flex: 1, ...skinSurfaceStyle("navigation") }}
-          onPress={() => accountMenuOpen.update(open => !open)}
-          leading={<AccountAvatar size={space.xl} testID="sidebar-account-avatar" />}
-          actions={<>
-            <If when={isUpdateDownloading()}>
-              <UpdateProgress fraction={updateFraction()} accessibilityLabel={updateProgressLabel()} testID="app-update-progress" />
-            </If>
-            <If when={updatePhase() === "available"}>
-              <UpdateAction
-                testID="account-update-download"
-                accessibilityLabel={tr("shell.updates.download", { version: updateVersion() })}
-                onPress={() => void downloadAppUpdate()} />
-            </If>
-            <If when={updatePhase() === "ready"}>
-              <SidebarCapsule
-                label="Restart"
-                testID="account-update-restart"
-                accessibilityLabel={tr("shell.restartToUpdate")}
-                tooltip="Restart to update"
-                onPress={openAppUpdatePrompt} />
-            </If>
-          </>}>
-          <NavigationLabel testID="sidebar-account-label">{accountLabel()}</NavigationLabel>
-        </NavigationItem>
-      </UiTheme.Provider>
+      <View
+        ref={el => menuAnchor.set(el)}
+        style={{ flex: 1, minWidth: 0, flexDirection: "row" }}
+      >
+        <UiTheme.Provider value={componentChromeAppearance()}>
+          <NavigationItem label="account-row" expanded={menuOpen()}
+            style={{ flex: 1, ...skinSurfaceStyle("navigation") }}
+            onPress={() => menuOpen.update(open => !open)}
+            leading={<AccountAvatar size={space.xl} testID="sidebar-account-avatar" />}
+            actions={<>
+              <If when={isUpdateDownloading()}>
+                <UpdateProgress fraction={updateFraction()} accessibilityLabel={updateProgressLabel()} testID="app-update-progress" />
+              </If>
+              <If when={updatePhase() === "available"}>
+                <UpdateAction
+                  testID="account-update-download"
+                  accessibilityLabel={tr("shell.updates.download", { version: updateVersion() })}
+                  onPress={() => {
+                    closeMenu();
+                    void downloadAppUpdate();
+                  }} />
+              </If>
+              <If when={updatePhase() === "ready"}>
+                <SidebarCapsule
+                  label="Restart"
+                  testID="account-update-restart"
+                  accessibilityLabel={tr("shell.restartToUpdate")}
+                  tooltip="Restart to update"
+                  onPress={() => {
+                    closeMenu();
+                    openAppUpdatePrompt();
+                  }} />
+              </If>
+            </>}>
+            <NavigationLabel testID="sidebar-account-label">{accountLabel()}</NavigationLabel>
+          </NavigationItem>
+        </UiTheme.Provider>
+      </View>
       <IconButton
         icon="settings"
         testID="nav-settings-button"
@@ -1124,6 +1162,7 @@ function AccountRow() {
           borderColor: "transparent",
         }}
         onPress={() => {
+          closeMenu();
           if (activeScene() === "settings") {
             if (canGoBack()) {
               goBackScene();
@@ -1136,12 +1175,13 @@ function AccountRow() {
         }}
       />
       <DropdownMenu
-        open={accountMenuOpen()}
-        anchor={accountMenuAnchor()}
+        open={menuOpen()}
+        anchor={menuAnchor()}
         placement="top"
         align="start"
+        offset={space.md}
         items={accountMenuItems()}
-        onClose={() => accountMenuOpen.set(false)}
+        onClose={closeMenu}
       />
     </View>
   );
@@ -1982,7 +2022,7 @@ async function handleSceneFileDrop(uris: string[]): Promise<void> {
   if (paths.length === 0) return;
   const ws = activeWorkspace();
   const onRemotePeer =
-    Boolean(controllerPort()) ||
+    !isDesktopLocalShell() ||
     (fleetActive() && Boolean(deviceContext()) && Boolean(entryDeviceId()) && deviceContext() !== entryDeviceId());
   if ((ws && isRemoteWorkspaceRecord(ws)) || onRemotePeer) {
     pushToast(tr("shell.drop.remoteUnsupported"), "warning");
@@ -2153,18 +2193,24 @@ function AuxPane(props: { captionInset?: () => number } = {}) {
   </SkinRegionContext.Provider>;
 }
 
+/** The scope chip's widest size with its divider and gaps. */
+const AUX_SCOPE_RESERVE = 176;
+/** What the tabs leave it before they fold. */
+const AUX_SCOPE_MIN = 104;
+const AUX_DRAG_STRIP = 24;
+
 function AuxPaneContent(props: { captionInset?: () => number }) {
+  const spaceVisible = () => auxPaneTab() === "space";
+  const keepSpace = () => spaceHostMode() === "aux" && !!openSpace();
   const headerWidth = signal(0);
   const scopeMenuOpen = signal(false);
   const scopeAnchor = signal<ViewRef | null>(null);
   const showScope = () => !compactShell() && auxShowScopeSwitcher();
-  // Adaptive 3-tier pill tabs: full icon+label pills when wide, 5 icon-only + active
-  // icon+label pill when medium, and dropdown picker when narrow. Only tab text scales
-  // with uiFontScale(); icons, paddings, gaps, drag handle, and action buttons stay fixed.
+  // Pill tabs show icon and label when wide, and only the active label when narrower.
+  // Below that they slide into "⋯" one by one. Only tab text scales with uiFontScale();
+  // icons, paddings, gaps, drag handle, and action buttons stay fixed.
   const availHeaderWidth = () =>
-    headerWidth() - (props.captionInset?.() ?? 0) - (showScope() ? 176 : 0);
-  const useTabPicker = () =>
-    headerWidth() > 0 && availHeaderWidth() < Math.round(304 + 80 * uiFontScale());
+    headerWidth() - (props.captionInset?.() ?? 0) - (showScope() ? AUX_SCOPE_RESERVE : 0);
   const useCompactTabPills = () =>
     !compactShell() && headerWidth() > 0 && availHeaderWidth() < Math.round(340 + 310 * uiFontScale());
   const draggingHeader = signal(false);
@@ -2354,6 +2400,49 @@ function AuxPaneContent(props: { captionInset?: () => number }) {
     if (old && old.x === frame.x && old.y === frame.y && old.width === frame.width && old.height === frame.height) return;
     auxTabFrames.update(current => ({ ...current, [id]: frame }));
   };
+  const tabsWidth = signal(0);
+  const moreAnchor = signal<ViewRef | null>(null);
+  const moreOpen = signal(false);
+  const folding = createFoldingTools({
+    ids: () => AUX_TABS.map(tab => tab.id),
+    gap: () => space.hair,
+    // The drag handle keeps a strip to grab.
+    room: () => tabsWidth() > 0
+      ? Math.max(1, tabsWidth() - 2 * space.xs - space.sm - AUX_DRAG_STRIP - (showScope() ? AUX_SCOPE_MIN : 0)) : 0,
+    moreWidth: () => controlHeight.xs,
+    keep: () => auxPaneTab(),
+  });
+  effect(() => { if (folding.folded().length === 0) moreOpen.set(false); });
+  const moreTabs = () => (
+    <View style={folding.moreStyle()}>
+      <View ref={el => moreAnchor.set(el)}>
+        <IconButton
+          icon="more"
+          size="xs"
+          testID="aux-tab-more"
+          accessibilityLabel="aux-tab-more"
+          active={moreOpen()}
+          expanded={moreOpen()}
+          tooltip={tr("nav.moreTools")}
+          onPress={() => moreOpen.set(!moreOpen())}
+        />
+      </View>
+      <DropdownMenu
+        open={moreOpen()}
+        anchor={moreAnchor()}
+        align="start"
+        items={AUX_TABS.filter(tab => folding.folded().includes(tab.id)).map(tab => ({
+          id: tab.id,
+          label: tr(tab.labelKey),
+          icon: tab.icon,
+          accessibilityLabel: `aux-tab-more-${tab.id}`,
+          onSelect: () => auxPaneTab.set(tab.id),
+        }))}
+        onClose={() => moreOpen.set(false)}
+      />
+    </View>
+  );
+  const tabFolding = { itemStyle: folding.itemStyle, measure: folding.measure, trailing: moreTabs };
   const auxTabItems = () => (
     <UiTheme.Provider value={componentAppearance()}>
       <PillTabs
@@ -2374,6 +2463,7 @@ function AuxPaneContent(props: { captionInset?: () => number }) {
             ...skinPaint("tab", { selected: true }).style,
           })} />,
         }}
+        folding={tabFolding}
         style={{ height: "100%" }}
         items={AUX_TABS.map(tab => ({
           id: tab.id,
@@ -2460,6 +2550,7 @@ function AuxPaneContent(props: { captionInset?: () => number }) {
           when={compactShell()}
           else={
             <View
+              onLayout={event => tabsWidth.set(event.bounds.size.width)}
               style={{
                 flex: 1,
                 minWidth: 0,
@@ -2470,20 +2561,7 @@ function AuxPaneContent(props: { captionInset?: () => number }) {
                 overflow: "hidden",
               }}
             >
-              <If
-                when={useTabPicker()}
-                else={auxTabItems()}
-              >
-                <SelectDropdown
-                  testID="aux-tab-picker"
-                  variant="ghost"
-                  size="sm"
-                  style={{ alignSelf: "center" }}
-                  options={AUX_TABS.map(tab => ({ value: tab.id, label: tr(tab.labelKey), icon: tab.icon }))}
-                  value={auxPaneTab()}
-                  onChange={tab => auxPaneTab.set(tab)}
-                />
-              </If>
+              {auxTabItems()}
               {auxScopeChip()}
               {/* Draggable header spacer: pull downwards to dock at bottom, or left/right to move sides. */}
               <View
@@ -2546,6 +2624,21 @@ function AuxPaneContent(props: { captionInset?: () => number }) {
           <SmoothSwap swapKey={() => auxPaneTab()} direction={auxTabDirection} skipInitial>
             {tab => auxElementForTab(tab)}
           </SmoothSwap>
+          {/* A tab swap destroys its outgoing view synchronously. Keep the
+              single docked document and its message port alive for pending
+              edits until the user closes the app or leaves its device. */}
+          <If when={spaceVisible() || keepSpace()}>
+            <View
+              accessibilityElementsHidden={!spaceVisible()}
+              style={{
+                pointerEvents: spaceVisible() ? "auto" : "none",
+                position: "absolute", top: 0, bottom: 0, left: 0, right: 0,
+                visibility: spaceVisible() ? "visible" : "hidden",
+              }}
+            >
+              <MiniAppAuxPane />
+            </View>
+          </If>
         </ErrorBoundary>
       </View>
     </View>
@@ -2560,7 +2653,7 @@ function AuxPaneContent(props: { captionInset?: () => number }) {
 function BackendConnectionBanner() {
   const message = () => {
     const state = connectionState();
-    if (state === "failed") return tr("shell.backend.failed", { error: connectionError() || "-" });
+    if (state === "failed") return tr("shell.backend.failed", { error: localizeConnectionError(connectionError()) || "-" });
     if (state === "reconnecting") return tr("shell.backend.reconnecting");
     return "";
   };
@@ -2881,15 +2974,11 @@ const sidebarPresentation = computed(() => {
 const overlayDrawerOpen = signal(false);
 const sidebarDocked = computed(() => sidebarPresentation() === "docked" && dockedSidebarOpen());
 const drawerOpen = computed(() => sidebarDocked() || overlayDrawerOpen());
-// Keep both wallpaper owners outside the keyed scene swap. Opening Settings
-// replaces the foreground only, even for a conversation-only player.
-const sessionBackdrop = computed(() => {
-  const group = sceneGroupKey();
-  return group === "settings" || (group === "sessions" && !compactChatOpen());
-});
-const workspaceBackdrop = computed(() =>
-  (sessionBackdrop() || (sceneGroupKey() === "all-sessions" && !compactChatOpen())) && hasWorkspaceMedia(),
-);
+// Backgrounds belong to physical surfaces, never the tab in SmoothSwap.
+// Compact chat owns a separate surface. On phones the session list occupies
+// the navigation region instead of the main pane.
+const workspaceBackdrop = computed(() => !compactChatOpen() && hasWorkspaceMedia());
+const mainPaneBackdrop = computed(() => !compactChatOpen() && !(compactShell() && sceneGroupKey() === "all-sessions"));
 
 function toggleDrawer(): void {
   switch (sidebarPresentation()) {
@@ -2995,7 +3084,7 @@ const backdropFrame = computed(() => {
   const full = auxPaneOpen() && auxFillsScene();
   const docked = auxPaneOpen() && !auxAsOverlay() && !auxAsSheet();
   return {
-    session: sessionBackdrop() && !full && skin?.corners,
+    session: mainPaneBackdrop() && !full && skin?.corners,
     navigation: sidebarDocked() && skin?.navigation?.corners,
     auxiliary: docked && skin?.auxiliary?.corners ? auxPaneSide() : undefined,
   };
@@ -3005,8 +3094,16 @@ const auxAtCanvasRight = computed(() =>
   auxPaneOpen() && (auxFillsScene() || (auxPaneSide() === "right" && !auxAsSheet())),
 );
 
+// Inline and standalone tab bars occupy the same main pane. Only span the
+// entire canvas when the window controls or a leading inspector require it.
+const mainPaneLeads = computed(() =>
+  !auxPaneOpen() || (!auxFillsScene() && (auxPaneSide() !== "left" || auxAsSheet())),
+);
+const canvasWideTitleBar = computed(() =>
+  !mainPaneLeads() || pageDrawsWindowControls() || (auxAtCanvasRight() && toolbarRightInset() > 0),
+);
 const sceneCanHostNavigation = computed(() => {
-  if (auxPaneOpen() && (auxFillsScene() || (auxPaneSide() === "left" && !auxAsSheet()))) return false;
+  if (!mainPaneLeads()) return false;
   switch (sceneGroupKey()) {
     case "sessions": return !compactChatOpen();
     case "openbitfun": return openBitFunSceneReady() && Boolean(activeConversationId());
@@ -3094,11 +3191,13 @@ const dockedAuxMaxWidth = computed(() => {
 /** Effective docked aux pane width clamped to the current window so reversing drag has no dead zone. */
 const dockedAuxWidth = computed(() => Math.max(AUX_MIN_WIDTH, Math.min(dockedAuxMaxWidth(), auxPaneWidth())));
 
+const sheetLeftInset = computed(() => auxPaneSide() !== "left" && sidebarDocked() ? navWidth() : 0);
+
 /** Maximum overlay sheet width, leaving room to dismiss it from the opposite edge. */
 const sheetAuxMaxWidth = computed(() => {
   const width = shellWidth();
   if (width <= 0) return AUX_MAX_WIDTH;
-  return Math.max(AUX_MIN_WIDTH, Math.min(AUX_MAX_WIDTH, Math.round(width - space.xxl * 2)));
+  return Math.max(AUX_MIN_WIDTH, Math.min(AUX_MAX_WIDTH, Math.round(width - sheetLeftInset() - space.xxl * 2)));
 });
 
 /** Effective overlay sheet width backed by `auxPaneWidth()` and clamped to the viewport. */
@@ -3175,7 +3274,6 @@ function SceneTopBar() {
         flexDirection: "row",
         alignItems: "center",
         gap: space.sm,
-        backgroundColor: palette().canvas,
         borderBottomWidth: layout.chromeBorderWidth,
         borderColor: palette().borderSubtle,
       }}
@@ -3457,7 +3555,7 @@ function AuxPaneSheet() {
     onDismiss: () => toggleAuxPane(),
   });
   let dragWidth: number | null = null;
-  effect(() => auxPaneOpen() ? registerEscapeDismiss(() => toggleAuxPane()) : undefined);
+  effect(() => auxPaneOpen() ? registerEscapeDismiss(() => toggleAuxPane(), { occludesNativeSurface: false }) : undefined);
   const handleDragState = (dragging: boolean) => {
     dragWidth = dragging ? sheetAuxWidth() : null;
   };
@@ -3482,7 +3580,7 @@ function AuxPaneSheet() {
           opacity: sheet.backdropOpacity,
           pointerEvents: auxPaneOpen() ? "box-none" : "none",
           position: "absolute",
-          left: !onLeft() && sidebarDocked() ? navWidth() : 0,
+          left: sheetLeftInset(),
           top: 0,
           right: 0,
           bottom: 0,
@@ -3883,6 +3981,25 @@ function StudioApp() {
   }));
   const stopSpaceAgentSurface = installSpaceAgentSurface(); // wave22-p4: the agent opens Spaces inside the app
   cleanup(() => stopSpaceAgentSurface());
+  // The user can explicitly dock a peer app beside a local chat. Track the
+  // inspector's owner separately from the app's runtime, across pane remounts.
+  let dock: { app: ReturnType<typeof openSpace>; owner: string } | null = null;
+  effect(() => {
+    const app = spaceHostMode() === "aux" ? openSpace() : null;
+    if (!app) {
+      dock = null;
+      return;
+    }
+    // Outside the open session inspector, toolDeviceId falls back to the primary pane.
+    if (!auxPaneOpen() || activeScene() !== "sessions") return;
+    const owner = toolDeviceId();
+    if (!owner) return;
+    if (dock?.app === app && dock.owner !== owner && app.deviceId !== owner) {
+      untracked(closeSpacePage);
+      return;
+    }
+    dock = { app, owner };
+  });
   // A scene id older code still sets directly (`activeScene.set("assistants")`) opens its route.
   effect(() => {
     const scene = activeScene();
@@ -3976,6 +4093,9 @@ function StudioApp() {
 
   // Set first: routing to the session list reads it (a phone page, else the sidebar).
   effect(() => compactLayout.set(compactShell()));
+  effect(() => {
+    if (auxPaneRestorePending() && shellWidth() > 0 && !compactShell()) untracked(restoreAuxPane);
+  });
 
   // wave23-E: a phone opens on its first screen, the session list (the
   // account's device tree), instead of the desktop's session view; only at
@@ -4161,20 +4281,11 @@ function StudioApp() {
         radius={layout.canvasRadius} fill={workspaceBackdrop() ? "transparent" : palette().canvas}
         border={palette().borderSubtle} shadow={workspaceBackdrop() ? undefined : palette().shadowSceneEdge}
       >
-        <If
-          when={!compactShell()}
-          else={
-            <View style={{ flexShrink: 0, paddingTop: safeArea().top,
-              backgroundColor: workspaceBackdrop() ? "transparent" : palette().canvas }}>
-              <If when={activeScene() !== "sessions" && !(auxPaneOpen() && auxFillsScene())}>
-                <PhoneTopBar />
-              </If>
-            </View>
-          }
-        >
-          <If when={showSceneTopBar()}>
-            <SceneTopBar />
-          </If>
+        <If when={compactShell()}>
+          <View style={{ flexShrink: 0, height: safeArea().top }} />
+        </If>
+        <If when={!compactShell() && showSceneTopBar() && canvasWideTitleBar()}>
+          <SceneTopBar />
         </If>
 
         <PhoneEdgeBackGesture enabled={compactShell()}>
@@ -4189,7 +4300,9 @@ function StudioApp() {
                 onFileDrop={event => void handleSceneFileDrop(event.uris)}
                 style={{ flexDirection: "column", overflow: "visible" }}
               >
-                <If when={sessionBackdrop()}><SessionSkin /></If>
+                <If when={mainPaneBackdrop()}><SessionSkin /></If>
+                <If when={compactShell() && activeScene() !== "sessions"}><PhoneTopBar /></If>
+                <If when={!compactShell() && showSceneTopBar() && !canvasWideTitleBar()}><SceneTopBar /></If>
                 <ErrorBoundary
                   fallback={(error, reset) => (
                     <>
@@ -4343,6 +4456,7 @@ function StudioApp() {
       <CloseAskDialog />
       <ImageLightboxHost />
       <CompactChatWebOverlay />
+      <MiniAppCompanionWebOverlay />
       <BackendConnectionBanner />
       <FleetUpdateNotice />
       <AppUpdateProgressNotice />
@@ -4358,8 +4472,12 @@ function StudioApp() {
  * once a device is connected.
  */
 function App() {
+  effect(() => {
+    overlayToastBottomOffset.set(!compactShell() && sidebarDocked() ? 48 : 0);
+  });
+  cleanup(() => overlayToastBottomOffset.set(0));
   const toastBottomOffset = computed(() => {
-    if (!compactShell()) return 0;
+    if (!compactShell()) return sidebarDocked() ? 48 : 0;
     if (auxPaneOpen() && auxFillsScene()) return 0;
     const scene = activeScene();
     if (scene === "sessions" && activeSessionId()) return 136;
@@ -4369,7 +4487,11 @@ function App() {
   return (
     <SessionKeyboardRoot
       style={{ flex: 1, minHeight: 0, flexDirection: "column" }}
-      suspendTyping={auxPaneOpen() && (auxPaneTab() === "terminal" || auxPaneTab() === "whiteboard")}
+      suspendTyping={auxPaneOpen() && (
+        auxPaneTab() === "terminal" || auxPaneTab() === "whiteboard" ||
+        (auxPaneTab() === "space" && spaceHostMode() === "aux" && !!openSpace()) ||
+        (auxPaneTab() === "browser" && browserHasInteractiveView())
+      )}
     >
       <If when={hasWindowsTitleBar()}>
         <WindowsTitleBar />

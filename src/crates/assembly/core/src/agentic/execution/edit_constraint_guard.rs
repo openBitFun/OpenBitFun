@@ -851,18 +851,33 @@ fn resolved_path(context: &ToolUseContext, file_path: &str) -> Option<String> {
         .map(|resolved| resolved.resolved_path)
 }
 
-fn decision_result(
-    context: Option<&ToolUseContext>,
-    tool_name: &str,
-    operation: &str,
-    file_path: &str,
-    decision: &str,
+/// Arguments of [`decision_result`].
+struct DecisionResultParams<'a> {
+    context: Option<&'a ToolUseContext>,
+    tool_name: &'a str,
+    operation: &'a str,
+    file_path: &'a str,
+    decision: &'a str,
     force_requested: bool,
-    state: Option<&EditConstraintState>,
-    violation: Option<&ExtractedConstraint>,
+    state: Option<&'a EditConstraintState>,
+    violation: Option<&'a ExtractedConstraint>,
     message: Option<String>,
     error_code: Option<i32>,
-) -> Option<ValidationResult> {
+}
+
+fn decision_result(params: DecisionResultParams<'_>) -> Option<ValidationResult> {
+    let DecisionResultParams {
+        context,
+        tool_name,
+        operation,
+        file_path,
+        decision,
+        force_requested,
+        state,
+        violation,
+        message,
+        error_code,
+    } = params;
     let telemetry_enabled = edit_constraint_telemetry_enabled();
     if message.is_none() && !telemetry_enabled {
         return None;
@@ -944,37 +959,37 @@ fn check(
             .is_none_or(|state| !state.has_enforceable_constraints())
     {
         if edit_constraint_telemetry_enabled() {
-            decision_result(
+            decision_result(DecisionResultParams {
                 context,
                 tool_name,
                 operation,
                 file_path,
-                "allow_no_active_constraint",
-                false,
-                state.as_ref(),
-                None,
-                None,
-                None,
-            );
+                decision: "allow_no_active_constraint",
+                force_requested: false,
+                state: state.as_ref(),
+                violation: None,
+                message: None,
+                error_code: None,
+            });
         }
         return None;
     }
 
     if force_requested {
         return decision_result(
-            context,
+            DecisionResultParams { context,
             tool_name,
             operation,
             file_path,
-            "force_denied",
-            true,
-            state.as_ref(),
-            None,
-            Some(
+            decision: "force_denied",
+            force_requested: true,
+            state: state.as_ref(),
+            violation: None,
+            message: Some(
                 "`force` cannot override constraints stated by the user. Reconsider the source-code approach without modifying the protected file."
                     .to_string(),
             ),
-            Some(403),
+            error_code: Some(403) },
         );
     }
 
@@ -985,36 +1000,36 @@ fn check(
             .find_map(|path| find_violation_for_operation(&state.constraints, path, operation))
     });
     if let Some(violation) = violation {
-        return decision_result(
+        return decision_result(DecisionResultParams {
             context,
             tool_name,
             operation,
             file_path,
-            "deny",
-            false,
-            state.as_ref(),
-            Some(violation),
-            Some(violation_message(file_path, violation)),
-            Some(403),
-        );
+            decision: "deny",
+            force_requested: false,
+            state: state.as_ref(),
+            violation: Some(violation),
+            message: Some(violation_message(file_path, violation)),
+            error_code: Some(403),
+        });
     }
 
     let decision = match state.as_ref().and_then(EditConstraintState::latest_status) {
         Some(ExtractionStatus::Failed) | None => "allow_extraction_unavailable",
         _ => "allow",
     };
-    decision_result(
+    decision_result(DecisionResultParams {
         context,
         tool_name,
         operation,
         file_path,
         decision,
-        false,
-        state.as_ref(),
-        None,
-        None,
-        None,
-    );
+        force_requested: false,
+        state: state.as_ref(),
+        violation: None,
+        message: None,
+        error_code: None,
+    });
     None
 }
 
@@ -1105,22 +1120,22 @@ pub async fn check_write(
     let paths = candidate_paths(context, file_path);
 
     if can_mutate_agent_created_test_file(state.as_ref(), &paths, operation, is_new_file) {
-        decision_result(
+        decision_result(DecisionResultParams {
             context,
             tool_name,
             operation,
             file_path,
-            if is_new_file {
+            decision: if is_new_file {
                 "allow_new_test_file"
             } else {
                 "allow_agent_created_test_file"
             },
-            false,
-            state.as_ref(),
-            None,
-            None,
-            None,
-        );
+            force_requested: false,
+            state: state.as_ref(),
+            violation: None,
+            message: None,
+            error_code: None,
+        });
         return None;
     }
 
@@ -1165,18 +1180,18 @@ pub async fn check_edit(
     if !force_requested
         && can_mutate_agent_created_test_file(state.as_ref(), &paths, operation, false)
     {
-        decision_result(
+        decision_result(DecisionResultParams {
             context,
             tool_name,
             operation,
             file_path,
-            "allow_agent_created_test_file",
-            false,
-            state.as_ref(),
-            None,
-            None,
-            None,
-        );
+            decision: "allow_agent_created_test_file",
+            force_requested: false,
+            state: state.as_ref(),
+            violation: None,
+            message: None,
+            error_code: None,
+        });
         return None;
     }
     check(context, tool_name, operation, file_path, force_requested)
@@ -1245,19 +1260,19 @@ pub async fn check_bash_command(
             Some((state, constraint))
         }) {
             return decision_result(
-                Some(context),
-                "ExecCommand",
-                "unresolved_shell_mutation",
-                "<dynamic shell target>",
-                "deny_unresolved_target",
-                false,
-                Some(&state),
-                Some(&constraint),
-                Some(
+                DecisionResultParams { context: Some(context),
+                tool_name: "ExecCommand",
+                operation: "unresolved_shell_mutation",
+                file_path: "<dynamic shell target>",
+                decision: "deny_unresolved_target",
+                force_requested: false,
+                state: Some(&state),
+                violation: Some(&constraint),
+                message: Some(
                     "This command may modify files through a dynamic or implicit target while an edit constraint is active. Use a direct file tool or a command with explicit literal paths so the protected scope can be checked before execution."
                         .to_string(),
                 ),
-                Some(403),
+                error_code: Some(403) },
             );
         }
     }
@@ -1315,19 +1330,19 @@ pub async fn check_recursive_delete(
     let Some(workspace_fs) = context.ws_fs() else {
         if resolved.uses_remote_workspace_backend() {
             return decision_result(
-                Some(context),
-                "Delete",
-                "recursive_delete",
-                root_path,
-                "deny_inspection_failed",
-                false,
-                Some(&state),
-                None,
-                Some(
+                DecisionResultParams { context: Some(context),
+                tool_name: "Delete",
+                operation: "recursive_delete",
+                file_path: root_path,
+                decision: "deny_inspection_failed",
+                force_requested: false,
+                state: Some(&state),
+                violation: None,
+                message: Some(
                     "Recursive delete was not applied because the remote workspace filesystem is unavailable"
                         .to_string(),
                 ),
-                Some(503),
+                error_code: Some(503) },
             );
         }
         return check_local_recursive_delete(context, root_path, &resolved.resolved_path, &state);
@@ -1337,18 +1352,18 @@ pub async fn check_recursive_delete(
         Ok(false) => return None,
         Err(error) => {
             return decision_result(
-                Some(context),
-                "Delete",
-                "recursive_delete",
-                root_path,
-                "deny_inspection_failed",
-                false,
-                Some(&state),
-                None,
-                Some(format!(
+                DecisionResultParams { context: Some(context),
+                tool_name: "Delete",
+                operation: "recursive_delete",
+                file_path: root_path,
+                decision: "deny_inspection_failed",
+                force_requested: false,
+                state: Some(&state),
+                violation: None,
+                message: Some(format!(
                     "Recursive delete was not applied because the target type could not be inspected: {error}"
                 )),
-                Some(503),
+                error_code: Some(503) },
             );
         }
     }
@@ -1360,18 +1375,18 @@ pub async fn check_recursive_delete(
             Ok(entries) => entries,
             Err(error) => {
                 return decision_result(
-                    Some(context),
-                    "Delete",
-                    "recursive_delete",
-                    root_path,
-                    "deny_inspection_failed",
-                    false,
-                    Some(&state),
-                    None,
-                    Some(format!(
+                    DecisionResultParams { context: Some(context),
+                    tool_name: "Delete",
+                    operation: "recursive_delete",
+                    file_path: root_path,
+                    decision: "deny_inspection_failed",
+                    force_requested: false,
+                    state: Some(&state),
+                    violation: None,
+                    message: Some(format!(
                         "Recursive delete was not applied because protected descendants could not be inspected: {error}"
                     )),
-                    Some(503),
+                    error_code: Some(503) },
                 );
             }
         };
@@ -1383,16 +1398,16 @@ pub async fn check_recursive_delete(
             inspected += 1;
             if inspected > MAX_RECURSIVE_INSPECTION_ENTRIES {
                 return decision_result(
-                    Some(context),
-                    "Delete",
-                    "recursive_delete",
-                    root_path,
-                    "deny_inspection_limit",
-                    false,
-                    Some(&state),
-                    None,
-                    Some("Recursive delete was not applied because protected-path inspection exceeded its safety limit".to_string()),
-                    Some(413),
+                    DecisionResultParams { context: Some(context),
+                    tool_name: "Delete",
+                    operation: "recursive_delete",
+                    file_path: root_path,
+                    decision: "deny_inspection_limit",
+                    force_requested: false,
+                    state: Some(&state),
+                    violation: None,
+                    message: Some("Recursive delete was not applied because protected-path inspection exceeded its safety limit".to_string()),
+                    error_code: Some(413) },
                 );
             }
             let entry_paths = vec![entry.path.clone()];
@@ -1407,18 +1422,18 @@ pub async fn check_recursive_delete(
                     &entry.path,
                     "recursive_delete",
                 ) {
-                    return decision_result(
-                        Some(context),
-                        "Delete",
-                        "recursive_delete",
-                        &entry.path,
-                        "deny",
-                        false,
-                        Some(&state),
-                        Some(violation),
-                        Some(violation_message(&entry.path, violation)),
-                        Some(403),
-                    );
+                    return decision_result(DecisionResultParams {
+                        context: Some(context),
+                        tool_name: "Delete",
+                        operation: "recursive_delete",
+                        file_path: &entry.path,
+                        decision: "deny",
+                        force_requested: false,
+                        state: Some(&state),
+                        violation: Some(violation),
+                        message: Some(violation_message(&entry.path, violation)),
+                        error_code: Some(403),
+                    });
                 }
             }
             if entry.is_dir {
@@ -1440,18 +1455,18 @@ fn check_local_recursive_delete(
         Ok(metadata) => metadata,
         Err(error) => {
             return decision_result(
-                Some(context),
-                "Delete",
-                "recursive_delete",
-                root_path,
-                "deny_inspection_failed",
-                false,
-                Some(state),
-                None,
-                Some(format!(
+                DecisionResultParams { context: Some(context),
+                tool_name: "Delete",
+                operation: "recursive_delete",
+                file_path: root_path,
+                decision: "deny_inspection_failed",
+                force_requested: false,
+                state: Some(state),
+                violation: None,
+                message: Some(format!(
                     "Recursive delete was not applied because the target could not be inspected: {error}"
                 )),
-                Some(503),
+                error_code: Some(503) },
             );
         }
     };
@@ -1466,18 +1481,18 @@ fn check_local_recursive_delete(
             Ok(entries) => entries,
             Err(error) => {
                 return decision_result(
-                    Some(context),
-                    "Delete",
-                    "recursive_delete",
-                    root_path,
-                    "deny_inspection_failed",
-                    false,
-                    Some(state),
-                    None,
-                    Some(format!(
+                    DecisionResultParams { context: Some(context),
+                    tool_name: "Delete",
+                    operation: "recursive_delete",
+                    file_path: root_path,
+                    decision: "deny_inspection_failed",
+                    force_requested: false,
+                    state: Some(state),
+                    violation: None,
+                    message: Some(format!(
                         "Recursive delete was not applied because protected descendants could not be inspected: {error}"
                     )),
-                    Some(503),
+                    error_code: Some(503) },
                 );
             }
         };
@@ -1486,18 +1501,18 @@ fn check_local_recursive_delete(
                 Ok(entry) => entry,
                 Err(error) => {
                     return decision_result(
-                        Some(context),
-                        "Delete",
-                        "recursive_delete",
-                        root_path,
-                        "deny_inspection_failed",
-                        false,
-                        Some(state),
-                        None,
-                        Some(format!(
+                        DecisionResultParams { context: Some(context),
+                        tool_name: "Delete",
+                        operation: "recursive_delete",
+                        file_path: root_path,
+                        decision: "deny_inspection_failed",
+                        force_requested: false,
+                        state: Some(state),
+                        violation: None,
+                        message: Some(format!(
                             "Recursive delete was not applied because a descendant could not be inspected: {error}"
                         )),
-                        Some(503),
+                        error_code: Some(503) },
                     );
                 }
             };
@@ -1506,18 +1521,18 @@ fn check_local_recursive_delete(
                 Ok(metadata) => metadata,
                 Err(error) => {
                     return decision_result(
-                        Some(context),
-                        "Delete",
-                        "recursive_delete",
-                        root_path,
-                        "deny_inspection_failed",
-                        false,
-                        Some(state),
-                        None,
-                        Some(format!(
+                        DecisionResultParams { context: Some(context),
+                        tool_name: "Delete",
+                        operation: "recursive_delete",
+                        file_path: root_path,
+                        decision: "deny_inspection_failed",
+                        force_requested: false,
+                        state: Some(state),
+                        violation: None,
+                        message: Some(format!(
                             "Recursive delete was not applied because a descendant type could not be inspected: {error}"
                         )),
-                        Some(503),
+                        error_code: Some(503) },
                     );
                 }
             };
@@ -1527,16 +1542,16 @@ fn check_local_recursive_delete(
             inspected += 1;
             if inspected > MAX_RECURSIVE_INSPECTION_ENTRIES {
                 return decision_result(
-                    Some(context),
-                    "Delete",
-                    "recursive_delete",
-                    root_path,
-                    "deny_inspection_limit",
-                    false,
-                    Some(state),
-                    None,
-                    Some("Recursive delete was not applied because protected-path inspection exceeded its safety limit".to_string()),
-                    Some(413),
+                    DecisionResultParams { context: Some(context),
+                    tool_name: "Delete",
+                    operation: "recursive_delete",
+                    file_path: root_path,
+                    decision: "deny_inspection_limit",
+                    force_requested: false,
+                    state: Some(state),
+                    violation: None,
+                    message: Some("Recursive delete was not applied because protected-path inspection exceeded its safety limit".to_string()),
+                    error_code: Some(413) },
                 );
             }
             let path_string = path.to_string_lossy().to_string();
@@ -1552,18 +1567,18 @@ fn check_local_recursive_delete(
                     &path_string,
                     "recursive_delete",
                 ) {
-                    return decision_result(
-                        Some(context),
-                        "Delete",
-                        "recursive_delete",
-                        &path_string,
-                        "deny",
-                        false,
-                        Some(state),
-                        Some(violation),
-                        Some(violation_message(&path_string, violation)),
-                        Some(403),
-                    );
+                    return decision_result(DecisionResultParams {
+                        context: Some(context),
+                        tool_name: "Delete",
+                        operation: "recursive_delete",
+                        file_path: &path_string,
+                        decision: "deny",
+                        force_requested: false,
+                        state: Some(state),
+                        violation: Some(violation),
+                        message: Some(violation_message(&path_string, violation)),
+                        error_code: Some(403),
+                    });
                 }
             }
             if entry_metadata.is_dir() {

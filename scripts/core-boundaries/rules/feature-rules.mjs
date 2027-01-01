@@ -148,7 +148,6 @@ export const optionalDependencyFeatureOwnerRules = [
       'agent-runtime optional dependencies must stay behind their exact runtime capability',
     dependencies: [
       { depName: 'async-trait', ownerFeatures: ['agent-runtime', 'native-hook-runtime'] },
-      { depName: 'openbitfun-agent-stream', ownerFeatures: ['agent-runtime'] },
       { depName: 'openbitfun-agent-tools', ownerFeatures: ['agent-runtime'] },
       { depName: 'openbitfun-core-types', ownerFeatures: ['agent-runtime', 'definition-contracts', 'account-routing'] },
       { depName: 'openbitfun-events', ownerFeatures: ['agent-runtime'] },
@@ -343,7 +342,7 @@ export const optionalDependencyFeatureOwnerRules = [
       { depName: 'hex', ownerFeatures: ['hook-import', 'mcp', 'miniapp-market', 'plugin-source', 'remote-connect'] },
       { depName: 'hostname', ownerFeatures: ['remote-connect', 'remote-persistence'] },
       { depName: 'image', ownerFeatures: ['miniapp-market', 'remote-connect'] },
-      { depName: 'local-ip-address', ownerFeatures: ['remote-connect'] },
+      { depName: 'openbitfun-events', ownerFeatures: ['file-watch', 'remote-connect'] },
       { depName: 'libc', ownerFeatures: ['plugin-source'] },
       { depName: 'mac_address', ownerFeatures: ['remote-connect'] },
       { depName: 'md5', ownerFeatures: ['remote-connect'] },
@@ -507,16 +506,7 @@ export const capabilityContractDependencyRules = [
         capabilityEdge(['plugin-runtime']),
         capabilityEdge(['agent-api'], { kind: 'dev' }),
       ])],
-      ['openbitfun-runtime-services', capabilityConsumer([
-        capabilityEdge([
-          'git-port',
-          'remote-exec-port',
-          'remote-workspace-ports',
-          'runtime-event-port',
-          'terminal-port',
-          'workspace-ports',
-        ]),
-      ])],
+      // runtime-services re-exports the embedded SDK registry and consumes no ports directly.
       ['openbitfun-sdk-host', capabilityConsumer([
         capabilityEdge(['agent-api']),
         capabilityEdge(['permission'], { kind: 'dev' }),
@@ -667,7 +657,6 @@ export const capabilityContractDependencyRules = [
         'definition-contracts',
         'native-hook-runtime',
         'dep:async-trait',
-        'dep:openbitfun-agent-stream',
         'dep:openbitfun-agent-tools',
         'dep:openbitfun-core-types',
         'dep:openbitfun-events',

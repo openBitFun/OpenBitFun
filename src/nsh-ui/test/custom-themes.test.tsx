@@ -1,7 +1,7 @@
 import { signal } from "nsh";
 import { expect, open, test } from "nsh/test";
 import { backendConnection, installBackendConnection } from "../src/bridge";
-import { customThemes, getAppearancePreset, isAppearanceId, skinPaint, type CustomTheme } from "../src/theme";
+import { appearancePresets, customThemes, getAppearancePreset, isAppearanceId, skinPaint, type CustomTheme } from "../src/theme";
 import { chooseAppearancePreset, currentAppearanceSelection, loadAppearance, syncAppearanceFromHost } from "../src/themeStore";
 import { composerValue, createBackend, fleetDeviceRow, fleetObpHost, openSession } from "./support";
 
@@ -84,8 +84,9 @@ test("an Agent appearance effect loads the new palette before acknowledging, and
   await app.waitFor("Choose a built-in theme");
 });
 
-test("a saved custom theme survives startup and can be reselected from the desktop dropdown", async () => {
-  const backend = createBackend({ configs: { appearance: { selection: theme.id, custom_themes: [theme] } } });
+test("a saved custom theme survives startup and appears above built-in themes in the desktop dropdown", async () => {
+  const secondTheme: CustomTheme = { ...theme, id: "custom-cedar", label: "Warm Cedar", isLight: true };
+  const backend = createBackend({ configs: { appearance: { selection: theme.id, custom_themes: [theme, secondTheme] } } });
   const app = await open("./fixtures/windowsCaptionApp.tsx", {
     ...DESKTOP, host: { handlers: backend.handlers },
     storage: { "openbitfun.nsh.appearance-id.v1": theme.id, "openbitfun.nsh.appearance.v1": "dark" },
@@ -95,11 +96,19 @@ test("a saved custom theme survives startup and can be reselected from the deskt
   await app.press("nav-settings-page-appearance");
   await app.waitFor(theme.label);
   await app.waitFor("Choose a theme or ask Claw to create one.");
-  for (const id of ["openbitfun-light", theme.id]) {
-    await app.press("id:appearance-builtin-theme-select");
-    await app.press(`appearance-theme-${id}`);
-    await app.waitUntil(() => backend.settingsWrites.some(write => write.path === "appearance.selection" && write.value === id));
-  }
+  await app.press("id:appearance-builtin-theme-select");
+  const firstCustom = app.layout(`appearance-theme-${theme.id}`)!;
+  const secondCustom = app.layout(`appearance-theme-${secondTheme.id}`)!;
+  const systemRow = app.layout("appearance-theme-system")!;
+  const darkRow = app.layout("appearance-theme-openbitfun-dark")!;
+  expect(firstCustom.y).toBeLessThan(secondCustom.y);
+  expect(secondCustom.y).toBeLessThan(systemRow.y);
+  expect(systemRow.y).toBeLessThan(darkRow.y);
+  await app.press("appearance-theme-openbitfun-light");
+  await app.waitUntil(() => backend.settingsWrites.some(write => write.path === "appearance.selection" && write.value === "openbitfun-light"));
+  await app.press("id:appearance-builtin-theme-select");
+  await app.press(`appearance-theme-${theme.id}`);
+  await app.waitUntil(() => backend.settingsWrites.some(write => write.path === "appearance.selection" && write.value === theme.id));
   expect(app.viewStyle("id:shell-canvas")?.backgroundColor).toBe(theme.palette.canvas + "ff");
 });
 
@@ -142,14 +151,18 @@ test("connected views load custom themes only from their fleet entry and refresh
   await app.host.send("openbitfun.obpFrames", [applied("dev-b"), applied("dev-a")]);
   await app.waitFor(`appearance-swatch-${theme.id}`);
   expect(app.accessibility(`appearance-swatch-${theme.id}`)?.selected).toBe(true);
+  const customSwatch = app.layout(`appearance-swatch-${theme.id}`)!;
+  const darkSwatch = app.layout("appearance-swatch-openbitfun-dark")!;
+  expect(customSwatch.y).toBeLessThanOrEqual(darkSwatch.y);
+  expect(customSwatch.x).toBeLessThan(darkSwatch.x);
   const reads = host.fleetCalls.slice(count).filter(call => call.command === "get_config"
     && (call.args.request as { path?: string })?.path === "appearance.custom_themes");
   expect(reads.map(call => call.target)).toEqual(["dev-a"]);
   expect(backend.actions()).not.toContain("report_openbitfun_control_result");
   appearance["appearance.custom_themes"] = [{ ...theme, isLight: true, palette: {} }];
   await app.host.send("openbitfun.obpFrames", [JSON.stringify({ jsonrpc: "2.0", method: "event", params: {
-    seq: 2, origin: "dev-a", originInstance: "dev-a-1", event: "account://settings-applied",
-    payload: { keys: ["appearance.generated_themes"] },
+    seq: 2, origin: "dev-a", originInstance: "dev-a-1", event: "agentic://openbitfun-control-applied",
+    payload: { capabilityId: "setting.application.appearance", optionId: "custom-theme" },
   } })]);
   await app.waitFor("Showing the light scheme");
   await app.press("appearance-swatch-openbitfun-dark");
@@ -232,6 +245,9 @@ test("duplicate sync keeps live paint and draft identity but applies a changed s
     rows = [theme, industrial];
     await syncAppearanceFromHost();
     expect(customThemes()?.[1] === catalog[0]).toBe(true);
+    expect(appearancePresets().slice(0, 3).map(preset => preset.id)).toEqual([
+      theme.id, industrial.id, "openbitfun-dark",
+    ]);
     expect(getAppearancePreset(industrial.id) === selected).toBe(true);
     rows = [{ ...industrial, skin: { ...industrial.skin!, shape: "square" } }];
     await syncAppearanceFromHost();
@@ -245,7 +261,7 @@ test("duplicate sync keeps live paint and draft identity but applies a changed s
   }
 });
 
-test("a synced skin draws immediately but asks before contacting an external media host", async () => {
+test("a saved skin draws immediately but asks before contacting an external media host", async () => {
   const { backend } = appearanceHost(industrial.id, [industrial]);
   const app = await open("./fixtures/windowsCaptionApp.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
   await app.waitFor("id:skin-backdrop");

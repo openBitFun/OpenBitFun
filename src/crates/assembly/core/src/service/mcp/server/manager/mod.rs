@@ -32,8 +32,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tokio::sync::{oneshot, Mutex, RwLock};
+use tokio::sync::{oneshot, watch, Mutex, RwLock};
 use tokio::task::JoinHandle;
+
+struct ReconnectMonitorHandle {
+    cancel_tx: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
 
 #[derive(Debug)]
 enum MCPInteractionDecision {
@@ -73,6 +78,7 @@ pub struct MCPServerManager {
     runtime: Arc<MCPServerRuntimeState>,
     oauth_data_dir: Option<PathBuf>,
     reconnect_monitor_started: Arc<AtomicBool>,
+    reconnect_monitor_handle: Arc<StdMutex<Option<ReconnectMonitorHandle>>>,
     connection_event_tasks: Arc<tokio::sync::RwLock<HashMap<String, JoinHandle<()>>>>,
     pending_interactions: Arc<tokio::sync::RwLock<HashMap<String, PendingMCPInteraction>>>,
     oauth_sessions: Arc<tokio::sync::RwLock<HashMap<String, Arc<ActiveRemoteOAuthSession>>>>,
@@ -102,6 +108,7 @@ impl MCPServerManager {
             runtime: Arc::new(MCPServerRuntimeState::new()),
             oauth_data_dir,
             reconnect_monitor_started: Arc::new(AtomicBool::new(false)),
+            reconnect_monitor_handle: Arc::new(StdMutex::new(None)),
             connection_event_tasks: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             pending_interactions: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             oauth_sessions: Arc::new(tokio::sync::RwLock::new(HashMap::new())),

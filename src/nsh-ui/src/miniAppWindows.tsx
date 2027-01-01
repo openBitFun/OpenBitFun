@@ -11,7 +11,7 @@
 // open/save dialogs with host path grants, in-window message dialogs,
 // clipboard read/write, external URLs, reveal in folder, OS notifications,
 // permission approvals, custom titlebar actions, transfer back to main window,
-// and an optional collapsible chat drawer).
+// and unified companion floating chat via `miniAppChatBridge`).
 
 import {
   cleanup,
@@ -19,7 +19,6 @@ import {
   effect,
   openUrl,
   platform,
-  Scroll,
   signal,
   Text,
   View,
@@ -28,24 +27,37 @@ import {
   type WebViewRef,
 } from "nsh";
 import { isAvailable, Window, type WindowOptions, type WindowRef } from "nsh/desktop";
-import { invokeCommand, localBinaryFileExport, localTextFileExport } from "./bridge";
+import {
+  backendConnection,
+  entryDeviceId,
+  fleetActive,
+  invokeCommand,
+  localBinaryFileExport,
+  localTextFileExport,
+  settleFleetHandshake,
+} from "./bridge";
 import { localizeHostError, tr } from "./i18n";
-import { resolvedScheme, palette, radii, space, textStyle, uiFontWeight } from "./theme";
+import { resolvedScheme, palette, space, textStyle, uiFontWeight } from "./theme";
 import {
   SPACE_FRAME_SHIM,
   SpaceFrameSession,
   spaceDeliverScript,
   type SpaceChromeAction,
+  type SpaceFrameDeps,
   type SpacePermissionRequest,
 } from "./spaceFrame";
 import { openSpacePage } from "./spaceViewStore";
-import { createNormalSessionChatHooks } from "./miniAppChatBridge";
+import {
+  activeCompanionMiniAppClaim,
+  createNormalSessionChatHooks,
+  toggleMiniAppCompanionChat,
+} from "./miniAppChatBridge";
 import { openLibrary } from "./state";
 import { spacesView } from "./miniAppMarketStore";
 import { Icon, type IconName } from "./ui/icons";
-import { Spinner, desktopWheelLineHeight } from "./ui/motion";
+import { Spinner } from "./ui/motion";
 import { ModalDialog } from "./ui/overlays";
-import { Button, IconButton, TextField } from "./ui/primitives";
+import { Button, IconButton } from "./ui/primitives";
 import type { FileDialogOptions } from "./windowShell";
 
 // ── Window driver (injectable for headless tests) ───────────────────────────
@@ -130,29 +142,6 @@ interface OpenWindowRequest {
   launchId?: string;
 }
 
-interface ChatTurnView {
-  id: string;
-  user: string;
-  reply: string;
-  status: "running" | "completed" | "failed" | "cancelled";
-  error?: string;
-}
-
-interface ChatDrawerState {
-  claimed: boolean;
-  open: boolean;
-  title: string;
-  placeholder: string;
-  welcomeTitle: string;
-  welcomeSubtitle: string;
-  suggestions: string[];
-  sessionId: string | null;
-  activeTurnId: string | null;
-  activeRequestId: string | null;
-  draft: string;
-  turns: ChatTurnView[];
-}
-
 interface MessageDialogState {
   title: string;
   message: string;
@@ -179,48 +168,6 @@ function windowKey(appId: string, workspacePath: string | null): string {
 function windowIdFor(appId: string, launchId?: string): string {
   const raw = (launchId || appId).replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 64);
   return `${MINIAPP_WINDOW_PREFIX}${raw}`;
-}
-
-function initialChatState(): ChatDrawerState {
-  return {
-    claimed: false,
-    open: false,
-    title: "",
-    placeholder: "",
-    welcomeTitle: "",
-    welcomeSubtitle: "",
-    suggestions: [],
-    sessionId: null,
-    activeTurnId: null,
-    activeRequestId: null,
-    draft: "",
-    turns: [],
-  };
-}
-
-function parseSnapshotTurns(raw: unknown): ChatTurnView[] {
-  if (!raw || typeof raw !== "object") return [];
-  const list = (raw as { turns?: unknown }).turns;
-  if (!Array.isArray(list)) return [];
-  return list
-    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
-    .map(item => {
-      const rounds = Array.isArray(item.rounds) ? item.rounds : [];
-      const reply = rounds
-        .map(round => (round && typeof round === "object" ? String((round as { text?: unknown }).text ?? "") : ""))
-        .filter(Boolean)
-        .join("\n\n");
-      const rawStatus = String(item.status ?? "completed");
-      const status: ChatTurnView["status"] =
-        rawStatus === "running" || rawStatus === "failed" || rawStatus === "cancelled" ? rawStatus : "completed";
-      return {
-        id: String(item.id ?? ""),
-        user: String(item.user ?? ""),
-        reply,
-        status,
-        error: typeof item.error === "string" && item.error ? item.error : undefined,
-      };
-    });
 }
 
 function mapActionIcon(name?: string): IconName {
@@ -252,6 +199,55 @@ function mapActionIcon(name?: string): IconName {
 
 // ── Window Component ────────────────────────────────────────────────────────
 
+/** A standalone window belongs to the native host, even while the main window drives a peer. */
+export function createMiniAppWindowSession(
+  request: OpenWindowRequest,
+  deps: Omit<SpaceFrameDeps, "kind" | "deviceId" | "invoke" | "chat">,
+) {
+  const connection = backendConnection();
+  const fleet = fleetActive();
+  const deviceId = fleet ? entryDeviceId() ?? "" : "";
+  const isCurrent = () => backendConnection() === connection && fleet === fleetActive()
+    && (!fleet || entryDeviceId() === deviceId);
+  const route = { target: deviceId, requireTarget: fleet, isCurrent };
+  let sessionRef: SpaceFrameSession | null = null;
+  const session = new SpaceFrameSession(request.appId, request.workspacePath, {
+    ...deps,
+    kind: "window",
+    deviceId,
+    invoke: (method, params) => invokeCommand<unknown>("miniapp_inline", { method, params }, route),
+    chat: createNormalSessionChatHooks({
+      appId: request.appId,
+      appName: () => sessionRef?.bootstrap()?.name || request.name,
+      deviceId: () => deviceId,
+      hostMode: () => "standalone",
+      getSession: () => sessionRef,
+    }),
+  });
+  sessionRef = session;
+
+  function companionClaimId(): string | null {
+    const claim = activeCompanionMiniAppClaim();
+    return claim?.appId === request.appId && claim.deviceId === deviceId ? claim.id : null;
+  }
+
+  async function transferToMain(showMain: () => void): Promise<void> {
+    await session.transferToTab();
+    if (session.status() === "closed") return;
+    if (!isCurrent()) throw new Error("entry_lost");
+    showMain();
+    openLibrary("spaces");
+    spacesView.set("library");
+    openSpacePage({
+      appId: request.appId,
+      name: session.bootstrap()?.name || request.name,
+      deviceId,
+      transferredWorkspacePath: request.workspacePath,
+    });
+  }
+  return { session, transferToMain, companionClaimId };
+}
+
 function MiniAppWindowView(props: {
   request: OpenWindowRequest;
   windowId: string;
@@ -265,10 +261,8 @@ function MiniAppWindowView(props: {
   const pendingScripts: string[] = [];
   const permissions = signal<SpacePermissionRequest[]>([]);
   const messageDialog = signal<MessageDialogState | null>(null);
-  const chatState = signal<ChatDrawerState>(initialChatState());
   const transferring = signal(false);
   let closed = false;
-  let nextChatReq = 0;
 
   function deliver(message: unknown): void {
     const script = spaceDeliverScript(message);
@@ -276,60 +270,7 @@ function MiniAppWindowView(props: {
     else if (pendingScripts.length < 64) pendingScripts.push(script);
   }
 
-  function applyAgentEvent(payload: Record<string, unknown>): void {
-    const state = chatState();
-    const eventSessionId = typeof payload.sessionId === "string" ? payload.sessionId : "";
-    if (!state.sessionId || (eventSessionId && eventSessionId !== state.sessionId)) return;
-    const sourceEvent = typeof payload.sourceEvent === "string" ? payload.sourceEvent : "";
-    const turnId = typeof payload.turnId === "string" ? payload.turnId : state.activeTurnId ?? "";
-    if (sourceEvent === "dialog-turn-started") {
-      const user = String(payload.originalUserInput ?? payload.userInput ?? "");
-      const exists = state.turns.some(turn => turn.id === turnId);
-      const turns = exists
-        ? state.turns
-        : [...state.turns, { id: turnId || `turn-${Date.now()}`, user, reply: "", status: "running" as const }];
-      chatState.set({ ...state, activeTurnId: turnId || state.activeTurnId, turns });
-      return;
-    }
-    if (sourceEvent === "text-chunk") {
-      const chunk = typeof payload.text === "string" ? payload.text : "";
-      if (!chunk) return;
-      const targetId = turnId || state.turns[state.turns.length - 1]?.id;
-      if (!targetId) return;
-      const turns = state.turns.map(turn =>
-        turn.id === targetId ? { ...turn, reply: `${turn.reply}${chunk}`, status: "running" as const } : turn,
-      );
-      chatState.set({ ...state, turns });
-      return;
-    }
-    if (sourceEvent === "dialog-turn-completed" || sourceEvent === "dialog-turn-failed" || sourceEvent === "dialog-turn-cancelled") {
-      const nextStatus: ChatTurnView["status"] =
-        sourceEvent === "dialog-turn-completed"
-          ? "completed"
-          : sourceEvent === "dialog-turn-cancelled"
-            ? "cancelled"
-            : "failed";
-      const err = typeof payload.error === "string" ? payload.error : undefined;
-      const turns = state.turns.map(turn =>
-        turn.id === turnId || (!turnId && turn.status === "running")
-          ? { ...turn, status: nextStatus, error: err ?? turn.error }
-          : turn,
-      );
-      chatState.set({ ...state, activeTurnId: null, activeRequestId: null, turns });
-    }
-  }
-
-  const normalChat = createNormalSessionChatHooks({
-    appId: props.request.appId,
-    appName: () => props.request.name,
-    deviceId: () => "",
-    hostMode: () => "standalone",
-    getSession: () => session,
-  });
-
-  const session = new SpaceFrameSession(props.request.appId, props.request.workspacePath, {
-    kind: "window",
-    invoke: (method, params) => invokeCommand<unknown>("miniapp_inline", { method, params }),
+  const { session, transferToMain, companionClaimId } = createMiniAppWindowSession(props.request, {
     deliver,
     openUrl: url => void openUrl(url).catch(() => undefined),
     writeClipboard: text => void Clipboard.writeText(text).catch(() => undefined),
@@ -352,86 +293,7 @@ function MiniAppWindowView(props: {
         previous?.resolve(false);
         messageDialog.set({ ...options, resolve });
       }),
-    chat: {
-      claim(params) {
-        normalChat.claim(params);
-        const composer = params.composer && typeof params.composer === "object" ? (params.composer as Record<string, unknown>) : {};
-        const welcome = params.welcome && typeof params.welcome === "object" ? (params.welcome as Record<string, unknown>) : {};
-        const suggestions = Array.isArray(welcome.suggestions)
-          ? welcome.suggestions.filter((s): s is string => typeof s === "string" && Boolean(s.trim())).slice(0, 6)
-          : [];
-        chatState.update(prev => ({
-          ...prev,
-          claimed: true,
-          title: typeof params.title === "string" && params.title.trim() ? params.title.trim() : prev.title,
-          placeholder: typeof composer.placeholder === "string" ? composer.placeholder : prev.placeholder,
-          welcomeTitle: typeof welcome.title === "string" ? welcome.title : prev.welcomeTitle,
-          welcomeSubtitle: typeof welcome.description === "string" ? welcome.description : prev.welcomeSubtitle,
-          suggestions,
-        }));
-      },
-      async focusSession(sessionId) {
-        await normalChat.focusSession(sessionId);
-        chatState.update(prev => ({ ...prev, sessionId, open: true }));
-        if (!sessionId) return;
-        const snapshot = await session.loadChatSnapshot(sessionId).catch(() => null);
-        if (snapshot) {
-          chatState.update(prev => (prev.sessionId === sessionId ? { ...prev, turns: parseSnapshotTurns(snapshot) } : prev));
-        }
-      },
-      release() {
-        normalChat.release();
-        chatState.set(initialChatState());
-      },
-      clearSession() {
-        normalChat.clearSession();
-        chatState.update(prev => ({ ...prev, sessionId: null, activeTurnId: null, activeRequestId: null, turns: [] }));
-      },
-      setDraft(text) {
-        normalChat.setDraft(text);
-        chatState.update(prev => ({ ...prev, draft: text }));
-      },
-      open: params => normalChat.open?.(params),
-      toggle: params => normalChat.toggle?.(params),
-      close: () => normalChat.close?.(),
-      sendMessage: params => {
-        if (!normalChat.sendMessage) return Promise.reject(new Error("chat.sendMessage is unavailable"));
-        return normalChat.sendMessage(params);
-      },
-      getHostMode: () => "standalone",
-      complete(params) {
-        normalChat.complete(params);
-        const ok = params.ok !== false;
-        const err = typeof params.error === "string" ? params.error : undefined;
-        chatState.update(prev => ({
-          ...prev,
-          activeRequestId: null,
-          activeTurnId: ok ? prev.activeTurnId : null,
-          turns: prev.turns.map((turn, idx) =>
-            idx === prev.turns.length - 1 && turn.status === "running"
-              ? { ...turn, status: ok ? "completed" : "failed", error: err ?? turn.error }
-              : turn,
-          ),
-        }));
-        return null;
-      },
-      acceptedRun(result, requestId) {
-        const rec = result && typeof result === "object" ? (result as Record<string, unknown>) : {};
-        const turnId = typeof rec.turnId === "string" ? rec.turnId : typeof rec.turn_id === "string" ? rec.turn_id : null;
-        const sessionId = typeof rec.sessionId === "string" ? rec.sessionId : typeof rec.session_id === "string" ? rec.session_id : null;
-        chatState.update(prev => ({
-          ...prev,
-          sessionId: sessionId ?? prev.sessionId,
-          activeTurnId: turnId ?? prev.activeTurnId,
-          activeRequestId: requestId ?? prev.activeRequestId,
-        }));
-      },
-      getRequestId() {
-        return chatState().activeRequestId;
-      },
-    },
     onFocus: () => props.getHandle()?.focus(),
-    onAgentEvent: applyAgentEvent,
     onPermissions: requests => permissions.set(requests),
   });
 
@@ -455,39 +317,18 @@ function MiniAppWindowView(props: {
     if (transferring()) return;
     transferring.set(true);
     try {
-      await session.transferToTab().catch(() => undefined);
-      const name = session.bootstrap()?.name || props.request.name;
-      props.deps.showMain();
-      openLibrary("spaces");
-      spacesView.set("library");
-      openSpacePage({ appId: props.request.appId, name });
+      await transferToMain(props.deps.showMain);
       closeNow();
-    } catch {
+    } catch (error) {
       transferring.set(false);
+      if (closed) return;
+      messageDialog()?.resolve(false);
+      messageDialog.set({
+        title: tr("spaces.window.openInMain"),
+        message: localizeHostError(error instanceof Error ? error.message : String(error)),
+        resolve: () => {},
+      });
     }
-  }
-
-  function submitChat(): void {
-    const state = chatState();
-    const text = state.draft.trim();
-    if (!text) return;
-    const requestId = `chat-${++nextChatReq}-${Date.now()}`;
-    chatState.set({
-      ...state,
-      draft: "",
-      activeRequestId: requestId,
-      turns: [...state.turns, { id: requestId, user: text, reply: "", status: "running" }],
-    });
-    session.sendEvent("chat:userMessage", { text, requestId });
-  }
-
-  function stopChat(): void {
-    const state = chatState();
-    if (!state.sessionId) return;
-    void session.cancelAgentRun({
-      sessionId: state.sessionId,
-      ...(state.activeTurnId ? { turnId: state.activeTurnId } : {}),
-    });
   }
 
   effect(() => {
@@ -520,7 +361,6 @@ function MiniAppWindowView(props: {
   const chromeActions = (): SpaceChromeAction[] => session.bootstrap()?.chrome?.titlebar?.actions ?? [];
   const showCustomWindowButtons = () => os !== "macos" && (props.getHandle()?.titleBarRight() ?? 0) === 0;
   const leftInset = () => (os === "macos" ? Math.max(76, props.getHandle()?.titleBarLeft() ?? 76) : space.md);
-
   return (
     <View
       accessibilityLabel={`miniapp-window-root-${props.request.appId}`}
@@ -572,13 +412,16 @@ function MiniAppWindowView(props: {
             />
           )}
         </Each>
-        <If when={chatState().claimed}>
+        <If when={companionClaimId()}>
           <IconButton
             icon="message-circle"
             size="sm"
             tooltip={tr("spaces.window.toggleChat")}
             accessibilityLabel="miniapp-window-toggle-chat"
-            onPress={() => chatState.update(prev => ({ ...prev, open: !prev.open }))}
+              onPress={() => {
+                const claimId = companionClaimId();
+                if (claimId) toggleMiniAppCompanionChat({ claimId });
+              }}
           />
         </If>
         <IconButton
@@ -616,170 +459,70 @@ function MiniAppWindowView(props: {
         </If>
       </View>
 
-      {/* Main body: WebView + optional collapsible Chat drawer */}
-      <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
-        <View style={{ flex: 1, minHeight: 0, position: "relative" }}>
-          <If when={session.bootstrap()}>
-            {boot => (
-              <WebView
-                ref={node => {
-                  webViewRef = node;
-                  if (node) {
-                    for (const script of pendingScripts.splice(0)) node.injectJavaScript(script);
-                  }
-                }}
-                accessibilityLabel={`miniapp-window-webview-${props.request.appId}`}
-                html={boot().html}
-                baseUrl={boot().baseUrl}
-                incognito
-                injectedJavaScriptBeforeContentLoaded={SPACE_FRAME_SHIM}
-                onMessage={event => void session.receive(event.data)}
-                onLoad={() => void session.pageLoaded()}
-                onError={event => {
-                  const message = event.message || "error";
-                  if (session.status() === "ready" && /navigation to .* is not granted/i.test(message)) {
-                    return;
-                  }
-                  session.status.set("failed");
-                  session.error.set(message);
-                }}
-                style={{ flex: 1, minHeight: 0, alignSelf: "stretch", backgroundColor: palette().canvas }}
-              />
-            )}
-          </If>
-
-          <If when={session.status() === "opening" || session.status() === "failed"}>
-            <View
-              accessibilityLabel={`miniapp-window-state-${session.status()}`}
-              style={{
-                position: "absolute",
-                left: 0,
-                right: 0,
-                top: 0,
-                bottom: 0,
-                alignItems: "center",
-                justifyContent: "center",
-                gap: space.md,
-                padding: space.xxl,
-                backgroundColor: palette().canvas,
+      {/* Main body: WebView (chat runs in the unified floating companion window) */}
+      <View style={{ flex: 1, minHeight: 0, position: "relative" }}>
+        <If when={session.bootstrap()}>
+          {boot => (
+            <WebView
+              ref={node => {
+                webViewRef = node;
+                if (node) {
+                  for (const script of pendingScripts.splice(0)) node.injectJavaScript(script);
+                }
               }}
-            >
-              <If when={session.status() === "opening"}>
-                <Spinner size={16} />
-              </If>
-              <Text style={{ ...textStyle("body", { color: palette().textSecondary }), textAlign: "center", maxWidth: 380 }}>
-                {session.status() === "opening"
-                  ? tr("spaces.p4.opening", { space: displayTitle() })
-                  : tr("spaces.p4.failed", { error: localizeHostError(session.error()) })}
-              </Text>
-              <If when={session.status() === "failed"}>
-                <Button
-                  label={tr("spaces.p4.tryAgain")}
-                  variant="secondary"
-                  size="sm"
-                  accessibilityLabel="miniapp-window-retry"
-                  onPress={() => void session.open(resolvedScheme())}
-                />
-              </If>
-            </View>
-          </If>
-        </View>
+              accessibilityLabel={`miniapp-window-webview-${props.request.appId}`}
+              html={boot().html}
+              baseUrl={boot().baseUrl}
+              incognito
+              injectedJavaScriptBeforeContentLoaded={SPACE_FRAME_SHIM}
+              onMessage={event => void session.receive(event.data)}
+              onLoad={() => void session.pageLoaded()}
+              onError={event => {
+                const message = event.message || "error";
+                if (session.status() === "ready" && /navigation to .* is not granted/i.test(message)) {
+                  return;
+                }
+                session.status.set("failed");
+                session.error.set(message);
+              }}
+              style={{ flex: 1, minHeight: 0, alignSelf: "stretch", backgroundColor: palette().canvas }}
+            />
+          )}
+        </If>
 
-        {/* Collapsible native chat drawer (shown when MiniApp claims composer) */}
-        <If when={chatState().claimed && chatState().open}>
+        <If when={session.status() === "opening" || session.status() === "failed"}>
           <View
-            accessibilityLabel="miniapp-window-chat-drawer"
+            accessibilityLabel={`miniapp-window-state-${session.status()}`}
             style={{
-              width: 320,
-              minHeight: 0,
-              borderLeftWidth: 1,
-              borderLeftColor: palette().borderSubtle,
-              backgroundColor: palette().canvasSubtle,
-              padding: space.md,
-              gap: space.sm,
+              position: "absolute",
+              left: 0,
+              right: 0,
+              top: 0,
+              bottom: 0,
+              alignItems: "center",
+              justifyContent: "center",
+              gap: space.md,
+              padding: space.xxl,
+              backgroundColor: palette().canvas,
             }}
           >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-              <Text style={{ ...textStyle("label", { color: palette().text }), fontWeight: uiFontWeight("600"), flex: 1 }}>
-                {chatState().title || displayTitle()}
-              </Text>
-              <IconButton
-                icon="close"
+            <If when={session.status() === "opening"}>
+              <Spinner size={16} />
+            </If>
+            <Text style={{ ...textStyle("body", { color: palette().textSecondary }), textAlign: "center", maxWidth: 380 }}>
+              {session.status() === "opening"
+                ? tr("spaces.p4.opening", { space: displayTitle() })
+                : tr("spaces.p4.failed", { error: localizeHostError(session.error()) })}
+            </Text>
+            <If when={session.status() === "failed"}>
+              <Button
+                label={tr("spaces.p4.tryAgain")}
+                variant="secondary"
                 size="sm"
-                tooltip={tr("spaces.p4.close")}
-                accessibilityLabel="miniapp-window-chat-close"
-                onPress={() => chatState.update(prev => ({ ...prev, open: false }))}
+                accessibilityLabel="miniapp-window-retry"
+                onPress={() => void session.open(resolvedScheme())}
               />
-            </View>
-            <Scroll wheelLineHeight={desktopWheelLineHeight()} style={{ flex: 1, minHeight: 0 }}>
-              <View style={{ gap: space.sm }}>
-                <If when={chatState().turns.length === 0}>
-                  <View style={{ gap: space.xs, paddingVertical: space.md }}>
-                    <Text style={{ ...textStyle("body", { color: palette().text }), fontWeight: uiFontWeight("500") }}>
-                      {chatState().welcomeTitle || displayTitle()}
-                    </Text>
-                    <If when={chatState().welcomeSubtitle}>
-                      <Text style={textStyle("caption", { color: palette().textSecondary })}>
-                        {chatState().welcomeSubtitle}
-                      </Text>
-                    </If>
-                  </View>
-                </If>
-                <Each of={chatState().turns} key={turn => turn.id}>
-                  {turn => (
-                    <View
-                      style={{
-                        gap: space.xs,
-                        padding: space.sm,
-                        borderRadius: radii.md,
-                        backgroundColor: palette().surfaceTertiary,
-                      }}
-                    >
-                      <Text style={{ ...textStyle("caption", { color: palette().text }), fontWeight: uiFontWeight("600") }}>
-                        {turn().user}
-                      </Text>
-                      <If when={turn().reply}>
-                        <Text style={textStyle("body", { color: palette().textSecondary })}>{turn().reply}</Text>
-                      </If>
-                      <If when={turn().error}>
-                        <Text style={textStyle("caption", { color: palette().danger })}>{turn().error}</Text>
-                      </If>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </Scroll>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-              <TextField
-                accessibilityLabel="miniapp-window-chat-input"
-                value={chatState().draft}
-                placeholder={chatState().placeholder || tr("spaces.window.chatPlaceholder")}
-                size="sm"
-                onChange={value => chatState.update(prev => ({ ...prev, draft: value }))}
-                onSubmit={() => submitChat()}
-                style={{ flex: 1, minWidth: 0 }}
-              />
-              <If
-                when={chatState().activeTurnId || chatState().activeRequestId}
-                else={
-                  <IconButton
-                    icon="arrow-up"
-                    size="sm"
-                    tooltip={tr("spaces.window.send")}
-                    accessibilityLabel="miniapp-window-chat-send"
-                    onPress={submitChat}
-                  />
-                }
-              >
-                <IconButton
-                  icon="stop"
-                  size="sm"
-                  tooltip={tr("spaces.window.stop")}
-                  accessibilityLabel="miniapp-window-chat-stop"
-                  onPress={stopChat}
-                />
-              </If>
-            </View>
+            </If>
           </View>
         </If>
       </View>
@@ -932,6 +675,7 @@ export const MINIAPP_WINDOW_SHELL_OPERATIONS: Record<string, (args: Record<strin
     const workspacePath = typeof args.workspacePath === "string" && args.workspacePath ? args.workspacePath : null;
     const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : appId;
     const launchId = typeof args.launchId === "string" && args.launchId.trim() ? args.launchId.trim() : undefined;
+    await settleFleetHandshake();
     return openOrFocusMiniAppWindow({ appId, workspacePath, name, launchId });
   },
   "miniapp.window.focus": async args => {

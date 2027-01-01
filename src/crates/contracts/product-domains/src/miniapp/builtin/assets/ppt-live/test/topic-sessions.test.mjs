@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import test from 'node:test';
+import { STRINGS } from '../src/i18n.js';
 
 const source = await readFile(new URL('../ui.js', import.meta.url), 'utf8');
 // Execute the production lifecycle functions with a delayed host bridge. No
@@ -113,4 +114,102 @@ test('rapid New topic clicks save the old deck once and bind one fresh conversat
   assert.deepEqual(focused, [null, 'new-agent']);
   assert.equal(context.state.agentSession.id, 'new-agent');
   assert.equal(context.topicChangeInFlight, false);
+});
+
+function v2Harness() {
+  const bindCalls = [];
+  const focused = [];
+  const saved = [];
+  const statuses = [];
+  let sequence = 0;
+  let nextBindResult = { status: 'unbound', sessionId: null, workspaceId: 'ws-assistant' };
+  const host = {
+    appDataDir: '/miniapp',
+    chat: {
+      bind: async (payload) => {
+        bindCalls.push(payload);
+        return typeof nextBindResult === 'function' ? nextBindResult(payload) : nextBindResult;
+      },
+      focusSession: async (id) => focused.push(id),
+    },
+    log: { error() {} },
+  };
+  const context = vm.createContext({
+    state: { sessionId: 'deck-v2-1', title: '', agentSession: {}, generation: {} },
+    deckEpoch: 0,
+    deckSessionInitialization: null,
+    topicChangeInFlight: false,
+    runtime: () => host,
+    currentDeckProject: () => context.state.agentSession.workspaceSubdir ? {
+      workspaceSubdir: context.state.agentSession.workspaceSubdir, runId: 'restored',
+    } : null,
+    newDeckProject: () => ({ workspaceSubdir: `decks/project-${++sequence}`, runId: `project-${sequence}` }),
+    PPT_DESIGN_SKILL_KEY: 'ppt-design',
+    clearFocusedDeckAgentSession: async () => focused.push(null),
+    saveHistorySnapshot: async () => saved.push(structuredClone(context.state)),
+    cancelTrackedBackendRuns: async () => {},
+    setBusy() {}, resetGeneration() {}, rerender() {}, syncStylePanelFromState() {},
+    setStatus: (message) => statuses.push(message),
+    t: (key) => key,
+    createInitialState: () => ({ sessionId: `deck-v2-${++sequence}`, title: '', agentSession: {}, generation: {} }),
+    ensureState: (state) => state,
+    persist: async () => {},
+  });
+  vm.runInContext(functions, context);
+  return {
+    context,
+    bindCalls,
+    focused,
+    saved,
+    statuses,
+    setBindResult: (val) => { nextBindResult = val; },
+  };
+}
+
+test('blank topics use the app title in the companion, named decks retain their titles', () => {
+  const { context } = v2Harness();
+  for (const locale of Object.values(STRINGS)) {
+    context.t = (key) => locale[key] || key;
+    context.state.title = '';
+    assert.equal(context.buildChatBindPayload(null).title, locale.title);
+    context.state.title = 'Rainbows';
+    assert.equal(context.buildChatBindPayload(null).title, 'Rainbows');
+  }
+});
+
+test('2.0 chat.bind keeps blank topics unbound without calling legacy focusSession', async () => {
+  const { context, bindCalls, focused } = v2Harness();
+  const result = await context.ensureDeckAgentSession();
+  assert.equal(result, null);
+  assert.equal(bindCalls.length, 1);
+  assert.equal(bindCalls[0].scopeId, 'deck-v2-1');
+  assert.equal(bindCalls[0].sessionId, undefined);
+  assert.equal(context.state.agentSession.id, '');
+  assert.ok(context.state.agentSession.workspaceSubdir);
+  assert.deepEqual(focused, []);
+});
+
+test('2.0 chat.bind restores persisted normal sessions and ignores missing/legacy pointers without failing', async () => {
+  const { context, bindCalls, focused, setBindResult } = v2Harness();
+  context.state.agentSession = { id: 'sess-normal-9', workspaceSubdir: 'decks/saved' };
+  setBindResult({ status: 'found', sessionId: 'sess-normal-9', workspaceId: 'ws-assistant' });
+  assert.equal(await context.ensureDeckAgentSession(), 'sess-normal-9');
+  assert.equal(bindCalls[0].sessionId, 'sess-normal-9');
+  assert.equal(context.state.agentSession.id, 'sess-normal-9');
+
+  // Deleted or legacy hidden session degrades cleanly (no throw, deck subdir preserved).
+  context.deckEpoch += 1;
+  context.state.agentSession = { id: 'legacy-deleted-id', workspaceSubdir: 'decks/saved' };
+  setBindResult({ status: 'missing', sessionId: null, workspaceId: 'ws-assistant' });
+  assert.equal(await context.ensureDeckAgentSession(), null);
+  assert.equal(context.state.agentSession.id, '');
+  assert.equal(context.state.agentSession.workspaceSubdir, 'decks/saved');
+
+  // Bogus retired 'normal-session' placeholder is stripped before calling chat.bind.
+  context.deckEpoch += 1;
+  context.state.agentSession = { id: 'normal-session', workspaceSubdir: 'decks/saved' };
+  setBindResult({ status: 'unbound', sessionId: null, workspaceId: 'ws-assistant' });
+  await context.ensureDeckAgentSession();
+  assert.equal(bindCalls[2].sessionId, undefined);
+  assert.deepEqual(focused, []);
 });

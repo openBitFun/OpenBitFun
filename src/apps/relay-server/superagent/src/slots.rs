@@ -255,7 +255,7 @@ impl Slot {
         state.summaries.insert(0, summary);
         state
             .summaries
-            .sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
+            .sort_by_key(|entry| std::cmp::Reverse(entry.updated_ms));
         self.store
             .write_json(CONVERSATIONS_RECORD, &state.summaries)?;
         if outbox_changed {
