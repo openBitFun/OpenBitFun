@@ -4165,6 +4165,7 @@ export const enUSMessages = {
   "browser.untitledPage": "Untitled page",
   "browser.loadFailed": "The page did not load",
   "browser.pageFailed": "The page did not load: {{error}}",
+  "browser.pageHung": "The page stopped responding and was reloaded.",
   "browser.hostOutdated": "This device cannot run the embedded browser. Update OpenBitFun on it.",
   "browser.unsupportedScheme": "Only http and https addresses open here.",
   "browser.unavailableTitle": "The browser is not available here",

@@ -73,8 +73,10 @@ import {
   startBrowserLiveView,
   startElementPicker,
   stopBrowserLoading,
+  unregisterBrowserHandle,
   type BrowserNavigationFacts,
   type BrowserPage,
+  type BrowserViewHandle,
   type LiveViewSource,
 } from "../browserStore";
 import { fleetDeviceById } from "../fleetStore";
@@ -239,17 +241,21 @@ function notifyBrowserDownload(download: WebViewDownload): void {
 
 /** One page's web view, placed over the scene's viewport while presented. */
 function BrowserPageView(props: { page: () => BrowserPage }) {
-  // Rows are keyed by label and a page's first URL never changes: later
-  // navigations go through the ref, so both are read once on purpose.
+  // Rows are keyed by label and generation: recovering a page whose script
+  // pinned its main thread (#4394) recreates the web view by bumping its
+  // generation. The URL is read once on mount — the initial URL on first
+  // mount, the current one after a recovery remount; later navigations go
+  // through the ref.
   const label = props.page().label;
-  const initialUrl = props.page().initialUrl;
+  const url = props.page().url;
   const events = browserPageEvents(label);
   const driver = browserViewDriver();
   let webViewRef: WebViewRef | undefined;
+  let myHandle: BrowserViewHandle | null = null;
   cleanup(() => {
     webViewRef?.blur();
     webViewRef = undefined;
-    registerBrowserHandle(label, null);
+    if (myHandle) unregisterBrowserHandle(label, myHandle);
   });
 
   const presented = () =>
@@ -284,7 +290,8 @@ function BrowserPageView(props: { page: () => BrowserPage }) {
   };
 
   if (driver) {
-    registerBrowserHandle(label, driver.createHandle(label, initialUrl, events));
+    myHandle = driver.createHandle(label, url, events);
+    registerBrowserHandle(label, myHandle);
     return (
       <View
         accessibilityLabel={`browser-page-${label}`}
@@ -306,9 +313,12 @@ function BrowserPageView(props: { page: () => BrowserPage }) {
       <WebView
         ref={(node: WebViewRef) => {
           webViewRef = node ?? undefined;
-          registerBrowserHandle(label, node ?? null);
+          if (node) {
+            myHandle = node;
+            registerBrowserHandle(label, node);
+          }
         }}
-        src={initialUrl}
+        src={url}
         zoomable
         style={{ flex: 1, backgroundColor: palette().canvas, pointerEvents: splitDragging() ? "none" : "auto" }}
         desktop={{ allowsBackForwardNavigationGestures: true }}
@@ -343,7 +353,7 @@ export function BrowserPageLayer(props: { overlayOccluded?: boolean } = {}) {
       onLayout={() => remeasureActiveViewport()}
       style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, pointerEvents: "box-none" }}
     >
-      <Each of={browserPages()} key={page => page.label}>
+      <Each of={browserPages()} key={page => `${page.label}#${page.generation}`}>
         {page => <BrowserPageView page={page} />}
       </Each>
     </View>
