@@ -2118,6 +2118,7 @@ export const zhCNMessages: Record<MessageKey, string> = {
   "settings.models.baseUrl": "基础 URL",
   "settings.models.baseUrlHint": "在 URL 末尾添加 # 可按原样请求，不自动拼接接口路径。",
   "settings.models.apiKey": "API 密钥",
+  "settings.models.getApiKey": "获取 API 密钥",
   "settings.models.apiKeyPlaceholder": "输入 API Key",
   "settings.models.modelName": "模型标识",
   "settings.models.contextWindow": "上下文窗口",

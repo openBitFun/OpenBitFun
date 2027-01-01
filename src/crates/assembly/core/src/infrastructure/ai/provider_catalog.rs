@@ -634,7 +634,7 @@ mod tests {
     #[test]
     fn overlay_is_valid_and_keeps_product_endpoint_decisions() {
         let overlay = parse_overlay().expect("valid overlay");
-        assert_eq!(overlay.providers.len(), 18);
+        assert_eq!(overlay.providers.len(), 19);
         let magpie = overlay
             .providers
             .iter()
@@ -921,7 +921,18 @@ mod tests {
             "bundle".to_string(),
             ProviderCatalogSource::Bundle,
         );
-        assert_eq!(resolved.providers.len(), 18);
+        assert_eq!(resolved.providers.len(), 19);
+        let xindu = resolved
+            .providers
+            .iter()
+            .find(|provider| provider.id == "xindu")
+            .expect("Xindu gateway preset");
+        assert!(xindu.requires_api_key);
+        assert_eq!(xindu.help_url.as_deref(), Some("https://xindu.xyz"));
+        assert_eq!(xindu.endpoints[0].base_url, "https://xindu.xyz/v1");
+        assert_eq!(xindu.endpoints[0].api_format, "responses");
+        assert_eq!(xindu.models[0].id, "gpt-6.3-astra");
+        assert!(xindu.models[0].pricing.is_none());
         let magpie = resolved
             .providers
             .iter()

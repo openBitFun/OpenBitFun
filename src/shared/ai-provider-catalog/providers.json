@@ -358,6 +358,24 @@
       }
     },
     {
+      "id": "xindu",
+      "display_order": 125,
+      "region": "any",
+      "name": "Xindu",
+      "description": "OpenAI-compatible model gateway",
+      "help_url": "https://xindu.xyz",
+      "requires_api_key": true,
+      "catalog_provider_ids": [],
+      "endpoints": [
+        { "id": "default", "base_url": "https://xindu.xyz/v1", "api_format": "responses", "label": "default", "is_default": true, "trusted_for_auto_detection": true, "catalog_provider_ids": [] }
+      ],
+      "model_policy": {
+        "mode": "curated",
+        "curated_models": ["gpt-6.3-astra"],
+        "additional_models": []
+      }
+    },
+    {
       "id": "opencode-zen",
       "display_order": 130,
       "region": "global",

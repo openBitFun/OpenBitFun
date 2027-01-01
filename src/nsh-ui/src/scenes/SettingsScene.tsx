@@ -7,6 +7,7 @@ import {
   effect,
   fontScale,
   horizontalSizeClass,
+  openUrl,
   platform,
   safeArea,
   Scroll,
@@ -5123,6 +5124,7 @@ function ModelFormField(props: {
   placeholder: string;
   secret?: boolean;
   monospace?: boolean;
+  trailing?: JSX.Element;
   accessibilityLabel: string;
   onChange: (value: string) => void;
 }) {
@@ -5134,6 +5136,7 @@ function ModelFormField(props: {
       placeholder={props.placeholder}
       masked={props.secret === true}
       monospace={props.monospace}
+      trailing={props.trailing}
       accessibilityLabel={props.accessibilityLabel}
       onChange={props.onChange}
     />
@@ -5306,6 +5309,7 @@ const KNOWN_PROVIDER_HOST_LABELS: Record<string, string> = {
   "generativelanguage.googleapis.com": "Google Gemini",
   "api.deepseek.com": "DeepSeek",
   "openrouter.ai": "OpenRouter",
+  "xindu.xyz": "Xindu",
   "api.groq.com": "Groq",
   "api.mistral.ai": "Mistral",
   "api.x.ai": "xAI",
@@ -5441,6 +5445,7 @@ function ModelSection() {
     return new Set(storedModels().filter(model => members.has(model.id)).map(model => model.model_name));
   });
   const visibleProviders = computed(() => catalogProviders());
+  const keyPage = computed(() => modelCatalog().find(provider => provider.id === modelCatalogProvider())?.helpUrl);
   const matchesCustom = computed(() => {
     const query = modelCatalogQuery().trim().toLowerCase();
     return !query || "custom".includes(query) || tr("common.custom").toLowerCase().includes(query);
@@ -6047,6 +6052,20 @@ function ModelSection() {
                   placeholder={tr("settings.models.apiKeyPlaceholder")}
                   secret
                   accessibilityLabel="model-api-key"
+                  trailing={
+                    <If when={keyPage() ?? ""}>
+                      {url => (
+                        <Button
+                          variant="text"
+                          size="xs"
+                          label={tr("settings.models.getApiKey")}
+                          trailingIcon="external-link"
+                          testID="model-get-api-key"
+                          onPress={() => void openUrl(url()).catch(error => pushToast(localizeHostError(error), "error"))}
+                        />
+                      )}
+                    </If>
+                  }
                   onChange={value => {
                     resetRemoteDiscovery();
                     updateDraft({ apiKey: value });

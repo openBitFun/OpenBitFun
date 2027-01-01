@@ -2119,6 +2119,7 @@ export const enUSMessages = {
   "settings.models.baseUrl": "Base URL",
   "settings.models.baseUrlHint": "Append # to the base URL to send it verbatim without appending resource paths.",
   "settings.models.apiKey": "API key",
+  "settings.models.getApiKey": "Get API key",
   "settings.models.apiKeyPlaceholder": "Enter API key",
   "settings.models.modelName": "Model name",
   "settings.models.contextWindow": "Context window",

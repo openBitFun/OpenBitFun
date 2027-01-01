@@ -2118,6 +2118,7 @@ export const zhTWMessages: Record<MessageKey, string> = {
   "settings.models.baseUrl": "基礎 URL",
   "settings.models.baseUrlHint": "於 URL 結尾加上 # 可按原樣請求，不自動附加路徑。",
   "settings.models.apiKey": "API 金鑰",
+  "settings.models.getApiKey": "取得 API 金鑰",
   "settings.models.apiKeyPlaceholder": "輸入 API Key",
   "settings.models.modelName": "模型識別碼",
   "settings.models.contextWindow": "上下文視窗",

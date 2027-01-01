@@ -291,6 +291,7 @@ export interface ModelCatalogModel {
 export interface ModelCatalogProvider {
   id: string;
   name: string;
+  helpUrl?: string;
   endpoints: ModelCatalogEndpoint[];
   models: ModelCatalogModel[];
 }
@@ -309,6 +310,16 @@ function optionalNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
+function catalogHelpUrl(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value.startsWith("https://")) return;
+  try {
+    const url = new URL(value);
+    if (url.hostname && !url.username && !url.password) return value;
+  } catch {
+    // An unusable help link should not hide the provider.
+  }
+}
+
 function readCatalog(raw: unknown): ModelCatalogProvider[] {
   const catalog = (raw as { provider_catalog?: { providers?: unknown } } | null)?.provider_catalog;
   const providers = catalog?.providers;
@@ -321,6 +332,7 @@ function readCatalog(raw: unknown): ModelCatalogProvider[] {
       return {
         id: String(provider.id ?? ""),
         name: String(provider.name ?? provider.id ?? ""),
+        helpUrl: catalogHelpUrl(provider.help_url),
         endpoints: endpoints
           .filter((endpoint): endpoint is Record<string, unknown> => Boolean(endpoint) && typeof endpoint === "object")
           .map(endpoint => ({
@@ -393,11 +405,14 @@ export function setCatalogQuery(text: string): void {
 export function chooseCatalogProvider(id: string): void {
   const provider = modelCatalog().find(entry => entry.id === id);
   if (!provider) return;
+  const switching = modelCatalogProvider() !== id;
   modelCatalogProvider.set(id);
   const endpoint = provider.endpoints[0];
   if (endpoint) {
     modelDraft.update(current => ({
       ...current,
+      // Discovery must not send the previous provider's credentials to the new endpoint.
+      ...(switching ? { apiKey: "", customHeaders: "" } : {}),
       ...(current.action === "create" ? { name: provider.name } : {}),
       provider: endpoint.format,
       baseUrl: endpoint.baseUrl,
@@ -415,6 +430,8 @@ export function chooseCustomCatalogProvider(): void {
     ...(current.action === "create" ? { name: "" } : {}),
     provider: "openai",
     baseUrl: "",
+    apiKey: "",
+    customHeaders: "",
   }));
 }
 
