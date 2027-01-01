@@ -125,7 +125,7 @@ impl PluginHostToolMux {
         }
         let runtime_agent_key = context.agent_type.as_deref()?;
         let scope = context.workspace_id()?;
-        self.routes_for_scope(&scope).into_iter().find(|route| {
+        self.routes_for_scope(scope).into_iter().find(|route| {
             route.allowed_runtime_agent_keys.is_empty()
                 || route.allowed_runtime_agent_keys.contains(runtime_agent_key)
         })
@@ -562,21 +562,39 @@ fn muxes() -> &'static RwLock<BTreeMap<String, Arc<PluginHostToolMux>>> {
     MUXES.get_or_init(|| RwLock::new(BTreeMap::new()))
 }
 
-pub(crate) async fn register_workspace_tool(
-    workspace_scope: &str,
-    workspace_id: &str,
-    runtime: Arc<dyn HookFunctionRuntime>,
-    host_generation: u64,
-    instance_id: &str,
-    generation_key: &str,
-    revision: &str,
-    registration_id: &str,
-    tool_ref: &openbitfun_product_domains::plugin_capabilities::PluginToolRef,
-    description: &str,
-    parameters: Value,
-    config_fingerprint: &str,
-    allowed_runtime_agent_keys: BTreeSet<String>,
-) {
+/// Arguments of [`register_workspace_tool`].
+pub(crate) struct RegisterWorkspaceToolParams<'a> {
+    pub(crate) workspace_scope: &'a str,
+    pub(crate) workspace_id: &'a str,
+    pub(crate) runtime: Arc<dyn HookFunctionRuntime>,
+    pub(crate) host_generation: u64,
+    pub(crate) instance_id: &'a str,
+    pub(crate) generation_key: &'a str,
+    pub(crate) revision: &'a str,
+    pub(crate) registration_id: &'a str,
+    pub(crate) tool_ref: &'a openbitfun_product_domains::plugin_capabilities::PluginToolRef,
+    pub(crate) description: &'a str,
+    pub(crate) parameters: Value,
+    pub(crate) config_fingerprint: &'a str,
+    pub(crate) allowed_runtime_agent_keys: BTreeSet<String>,
+}
+
+pub(crate) async fn register_workspace_tool(params: RegisterWorkspaceToolParams<'_>) {
+    let RegisterWorkspaceToolParams {
+        workspace_scope,
+        workspace_id,
+        runtime,
+        host_generation,
+        instance_id,
+        generation_key,
+        revision,
+        registration_id,
+        tool_ref,
+        description,
+        parameters,
+        config_fingerprint,
+        allowed_runtime_agent_keys,
+    } = params;
     let id = tool_ref.id();
     let mux = {
         let mut muxes = muxes().write().expect("plugin tool mux lock poisoned");
@@ -666,6 +684,7 @@ mod tests {
         PluginToolExecutionRoute,
     };
     use crate::agentic::tools::framework::{Tool, ToolUseContext};
+    use crate::agentic::tools::tool_context_runtime::BuildToolDescriptionContextParams;
     use openbitfun_opencode_plugin_host::JsonRpcPeer;
     use openbitfun_runtime_ports::{
         HookFunctionGeneration, HookFunctionReverseAsk, HookFunctionReverseMetadata,
@@ -712,18 +731,20 @@ mod tests {
 
     fn context(workspace_root: &str, runtime_agent_key: &str) -> ToolUseContext {
         crate::agentic::tools::tool_context_runtime::build_tool_description_context(
-            runtime_agent_key,
-            Some(&crate::agentic::WorkspaceBinding::new(
-                Some("plugin-tool-workspace".into()),
-                PathBuf::from(workspace_root),
-            )),
-            None,
-            None,
-            None,
-            None,
-            None,
-            &Default::default(),
-            &Default::default(),
+            BuildToolDescriptionContextParams {
+                agent_type: runtime_agent_key,
+                workspace: Some(&crate::agentic::WorkspaceBinding::new(
+                    Some("plugin-tool-workspace".into()),
+                    PathBuf::from(workspace_root),
+                )),
+                workspace_services: None,
+                session_id: None,
+                terminal_port: None,
+                remote_exec_port: None,
+                primary_model_facts: None,
+                context_vars: &Default::default(),
+                runtime_tool_restrictions: &Default::default(),
+            },
         )
     }
 

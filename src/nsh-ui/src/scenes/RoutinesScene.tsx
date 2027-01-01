@@ -9,6 +9,7 @@ import {
   formatMonthYear,
   formatPlural,
   formatTimestamp,
+  formatTimestampWithOffset,
   weekdayShortLabels,
 } from "../format";
 import { localizeHostError, tr } from "../i18n";
@@ -22,6 +23,7 @@ import {
   closeRoutineEditor,
   confirmDeleteRoutine,
   dateKeyOf,
+  defaultAtIso,
   dueNext24Hours,
   editorOpen,
   ensureCronHostReady,
@@ -188,14 +190,24 @@ const filterTabOptions = computed<ReadonlyArray<SegmentedTabOption<RoutineFilter
   { value: "paused", label: tr("common.paused"), accessibilityLabel: "routines-filter-paused" },
 ]);
 
-const workspaceSelectOptions = computed<ReadonlyArray<SelectDropdownOption<string>>>(() =>
-  workspaces().map(ws => ({
+const workspaceSelectOptions = computed<ReadonlyArray<SelectDropdownOption<string>>>(() => {
+  const options: SelectDropdownOption<string>[] = workspaces().map(ws => ({
     value: ws.id,
     label: ws.name || ws.rootPath,
     description: ws.rootPath,
     accessibilityLabel: `routine-workspace-option-${ws.id}`,
-  })),
-);
+  }));
+  const original = routineDraft().originalTarget?.workspace;
+  const id = original?.workspaceId ?? "";
+  if (original && !options.some(option => option.value === id)) {
+    options.push({
+      value: id,
+      label: original.workspacePath || id || tr("nav.workspaceFallback"),
+      description: original.remoteSshHost || original.remoteConnectionId || undefined,
+    });
+  }
+  return options;
+});
 
 function runMarkState(status: string | null | undefined): MarkState {
   if (status === "error") return "failed";
@@ -234,7 +246,7 @@ function schedulePreviewLine(kind: RoutineScheduleKind): { valid: boolean; text:
   if (kind === "at") {
     return runs.length > 0
       ? { valid: true, text: tr("routines.runsOnceAt", { time: formatTimestamp(runs[0]) }) }
-      : { valid: true, text: tr("routines.previewNoRuns") };
+      : { valid: false, text: tr("routines.expiredTimestamp") };
   }
   const head =
     kind === "every"
@@ -247,7 +259,7 @@ function schedulePreviewLine(kind: RoutineScheduleKind): { valid: boolean; text:
   if (runs.length === 0) return { valid: true, text: head };
   return {
     valid: true,
-    text: `${head} ${tr("routines.previewNextRuns", { times: runs.map(ms => formatTimestamp(ms)).join(", ") })}`,
+    text: `${head} ${tr("routines.previewNextRuns", { times: runs.map(formatTimestampWithOffset).join(", ") })}`,
   };
 }
 
@@ -313,6 +325,7 @@ function routineMenuItems(job: CronJobRecord, workspace?: CronWorkspaceRef): Dro
       icon: "trash",
       danger: true,
       confirmDelete: true,
+      confirmLabel: tr("routines.deleteRoutine"),
       confirmAccessibilityLabel: `routine-delete-confirm-${job.id}`,
       accessibilityLabel: `routine-delete-${job.id}`,
       onSelect: () => void confirmDeleteRoutine(job.id),
@@ -418,7 +431,8 @@ function RoutineRow(props: {
             justifyContent: "center",
             gap: space.hair,
             cursor: "pointer",
-            borderRadius: radii.xs,
+            borderRadius: radii.md,
+            borderCurve: "continuous",
             ...pressTransition(),
           }}
           activeStyle={tactileActiveStyle(0.99)}
@@ -511,6 +525,7 @@ function ExpandLink(props: { total: number; expanded: boolean; onToggle: () => v
       <View
         role="button"
         accessibilityLabel={props.accessibilityLabel}
+        accessibilityState={{ expanded: props.expanded }}
         hitSlop={touchSlop(28)}
         onPress={props.onToggle}
         style={{
@@ -519,7 +534,8 @@ function ExpandLink(props: { total: number; expanded: boolean; onToggle: () => v
           paddingHorizontal: space.xs,
           minHeight: compactLayout() ? layout.touchTarget : 28,
           justifyContent: "center",
-          borderRadius: radii.xs,
+          borderRadius: radii.sm,
+          borderCurve: "continuous",
           cursor: "pointer",
           ...pressTransition(),
         }}
@@ -725,7 +741,8 @@ function CalendarGrid() {
                 style={{
                   width: 28,
                   height: 28,
-                  borderRadius: radii.pill,
+                  borderRadius: radii.md,
+                  borderCurve: "continuous",
                   borderWidth: 1,
                   ...paintTransition(),
                   borderColor: cell().isToday && !cell().isSelected ? palette().accentBorder : "transparent",
@@ -997,6 +1014,7 @@ function RoutineEditorModal(props: { assistantSessions?: () => SessionSummary[] 
   const everyCheck = () => schedulePreviewLine("every");
   const cronCheck = () => schedulePreviewLine("cron");
   const atCheck = () => schedulePreviewLine("at");
+  const example = defaultAtIso();
   const targetIsAssistant = () =>
     Boolean(routineDraft().assistantWorkspace) ||
     isAssistantWorkspace(workspaces().find(w => w.id === routineDraft().workspaceId));
@@ -1206,11 +1224,19 @@ function RoutineEditorModal(props: { assistantSessions?: () => SessionSummary[] 
                   variant="soft"
                   monospace
                   value={routineDraft().atIso}
-                  placeholder="2026-11-20T09:00:00Z"
+                  placeholder={example}
                   accessibilityLabel="routine-at-iso"
                   onChange={atIso => updateRoutineDraft({ atIso })}
                 />
               </LibraryModalField>
+              <View style={{ alignItems: "flex-start" }}>
+                <LibraryPresetChip
+                  label={tr("routines.useExample", { time: example })}
+                  active={routineDraft().atIso === example}
+                  accessibilityLabel="routine-at-example"
+                  onPress={() => updateRoutineDraft({ atIso: example })}
+                />
+              </View>
               <Text
                 style={{
                   color: atCheck().valid ? palette().textMuted : stateColor("needs_you"),
@@ -1230,7 +1256,7 @@ function RoutineEditorModal(props: { assistantSessions?: () => SessionSummary[] 
         {/* Target & Delivery */}
         <View style={{ gap: space.md }}>
           <If
-            when={Boolean(routineDraft().preservedTarget) && !routineDraft().assistantWorkspace}
+            when={routineDraft().originalTarget?.kind === "session" && !routineDraft().assistantWorkspace}
             else={
               <View style={{ gap: space.md }}>
                 <LibraryModalField label={tr("routines.targetDelivery")}>
@@ -1491,7 +1517,7 @@ export function RoutinesScene() {
   cleanup(subscribeRoutinesChanged());
 
   return (
-    <View style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: palette().canvas }}>
+    <View testID="task-board-scene" style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
       <CaptionDragStrip />
       <View
         onLayout={event => {

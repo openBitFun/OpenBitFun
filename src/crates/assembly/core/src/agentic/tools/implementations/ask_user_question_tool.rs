@@ -652,7 +652,10 @@ mod tests {
         assert_eq!(schema["required"], serde_json::json!(["questions"]));
         assert!(tool.manages_own_execution_timeout());
     }
-    async fn assert_question_times_out(timeout_seconds: Option<u32>) {
+
+    async fn assert_question_times_out(expected: std::time::Duration) {
+        use std::time::Duration;
+
         let unique = uuid::Uuid::new_v4().to_string();
         let mut context = context_with_custom_data(HashMap::new());
         context.session_id = Some(unique.clone());
@@ -666,16 +669,24 @@ mod tests {
                 ]
             }]
         });
-        let expected = std::time::Duration::from_secs(u64::from(timeout_seconds.unwrap_or(180)));
-        let started = tokio::time::Instant::now();
-        let result = tokio::time::timeout(
-            expected + std::time::Duration::from_secs(5),
-            AskUserQuestionTool::new().call_with_timeout(&input, &context, Some(expected)),
-        )
-        .await
-        .expect("question must finish without a user response")
-        .unwrap();
-        assert!(started.elapsed() >= expected);
+        let tool = AskUserQuestionTool::new();
+        let manager = get_user_input_manager();
+        let call = tool.call_with_timeout(&input, &context, Some(expected));
+        tokio::pin!(call);
+        // Run up to the last millisecond without sleeping through the configured timeout.
+        tokio::time::pause();
+        tokio::time::timeout(expected - Duration::from_millis(1), &mut call)
+            .await
+            .expect_err("question expired before its deadline");
+        assert!(manager.has_pending(&unique));
+
+        // Let Tokio wake the task normally. The shared event emitter may still be
+        // delivering the question on another runtime when virtual time advances.
+        tokio::time::resume();
+        let result = tokio::time::timeout(Duration::from_millis(500), call)
+            .await
+            .expect("question did not expire at its deadline")
+            .unwrap();
         match &result[0] {
             crate::agentic::tools::framework::ToolResult::Result {
                 data,
@@ -690,7 +701,6 @@ mod tests {
             }
             _ => panic!("timeout must return a normal tool result"),
         }
-        let manager = get_user_input_manager();
         assert!(manager
             .pending_question_snapshot(&unique)
             .questions
@@ -703,15 +713,8 @@ mod tests {
 
     #[tokio::test]
     async fn unanswered_question_times_out_and_rejects_late_answers() {
-        assert_question_times_out(Some(1)).await;
-    }
-
-    #[tokio::test]
-    async fn unanswered_question_honors_shorter_timeout() {
-        assert_question_times_out(Some(1)).await;
-    }
-    #[tokio::test]
-    async fn unanswered_question_honors_longer_timeout() {
-        assert_question_times_out(Some(2)).await;
+        for seconds in [1, 2] {
+            assert_question_times_out(std::time::Duration::from_secs(seconds)).await;
+        }
     }
 }

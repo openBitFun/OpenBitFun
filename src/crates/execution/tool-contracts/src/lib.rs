@@ -27,13 +27,28 @@ pub use obf_agent_runtime::host::tools::tool_result_storage;
 pub use obf_agent_runtime::host::tools::tool_snapshot;
 
 #[cfg(feature = "acp-bridge")]
+mod acp_delegation;
+#[cfg(feature = "acp-bridge")]
+pub use acp_delegation::{
+    acp_external_agent_tool_input_schema, acp_list_models_input_schema,
+    validate_acp_external_agent_tool_input, validate_acp_list_models_input, AcpModelChoices,
+    AcpModelSelection, ACP_LIST_MODELS_TOOL_NAME, ACP_MODEL_HINT,
+};
+#[cfg(feature = "acp-bridge")]
+mod fleet_acp;
+#[cfg(feature = "acp-bridge")]
+pub use fleet_acp::{
+    fleet_acp_tool_definition, fleet_acp_tool_input_schema, validate_fleet_acp_tool_input,
+    FLEET_ACP_TOOL_NAME,
+};
+
+#[cfg(feature = "acp-bridge")]
 pub use acp_tool_bridge::{
-    acp_external_agent_tool_input_schema, acp_external_agent_tool_output_schema,
-    build_acp_external_agent_tool_definition, build_acp_external_agent_tool_name,
-    build_acp_external_agent_tool_result, normalize_name_for_acp_tool_part,
-    render_acp_external_agent_rejected_message, render_acp_external_agent_result_for_assistant,
-    render_acp_external_agent_result_message, render_acp_external_agent_use_message,
-    validate_acp_external_agent_tool_input, AcpExternalAgentToolDefinition,
+    acp_external_agent_tool_output_schema, build_acp_external_agent_tool_definition,
+    build_acp_external_agent_tool_name, build_acp_external_agent_tool_result,
+    normalize_name_for_acp_tool_part, render_acp_external_agent_rejected_message,
+    render_acp_external_agent_result_for_assistant, render_acp_external_agent_result_message,
+    render_acp_external_agent_use_message, AcpExternalAgentToolDefinition,
     AcpExternalAgentToolDefinitionInput, ACP_TOOL_PREFIX, ACP_TOOL_SUFFIX,
 };
 pub use deferred_tool::{

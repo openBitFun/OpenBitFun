@@ -19,9 +19,9 @@ const version = NSH_VERSION.slice(1);
 const patches = path.join(root, 'patches', `nsh-${version}`);
 const cache = path.join(root, 'target', 'nsh-runtime', version);
 const checksum = {
-  macos: '0a0336c791ce8c021382a6bebb69ff37c6d2aa427c8112e8faf0a3bcb1e80b03',
-  windows: '2ecad63c4d7d325f0b0e1ab5a165e9d3aa09af63e77a7c0d43c24fab56faa931',
-  linux: 'af0e0dbfe9eeaf565687973b82f735199bfe3be4bae8aea61ca169d67d2c5c40',
+  macos: '67dfc24b591cf9f1dd1f1cf3e2163d8600b4bdcdac1e885a100ee53ceff385d0',
+  windows: '1ba6316a03aa265f45ab4ef35658fe46be754edc5aa74b6f119153bfd07584ce',
+  linux: 'c7c4597de1a01a82991e56091ae757d4009235ad15b0310bd797e7dee51a1934',
 };
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -130,13 +130,18 @@ function webSource(env, development) {
 // with its own trust store. Never modify a shared or read-only NSH install.
 function stageWebRuntime(source, archive, env, development) {
   const patch = path.join(patches, 'web.patch');
+  const hasPatch = existsSync(patch);
+  if (source && !hasPatch) {
+    return { ...env, NSH_RUNTIME: path.dirname(source) };
+  }
   const inputs = source ? webInputs(development).map(file => path.join(source, file)) : [archive];
+  const digestInputs = hasPatch ? [patch, ...inputs] : inputs;
   // Both wasm variants ship in the same verified archive.
-  const runtime = prepare(source && development ? 'web-dev' : 'web', [patch, ...inputs], stage => {
+  const runtime = prepare(source && development ? 'web-dev' : 'web', digestInputs, stage => {
     const web = path.join(stage, 'web');
     if (source) cpSync(source, web, { recursive: true });
     else run('tar', ['-xf', archive, '--strip-components', '2', 'nsh/runtime/web'], stage, env);
-    applyPatch(web, patch);
+    if (hasPatch) applyPatch(web, patch);
   });
   return { ...env, NSH_RUNTIME: runtime };
 }

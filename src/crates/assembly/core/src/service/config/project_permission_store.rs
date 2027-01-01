@@ -71,7 +71,11 @@ pub async fn load_project_permission_config_remote(
     remote_root: &str,
 ) -> OpenBitFunResult<ProjectPermissionConfig> {
     let path = project_permission_file_path_for_remote(remote_root);
-    if !fs.exists(&path).await.unwrap_or(false) {
+    if !fs.exists(&path).await.map_err(|error| {
+        OpenBitFunError::config(format!(
+            "Failed to inspect remote project permission config '{path}': {error}"
+        ))
+    })? {
         return Ok(ProjectPermissionConfig::default());
     }
 

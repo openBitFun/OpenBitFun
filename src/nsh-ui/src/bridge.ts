@@ -363,6 +363,18 @@ export async function invokeLocalViewer<T>(
   return await invokeOn(connection, command, { request }, false, command) as T;
 }
 
+/** A retired local connection may only release a URL it created. A path or
+ * playback token must never be forwarded to a remote host. */
+export async function invokeLocalThemeMedia<T>(
+  connection: BackendConnection,
+  request: { action: "import"; path: string } | { action: "open"; src: string } | { action: "release"; url: string },
+): Promise<T> {
+  if (connection.kind !== "native" || (request.action !== "release" && connection !== activeConnection())) {
+    throw new Error("Local media requires the active desktop.");
+  }
+  return await invokeOn(connection, "theme_media_local", { request }, false, "theme_media_local") as T;
+}
+
 /** Clipboard, attachment and remote desktop file paths belong to this native
  * controller. Pin the original transport even if fleet discovery finishes or
  * the selected device changes. */
@@ -814,6 +826,15 @@ export async function pickLocalFiles(title: string): Promise<string[]> {
   if (!shell.pickFileDialog) throw new Error("unsupported_in_native_host: pickFileDialog");
   const paths = await shell.pickFileDialog({ mode: "open", title, multiple: true });
   return Array.isArray(paths) ? paths : paths ? [paths] : [];
+}
+
+/** Keep a local wallpaper on the native path-based picker, outside the byte picker. */
+export async function pickLocalThemeFile(title: string, extensions: string[]): Promise<string | null> {
+  if (!shell.pickFileDialog || backendConnection().kind !== "native" || shell.id !== "nsh-desktop") {
+    throw new Error("unsupported_in_native_host: pickFileDialog");
+  }
+  const selected = await shell.pickFileDialog({ mode: "open", title, multiple: false, filters: [{ name: title, extensions }] });
+  return Array.isArray(selected) ? selected[0] ?? null : selected;
 }
 
 export function localTextFileExport(): TextFileExport | undefined {

@@ -154,6 +154,8 @@ export function stateWord(state: MarkState, device?: string): string {
 
 export interface StateMarkProps {
   state: MarkState;
+  /** Contrasting glyph on a selected navigation surface. */
+  ink?: string;
   variant?: "dot";
   label?: string;
   /** A `done` the user has seen loses its color. */
@@ -176,7 +178,7 @@ export function StateMark(props: StateMarkProps) {
   const glyph = () => props.variant === "dot" ? "dot" : visual().glyph;
   const box = () => props.size ?? 16;
   const dotSize = () => (box() === 12 ? 6 : 8);
-  const color = () => stateColor(props.state, props.seen);
+  const color = () => props.ink ?? stateColor(props.state, props.seen);
   return (
     <View
       testID={props.testID}
@@ -193,13 +195,13 @@ export function StateMark(props: StateMarkProps) {
         }}
       >
         <If when={glyph() === "dot"}>
-          <StatusDot kind={DOT_KIND[visual().color]} size={dotSize()} pulse={props.state === "working"} />
+          <StatusDot kind={DOT_KIND[visual().color]} ink={props.ink} size={dotSize()} pulse={props.state === "working"} />
         </If>
         <If when={glyph() === "half"}>
-          <StatusDot kind={DOT_KIND[visual().color]} size={dotSize()} variant="half" />
+          <StatusDot kind={DOT_KIND[visual().color]} ink={props.ink} size={dotSize()} variant="half" />
         </If>
         <If when={glyph() === "ring"}>
-          <StatusDot kind={DOT_KIND[visual().color]} size={dotSize()} variant="ring" />
+          <StatusDot kind={DOT_KIND[visual().color]} ink={props.ink} size={dotSize()} variant="ring" />
         </If>
         <If when={glyph() === "check" || glyph() === "close" || glyph() === "clock"}>
           <Icon

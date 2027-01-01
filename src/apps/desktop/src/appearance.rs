@@ -3,13 +3,14 @@
 //! MiniApp windows (the `openbitfun-miniapp-shell` sidecar) start before any
 //! UI can tell them the theme, so the backend resolves the user's appearance
 //! selection (`appearance.selection` in the app config, `system` follows the
-//! OS) against the built-in appearance catalog snapshot
+//! OS) against saved themes and the built-in appearance catalog snapshot
 //! (`generated/startup_appearance_bootstrap.json`).
 
 use std::sync::OnceLock;
 
 use log::debug;
 use openbitfun_core::infrastructure::try_get_path_manager_arc;
+use openbitfun_core::service::config::AppearanceConfig as Preferences;
 
 static APPEARANCE_CATALOG: OnceLock<AppearanceCatalog> = OnceLock::new();
 
@@ -49,7 +50,7 @@ pub struct AppearanceConfig;
 impl AppearanceConfig {
     /// `light` or `dark`: the mode of the user's current appearance.
     pub(crate) fn miniapp_mode() -> &'static str {
-        if Self::selection_is_light(&Self::configured_selection()) {
+        if Self::is_light(&Self::preferences()) {
             "light"
         } else {
             "dark"
@@ -57,24 +58,33 @@ impl AppearanceConfig {
     }
 
     /// The configured selection (`system` when unset or unreadable).
-    fn configured_selection() -> String {
+    fn preferences() -> Preferences {
         let path_manager = match try_get_path_manager_arc() {
             Ok(path_manager) => path_manager,
             Err(error) => {
                 debug!("Appearance selection unavailable, using system: {}", error);
-                return "system".to_string();
+                return Preferences::default();
             }
         };
         std::fs::read_to_string(path_manager.app_config_file())
             .ok()
             .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
-            .and_then(|config| {
-                config
-                    .pointer("/appearance/selection")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string)
+            .and_then(|mut config| {
+                serde_json::from_value(config.get_mut("appearance")?.take()).ok()
             })
-            .unwrap_or_else(|| "system".to_string())
+            .unwrap_or_default()
+    }
+
+    fn is_light(preferences: &Preferences) -> bool {
+        if preferences.selection.starts_with("custom-") {
+            if let Some(theme) = preferences
+                .custom_themes()
+                .find(|theme| theme.id == preferences.selection)
+            {
+                return theme.is_light;
+            }
+        }
+        Self::selection_is_light(&preferences.selection)
     }
 
     /// Whether `selection` resolves to a light appearance. Unknown ids fall
@@ -106,6 +116,19 @@ impl AppearanceConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn miniapp_scheme_follows_saved_themes() {
+        let mut preferences = Preferences::default();
+        for (scheme, background) in [("dark", "#122837"), ("light", "#fff8e5")] {
+            preferences
+                .save_custom_theme(&serde_json::json!({
+                    "name": scheme, "scheme": scheme, "background": background, "accent": "#617ca4"
+                }))
+                .unwrap();
+            assert_eq!(AppearanceConfig::is_light(&preferences), scheme == "light");
+        }
+    }
 
     #[test]
     fn catalog_resolves_both_default_appearances() {

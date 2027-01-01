@@ -17,7 +17,7 @@ const CLIENT_COMMAND_BUFFER: usize = 64;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RuntimeIpcClientEvent {
-    Runtime(crate::RuntimeIpcEvent),
+    Runtime(Box<crate::RuntimeIpcEvent>),
     Disconnected,
 }
 
@@ -71,7 +71,7 @@ enum ClientWriteOutcome {
 }
 
 enum PendingResponse {
-    Result(RuntimeIpcOperationResult),
+    Result(Box<RuntimeIpcOperationResult>),
     Remote(RuntimeIpcError),
     Timeout,
     Io(RuntimeIpcIoError),
@@ -241,7 +241,7 @@ impl RuntimeIpcClient {
             Ok(Ok(response)) => response,
         };
         match response {
-            PendingResponse::Result(result) => Ok(result),
+            PendingResponse::Result(result) => Ok(*result),
             PendingResponse::Remote(error) => Err(RuntimeIpcClientError::Remote(error)),
             PendingResponse::Timeout => Err(RuntimeIpcClientError::Timeout),
             PendingResponse::Io(error) => Err(RuntimeIpcClientError::Io(error)),
@@ -356,7 +356,7 @@ async fn run_connection<S>(
                     }
                 }
                 Ok(RuntimeIpcFrame::Event { event }) => {
-                    let _ = events.send(RuntimeIpcClientEvent::Runtime(event));
+                    let _ = events.send(RuntimeIpcClientEvent::Runtime(Box::new(event)));
                 }
                 Ok(_) | Err(_) => break,
             }
@@ -487,10 +487,10 @@ mod tests {
                 &mut server_stream,
                 &RuntimeIpcFrame::Response {
                     request_id: 2,
-                    result: RuntimeIpcOperationResult::Health {
+                    result: Box::new(RuntimeIpcOperationResult::Health {
                         instance_identity: "response".repeat(4_096),
                         process_id: 7,
-                    },
+                    }),
                 },
                 MAX_RESPONSE_FRAME_BYTES,
             )
@@ -506,7 +506,7 @@ mod tests {
                 &mut server_stream,
                 &RuntimeIpcFrame::Response {
                     request_id: 3,
-                    result: RuntimeIpcOperationResult::Unit,
+                    result: Box::new(RuntimeIpcOperationResult::Unit),
                 },
                 MAX_RESPONSE_FRAME_BYTES,
             )
@@ -565,11 +565,13 @@ mod tests {
         tokio::time::timeout(Duration::from_millis(500), async {
             assert!(matches!(
                 first_response.await.unwrap(),
-                PendingResponse::Result(RuntimeIpcOperationResult::Health { .. })
+                PendingResponse::Result(result)
+                    if matches!(*result, RuntimeIpcOperationResult::Health { .. })
             ));
             assert!(matches!(
                 second_response.await.unwrap(),
-                PendingResponse::Result(RuntimeIpcOperationResult::Unit)
+                PendingResponse::Result(result)
+                    if matches!(*result, RuntimeIpcOperationResult::Unit)
             ));
             server.await.unwrap();
         })

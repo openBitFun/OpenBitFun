@@ -2269,10 +2269,11 @@ mod tests {
     }
 
     #[test]
-    fn session_updates_require_an_idle_session_and_one_pending_operation() {
+    fn session_updates_require_an_idle_session_and_no_pending_operation() {
         assert!(session_update_allowed(false, false));
         assert!(!session_update_allowed(true, false));
         assert!(!session_update_allowed(false, true));
+        assert!(!session_update_allowed(true, true));
     }
 
     #[test]

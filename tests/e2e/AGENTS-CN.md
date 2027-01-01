@@ -26,7 +26,7 @@
 2. 不得触碰真实配置：保持 `OPENBITFUN_E2E_STORAGE_GUARD=1`、`OPENBITFUN_E2E_USER_ROOT`、
    `OPENBITFUN_E2E_HOME`、`OPENBITFUN_E2E_LOG_DIR`、隔离的 `HOME`（NSH UI 存储）和空闲的
    `OPENBITFUN_OBP_PORT`；断言 owner token 与 `hello.backend.dataDir` 位于临时根目录内。
-3. 子进程设置 `windowsHide: true`；失败时结束应用并输出日志末尾。
+3. 子进程设置 `windowsHide: true`。失败时结束应用并输出日志末尾。
 4. 命令取自 `src/apps/desktop/src/backend_protocol/dispatch_generated.rs`，并在处理函数中
    确认请求结构；断言结果结构，而不只是成功与否。
 
@@ -46,8 +46,9 @@ pnpm run e2e:ui                       # cd src/nsh-ui && nsh test .（nsh 需在
 针对改动的构建运行冒烟测试。运行器、后端库和 NSH 包必须来自同一版本：较旧的部分会以
 `unsupported_in_native_host` 明确失败。
 
-CI：`ci.yml` 中的 `Native Desktop UI` 运行 `nsh check` 和 `nsh test .`；`desktop-package.yml`
-与 `nightly-artifacts.yml` 的 macOS 打包任务用发布布局的 `OpenBitFun.app`（`--app`）运行冒烟测试。
+`Native Desktop UI` 任务运行 `nsh check`、`nsh test .` 和桌面复制焦点测试。
+`desktop-package.yml` 和 `nightly-artifacts.yml` 的 macOS 任务针对发布布局的
+`OpenBitFun.app` 运行冒烟测试。覆盖范围见[套件说明](README.zh-CN.md)。
 
-冒烟测试只覆盖本地。不覆盖远程工作区、远程控制（mobile web、IM 机器人）、Peer Device
-Mode、Detached Dispatch、LAN 或 mesh 监听器，也不覆盖真实模型服务。
+冒烟测试不覆盖真实的远程工作区、浏览器、手机或 IM 控制、多设备路由、
+Detached Dispatch、LAN 或 mesh 监听器以及真实模型服务。

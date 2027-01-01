@@ -1,3 +1,4 @@
+use crate::agentic::tools::plugin_host_tool::RegisterWorkspaceToolParams;
 use openbitfun_agent_runtime::native_hooks::RuntimeHookCommitToken;
 use openbitfun_opencode_plugin_host::{
     BackendDiagnostic, BackendDiagnosticError, BackendDiagnosticEvent, BackendDiagnosticSeverity,
@@ -462,8 +463,8 @@ pub async fn ensure_configured_plugin_instance(
             ))
         })?,
     )
-    .and_then(|value| match value {
-        Value::Object(config) => Ok(config),
+    .map(|value| match value {
+        Value::Object(config) => config,
         _ => unreachable!("OpenCodeConfigSnapshot must serialize as an object"),
     })
     .map_err(|error| {
@@ -797,18 +798,18 @@ pub async fn ensure_configured_plugin_instance(
             )));
         }
     };
-    let tool_names = match register_plugin_tools(
-        runtime.clone(),
-        client.generation(),
-        &instance_id,
-        &comparable_directory,
+    let tool_names = match register_plugin_tools(RegisterPluginToolsParams {
+        runtime: runtime.clone(),
+        host_generation: client.generation(),
+        instance_id: &instance_id,
+        workspace_scope: &comparable_directory,
         workspace_id,
-        &generation_key,
-        &revision,
-        &config_fingerprint,
-        &registration_batch,
-        &config_publication,
-    )
+        generation_key: &generation_key,
+        revision: &revision,
+        config_fingerprint: &config_fingerprint,
+        registration_batch: &registration_batch,
+        projection: &config_publication,
+    })
     .await
     {
         Ok(names) => names,
@@ -967,20 +968,20 @@ async fn retire_workspace_instances_before_open(
 }
 
 async fn withdraw_configured_plugin_workspace(workspace_scope: &str) {
-    let workspace_lock = plugin_host_workspace_lock(&workspace_scope).await;
+    let workspace_lock = plugin_host_workspace_lock(workspace_scope).await;
     let _workspace_guard = workspace_lock.lock().await;
-    withdraw_configured_plugin_workspace_locked(&workspace_scope).await;
+    withdraw_configured_plugin_workspace_locked(workspace_scope).await;
 }
 
 async fn withdraw_configured_plugin_workspace_locked(workspace_scope: &str) {
-    let registry = crate::native_hooks::plugin_hook_registry(&workspace_scope);
-    crate::plugin_hook_bridge::withdraw_plugin_workspace(&registry, &workspace_scope);
+    let registry = crate::native_hooks::plugin_hook_registry(workspace_scope);
+    crate::plugin_hook_bridge::withdraw_plugin_workspace(&registry, workspace_scope);
     crate::plugin_capability_publication::release_workspace(
         workspace_scope,
         OPENCODE_PLUGIN_ROUTE_OWNER,
     );
     let Some(instances) = PLUGIN_HOST_INSTANCES.get() else {
-        crate::native_hooks::clear_plugin_hook_workspace(&workspace_scope);
+        crate::native_hooks::clear_plugin_hook_workspace(workspace_scope);
         return;
     };
     let owned = instances
@@ -1001,10 +1002,10 @@ async fn withdraw_configured_plugin_workspace_locked(workspace_scope: &str) {
     };
     for (key, instance) in owned {
         if let Some(token) = instance.hook_commit_token.clone() {
-            crate::plugin_hook_bridge::unregister_plugin_hooks(&registry, &workspace_scope, token);
+            crate::plugin_hook_bridge::unregister_plugin_hooks(&registry, workspace_scope, token);
         }
         crate::agentic::tools::plugin_host_tool::unregister_workspace_tools(
-            &workspace_scope,
+            workspace_scope,
             &instance.workspace_id,
             &instance.tool_names,
             &instance.generation_key,
@@ -1044,11 +1045,11 @@ async fn withdraw_configured_plugin_workspace_locked(workspace_scope: &str) {
             }
         }
     }
-    crate::native_hooks::clear_plugin_hook_workspace(&workspace_scope);
+    crate::native_hooks::clear_plugin_hook_workspace(workspace_scope);
 }
 
 async fn withdraw_faulted_plugin_host_generation(workspace_scope: &str, expected_generation: u64) {
-    let workspace_lock = plugin_host_workspace_lock(&workspace_scope).await;
+    let workspace_lock = plugin_host_workspace_lock(workspace_scope).await;
     let _workspace_guard = workspace_lock.lock().await;
     let Some(instances) = PLUGIN_HOST_INSTANCES.get() else {
         return;
@@ -1063,13 +1064,13 @@ async fn withdraw_faulted_plugin_host_generation(workspace_scope: &str, expected
         })
         .map(|(key, instance)| (key.clone(), instance.clone()))
         .collect::<Vec<_>>();
-    let registry = crate::native_hooks::plugin_hook_registry(&workspace_scope);
+    let registry = crate::native_hooks::plugin_hook_registry(workspace_scope);
     for (key, instance) in owned {
         if let Some(token) = instance.hook_commit_token.clone() {
-            crate::plugin_hook_bridge::unregister_plugin_hooks(&registry, &workspace_scope, token);
+            crate::plugin_hook_bridge::unregister_plugin_hooks(&registry, workspace_scope, token);
         }
         crate::agentic::tools::plugin_host_tool::unregister_workspace_tools(
-            &workspace_scope,
+            workspace_scope,
             &instance.workspace_id,
             &instance.tool_names,
             &instance.generation_key,
@@ -1103,12 +1104,12 @@ async fn withdraw_faulted_plugin_host_generation(workspace_scope: &str, expected
         instance.workspace_id == workspace_scope && instance.host_generation != expected_generation
     });
     if !has_replacement {
-        crate::plugin_hook_bridge::withdraw_plugin_workspace(&registry, &workspace_scope);
+        crate::plugin_hook_bridge::withdraw_plugin_workspace(&registry, workspace_scope);
         crate::plugin_capability_publication::release_workspace(
             workspace_scope,
             OPENCODE_PLUGIN_ROUTE_OWNER,
         );
-        crate::native_hooks::clear_plugin_hook_workspace(&workspace_scope);
+        crate::native_hooks::clear_plugin_hook_workspace(workspace_scope);
     }
 }
 
@@ -1782,18 +1783,35 @@ pub async fn shutdown_configured_plugin_host(
     Ok(report)
 }
 
-async fn register_plugin_tools(
+/// Arguments of [`register_plugin_tools`].
+struct RegisterPluginToolsParams<'a> {
     runtime: Arc<dyn HookFunctionRuntime>,
     host_generation: u64,
-    instance_id: &str,
-    workspace_scope: &str,
-    workspace_id: &str,
-    generation_key: &str,
-    revision: &str,
-    config_fingerprint: &str,
-    registration_batch: &HookFunctionRegistrationBatch,
-    projection: &crate::plugin_capability_publication::PluginCapabilityPublicationPlan,
+    instance_id: &'a str,
+    workspace_scope: &'a str,
+    workspace_id: &'a str,
+    generation_key: &'a str,
+    revision: &'a str,
+    config_fingerprint: &'a str,
+    registration_batch: &'a HookFunctionRegistrationBatch,
+    projection: &'a crate::plugin_capability_publication::PluginCapabilityPublicationPlan,
+}
+
+async fn register_plugin_tools(
+    params: RegisterPluginToolsParams<'_>,
 ) -> crate::OpenBitFunResult<Vec<String>> {
+    let RegisterPluginToolsParams {
+        runtime,
+        host_generation,
+        instance_id,
+        workspace_scope,
+        workspace_id,
+        generation_key,
+        revision,
+        config_fingerprint,
+        registration_batch,
+        projection,
+    } = params;
     let tools = &registration_batch.tools;
     if tools.is_empty() {
         log::debug!(
@@ -1838,19 +1856,21 @@ async fn register_plugin_tools(
     for (registration_id, tool_ref, description, parameters, allowed_runtime_agent_keys) in prepared
     {
         crate::agentic::tools::plugin_host_tool::register_workspace_tool(
-            workspace_scope,
-            workspace_id,
-            runtime.clone(),
-            host_generation,
-            instance_id,
-            generation_key,
-            revision,
-            &registration_id,
-            &tool_ref,
-            &description,
-            parameters,
-            config_fingerprint,
-            allowed_runtime_agent_keys,
+            RegisterWorkspaceToolParams {
+                workspace_scope,
+                workspace_id,
+                runtime: runtime.clone(),
+                host_generation,
+                instance_id,
+                generation_key,
+                revision,
+                registration_id: &registration_id,
+                tool_ref: &tool_ref,
+                description: &description,
+                parameters,
+                config_fingerprint,
+                allowed_runtime_agent_keys,
+            },
         )
         .await;
         log::debug!(

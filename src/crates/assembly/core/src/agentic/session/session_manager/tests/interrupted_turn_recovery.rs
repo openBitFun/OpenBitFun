@@ -8,6 +8,7 @@ use crate::agentic::core::{
     Message, MessageContent, MessageSemanticKind, SessionConfig, SessionState, ToolCall, TurnStats,
 };
 use crate::agentic::persistence::PersistenceManager;
+use crate::agentic::CompleteRecoveredDialogTurnParams;
 use crate::infrastructure::ai::reasoning_catalog::{
     project_model_reasoning_catalog_without_gateway as project_test_model_reasoning_catalog,
     reasoning_preset_runtime_fingerprint as test_reasoning_preset_runtime_fingerprint,
@@ -509,21 +510,21 @@ async fn recovery_persistence_failure_keeps_memory_and_disk_interrupted() {
         .expect("retry should reopen after rollback");
     persistence_manager.fail_next_dialog_turn_write_for_test(&session.session_id);
     manager
-        .complete_recovered_dialog_turn(
-            &session.session_id,
-            &turn_id,
-            plan.execution_generation,
-            "completion that cannot persist".to_string(),
-            &[],
-            TurnStats {
+        .complete_recovered_dialog_turn(CompleteRecoveredDialogTurnParams {
+            session_id: &session.session_id,
+            turn_id: &turn_id,
+            execution_generation: plan.execution_generation,
+            final_response: "completion that cannot persist".to_string(),
+            new_messages: &[],
+            stats: TurnStats {
                 total_rounds: 1,
                 total_tools: 0,
                 total_tokens: 0,
                 duration_ms: 1,
             },
-            Some("complete".to_string()),
-            Some(true),
-        )
+            finish_reason: Some("complete".to_string()),
+            has_final_response: Some(true),
+        })
         .await
         .expect_err("injected recovered completion write must fail");
     manager

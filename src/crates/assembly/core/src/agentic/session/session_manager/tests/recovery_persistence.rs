@@ -5,6 +5,7 @@ use super::support::{
 };
 use crate::agentic::core::{Message, SessionConfig, SessionState, ToolCall, ToolResult, TurnStats};
 use crate::agentic::persistence::PersistenceManager;
+use crate::agentic::CompleteRecoveredDialogTurnParams;
 use crate::service::session::{DialogTurnRecoveryStatus, TurnStatus};
 use openbitfun_runtime_ports::{AgentTurnSettlementResult, AgentTurnSettlementStatus};
 use serde_json::json;
@@ -129,23 +130,23 @@ async fn recovered_completion_appends_rounds_and_turn_usage_after_interruption()
         .await
         .unwrap();
     manager
-        .complete_recovered_dialog_turn(
-            &session.session_id,
-            &turn_id,
-            plan.execution_generation,
-            "after recovery".to_string(),
-            &[Message::assistant("after recovery".to_string())
+        .complete_recovered_dialog_turn(CompleteRecoveredDialogTurnParams {
+            session_id: &session.session_id,
+            turn_id: &turn_id,
+            execution_generation: plan.execution_generation,
+            final_response: "after recovery".to_string(),
+            new_messages: &[Message::assistant("after recovery".to_string())
                 .with_turn_id(turn_id.clone())
                 .with_round_id("round-after".to_string())],
-            TurnStats {
+            stats: TurnStats {
                 total_rounds: 1,
                 total_tools: 0,
                 total_tokens: 0,
                 duration_ms: 1,
             },
-            Some("complete".to_string()),
-            Some(true),
-        )
+            finish_reason: Some("complete".to_string()),
+            has_final_response: Some(true),
+        })
         .await
         .expect("recovered completion should persist");
 

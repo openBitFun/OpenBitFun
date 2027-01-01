@@ -26,7 +26,9 @@ use sha2::{Digest, Sha256};
 
 /// Object-namespace prefixes tried in order, by the worker when it creates its
 /// Job Object and by observers when they look it up.
+#[cfg_attr(not(windows), allow(dead_code))]
 const JOB_NAMESPACES: [&str; 2] = ["Global\\", "Local\\"];
+#[cfg_attr(not(windows), allow(dead_code))]
 const JOB_NAME_STEM: &str = "OpenBitFun.Dispatch.";
 
 /// Job Object names for one detached action, in lookup order.
@@ -34,6 +36,7 @@ const JOB_NAME_STEM: &str = "OpenBitFun.Dispatch.";
 /// The job id and action are hashed, so the name holds only `[0-9a-f.]` after
 /// its namespace prefix whatever characters a job id contains, and stays far
 /// below `MAX_PATH`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn job_object_names(namespace: &str, action: &str, job_id: &str) -> [String; 2] {
     let mut hasher = Sha256::new();
     for part in [namespace, action, job_id] {

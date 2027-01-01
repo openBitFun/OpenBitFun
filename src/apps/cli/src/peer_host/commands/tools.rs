@@ -105,9 +105,7 @@ pub(crate) async fn list_subagents(command: &str, args: &Value) -> Result<Value,
 }
 
 pub(crate) async fn get_available_tools() -> Result<Value, String> {
-    let tools = openbitfun_core::agentic::tools::get_all_tools().await;
-    let names: Vec<String> = tools.into_iter().map(|t| t.name().to_string()).collect();
-    serde_json::to_value(names).map_err(|error| error.to_string())
+    super::agents::list_agent_tool_names().await
 }
 
 pub(crate) async fn get_readonly_tools_info() -> Result<Value, String> {

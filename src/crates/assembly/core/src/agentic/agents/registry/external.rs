@@ -92,11 +92,14 @@ struct ExternalSubagentGenerationEntry {
     lease_count: usize,
 }
 
+/// Routes by workspace, then by overlay, then by logical agent id.
+type WorkspaceRouteOverlays =
+    HashMap<String, BTreeMap<String, BTreeMap<String, ExternalSubagentRoute>>>;
+
 pub(super) struct ExternalSubagentRegistryState {
     generations: RwLock<HashMap<String, ExternalSubagentGenerationEntry>>,
     workspace_routes: RwLock<HashMap<String, BTreeMap<String, ExternalSubagentRoute>>>,
-    workspace_route_overlays:
-        RwLock<HashMap<String, BTreeMap<String, BTreeMap<String, ExternalSubagentRoute>>>>,
+    workspace_route_overlays: RwLock<WorkspaceRouteOverlays>,
 }
 
 impl ExternalSubagentRegistryState {
@@ -142,23 +145,13 @@ impl ExternalSubagentRegistryState {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn read_route_overlays(
-        &self,
-    ) -> std::sync::RwLockReadGuard<
-        '_,
-        HashMap<String, BTreeMap<String, BTreeMap<String, ExternalSubagentRoute>>>,
-    > {
+    fn read_route_overlays(&self) -> std::sync::RwLockReadGuard<'_, WorkspaceRouteOverlays> {
         self.workspace_route_overlays
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn write_route_overlays(
-        &self,
-    ) -> std::sync::RwLockWriteGuard<
-        '_,
-        HashMap<String, BTreeMap<String, BTreeMap<String, ExternalSubagentRoute>>>,
-    > {
+    fn write_route_overlays(&self) -> std::sync::RwLockWriteGuard<'_, WorkspaceRouteOverlays> {
         self.workspace_route_overlays
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

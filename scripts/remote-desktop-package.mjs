@@ -1,7 +1,7 @@
 // Verifies staged Remote Desktop sidecar packages (`openbitfun-rustdesk` + AGPL-3.0 notices
 // for CLI and Desktop, plus `openbitfun-rd-service` on Windows, where only the service can host
 // a desktop: next to the Desktop executable and inside the CLI unit).
-import { lstatSync } from 'node:fs';
+import { lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const RUSTDESK_NOTICES = ['LICENCE', 'NOTICES.txt'];
@@ -24,6 +24,17 @@ function requireFile(filePath, executable = false) {
   }
 }
 
+function verifyDesktopComponents(dir) {
+  const stat = lstatSync(dir, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (!stat.isDirectory()) throw new Error(`Invalid Remote Desktop package directory: ${dir}`);
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name !== 'rustdesk' || !entry.isDirectory()) {
+      throw new Error(`Unexpected Remote Desktop package entry: ${join(dir, entry.name)}`);
+    }
+  }
+}
+
 export function verifyMediaPackage(bin, {
   resources = bin,
   helpers = null,
@@ -35,7 +46,9 @@ export function verifyMediaPackage(bin, {
   if (windows) {
     requireFile(join(bin, WINDOWS_SERVICE), executable);
   }
-  const rustdeskDir = cli ? bin : join(resources, 'remote-desktop', 'rustdesk');
+  const remoteDesktop = join(resources, 'remote-desktop');
+  if (!cli) verifyDesktopComponents(remoteDesktop);
+  const rustdeskDir = cli ? bin : join(remoteDesktop, 'rustdesk');
   const hasRustdeskDir = lstatSync(rustdeskDir, { throwIfNoEntry: false })?.isDirectory();
   const hasHelpersBinary = helpers
     ? Boolean(lstatSync(join(helpers, rustdeskBinaryName(windows)), { throwIfNoEntry: false }))

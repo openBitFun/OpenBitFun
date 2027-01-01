@@ -27,7 +27,7 @@ mod tests {
     #[test]
     fn state_geometry_and_content_changes_are_observable() {
         let original = node();
-        let baseline = compute_digest(&[original.clone()]);
+        let baseline = compute_digest(std::slice::from_ref(&original));
         for (key, value) in [
             ("enabled", json!(false)),
             ("focused", json!(true)),

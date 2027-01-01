@@ -14,9 +14,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import {
   makeBridgeHarness, optionsOfCategory, selectOption, textResponse, updatesOfKind, waitForUpdates,
@@ -139,6 +139,81 @@ describe('model selection', () => {
 
     await harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'again' }] })
     expect(routed(harness)).toEqual(['mock/mock', 'alt/alt-1'])
+  })
+
+  it('resolves consecutive model and effort requests in order and rejects stale levels', async () => {
+    harness = await makeBridgeHarness({
+      catalog: CATALOG, script: [textResponse('first'), textResponse('second')],
+    })
+    const { client, adapter } = harness
+    vi.spyOn(adapter, 'resolveModel').mockImplementation(async (provider, id) => {
+      const info = { provider, id, name: id }
+      if (id === 'mock-pro') return info
+      const levels = id === 'mock' ? ['high', 'max'] as const : ['off', 'custom-level'] as const
+      return {
+        ...info,
+        reasoning: {
+          defaultEffort: ReasoningEffortId(levels[0]),
+          efforts: levels.map(name => ({ id: ReasoningEffortId(name), name })),
+        },
+      }
+    })
+    await client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
+    const session = await client.newSession({ cwd: process.cwd(), mcpServers: [] })
+    const sessionId = session.sessionId
+    const pick = (configId: string, value: string) => client.setSessionConfigOption({ sessionId, configId, value })
+    const prompt = () => client.prompt({ sessionId, prompt: [{ type: 'text', text: 'hello' }] })
+    expect(selectOption(session.configOptions, 'thought_level').currentValue).toBe('high')
+    const [changed, picked] = await Promise.all([
+      pick('model', 'alt/alt-1'), pick('thought_level', 'custom-level'),
+    ])
+    expect(selectOption(changed.configOptions, 'thought_level').currentValue).toBe('off')
+    expect(selectOption(picked.configOptions, 'thought_level').currentValue).toBe('custom-level')
+    expect(selectOption(picked.configOptions, 'model').currentValue).toBe('alt/alt-1')
+    await expect(pick('thought_level', 'max')).rejects.toThrow(/unknown reasoning effort/)
+    await prompt()
+    const plain = await pick('model', 'mock/mock-pro')
+    expect(optionsOfCategory(plain.configOptions, 'thought_level')).toEqual([])
+    await expect(pick('thought_level', 'custom-level')).rejects.toThrow(/unknown reasoning effort/)
+    await prompt()
+    expect(routed(harness)).toEqual(['alt/alt-1', 'mock/mock-pro'])
+    expect(adapter.requests.map(request => request.reasoningEffort)).toEqual(['custom-level', undefined])
+  })
+
+  it('keeps model selection available when the provider cannot enumerate reasoning levels', async () => {
+    harness = await makeBridgeHarness({ catalog: CATALOG })
+    const { client, adapter } = harness
+    vi.spyOn(adapter, 'resolveModel').mockRejectedValueOnce(new Error('metadata unavailable'))
+    await client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
+    const session = await client.newSession({ cwd: process.cwd(), mcpServers: [] })
+    expect(optionsOfCategory(session.configOptions, 'thought_level')).toEqual([])
+    expect(selectOption(session.configOptions, 'model').currentValue).toBe('mock/mock')
+    const changed = await client.setSessionConfigOption({
+      sessionId: session.sessionId, configId: 'model', value: 'alt/alt-1',
+    })
+    expect(selectOption(changed.configOptions, 'model').currentValue).toBe('alt/alt-1')
+    expect(adapter.requests).toHaveLength(0)
+  })
+
+  it('leaves an unnamed provider default unpinned and can restore it after an explicit choice', async () => {
+    harness = await makeBridgeHarness({ script: [textResponse('one'), textResponse('two'), textResponse('three')] })
+    const { client, adapter } = harness
+    vi.spyOn(adapter, 'resolveModel').mockImplementation(async (provider, id) => ({
+      provider, id, name: id, reasoning: {
+        efforts: [{ id: ReasoningEffortId('default'), name: 'Custom level' }],
+      },
+    }))
+    await client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
+    const session = await client.newSession({ cwd: process.cwd(), mcpServers: [] })
+    const { sessionId } = session
+    const automatic = selectOption(session.configOptions, 'thought_level').currentValue
+    expect(automatic).not.toBe('default')
+    await client.prompt({ sessionId, prompt: [{ type: 'text', text: 'first' }] })
+    for (const value of ['default', automatic]) {
+      await client.setSessionConfigOption({ sessionId, configId: 'thought_level', value })
+      await client.prompt({ sessionId, prompt: [{ type: 'text', text: 'next' }] })
+    }
+    expect(adapter.requests.map(request => request.reasoningEffort)).toEqual([undefined, 'default', undefined])
   })
 
   it('stays switchable after the conversation has started, unlike the mode', async () => {

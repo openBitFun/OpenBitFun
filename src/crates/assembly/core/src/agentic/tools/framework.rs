@@ -122,6 +122,12 @@ pub trait Tool: Send + Sync {
         true
     }
 
+    /// Whether to include this tool in settings catalogs without a workspace.
+    /// Workspace-specific tools still participate in contextual manifests.
+    fn visible_in_global_catalog(&self) -> bool {
+        true
+    }
+
     /// Whether this tool is available for a specific execution context.
     async fn is_available_in_context(&self, _context: Option<&ToolUseContext>) -> bool {
         self.is_enabled().await

@@ -1,5 +1,5 @@
 import type { ViewStyle } from "nsh";
-import { token, useAppearance } from "./appearance";
+import { surfaceInk, token, useAppearance } from "./appearance";
 import type { ButtonVariant, IconButtonVariant } from "./controls";
 import { MOTION_DURATION } from "./motion";
 
@@ -28,6 +28,16 @@ function componentPaint(key: string, fallback: string): string {
 
 function surface(background: string, border = "transparent"): InteractionPaint {
   return { background, border };
+}
+
+// Theme hover fills can be opaque and assume the host's original contrast.
+// On a custom surface, tint the actual background with its own foreground.
+function transparentAction(paint: ActionPaint): ActionPaint {
+  const content = paint.resting.background === "transparent" ? surfaceInk() : undefined;
+  if (!content) return paint;
+  const tint = (state: InteractionPaint, amount: number) => state.background === "transparent" ? state
+    : surface(`color-mix(in srgb, ${content} ${amount}%, transparent)`, state.border);
+  return { ...paint, content, hoverContent: undefined, hover: tint(paint.hover, 10), pressed: tint(paint.pressed, 16) };
 }
 
 function glassPaint(): ActionPaint {
@@ -132,7 +142,7 @@ export function textButtonPaint(variant: ButtonVariant, danger: boolean, disable
         ? componentPaint("component.button.primaryContentDisabled", "color.action.neutral.contentDisabled") : neutralDisabled };
   }
   if (selected) paint = { ...paint, resting: { ...paint.resting, background: token("color.selection.surface") } };
-  return paint;
+  return disabled || danger || selected ? paint : transparentAction(paint);
 }
 
 export function iconButtonPaint(variant: IconButtonVariant | undefined, danger: boolean, disabled: boolean, selected: boolean): ActionPaint {
@@ -169,5 +179,6 @@ export function iconButtonPaint(variant: IconButtonVariant | undefined, danger: 
       hover: surface(background), pressed: surface(background), hoverContent: undefined,
       content: token(solid ? "color.content.inverse" : "color.status.danger.emphasis") };
   }
-  return disabled ? { ...paint, content: token("color.action.neutral.contentDisabled"), hoverContent: undefined } : paint;
+  if (disabled) return { ...paint, content: token("color.action.neutral.contentDisabled"), hoverContent: undefined };
+  return danger || selected ? paint : transparentAction(paint);
 }

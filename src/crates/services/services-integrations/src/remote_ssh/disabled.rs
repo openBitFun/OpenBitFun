@@ -441,6 +441,16 @@ impl SSHConnectionManager {
         Err(unsupported())
     }
 
+    pub async fn execute_command_with_input(
+        &self,
+        _connection_id: &str,
+        _command: &str,
+        _input: Vec<u8>,
+        _options: SSHCommandOptions,
+    ) -> anyhow::Result<SSHCommandResult> {
+        Err(unsupported())
+    }
+
     pub async fn get_server_info(&self, _connection_id: &str) -> Option<ServerInfo> {
         None
     }
@@ -701,6 +711,14 @@ impl RemoteFileService {
         _connection_id: &str,
         _path: &str,
     ) -> anyhow::Result<Vec<RemoteDirEntry>> {
+        Err(unsupported())
+    }
+
+    pub async fn directory_chains(
+        &self,
+        _connection_id: &str,
+        _paths: &[String],
+    ) -> anyhow::Result<Vec<openbitfun_services_core::filesystem::DirectoryChain>> {
         Err(unsupported())
     }
 

@@ -79,7 +79,7 @@ pub(super) use openbitfun_agent_tools::computer_use_host::OcrTextMatch;
 pub(super) fn read_text(shot: &ComputerScreenshot) -> OpenBitFunResult<Vec<OcrTextMatch>> {
     #[cfg(target_os = "macos")]
     {
-        return macos::read_text(shot);
+        macos::read_text(shot)
     }
     #[cfg(target_os = "windows")]
     {
@@ -281,6 +281,7 @@ mod macos {
             if candidates.is_empty() {
                 continue;
             }
+            // SAFETY: the array was just checked to be non-empty, so index 0 is in bounds.
             let candidate = unsafe { candidates.objectAtIndex_unchecked(0) };
             let text = candidate.string().to_string();
             if text.trim().is_empty() {
@@ -343,6 +344,8 @@ mod macos {
         // Create the text recognition request.
         let request = VNRecognizeTextRequest::new();
         // Revision 3: language auto-detection + improved scripts (CJK).
+        // SAFETY: `request` is retained, and the argument is a revision constant defined by Vision
+        // for this request class.
         unsafe {
             let _: () = msg_send![&*request, setRevision: VNRecognizeTextRequestRevision3];
         }
@@ -410,6 +413,7 @@ mod macos {
         let mut exact_sub = false;
 
         for i in 0..n {
+            // SAFETY: `n` never exceeds the number of candidates, so `i` is in bounds.
             let candidate = unsafe { candidates.objectAtIndex_unchecked(i) };
             let text = candidate.string().to_string();
             if !normalize_for_match(&text).contains(&q_norm) {
@@ -428,6 +432,7 @@ mod macos {
         if chosen_text.is_none() {
             let mut best: Option<(&VNRecognizedText, String, f32, usize)> = None;
             for i in 0..n {
+                // SAFETY: `n` never exceeds the number of candidates, so `i` is in bounds.
                 let candidate = unsafe { candidates.objectAtIndex_unchecked(i) };
                 let text = candidate.string().to_string();
                 if !fuzzy_text_matches_query(&text, text_query) {
@@ -461,7 +466,10 @@ mod macos {
                     super::super::ocr_context::find_utf16_substring_range(&text, text_query)?;
                 let range = NSRange::new(loc, len);
                 let rect_obs: Result<Retained<VNRectangleObservation>, Retained<NSError>> =
+                    // SAFETY: `cand` is retained, the UTF-16 range was computed from its own text,
+                    // and the selector has the declared argument, error and return types.
                     unsafe { msg_send![cand, boundingBoxForRange: range, error: _] };
+                // SAFETY: the observation is retained, and the property takes no arguments.
                 rect_obs.ok().map(|r| unsafe { r.boundingBox() })
             })
         } else {
@@ -469,6 +477,7 @@ mod macos {
         };
         project_normalized_rect(
             shot,
+            // SAFETY: the observation is retained, and the property takes no arguments.
             sub_rect.unwrap_or_else(|| unsafe { obs.boundingBox() }),
             text,
             chosen_confidence,
@@ -481,6 +490,7 @@ mod macos {
         text: String,
         confidence: f32,
     ) -> Option<OcrTextMatch> {
+        // SAFETY: the observation is retained, and the property takes no arguments.
         project_normalized_rect(shot, unsafe { obs.boundingBox() }, text, confidence)
     }
 
@@ -491,6 +501,7 @@ mod macos {
         confidence: f32,
     ) -> Option<OcrTextMatch> {
         // Vision bounding box is normalized to the **full** image (JPEG), not the content rect.
+        // SAFETY: takes the rectangle and the image size by value.
         let image_rect = unsafe {
             VNImageRectForNormalizedRect(
                 bounding,

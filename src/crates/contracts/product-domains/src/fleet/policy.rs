@@ -1649,6 +1649,7 @@ mod tests {
         assert!(message(fleet_call_verdict("a", &config("old"), &index))
             .starts_with("fleet_device_outdated: old"));
         for verb in [
+            FLEET_ACP,
             "fleet_call",
             "fleet_navigator",
             "fleet_digest",

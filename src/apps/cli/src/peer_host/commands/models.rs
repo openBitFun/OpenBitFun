@@ -102,15 +102,20 @@ pub(crate) async fn test_ai_config_connection(args: &Value) -> Result<Value, Str
         serde_json::from_value(request.get("config").cloned().ok_or("Missing config")?)
             .map_err(|error| format!("Invalid model configuration: {error}"))?;
     let model_id = config.id.clone();
+    let image_only = request
+        .get("imageOnly")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     get_global_config_service()
         .await
         .map_err(|error| error.to_string())?
-        .run_model_connection_test(&model_id, probe_model_connection(config))
+        .run_model_connection_test(&model_id, probe_model_connection(config, image_only))
         .await
 }
 
 async fn probe_model_connection(
     config: openbitfun_core::service::config::types::AIModelConfig,
+    image_only: bool,
 ) -> Result<Value, String> {
     use openbitfun_core::service::config::types::{ModelCapability, ModelCategory};
     if let Some(result) = openbitfun_core::agentic::execution::round_model_routing::configuration::test_configured_router_connection(&config)
@@ -125,10 +130,69 @@ async fn probe_model_connection(
         || matches!(config.category, ModelCategory::Multimodal);
     let client = create_transient_ai_client_for_config(config).await?;
     let result = client
-        .test_model_connection(image_input)
+        .test_model_connection_stage(image_input, image_only)
         .await
         .map_err(|error| error.to_string())?;
     serde_json::to_value(result).map_err(|error| error.to_string())
+}
+
+/// Discovery uses this host's network and proxy configuration.
+pub(crate) async fn probe_magpie_gateway(args: &Value) -> Result<Value, String> {
+    let request = serde_json::from_value(crate::peer_host::args::request_value(args).clone())
+        .map_err(|_| "Invalid Magpie discovery request".to_string())?;
+    let config: openbitfun_core::service::config::GlobalConfig =
+        openbitfun_core::service::config::get_global_config_service()
+            .await
+            .map_err(|_| "Failed to read proxy configuration".to_string())?
+            .get_config(None)
+            .await
+            .map_err(|_| "Failed to read proxy configuration".to_string())?;
+    serde_json::to_value(
+        openbitfun_core::infrastructure::ai::magpie::probe(request, Some(config.ai.proxy)).await,
+    )
+    .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn refresh_model_client(args: &Value) -> Result<Value, String> {
+    let model_id = args
+        .get("modelId")
+        .or_else(|| args.get("model_id"))
+        .or_else(|| {
+            crate::peer_host::args::request_value(args)
+                .get("modelId")
+                .or_else(|| crate::peer_host::args::request_value(args).get("model_id"))
+        })
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Missing 'modelId' field".to_string())?;
+    if let Ok(factory) = openbitfun_core::infrastructure::ai::AIClientFactory::get_global().await {
+        factory.invalidate_model(model_id);
+    }
+    Ok(Value::String(format!(
+        "Model '{model_id}' has been refreshed"
+    )))
+}
+
+pub(crate) async fn test_ai_connection() -> Result<Value, String> {
+    let config: openbitfun_core::service::config::GlobalConfig =
+        openbitfun_core::service::config::get_global_config_service()
+            .await
+            .map_err(|e| e.to_string())?
+            .get_config(None)
+            .await
+            .map_err(|e| format!("Failed to get configuration: {e}"))?;
+    let ready = config
+        .ai
+        .default_models
+        .primary
+        .as_deref()
+        .is_some_and(|primary_id| {
+            config
+                .ai
+                .models
+                .iter()
+                .any(|m| m.id == primary_id && m.enabled)
+        });
+    Ok(serde_json::json!(ready))
 }
 
 #[cfg(test)]
@@ -206,63 +270,4 @@ mod tests {
         assert_eq!(wire[0]["id"], "fixture-chat");
         server.await.unwrap();
     }
-}
-
-/// Discovery uses this host's network and proxy configuration.
-pub(crate) async fn probe_magpie_gateway(args: &Value) -> Result<Value, String> {
-    let request = serde_json::from_value(crate::peer_host::args::request_value(args).clone())
-        .map_err(|_| "Invalid Magpie discovery request".to_string())?;
-    let config: openbitfun_core::service::config::GlobalConfig =
-        openbitfun_core::service::config::get_global_config_service()
-            .await
-            .map_err(|_| "Failed to read proxy configuration".to_string())?
-            .get_config(None)
-            .await
-            .map_err(|_| "Failed to read proxy configuration".to_string())?;
-    serde_json::to_value(
-        openbitfun_core::infrastructure::ai::magpie::probe(request, Some(config.ai.proxy)).await,
-    )
-    .map_err(|error| error.to_string())
-}
-
-pub(crate) async fn refresh_model_client(args: &Value) -> Result<Value, String> {
-    let model_id = args
-        .get("modelId")
-        .or_else(|| args.get("model_id"))
-        .or_else(|| {
-            crate::peer_host::args::request_value(args)
-                .get("modelId")
-                .or_else(|| crate::peer_host::args::request_value(args).get("model_id"))
-        })
-        .and_then(Value::as_str)
-        .ok_or_else(|| "Missing 'modelId' field".to_string())?;
-    if let Ok(factory) = openbitfun_core::infrastructure::ai::AIClientFactory::get_global().await {
-        factory.invalidate_model(model_id);
-    }
-    Ok(Value::String(format!(
-        "Model '{model_id}' has been refreshed"
-    )))
-}
-
-pub(crate) async fn test_ai_connection() -> Result<Value, String> {
-    let config: openbitfun_core::service::config::GlobalConfig =
-        openbitfun_core::service::config::get_global_config_service()
-            .await
-            .map_err(|e| e.to_string())?
-            .get_config(None)
-            .await
-            .map_err(|e| format!("Failed to get configuration: {e}"))?;
-    let ready = config
-        .ai
-        .default_models
-        .primary
-        .as_deref()
-        .is_some_and(|primary_id| {
-            config
-                .ai
-                .models
-                .iter()
-                .any(|m| m.id == primary_id && m.enabled)
-        });
-    Ok(serde_json::json!(ready))
 }

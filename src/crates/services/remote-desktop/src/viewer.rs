@@ -1,13 +1,8 @@
 //! Controller-side viewer session manager for native Desktop.
 //!
-//! Two transport paths backed 100% by RustDesk:
-//! 1. Primary Desktop path (`opened.rustdesk_port` + `opened.rustdesk_token` + native `openbitfun-rd`):
-//!    Opens an EasyTier `ViewerTunnel` to the controlled host's real RustDesk server port and
-//!    spawns the native `openbitfun-rd` Flutter desktop window directly (`--openbitfun-session`).
-//!    Zero WebView, zero custom JS rendering or input translation — 100% native community RustDesk UX.
-//! 2. Host-rendered viewer path (`opened.host_viewer_port` + `opened.host_viewer_path`):
-//!    Opens a Link `ViewerTunnel` directly to the host's in-process RustDesk Web Viewer when
-//!    the native desktop client is not staged locally.
+//! The native RustDesk client connects over a Link UDP tunnel using KCP.
+//! When the native client is unavailable, a Link TCP tunnel connects to the
+//! RustDesk Web Viewer on the host.
 
 use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
@@ -17,7 +12,6 @@ use std::time::Duration;
 use openbitfun_link::Link;
 use openbitfun_product_domains::remote_desktop::{
     RemoteDesktopCodec, RemoteDesktopOpenResponse, RemoteDesktopSessionConfig,
-    RemoteDesktopTransportMode,
 };
 use openbitfun_services_core::process_manager::create_tokio_command;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -39,7 +33,6 @@ pub struct OpenedViewer {
     pub viewer_id: String,
     pub viewer_url: String,
     pub native_window: bool,
-    pub native_clipboard: bool,
 }
 
 enum ActiveViewer {
@@ -131,13 +124,6 @@ impl RemoteDesktopViewerManager {
         locale: Option<&str>,
         window_title: Option<&str>,
     ) -> Result<OpenedViewer, String> {
-        if opened.transport_mode != RemoteDesktopTransportMode::RustdeskLink {
-            return Err(
-                "remote_desktop_upgrade_required: target device is running an older non-RustDesk build"
-                    .to_string(),
-            );
-        }
-
         // Case 1 (Primary Desktop path): Native `openbitfun-rd` Flutter desktop client window.
         if let (Some(remote_rd_port), Some(rd_password)) =
             (opened.rustdesk_port, opened.rustdesk_token.as_ref())
@@ -288,21 +274,16 @@ impl RemoteDesktopViewerManager {
                 viewer_id,
                 viewer_url: String::new(),
                 native_window: true,
-                native_clipboard: config.enable_clipboard && !config.view_only,
             });
         }
 
         // Case 2: Host-rendered RustDesk Web Viewer (direct Link HTTP/WS tunnel).
-        let remote_viewer_port = opened.host_viewer_port.ok_or_else(|| {
-            "missing host_viewer_port in remote_desktop_open response".to_string()
-        })?;
+        let remote_viewer_port = opened.host_viewer_port.ok_or("unsupported_protocol")?;
         let path = opened
             .host_viewer_path
             .as_deref()
-            .filter(|p| p.starts_with('/'))
-            .ok_or_else(|| {
-                "missing host_viewer_path in remote_desktop_open response".to_string()
-            })?;
+            .filter(|path| valid_viewer_path(path))
+            .ok_or("unsupported_protocol")?;
 
         let (tunnel, local_port) = if let Some(link) = link {
             let t = ViewerTunnel::open(link, target_device_id.clone(), remote_viewer_port).await?;
@@ -327,7 +308,6 @@ impl RemoteDesktopViewerManager {
             viewer_id,
             viewer_url,
             native_window: false,
-            native_clipboard: false,
         })
     }
 
@@ -368,6 +348,12 @@ impl RemoteDesktopViewerManager {
             viewer.shutdown().await;
         }
     }
+}
+
+/// Keep the one-time credential in the RustDesk Web Viewer URL fragment.
+fn valid_viewer_path(path: &str) -> bool {
+    path.strip_prefix("/#v2.")
+        .is_some_and(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Stable, deterministic `domain:port` peer identifier derived from `target_device_id`.
@@ -510,10 +496,24 @@ fn explicit_quality_env(config: &RemoteDesktopSessionConfig) -> Vec<(&'static st
 
 #[cfg(test)]
 mod tests {
-    use super::{explicit_quality_env, resolve_window_title, stable_peer_key};
+    use super::{explicit_quality_env, resolve_window_title, stable_peer_key, valid_viewer_path};
     use openbitfun_product_domains::remote_desktop::{
         RemoteDesktopCodec, RemoteDesktopSessionConfig,
     };
+
+    #[test]
+    fn web_viewer_requires_a_rustdesk_session_fragment() {
+        let token = "ab".repeat(32);
+        assert!(valid_viewer_path(&format!("/#v2.{token}")));
+        for path in [
+            format!("/#{token}"),
+            format!("/?token={token}"),
+            format!("/#v2.{token}0"),
+            format!("/#v2.{}", "x".repeat(64)),
+        ] {
+            assert!(!valid_viewer_path(&path));
+        }
+    }
 
     #[test]
     fn only_explicit_quality_settings_reach_the_native_client() {

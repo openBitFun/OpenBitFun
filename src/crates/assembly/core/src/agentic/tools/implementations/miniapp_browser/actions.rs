@@ -1401,7 +1401,7 @@ mod tests {
     async fn watch_state_samples_a_timeline_and_drops_repeats() {
         let _guard = crate::agentic::tools::miniapp_surface::HOST_SLOT_LOCK
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .await;
         crate::agentic::tools::miniapp_surface::set_miniapp_web_host(std::sync::Arc::new(
             MovingHost {
                 calls: std::sync::atomic::AtomicUsize::new(0),
@@ -1482,8 +1482,7 @@ mod tests {
     #[tokio::test]
     async fn missing_targets_are_reported_before_reaching_the_surface() {
         let response = node_key(Action::Click, &session(&["dom"], &[]), &json!({})).await;
-        assert!(response.is_err(), "targetId is required");
-        let body = response.err().expect("error response")[0].content();
+        let body = response.expect_err("targetId is required")[0].content();
         assert_eq!(body["error"]["code"], "INVALID_PARAMS");
     }
 

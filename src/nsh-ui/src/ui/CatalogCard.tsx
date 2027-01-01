@@ -2,6 +2,7 @@ import { View, type JSX, type StyleProp, type ViewRef, type ViewStyle } from "ns
 import { designTokens } from "../generated/designTokens";
 import { designControlColors, palette } from "../theme";
 import { pressTransition } from "./motion";
+import { skinSurfaceStyle } from "./skinStyle";
 import { focusRingStyle } from "./primitives";
 
 const metrics = designTokens.metrics.card;
@@ -23,12 +24,13 @@ export function CatalogCard(props: {
       flexDirection: props.actionPlacement === "trailing" ? "row" : undefined,
       alignItems: props.actionPlacement === "trailing" ? "flex-start" : undefined,
       borderRadius: metrics.radius, borderCurve: "continuous", padding: metrics.padding,
-      backgroundColor: palette().surfaceTertiary, ...pressTransition() }, props.style]}
+      backgroundColor: palette().surfaceTertiary, ...pressTransition() }, props.style, skinSurfaceStyle("card")]}
       hoverStyle={{ backgroundColor: palette().surfaceSubtle }}>
       <View ref={node => props.viewRef?.(node)} role="button" testID={props.testID} accessibilityLabel={props.label}
         accessibilityDescription={props.description} onPress={props.onOpen}
         style={{ flexGrow: 1, flexBasis: props.actionPlacement === "trailing" ? 0 : undefined,
-          minWidth: 0, gap: metrics.gap, borderRadius: metrics.radius, cursor: "pointer" }}
+          minWidth: 0, gap: metrics.gap, borderRadius: metrics.radius, cursor: "pointer",
+          ...skinSurfaceStyle("card", { quiet: true }) }}
         activeStyle={{ backgroundColor: designControlColors()?.navigationPressed ?? palette().panelHover }}
         focusVisibleStyle={focusRingStyle()}>
         {props.children}

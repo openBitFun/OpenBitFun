@@ -295,6 +295,8 @@ pub(crate) mod macos {
         fn CGSessionCopyCurrentDictionary() -> *const std::ffi::c_void;
     }
     pub(crate) fn screen_locked() -> bool {
+        // SAFETY: the +1 dictionary is null-checked and released once. It keeps `val` alive, which
+        // is only read as a `CFBoolean` after its type ID matches.
         unsafe {
             let session = CGSessionCopyCurrentDictionary();
             if session.is_null() {
@@ -311,6 +313,7 @@ pub(crate) mod macos {
         }
     }
     pub(crate) fn granted(kind: Kind) -> bool {
+        // SAFETY: both calls take no arguments and only read the permission state.
         unsafe {
             match kind {
                 Kind::Accessibility => AXIsProcessTrusted(),
@@ -324,6 +327,8 @@ pub(crate) mod macos {
         if granted(kind) {
             return true;
         }
+        // SAFETY: `options` is a live dictionary that maps the documented prompt key to a boolean;
+        // the other call takes no arguments.
         unsafe {
             match kind {
                 Kind::Accessibility => {

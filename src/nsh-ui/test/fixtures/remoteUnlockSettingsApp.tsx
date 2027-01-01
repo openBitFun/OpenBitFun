@@ -32,7 +32,6 @@ function guideStatus() {
 function unlockStatus() {
   return {
     enabled: unlockEnabled,
-    hasPassword: false,
     supported: true,
     helperReady: installed,
     updateAvailable: installed && updates > 0,

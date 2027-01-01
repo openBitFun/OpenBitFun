@@ -2131,9 +2131,11 @@ Set-Location -LiteralPath $PSScriptRoot
     async fn build_session_env_unix_preserves_exact_overlay_and_bare_inheritance() {
         use std::os::unix::ffi::OsStrExt;
         let baseline = OsStr::from_bytes(b"/native/\xff: :/quoted/'name'");
-        let mut config = TerminalConfig::default();
-        config.managed_path_prefix = vec!["/ignored".into()];
-        config.platform_path_suffix = vec!["/also-ignored".into()];
+        let config = TerminalConfig {
+            managed_path_prefix: vec!["/ignored".into()],
+            platform_path_suffix: vec!["/also-ignored".into()],
+            ..TerminalConfig::default()
+        };
         let (_scripts, manager) = test_manager(config);
         assert!(manager.build_session_env(None, Some(baseline)).is_empty());
         for value in ["", "  ", " /legal whitespace :/literal/'quotes' "] {

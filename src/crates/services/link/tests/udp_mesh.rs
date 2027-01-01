@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use openbitfun_link::{
     DeviceNodeConfig, LinkNode, MeshCredentials, NodeOptions, NodeProfile, NodeRole,
-    RelayNodeConfig, LINK_UDP_SAFE_PAYLOAD_BYTES, MESH_SUNSHINE_PORT_FIRST,
-    MESH_SUNSHINE_PORT_LAST,
+    RelayNodeConfig, LINK_UDP_SAFE_PAYLOAD_BYTES, MESH_REMOTE_DESKTOP_PORT_FIRST,
+    MESH_REMOTE_DESKTOP_PORT_LAST,
 };
 
 mod support;
@@ -67,7 +67,7 @@ async fn start_node(
 }
 
 #[tokio::test]
-async fn link_udp_socket_exchanges_datagrams_between_in_process_peers() {
+async fn remote_desktop_peers_exchange_datagrams_over_link_udp() {
     let relay_port = free_port();
     let relay_url = format!("ws://127.0.0.1:{relay_port}/");
     let relay = openbitfun_link::relay::start_relay(&RelayNodeConfig {
@@ -103,8 +103,8 @@ async fn link_udp_socket_exchanges_datagrams_between_in_process_peers() {
 
     let host_udp = Arc::new(
         host.bind_udp_in_range(
-            MESH_SUNSHINE_PORT_FIRST,
-            MESH_SUNSHINE_PORT_LAST,
+            MESH_REMOTE_DESKTOP_PORT_FIRST,
+            MESH_REMOTE_DESKTOP_PORT_LAST,
             Duration::from_secs(10),
         )
         .await
@@ -112,8 +112,8 @@ async fn link_udp_socket_exchanges_datagrams_between_in_process_peers() {
     );
     let viewer_udp = viewer
         .bind_udp_in_range(
-            MESH_SUNSHINE_PORT_FIRST,
-            MESH_SUNSHINE_PORT_LAST,
+            MESH_REMOTE_DESKTOP_PORT_FIRST,
+            MESH_REMOTE_DESKTOP_PORT_LAST,
             Duration::from_secs(10),
         )
         .await

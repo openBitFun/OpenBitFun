@@ -53,7 +53,7 @@ impl Service {
             self.rejected_refreshes += 1;
             return None;
         };
-        for (_, (owner, revoked)) in self.tokens.iter_mut() {
+        for (owner, revoked) in self.tokens.values_mut() {
             if *owner == family {
                 *revoked = true;
             }
@@ -63,7 +63,7 @@ impl Service {
 
     fn revoke_family_of(&mut self, token: &str) {
         let family = self.tokens[token].0;
-        for (_, (owner, revoked)) in self.tokens.iter_mut() {
+        for (owner, revoked) in self.tokens.values_mut() {
             if *owner == family {
                 *revoked = true;
             }
@@ -236,10 +236,11 @@ async fn clients_that_loaded_the_same_expired_pair_refresh_once_and_stay_signed_
         .collect();
     assert!(tokens.iter().all(|token| token == &tokens[0]));
     assert_ne!(tokens[0], original.access_token);
-    let service = profile.service.lock().unwrap();
-    assert_eq!(service.refresh_calls, 1, "the refresh token is spent once");
-    assert_eq!(service.rejected_refreshes, 0);
-    drop(service);
+    {
+        let service = profile.service.lock().unwrap();
+        assert_eq!(service.refresh_calls, 1, "the refresh token is spent once");
+        assert_eq!(service.rejected_refreshes, 0);
+    }
     let stored = profile
         .store
         .load()

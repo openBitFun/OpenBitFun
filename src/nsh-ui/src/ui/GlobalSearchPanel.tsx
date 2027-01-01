@@ -10,7 +10,7 @@ import {
 import { localizeHostError, tr, type MessageKey } from "../i18n";
 import { WorkspaceIndexStatus } from "./WorkspaceIndexStatus";
 import { activeWorkspace, activeWorkspaceId, deviceContext } from "../state";
-import { compactLayout, componentAppearance, controlHeight, designControlColors, layout, palette, space, textStyle, uiFontWeight } from "../theme";
+import { compactLayout, componentAppearance, controlHeight, designControlColors, layout, palette, skinPaint, space, textStyle, uiFontWeight } from "../theme";
 import { UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import { ScrollArea } from "../../../../design-system/packages/nsh-ui/src/content";
 import { SearchResultRow } from "../../../../design-system/packages/nsh-ui/src/selection";
@@ -293,6 +293,7 @@ function GlobalSearchDialogContent(props: {
     ? tr("search.typeForContent") : tr("search.noMatches");
   const touchBox = () => compactLayout() ? { width: layout.touchTarget, height: layout.touchTarget } : undefined;
   const horizontalInset = () => compactLayout() ? space.md : metrics.padding;
+  const pickerPaint = computed(() => skinPaint("picker"));
   // Rows pad themselves, so the list's own inset is what lines their icons up with the field's.
   const listInset = () => Math.max(0, horizontalInset() - ROW_PAD);
 
@@ -324,12 +325,13 @@ function GlobalSearchDialogContent(props: {
         pointerEvents: props.open() ? "box-none" : "none",
       }}
     >
-      <View focusable={false} onPress={props.open() ? props.dismissByPointer : undefined}
+      <View testID="global-search-dismiss-area" focusable={false} onPress={props.open() ? props.dismissByPointer : undefined}
         style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, pointerEvents: props.open() ? "auto" : "none" }} />
       <View role="dialog" accessibilityLabel="global-search-dialog" accessibilityElementsHidden={!props.open()} style={{
         width: "100%", maxWidth: metrics.width, height: metrics.height, maxHeight: "100%",
-        ...cardFrameStyle({ radius: metrics.radius }), minHeight: 0, flexShrink: 1, overflow: "hidden",
+        ...cardFrameStyle({ radius: metrics.radius, style: pickerPaint().style }), minHeight: 0, flexShrink: 1, overflow: "hidden",
         backgroundColor: palette().surfaceElevated, boxShadow: palette().shadowOverlay,
+        ...pickerPaint().style,
         opacity: props.opacity,
         transform: props.panelTransform(),
         pointerEvents: props.open() ? "auto" : "none",
@@ -389,14 +391,14 @@ function GlobalSearchDialogContent(props: {
                       <IconButton icon="chevron-left" size="sm" style={touchBox()} tooltip={tr("search.groupBack")}
                         accessibilityLabel="global-search-group-back" onPress={() => { reset(); input?.focus(); }} />
                     </If>
-                    <Text style={{ ...textStyle("caption", { color: palette().textMuted }), fontWeight: uiFontWeight("600"), flex: 1 }}>
+                    <Text style={{ ...textStyle("caption", { color: pickerPaint().ink ?? palette().textMuted }), fontWeight: uiFontWeight("600"), flex: 1 }}>
                       {title()}
                     </Text>
                     <If when={group().kind === "file"}>
                       <WorkspaceIndexStatus workspace={activeWorkspace()} deviceId={deviceContext()} />
                     </If>
                     <If when={detail()}>
-                      <Text style={{ ...textStyle("caption", { color: palette().textMuted, tabular: true }), paddingRight: ROW_PAD }}>
+                      <Text style={{ ...textStyle("caption", { color: pickerPaint().ink ?? palette().textMuted, tabular: true }), paddingRight: ROW_PAD }}>
                         {summary(group().total)}
                       </Text>
                     </If>

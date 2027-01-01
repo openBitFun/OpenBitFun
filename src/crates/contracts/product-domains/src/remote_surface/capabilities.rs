@@ -46,6 +46,8 @@ pub enum PeerHostCapability {
     TargetedSessionRollback,
     /// `get_token_usage_statistics` is implemented.
     TokenUsageStatistics,
+    /// Isolated editor completions can carry request-scoped model usage.
+    EditorAiUsageV1,
     /// Explicit cross-provider model channels and native failover are supported.
     ModelChannelRoutingV1,
     ResponsesWebsocketV1,
@@ -117,6 +119,10 @@ pub enum PeerHostCapability {
     SessionReferenceBrowseV1,
     /// Host manages external ACP clients (`get_acp_clients`, ACP flow sessions, and `acp__*` tools).
     AcpClientHostV1,
+    /// Relays an external ACP client's protocol to another runtime of the account.
+    FleetAcpV1,
+    /// ACP discovery and delegation honor SSH and container workspace bindings.
+    SshAcpDelegationV1,
     /// `submit_user_answers` is implemented for Runtime-owned questions.
     UserQuestionResponse,
     /// First human interaction disables the unattended question timeout.
@@ -168,6 +174,7 @@ impl PeerHostCapability {
         Self::ControlConversationResetV1,
         Self::TargetedSessionRollback,
         Self::TokenUsageStatistics,
+        Self::EditorAiUsageV1,
         Self::ModelChannelRoutingV1,
         Self::ResponsesWebsocketV1,
         Self::MiniappAgentContextFilesV1,
@@ -203,6 +210,8 @@ impl PeerHostCapability {
         Self::SessionTrajectoryV1,
         Self::SessionReferenceBrowseV1,
         Self::AcpClientHostV1,
+        Self::FleetAcpV1,
+        Self::SshAcpDelegationV1,
         Self::UserQuestionResponse,
         Self::UserQuestionInteractionV1,
         Self::SshNoneAuthV1,
@@ -238,6 +247,7 @@ impl PeerHostCapability {
             Self::BtwModelDefaultsV1 => "btw_model_defaults_v1",
             Self::TargetedSessionRollback => "targeted_session_rollback",
             Self::TokenUsageStatistics => "token_usage_statistics",
+            Self::EditorAiUsageV1 => "editor_ai_usage_v1",
             Self::ModelChannelRoutingV1 => "model_channel_routing_v1",
             Self::ResponsesWebsocketV1 => "responses_websocket_v1",
             Self::MiniappAgentContextFilesV1 => "miniapp_agent_context_files_v1",
@@ -269,6 +279,8 @@ impl PeerHostCapability {
             Self::SessionTrajectoryV1 => "session_trajectory_v1",
             Self::SessionReferenceBrowseV1 => "session_reference_browse_v1",
             Self::AcpClientHostV1 => "acp_client_host_v1",
+            Self::FleetAcpV1 => "fleet_acp_v1",
+            Self::SshAcpDelegationV1 => "ssh_acp_delegation_v1",
             Self::WholeSessionCopyV1 => "whole_session_copy_v1",
             Self::SessionForkV1 => "session_fork_v1",
             Self::SessionHtmlExportV1 => "session_html_export_v1",
@@ -315,6 +327,7 @@ const DESKTOP_CAPABILITIES: &[PeerHostCapability] = &[
     PeerHostCapability::ControlConversationResetV1,
     PeerHostCapability::TargetedSessionRollback,
     PeerHostCapability::TokenUsageStatistics,
+    PeerHostCapability::EditorAiUsageV1,
     PeerHostCapability::ModelChannelRoutingV1,
     PeerHostCapability::ResponsesWebsocketV1,
     PeerHostCapability::MiniappAgentContextFilesV1,
@@ -350,6 +363,8 @@ const DESKTOP_CAPABILITIES: &[PeerHostCapability] = &[
     PeerHostCapability::SessionTrajectoryV1,
     PeerHostCapability::SessionReferenceBrowseV1,
     PeerHostCapability::AcpClientHostV1,
+    PeerHostCapability::FleetAcpV1,
+    PeerHostCapability::SshAcpDelegationV1,
     PeerHostCapability::UserQuestionResponse,
     PeerHostCapability::UserQuestionInteractionV1,
     PeerHostCapability::SshNoneAuthV1,
@@ -384,6 +399,7 @@ const CLI_CAPABILITIES: &[PeerHostCapability] = &[
     PeerHostCapability::BtwModelDefaultsV1,
     PeerHostCapability::TargetedSessionRollback,
     PeerHostCapability::TokenUsageStatistics,
+    PeerHostCapability::EditorAiUsageV1,
     PeerHostCapability::ModelChannelRoutingV1,
     PeerHostCapability::ResponsesWebsocketV1,
     PeerHostCapability::ProductControlV1,
@@ -399,6 +415,8 @@ const CLI_CAPABILITIES: &[PeerHostCapability] = &[
     PeerHostCapability::SessionTrajectoryV1,
     PeerHostCapability::SessionReferenceBrowseV1,
     PeerHostCapability::AcpClientHostV1,
+    PeerHostCapability::FleetAcpV1,
+    PeerHostCapability::SshAcpDelegationV1,
     PeerHostCapability::ChatMcpCatalogV1,
     PeerHostCapability::WorkspaceIconV1,
     PeerHostCapability::WorkspaceIdReferencesV1,

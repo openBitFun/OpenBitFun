@@ -10,10 +10,6 @@ pub use search::WebSearchTool;
 #[cfg(test)]
 mod tests {
     use super::fetch::WebFetchTool;
-    use super::readable::{
-        extract_html_title, extract_markdown_with_text_fallback, html_to_text, is_html,
-        looks_noisy, normalize_requested_format, RequestedFormat,
-    };
     use super::search::{build_web_search_tool_result, WebSearchTool};
     use crate::agentic::tools::framework::{Tool, ToolResult, ToolUseContext};
     use openbitfun_runtime_ports::WebSearchResult;
@@ -196,96 +192,19 @@ mod tests {
         assert!(browser.contains("never enable permissions or switch profiles yourself"));
     }
 
-    #[test]
-    fn webfetch_format_normalization_preserves_public_aliases() {
-        assert!(matches!(
-            normalize_requested_format(None).expect("default format should work"),
-            RequestedFormat::Markdown
-        ));
-        assert!(matches!(
-            normalize_requested_format(Some("raw")).expect("raw format should work"),
-            RequestedFormat::Raw
-        ));
-        assert!(matches!(
-            normalize_requested_format(Some("json")).expect("json format should work"),
-            RequestedFormat::Json
-        ));
+    #[tokio::test]
+    async fn webfetch_maps_unsupported_formats_to_a_tool_error() {
+        let error = WebFetchTool::new()
+            .call(
+                &json!({"url": "https://example.invalid/", "format": "xml"}),
+                &empty_context(),
+            )
+            .await
+            .expect_err("unsupported format should fail before fetching");
         assert_eq!(
-            normalize_requested_format(Some("xml"))
-                .expect_err("unsupported format should fail")
-                .to_string(),
+            error.to_string(),
             "Tool error: Unsupported format 'xml'. Expected raw, markdown, or json."
         );
-    }
-
-    #[test]
-    fn webfetch_text_alias_normalizes_to_markdown() {
-        assert!(matches!(
-            normalize_requested_format(Some("text")).expect("format alias should work"),
-            RequestedFormat::Markdown
-        ));
-    }
-
-    #[test]
-    fn webfetch_html_to_text_extracts_plain_text() {
-        let html = r#"<!DOCTYPE html>
-<html>
-<head><title>Test Page</title></head>
-<body>
-<script>alert('ignore me');</script>
-<style>.hidden { display: none; }</style>
-<h1>Hello World</h1>
-<p>This is a paragraph with <strong>bold</strong> text.</p>
-<ul><li>Item one</li><li>Item two</li></ul>
-</body>
-</html>"#;
-
-        let text = html_to_text(html);
-        assert!(!text.contains("<script>"));
-        assert!(!text.contains("alert("));
-        assert!(!text.contains(".hidden"));
-        assert!(text.contains("Hello World"));
-        assert!(text.contains("This is a paragraph with bold text."));
-        assert!(text.contains("Item one"));
-        assert!(text.contains("Item two"));
-    }
-
-    #[test]
-    fn webfetch_is_html_detects_html_content() {
-        assert!(is_html(Some("text/html; charset=utf-8"), "any"));
-        assert!(is_html(Some("application/xhtml+xml"), "any"));
-        assert!(is_html(None, "<!DOCTYPE html><html></html>"));
-        assert!(is_html(None, "<html lang=\"en\"></html>"));
-        assert!(!is_html(Some("application/json"), "{}"));
-        assert!(!is_html(Some("text/plain"), "hello"));
-        assert!(!is_html(None, "just plain text"));
-    }
-
-    #[test]
-    fn webfetch_detects_noisy_markdown() {
-        assert!(looks_noisy(
-            "header __next_f.push([1,2,3]) siteSettings footer"
-        ));
-        assert!(!looks_noisy("# Hello\n\nThis is a clean article."));
-    }
-
-    #[test]
-    fn webfetch_extracts_markdown_for_simple_html() {
-        let result =
-            extract_markdown_with_text_fallback(SIMPLE_HTML, "https://example.com/article")
-                .expect("readable extraction should succeed");
-        assert_eq!(result.content_representation, "markdown");
-        assert_eq!(result.extractor, "legible");
-        assert_eq!(result.title.as_deref(), Some("Hello World"));
-        assert!(result.content.contains("primary article content"));
-        assert!(!result.content.contains("Ignore this footer"));
-    }
-
-    #[test]
-    fn webfetch_extracts_html_title() {
-        let html =
-            r#"<html><head><title>Example Title</title></head><body><p>Hello</p></body></html>"#;
-        assert_eq!(extract_html_title(html).as_deref(), Some("Example Title"));
     }
 
     #[test]

@@ -493,7 +493,7 @@ impl Service {
                     "cancel" => Ok(self.engine.job_cancel(&slot, &request.job_id).await),
                     "refresh" => {
                         self.engine
-                            .refresh_jobs(&slot, &[request.job_id.clone()])
+                            .refresh_jobs(&slot, std::slice::from_ref(&request.job_id))
                             .await;
                         let state = slot.state.lock().await;
                         let job = state
@@ -715,7 +715,7 @@ impl Service {
                 .live_jobs()
                 .filter(|job| wanted(job.state))
                 .collect();
-            jobs.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
+            jobs.sort_by_key(|job| std::cmp::Reverse(job.updated_ms));
             jobs.into_iter()
                 .take(WORKING_NOW_MAX)
                 .map(|job| self.engine.job_card(job, Some(&devices)))

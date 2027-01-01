@@ -15,6 +15,8 @@ pub struct MCPTransport {
     request_id: Arc<Mutex<u64>>,
 }
 
+const MAX_RETAINED_LINE_CAPACITY: usize = 64 * 1024;
+
 impl MCPTransport {
     pub fn new(stdin: ChildStdin) -> Self {
         Self {
@@ -100,7 +102,11 @@ impl MCPTransport {
             let mut line = String::new();
 
             loop {
-                line.clear();
+                if line.capacity() > MAX_RETAINED_LINE_CAPACITY {
+                    line = String::new();
+                } else {
+                    line.clear();
+                }
                 match reader.read_line(&mut line).await {
                     Ok(0) => {
                         info!("MCP server stdout closed");
@@ -131,5 +137,51 @@ impl MCPTransport {
                 }
             }
         });
+    }
+
+    pub(crate) fn spawn_bounded_receive_loop(
+        stdout: ChildStdout,
+        tx: mpsc::Sender<MCPMessage>,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+
+            loop {
+                if line.capacity() > MAX_RETAINED_LINE_CAPACITY {
+                    line = String::new();
+                } else {
+                    line.clear();
+                }
+                match reader.read_line(&mut line).await {
+                    Ok(0) => {
+                        info!("MCP server stdout closed");
+                        break;
+                    }
+                    Ok(_) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+
+                        match serde_json::from_str::<MCPMessage>(trimmed) {
+                            Ok(message) => {
+                                if tx.send(message).await.is_err() {
+                                    warn!("Failed to send MCP message to handler: channel closed");
+                                    break;
+                                }
+                            }
+                            Err(e) => {
+                                error!("Failed to parse MCP message: {} - Raw: {}", e, trimmed);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        error!("Error reading from MCP server stdout: {}", e);
+                        break;
+                    }
+                }
+            }
+        })
     }
 }

@@ -154,16 +154,6 @@ pub(crate) fn email_sign_in_failure(message: &str) -> String {
     }
 }
 
-pub(crate) fn redact_login_error(error: anyhow::Error, secrets: [&str; 3]) -> anyhow::Error {
-    let mut message = error.to_string();
-    for secret in secrets {
-        if !secret.is_empty() {
-            message = message.replace(secret, "<redacted>");
-        }
-    }
-    anyhow!(bounded_account_error(&message))
-}
-
 pub(crate) fn browser_open_command(os: &str, url: &str) -> (&'static str, Vec<String>) {
     match os {
         "macos" => ("open", vec![url.to_string()]),

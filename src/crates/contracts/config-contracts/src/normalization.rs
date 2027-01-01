@@ -544,8 +544,10 @@ mod tests {
             context: ResponsesContextMode::Incremental,
             ..Default::default()
         };
-        let mut model = crate::AIModelConfig::default();
-        model.responses = Some(invalid);
+        let mut model = crate::AIModelConfig {
+            responses: Some(invalid),
+            ..Default::default()
+        };
         assert!(super::validate_model_config(&model, 0)
             .unwrap_err()
             .contains("WebSocket"));

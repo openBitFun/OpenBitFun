@@ -65,10 +65,13 @@ fn actual_pid_lookup() -> Option<GetActualPid> {
     static LOOKUP: std::sync::OnceLock<Option<GetActualPid>> = std::sync::OnceLock::new();
     *LOOKUP.get_or_init(|| {
         let symbol =
+            // SAFETY: the name is a NUL-terminated literal, and `RTLD_DEFAULT` needs no open
+            // handle.
             unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"_AXUIElementGetActualPid".as_ptr()) };
         if symbol.is_null() {
             None
         } else {
+            // SAFETY: the symbol is non-null, and `GetActualPid` mirrors its C signature.
             Some(unsafe { std::mem::transmute::<*mut c_void, GetActualPid>(symbol) })
         }
     })
@@ -88,6 +91,8 @@ pub(super) fn require_process_routing() -> Result<(), &'static str> {
 pub(super) unsafe fn actual_pid(element: Element) -> Result<i32, i32> {
     let lookup = actual_pid_lookup().ok_or(-25212)?; // kAXErrorNotImplemented
     let mut pid = 0;
+    // SAFETY: the caller keeps `element` alive, and `pid` is a live local written before the call
+    // returns.
     let status = unsafe { lookup(element, &mut pid) };
     if status == 0 {
         Ok(pid)
@@ -133,6 +138,8 @@ impl Request {
         }
         // Catch on the executing thread: an exception must never unwind through
         // libdispatch, even when the caller has its own Objective-C catch.
+        // SAFETY: a request is only built by the unsafe wrappers below, whose callers keep every
+        // input and output pointer valid until this synchronous call returns.
         let result = objc2::exception::catch(AssertUnwindSafe(|| unsafe {
             match self.operation {
                 Operation::Attribute(attr, out) => {
@@ -171,6 +178,7 @@ impl Request {
     }
 
     fn dispatch(self) -> i32 {
+        // SAFETY: the wrapper's caller keeps `self.element` alive until the dispatch returns.
         let pid = match unsafe { actual_pid(self.element) } {
             Ok(pid) => pid,
             Err(status) => return status,
@@ -308,10 +316,12 @@ pub(super) unsafe fn perform_action(element: Element, action: CFStringRef) -> i3
 pub(super) unsafe fn window_id(element: Element) -> Option<u32> {
     static LOOKUP: std::sync::OnceLock<Option<GetWindow>> = std::sync::OnceLock::new();
     let lookup = (*LOOKUP.get_or_init(|| {
+        // SAFETY: the name is a NUL-terminated literal, and `RTLD_DEFAULT` needs no open handle.
         let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"_AXUIElementGetWindow".as_ptr()) };
         if symbol.is_null() {
             None
         } else {
+            // SAFETY: the symbol is non-null, and `GetWindow` mirrors its C signature.
             Some(unsafe { std::mem::transmute::<*mut c_void, GetWindow>(symbol) })
         }
     }))?;

@@ -1,7 +1,5 @@
 use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
 
-#[cfg(test)]
-pub(crate) use tool_runtime::web_readable::{html_to_text, looks_noisy};
 pub(crate) use tool_runtime::web_readable::{
     is_html, ReadableWebOutput as ReadableOutput, RequestedWebFetchFormat as RequestedFormat,
 };

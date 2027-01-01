@@ -4,6 +4,7 @@
 //! legacy public path.
 
 pub mod args;
+pub mod change_overview;
 pub mod compound;
 pub mod discovery;
 pub mod error;
@@ -12,8 +13,10 @@ mod managed_worktree;
 pub mod name_status;
 #[cfg(target_env = "ohos")]
 mod ohos;
+pub mod partial_stage;
 mod runtime_port;
 pub mod service;
+pub mod stash;
 #[cfg(feature = "file-watch")]
 pub mod status_watch;
 pub mod text;

@@ -29,6 +29,17 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+/// Arguments of [`AgentRegistry::update_custom_subagent_definition`].
+pub struct UpdateCustomSubagentDefinitionParams<'a> {
+    pub agent_id: &'a str,
+    pub workspace_id: Option<&'a str>,
+    pub description: String,
+    pub prompt: String,
+    pub tools: Option<Vec<String>>,
+    pub readonly: Option<bool>,
+    pub review: Option<bool>,
+}
+
 impl AgentRegistry {
     pub async fn ensure_user_custom_agents_loaded(&self) {
         let mut state = self.custom_load_state.lock().await;
@@ -734,14 +745,17 @@ impl AgentRegistry {
 
     pub async fn update_custom_subagent_definition(
         &self,
-        agent_id: &str,
-        workspace_id: Option<&str>,
-        description: String,
-        prompt: String,
-        tools: Option<Vec<String>>,
-        readonly: Option<bool>,
-        review: Option<bool>,
+        params: UpdateCustomSubagentDefinitionParams<'_>,
     ) -> OpenBitFunResult<()> {
+        let UpdateCustomSubagentDefinitionParams {
+            agent_id,
+            workspace_id,
+            description,
+            prompt,
+            tools,
+            readonly,
+            review,
+        } = params;
         let detail = self
             .get_custom_subagent_detail(agent_id, workspace_id)
             .await?;

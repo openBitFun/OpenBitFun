@@ -5,11 +5,14 @@ use crate::host::HostHandle;
 use crate::host::State;
 use crate::startup_trace::DesktopStartupTrace;
 use openbitfun_acp::client::{
-    AcpAvailableCommand, AcpClientInfo, AcpClientPermissionResponse, AcpClientRequirementProbe,
-    AcpClientStreamEvent, AcpSessionOptions, CreateAcpFlowSessionRecordResponse,
-    SetAcpSessionConfigOptionRequest, SetAcpSessionModelRequest,
+    AcpAvailableCommand, AcpClientInfo, AcpClientListing, AcpClientPermissionResponse,
+    AcpClientRequirementProbe, AcpClientStreamEvent, AcpDelegationModels, AcpSessionOptions,
+    CreateAcpFlowSessionRecordResponse, GetAcpClientsRequest, GetAcpDelegationModelsRequest,
+    SetAcpClientDefaultModelRequest, SetAcpSessionConfigOptionRequest, SetAcpSessionModelRequest,
     SubmitAcpPermissionResponseRequest,
 };
+use openbitfun_acp::client::{AdmitDialogTurnParams, PromptAgentStreamParams};
+use openbitfun_acp::AcpClientService;
 use openbitfun_core::agentic::image_analysis::ImageContextData;
 use openbitfun_core::service::workspace::WorkspaceInfo;
 use openbitfun_runtime_ports::SessionStorePort;
@@ -30,6 +33,7 @@ struct AcpWorkspaceScope {
 
 impl AcpWorkspaceScope {
     async fn from_workspace(workspace: WorkspaceInfo) -> Result<Self, String> {
+        let remote_connection_id = AcpClientService::workspace_connection(&workspace)?;
         let session_storage_path =
             openbitfun_core::agentic::session::CoreSessionStorePort::default()
                 .resolve_workspace_storage(&workspace.id)
@@ -42,7 +46,7 @@ impl AcpWorkspaceScope {
             .and_then(|host| host.as_str())
             .map(str::to_string);
         Ok(Self {
-            remote_connection_id: workspace.remote_ssh_connection_id().map(str::to_string),
+            remote_connection_id,
             remote_ssh_host,
             workspace_path: workspace.root_path.to_string_lossy().into_owned(),
             workspace_id: workspace.id,
@@ -98,11 +102,12 @@ async fn resolve_optional_acp_workspace_scope(
     remote_connection_id: Option<&str>,
     remote_ssh_host: Option<&str>,
 ) -> Result<Option<AcpWorkspaceScope>, String> {
-    let has_id = workspace_id.map(str::trim).is_some_and(|id| !id.is_empty());
-    let has_path = workspace_path
-        .map(str::trim)
-        .is_some_and(|path| !path.is_empty());
-    if !has_id && !has_path {
+    if !AcpClientService::has_workspace_reference(
+        workspace_id,
+        workspace_path,
+        remote_connection_id,
+        remote_ssh_host,
+    ) {
         return Ok(None);
     }
     resolve_acp_workspace_scope(
@@ -334,12 +339,47 @@ pub async fn initialize_acp_clients(
 }
 
 // @backend-command
-pub async fn get_acp_clients(state: State<'_, AppState>) -> Result<Vec<AcpClientInfo>, String> {
+pub async fn get_acp_clients(
+    state: State<'_, AppState>,
+    request: Option<GetAcpClientsRequest>,
+) -> Result<AcpClientListing, String> {
     let service = state
         .acp_client_service
         .as_ref()
         .ok_or_else(|| "ACP client service not initialized".to_string())?;
-    service.list_clients().await.map_err(|e| e.to_string())
+    let request = request.unwrap_or_default();
+    let connection = AcpClientService::catalog_connection(
+        &state.workspace_service,
+        request.workspace_id.as_deref(),
+        None,
+        None,
+    )
+    .await?;
+    service
+        .client_listing_in_workspace(request, connection.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// @backend-command
+pub async fn get_acp_delegation_models(
+    state: State<'_, AppState>,
+    request: GetAcpDelegationModelsRequest,
+) -> Result<AcpDelegationModels, String> {
+    let service = state
+        .acp_client_service
+        .as_ref()
+        .ok_or_else(|| "ACP client service not initialized".to_string())?;
+    let (workspace_path, connection) = request.workspace_scope(&state.workspace_service).await?;
+    service
+        .delegation_models_in_workspace(
+            &request.client_id,
+            workspace_path.as_deref(),
+            connection.as_deref(),
+            request.model_id.as_deref(),
+        )
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // @backend-command
@@ -550,15 +590,15 @@ pub(crate) async fn dispatch_acp_dialog_turn(
         user_metadata = Some(fields.into());
     }
     let Some(start) = service
-        .admit_dialog_turn(
-            &session_id,
-            &turn_id,
-            &request.client_id,
-            &user_input,
-            &original_user_input,
-            user_metadata,
-            session_storage_path.as_deref(),
-        )
+        .admit_dialog_turn(AdmitDialogTurnParams {
+            session: &session_id,
+            turn: &turn_id,
+            client: &request.client_id,
+            input: &user_input,
+            original_input: &original_user_input,
+            metadata: user_metadata,
+            storage: session_storage_path.as_deref(),
+        })
         .await?
     else {
         return Ok(());
@@ -573,14 +613,16 @@ pub(crate) async fn dispatch_acp_dialog_turn(
         let mut terminal = None;
         let result = service
             .prompt_agent_stream(
-                &request.client_id,
-                request.user_input,
-                workspace_path,
-                remote_connection_id,
-                request.session_id.clone(),
-                Some(&turn_id),
-                session_storage_path.clone(),
-                request.timeout_seconds,
+                PromptAgentStreamParams {
+                    client_id: &request.client_id,
+                    prompt: request.user_input,
+                    workspace_path,
+                    remote_connection_id,
+                    openbitfun_session_id: request.session_id.clone(),
+                    admitted_turn: Some(&turn_id),
+                    session_storage_path: session_storage_path.clone(),
+                    timeout_seconds: request.timeout_seconds,
+                },
                 |event| {
                     match event {
                         AcpClientStreamEvent::ModelRoundStarted {
@@ -744,7 +786,8 @@ pub(crate) async fn dispatch_acp_dialog_turn(
                                     )
                                 })?;
                         }
-                        AcpClientStreamEvent::ConfigOptionsUpdated(_) => {
+                        AcpClientStreamEvent::ConfigOptionsUpdated(_)
+                        | AcpClientStreamEvent::CurrentModeUpdated(_) => {
                             app_handle
                                 .emit(
                                     "agentic://acp-session-options-changed",
@@ -1100,6 +1143,21 @@ pub async fn set_acp_client_permission_mode(
         .ok_or_else(|| "ACP client service not initialized".to_string())?;
     service
         .set_client_permission_mode(&request.client_id, request.permission_mode)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// @backend-command
+pub async fn set_acp_client_default_model(
+    state: State<'_, AppState>,
+    request: SetAcpClientDefaultModelRequest,
+) -> Result<(), String> {
+    let service = state
+        .acp_client_service
+        .as_ref()
+        .ok_or_else(|| "ACP client service not initialized".to_string())?;
+    service
+        .set_client_default_model(&request.client_id, request.model_id.as_deref())
         .await
         .map_err(|e| e.to_string())
 }

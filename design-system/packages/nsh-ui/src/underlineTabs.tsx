@@ -1,6 +1,6 @@
-import { Text, View, signal, type JSX, type StyleProp, type ViewStyle } from "nsh";
+import { computed, Text, View, signal, type JSX, type StyleProp, type ViewStyle } from "nsh";
 import { Tab, Tabs } from "nsh/base";
-import { focusPaint, sizeToken, space, token, useAppearance, uiFontWeight } from "./appearance";
+import { focusPaint, sizeToken, space, surfacePaint, token, useAppearance, uiFontWeight } from "./appearance";
 import { Icon } from "./icon";
 import { MOTION_DURATION, pressTransition, tactileActiveStyle } from "./motion";
 import { SelectionCapsule, type CapsuleFrame } from "./selectionCapsule";
@@ -22,6 +22,16 @@ export interface UnderlineTabsProps<T extends string> {
   onChange: (value: T) => void;
 }
 
+// Labels and the moving underline reach the strip edges. A corner mask belongs
+// on the background alone so it cannot clip either of them.
+function CutBackdrop(props: { style?: ViewStyle }) {
+  return <If when={props.style?.clipPath ? props.style : undefined}>{style => (
+    <View accessibilityElementsHidden style={{
+      position: "absolute", left: 0, right: 0, top: 0, bottom: 0, pointerEvents: "none", ...style(),
+    }} />
+  )}</If>;
+}
+
 export function UnderlineTabs<T extends string>(props: UnderlineTabsProps<T>) {
   const textSize = (size: number) => useAppearance().scaleText?.(size) ?? size;
   const textLineHeight = (size: number, leading: number) => props.lineHeight?.(size, leading) ?? Math.round(textSize(size) * leading);
@@ -29,6 +39,15 @@ export function UnderlineTabs<T extends string>(props: UnderlineTabsProps<T>) {
   const phoneStrip = () => props.compact && props.scrollable && isSm();
   const frames = signal<Record<string, CapsuleFrame>>({});
   const measured = () => Boolean(frames()[props.value]);
+  const bar = computed(() => surfacePaint("tabBar").style);
+  const selectedPaint = computed(() => surfacePaint("tab", { selected: true }));
+  const selectedColor = () => selectedPaint().ink ?? props.colors?.text ?? token("color.content.primary");
+  const mutedColor = () => props.colors?.textMuted ?? token("color.content.muted");
+  const underline = (): ViewStyle => ({
+    zIndex: 1,
+    borderRadius: selectedPaint().style?.borderRadius ?? sizeToken("radius.pill"),
+    backgroundColor: selectedColor(),
+  });
   return (
     <View
       style={[
@@ -44,8 +63,10 @@ export function UnderlineTabs<T extends string>(props: UnderlineTabsProps<T>) {
           borderColor: (props.colors?.borderSubtle ?? token("color.border.subtle")),
         },
         props.style,
+        bar()?.clipPath ? undefined : bar(),
       ]}
     >
+      <CutBackdrop style={bar()} />
       <Tabs orientation="horizontal"
         style={{
           position: "relative",
@@ -59,24 +80,27 @@ export function UnderlineTabs<T extends string>(props: UnderlineTabsProps<T>) {
         }}
       >
         <SelectionCapsule
+          testID="underline-tabs-indicator"
           mode="underline"
           compact={props.compact}
           instantMotion={props.instantMotion}
           value={() => props.value}
           frames={frames}
-          style={() => ({
-            borderRadius: sizeToken("radius.pill"),
-            backgroundColor: (props.colors?.text ?? token("color.content.primary")),
-          })}
+          style={underline}
         />
         <Each of={props.options} key={option => option.value}>
           {option => {
             const active = () => option().value === props.value;
+            const hovered = signal(false);
+            const paint = computed(() => active() ? selectedPaint() : surfacePaint("tab", { hovered: hovered() }));
+            const color = () => active() ? selectedColor() : paint().ink ?? mutedColor();
             return (
               <Tab
                 hitSlop={props.hitSlop}
                 accessibilityLabel={option().accessibilityLabel}
                 selected={active()}
+                onMouseEnter={() => hovered.set(true)}
+                onMouseLeave={() => hovered.set(false)}
                 onPress={() => props.onChange(option().value)}
                 onLayout={event => {
                   const x = event.bounds.origin.x;
@@ -101,17 +125,19 @@ export function UnderlineTabs<T extends string>(props: UnderlineTabsProps<T>) {
                   cursor: "pointer",
                   userSelect: "none",
                   ...pressTransition(MOTION_DURATION.fast),
+                  ...(paint().style?.clipPath ? undefined : paint().style),
                 }}
-                hoverStyle={{ opacity: 0.92 }}
+                hoverStyle={paint().style?.backgroundColor ? undefined : { opacity: 0.92 }}
                 activeStyle={tactileActiveStyle(0.98)}
                 focusVisibleStyle={props.focusVisibleStyle ?? focusPaint()}
               >
+                <CutBackdrop style={paint().style} />
                 <If when={option().icon ?? ""}>
                   {iconName => (
                     <Icon
                       name={iconName()}
                       size={isSm() ? 13 : 14}
-                      tint={active() ? (props.colors?.text ?? token("color.content.primary")) : (props.colors?.textMuted ?? token("color.content.muted"))}
+                      tint={color()}
                     />
                   )}
                 </If>
@@ -119,7 +145,7 @@ export function UnderlineTabs<T extends string>(props: UnderlineTabsProps<T>) {
                   style={{
                     flexShrink: props.scrollable ? 0 : 1,
                     minWidth: 0,
-                    color: active() ? (props.colors?.text ?? token("color.content.primary")) : (props.colors?.textMuted ?? token("color.content.muted")),
+                    color: color(),
                     fontSize: textSize(isSm() ? 13 : 14),
                     fontWeight: uiFontWeight(active() ? "600" : "500"),
                     lineHeight: textLineHeight(isSm() ? 13 : 14, 1.3),
@@ -140,7 +166,7 @@ export function UnderlineTabs<T extends string>(props: UnderlineTabsProps<T>) {
                     <Text
                       style={{
                         flexShrink: 0,
-                        color: active() ? (props.colors?.textSecondary ?? token("color.content.secondary")) : (props.colors?.textMuted ?? token("color.content.muted")),
+                        color: paint().ink ?? (active() ? (props.colors?.textSecondary ?? token("color.content.secondary")) : mutedColor()),
                         fontSize: textSize(11),
                         fontWeight: uiFontWeight("600"),
                         fontVariant: ["tabular-nums"],
@@ -159,8 +185,7 @@ export function UnderlineTabs<T extends string>(props: UnderlineTabsProps<T>) {
                       right: 0,
                       bottom: -1,
                       height: 2,
-                      borderRadius: sizeToken("radius.pill"),
-                      backgroundColor: (props.colors?.text ?? token("color.content.primary")),
+                      ...underline(),
                       pointerEvents: "none",
                     }}
                   />

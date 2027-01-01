@@ -83,6 +83,7 @@ export function encodeTerminalPaste(text: string, bracketedPaste: boolean): stri
 export interface TerminalColorOutputOptions {
   /** Called whenever DEC private mode 2004 (bracketed paste) toggles or resets. */
   onBracketedPasteChange?: (enabled: boolean) => void;
+  onAlternateScreenChange?: (enabled: boolean) => void;
 }
 
 /**
@@ -93,7 +94,7 @@ export interface TerminalColorOutputOptions {
 export function createTerminalColorOutput(
   scheme: "light" | "dark",
   options?: TerminalColorOutputOptions,
-): (chunk: string) => string {
+): (chunk: string, repaint?: boolean) => string {
   const palette = TERMINAL_PALETTES[scheme];
   const csi = /\x1b\[([0-?]*)([ -/]*)([@-~])/y;
   const oscEnd = /\x07|\x18|\x1a|\x1b\\/g;
@@ -186,7 +187,7 @@ export function createTerminalColorOutput(
     return `\x1b[${params.join(";")}m`;
   }
 
-  return chunk => {
+  return (chunk, repaint = false) => {
     const data = pending + chunk;
     pending = "";
     let result = "";
@@ -212,9 +213,17 @@ export function createTerminalColorOutput(
       const match = csi.exec(data);
       if (match) {
         const [sequence, parameters, intermediates, final] = match;
+        // NSH answers device status and attributes through onData. A local
+        // repaint must never send those answers back to the running program.
+        if (repaint && (final === "n" || final === "c")) {
+          offset = csi.lastIndex;
+          continue;
+        }
         if (!intermediates && (final === "h" || final === "l") && parameters?.startsWith("?")) {
-          if (parameters.slice(1).split(";").some(part => Number(part) === 2004)) {
-            setBracketedPaste(final === "h");
+          for (const part of parameters.slice(1).split(";")) {
+            const mode = Number(part);
+            if (mode === 2004) setBracketedPaste(final === "h");
+            if (mode === 47 || mode === 1047 || mode === 1049) options?.onAlternateScreenChange?.(final === "h");
           }
         } else if (intermediates === "!" && final === "p" && !parameters) {
           setBracketedPaste(false);
@@ -230,11 +239,20 @@ export function createTerminalColorOutput(
         break;
       }
       const next = data[escape + 1];
-      if (next === "]") endOfString = oscEnd;
+      if (next === "]") {
+        // Keep the live title. A partial OSC must still accept its next chunk.
+        oscEnd.lastIndex = escape + 2;
+        if (repaint && oscEnd.test(data)) {
+          offset = oscEnd.lastIndex;
+          continue;
+        }
+        endOfString = oscEnd;
+      }
       else if (next && "PX^_".includes(next)) endOfString = stringEnd;
       else if (next === "c") {
         reset();
         setBracketedPaste(false);
+        options?.onAlternateScreenChange?.(false);
       }
       offset = escape + (next && next !== "\x1b" ? 2 : 1);
       result += data.slice(escape, offset);

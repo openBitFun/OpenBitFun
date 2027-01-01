@@ -639,16 +639,6 @@ fn validate_blob_id(blob_id: &str) -> Result<()> {
 }
 
 fn is_legacy_blob_id(blob_id: &str) -> bool {
-    if blob_id.is_empty()
-        || blob_id.len() > MAX_BLOB_ID_BYTES
-        || matches!(blob_id, "." | ".." | ".metadata")
-        || blob_id.contains('/')
-        || blob_id.contains('\\')
-        || blob_id.chars().any(char::is_control)
-    {
-        return false;
-    }
-
     #[cfg(windows)]
     {
         if blob_id
@@ -674,7 +664,12 @@ fn is_legacy_blob_id(blob_id: &str) -> bool {
         }
     }
 
-    true
+    !(blob_id.is_empty()
+        || blob_id.len() > MAX_BLOB_ID_BYTES
+        || matches!(blob_id, "." | ".." | ".metadata")
+        || blob_id.contains('/')
+        || blob_id.contains('\\')
+        || blob_id.chars().any(char::is_control))
 }
 
 fn blob_storage_name(blob_id: &str) -> String {

@@ -53,7 +53,10 @@ export function acpOptionMutation(sessionId: string | null, deviceId: string, ag
   return mutations()[clientKey(sessionKey(sessionId, deviceId), client)];
 }
 
-const inFlightObserve = new Map<string, Promise<AcpSessionOptions | null>>();
+const inFlightObserve = new Map<string, {
+  connection: ReturnType<typeof backendConnection>;
+  promise: Promise<AcpSessionOptions | null>;
+}>();
 let subscribed = false;
 
 function routeFor(deviceId: string) {
@@ -185,35 +188,30 @@ export async function observeAcpSessionOptions(
   if (!sessionId || !clientId) return null;
   subscribeAcpSessionEvents();
   const key = sessionKey(sessionId, deviceId);
-  const cached = acpSessionOptionsByKey()[clientKey(key, clientId)];
+  const flightKey = clientKey(key, clientId);
+  const cached = acpSessionOptionsByKey()[flightKey];
   if (!force && cached && cached.clientId === clientId) {
     return cached.options;
   }
   const connection = backendConnection();
-  const flightKey = `${key}\u0000${clientId}`;
   const existing = inFlightObserve.get(flightKey);
-  if (existing && !force) return existing;
-  const promise = (async () => {
-    try {
-      const options = await getAcpSessionOptions(
-        {
-          sessionId,
-          clientId,
-          observeOnly: true,
-          ...(workspaceId ? { workspaceId } : {}),
-        },
-        routeFor(deviceId),
-      );
-      if (backendConnection() !== connection) return null;
-      storeOptions(key, clientId, options);
-      return options;
-    } catch {
-      return null;
+  if (!force && existing?.connection === connection) return existing.promise;
+  const promise: Promise<AcpSessionOptions | null> = getAcpSessionOptions({
+    sessionId, clientId, observeOnly: true, ...(workspaceId ? { workspaceId } : {}),
+  }, routeFor(deviceId)).catch(() => null).then(options => {
+    if (backendConnection() !== connection) return null;
+    const current = inFlightObserve.get(flightKey);
+    // A refresh supersedes an earlier read. A successful change replaces
+    // all pending reads for this agent with its confirmed snapshot.
+    if (current?.promise !== promise) {
+      return current?.promise ?? acpSessionOptionsByKey()[flightKey]?.options ?? null;
     }
-  })();
-  inFlightObserve.set(flightKey, promise);
+    if (options) storeOptions(key, clientId, options);
+    return options;
+  });
+  inFlightObserve.set(flightKey, { connection, promise });
   void promise.finally(() => {
-    if (inFlightObserve.get(flightKey) === promise) inFlightObserve.delete(flightKey);
+    if (inFlightObserve.get(flightKey)?.promise === promise) inFlightObserve.delete(flightKey);
   });
   return promise;
 }
@@ -250,6 +248,7 @@ async function changeOptions(
     if (backendConnection() !== connection) return null;
     const options = await execute({ sessionId, clientId, ...(workspaceId ? { workspaceId } : {}) });
     if (backendConnection() !== connection) return null;
+    inFlightObserve.delete(key);
     storeOptions(session, clientId, options);
     return options;
   } catch (cause) {

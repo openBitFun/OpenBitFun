@@ -47,6 +47,24 @@ The workspace picker uses the selected host's current inventory. A saved
 profile supplies a name and settings for a matching environment. If a local
 target is unavailable, you can still edit its profile and refresh discovery.
 
+## External agents in an SSH workspace
+
+Open the agent menu in the workspace's composer to refresh the agents installed
+on the SSH target. Check the host label before installing or updating a CLI.
+The target uses its own installations and logins. The workspace owner supplies
+the ACP configuration. Enabling a preset locally does not install it on SSH.
+
+Choose an agent for the whole conversation or use **@ → ACP** for one task.
+The picker offers the models and reasoning levels reported by that agent.
+If delegation is unavailable on an older owner, update OpenBitFun on the
+device managing the workspace and reconnect.
+
+An agent selected on the SSH target runs in the project there. An agent
+borrowed from another account device runs on that device. Its OpenBitFun
+project tools operate on the SSH workspace, while its own built-in tools
+can still run on the providing device. Review commands with that distinction
+in mind. See [delegation](../architecture/agent-delegation.md) for nested tasks.
+
 ## Windows WSL
 
 Choose **This computer → WSL** in the work-location and environment controls. OpenBitFun discovers installed

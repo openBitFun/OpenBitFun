@@ -195,20 +195,7 @@ pub(crate) fn start(runtime: &Arc<CliRuntimeContext>) {
 /// `account_settings_sync_status` / `account_settings_sync_set`'s answer
 /// when the binder has not reported yet.
 fn current_status(enabled: bool) -> SyncStatus {
-    settings_sync::status().unwrap_or(SyncStatus {
-        enabled,
-        phase: if enabled {
-            settings_sync::SyncPhase::Offline
-        } else {
-            settings_sync::SyncPhase::Off
-        },
-        pending: 0,
-        last_synced_at_ms: None,
-        peers: 0,
-        peers_online: 0,
-        active: false,
-        groups: Vec::new(),
-    })
+    settings_sync::status().unwrap_or_else(|| SyncStatus::inactive(enabled))
 }
 
 async fn switch_value() -> Result<bool, String> {

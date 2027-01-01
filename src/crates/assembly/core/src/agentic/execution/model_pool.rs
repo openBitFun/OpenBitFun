@@ -410,7 +410,7 @@ impl ModelPoolRuntime {
     ) -> OpenBitFunResult<(String, String)> {
         let pool_id = &pool.id;
         let candidates = Self::candidates(
-            &config,
+            config,
             &pool.member_model_ids,
             require_tools,
             image_requirement,
@@ -423,7 +423,7 @@ impl ModelPoolRuntime {
         preview.release_session_reservation(key);
         let reservation = preview
             .reserve(
-                &key,
+                key,
                 pool_id,
                 pool.strategy_kind(),
                 &candidates,

@@ -6,8 +6,10 @@ use crate::agentic::tools::framework::{
 use crate::miniapp::agent_context::owned_agent_context_file;
 use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
 use async_trait::async_trait;
+#[cfg(any(test, feature = "tools-miniapp"))]
 use openbitfun_product_domains::product_control::validate_operation_arguments;
 use serde_json::{json, Value};
+#[cfg(any(test, feature = "tools-miniapp"))]
 use std::collections::{HashMap, HashSet};
 
 pub struct WhiteboardProposalTool;
@@ -56,6 +58,7 @@ fn validate(input: &Value, snapshot: &str) -> Result<(), String> {
     validate_rows(input, &rows)
 }
 
+#[cfg(any(test, feature = "tools-miniapp"))]
 fn validate_rows(input: &Value, rows: &[Value]) -> Result<(), String> {
     validate_operation_arguments(&proposal_schema(), Some(input))?;
     let mut captured = HashMap::new();
@@ -207,9 +210,12 @@ impl Tool for WhiteboardProposalTool {
         context: &ToolUseContext,
     ) -> OpenBitFunResult<Vec<ToolResult>> {
         #[cfg(not(feature = "tools-miniapp"))]
-        return Err(OpenBitFunError::tool(
-            "Attach a whiteboard to this turn first",
-        ));
+        {
+            let _ = (input, context);
+            Err(OpenBitFunError::tool(
+                "Attach a whiteboard to this turn first",
+            ))
+        }
         #[cfg(feature = "tools-miniapp")]
         {
             let snapshot = context

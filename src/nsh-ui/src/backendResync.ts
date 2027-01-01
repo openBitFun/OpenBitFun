@@ -11,7 +11,7 @@
 import { forgetFollowedTurns, settleLiveTurnFromView, settleSecondaryLiveTurnFromView } from "./agentEvents";
 import { refreshSideQuestionTranscript, sideQuestion } from "./btwStore";
 import { refreshAttention } from "./attentionStore";
-import { fleetActive, listenEvent } from "./bridge";
+import { entryDeviceId, fleetActive, listenEvent } from "./bridge";
 import { fleetDevices, refreshFleetNavigator, refreshFleetPrompts } from "./fleetStore";
 import { resetPermissions } from "./permissionStore";
 import { loadQueueForSession } from "./queueStore";
@@ -40,6 +40,7 @@ import {
   superagentPhase,
 } from "./superagentStore";
 import { resyncTerminal, terminalTabs } from "./terminalStore";
+import { syncAppearanceFromHost } from "./themeStore";
 import { loadQuestionMailbox, resetQuestionPrompts } from "./userQuestionStore";
 
 export const EVENTS_DROPPED = "backend://events-dropped";
@@ -83,6 +84,7 @@ async function rehydrateDroppedBatch(origins: ReadonlySet<string> | null): Promi
   }
 
   const reads: Array<Promise<unknown>> = [];
+  if (!scoped || origins.has(entryDeviceId() ?? "")) reads.push(syncAppearanceFromHost());
   const btw = sideQuestion();
   if (btw && (!scoped || origins.has(btw.deviceId))) reads.push(refreshSideQuestionTranscript());
   const contextAffected = !scoped || origins.has(deviceContext());

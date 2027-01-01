@@ -37,9 +37,11 @@ pub(crate) struct RemoteConnectAdapter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 enum BotSourceKind {
     Canonical,
     Fallback,
+    #[default]
     None,
     UnresolvedBackup,
 }
@@ -88,12 +90,6 @@ struct RemoteConnectState {
     bot_unresolved: bool,
     weixin_sync: BTreeMap<String, String>,
     weixin_tokens: BTreeMap<String, BTreeMap<String, String>>,
-}
-
-impl Default for BotSourceKind {
-    fn default() -> Self {
-        Self::None
-    }
 }
 
 impl LegacyDomainAdapter for RemoteConnectAdapter {

@@ -5,6 +5,7 @@ import { compactLayout, elevationShadow, layout, palette, radii, space } from ".
 import { MOTION_DURATION, paintTransition } from "./motion";
 import { phoneGlassStyle } from "./phone/PhoneMaterial";
 import { nativeIOSPhone } from "./phone/phoneTokens";
+import { skinSurfaceStyle } from "./skinStyle";
 
 export const chatComposerMetrics = designTokens.metrics.chatComposer;
 export const CHAT_COMPOSER_MAX_LINES = 5;
@@ -72,7 +73,8 @@ export function ChatComposer(props: {
           ...(props.dragging ? {} : { borderWidth: 0 }),
           boxShadow: elevationShadow(1, { focused: true }),
           overflow: "visible",
-        } : undefined]}
+        } : undefined,
+        skinSurfaceStyle("composer", { dragging: props.dragging })]}
     />
   );
 }

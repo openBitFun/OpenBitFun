@@ -51,6 +51,21 @@ pub(super) fn register_active_local_exec_session(
     );
 }
 
+pub(crate) fn owns_active_local_exec_session(
+    terminal_port: &Arc<dyn TerminalPort>,
+    session_id: i32,
+    agent_session_id: &str,
+) -> bool {
+    registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(port_key(terminal_port), session_id))
+        .is_some_and(|entry| {
+            entry.terminal_port.strong_count() > 0
+                && entry.agent_session_id.as_deref() == Some(agent_session_id)
+        })
+}
+
 pub(super) fn unregister_active_local_exec_session(
     terminal_port: &Arc<dyn TerminalPort>,
     session_id: i32,

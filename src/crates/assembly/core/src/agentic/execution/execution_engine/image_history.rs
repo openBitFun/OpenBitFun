@@ -102,6 +102,8 @@ mod tests {
     use crate::agentic::execution::round_executor::tests::{
         retry_test_success, test_round_context, test_round_executor, RetryTestServer,
     };
+    use crate::agentic::execution::BuildAiMessagePrefixForSendParams;
+    use crate::agentic::execution::ExecuteRoundWithLifecycleParams;
     use crate::agentic::tools::ToolUseContext;
 
     #[tokio::test]
@@ -148,28 +150,30 @@ mod tests {
         let mut history = full.image_history;
         for attempt in 0..2 {
             let (outgoing, uploads) = ExecutionEngine::build_ai_message_prefix_for_send(
-                &messages,
-                "openai",
-                ToolUseContext::for_tool_listing(None, None),
-                "turn-1",
-                history,
-                true,
-                false,
-                &[],
+                BuildAiMessagePrefixForSendParams {
+                    messages: &messages,
+                    provider: "openai",
+                    image_context: ToolUseContext::for_tool_listing(None, None),
+                    current_turn_id: "turn-1",
+                    history,
+                    attach_images: true,
+                    view_image_unavailable: false,
+                    prepended_reminders: &[],
+                },
             )
             .await
             .unwrap();
             let result = executor
-                .execute_round_with_lifecycle(
-                    client.clone(),
-                    test_round_context(),
-                    outgoing,
-                    None,
-                    Some(4096),
-                    &mut lifecycle,
-                    None,
-                    None,
-                )
+                .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                    ai_client: client.clone(),
+                    context: test_round_context(),
+                    ai_messages: outgoing,
+                    tool_definitions: None,
+                    context_window: Some(4096),
+                    lifecycle: &mut lifecycle,
+                    session_manager: None,
+                    pool_attempt: None,
+                })
                 .await;
             if attempt == 0 {
                 let err = result.unwrap_err();

@@ -664,6 +664,22 @@ impl AIClient {
 
     /// Test the text transport first and verify image input only after it connects.
     pub async fn test_model_connection(&self, image_input: bool) -> Result<ConnectionTestResult> {
+        self.test_model_connection_stage(image_input, false).await
+    }
+
+    /// A retry of the image stage must not repeat the text or tool request.
+    pub async fn test_model_connection_stage(
+        &self,
+        image_input: bool,
+        image_only: bool,
+    ) -> Result<ConnectionTestResult> {
+        if image_only {
+            anyhow::ensure!(
+                image_input,
+                "Image tests require a model with image input enabled"
+            );
+            return self.test_image_input_connection().await;
+        }
         let mut text = self.test_connection().await?;
         if text.success && image_input {
             let mut image = self.test_image_input_connection().await?;

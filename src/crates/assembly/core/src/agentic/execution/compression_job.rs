@@ -237,20 +237,21 @@ impl CompressionJob {
             self.workspace_services.clone(),
         );
         image_context.session_id = Some(self.session_id.clone());
-        let (mut messages, uploads) = ExecutionEngine::build_ai_message_prefix_for_send(
-            &plan.summary_request_messages,
-            &self.client.config.format,
-            image_context,
-            &self.turn_id,
-            ImageHistory {
-                pending_start: plan.summary_pending_image_start,
-                omit_uploads,
-            },
-            self.attach_images,
-            self.view_image_unavailable,
-            &self.reminders.ordered_reminders(),
-        )
-        .await?;
+        let (mut messages, uploads) =
+            ExecutionEngine::build_ai_message_prefix_for_send(BuildAiMessagePrefixForSendParams {
+                messages: &plan.summary_request_messages,
+                provider: &self.client.config.format,
+                image_context,
+                current_turn_id: &self.turn_id,
+                history: ImageHistory {
+                    pending_start: plan.summary_pending_image_start,
+                    omit_uploads,
+                },
+                attach_images: self.attach_images,
+                view_image_unavailable: self.view_image_unavailable,
+                prepended_reminders: &self.reminders.ordered_reminders(),
+            })
+            .await?;
         // The summary request is a fresh one-shot call; signed thinking from
         // another endpoint, credential, or older build is rejected by the
         // provider (e.g. Anthropic "Invalid `signature` in `thinking` block").

@@ -350,7 +350,7 @@ fn is_zero(value: &u8) -> bool {
 #[serde(untagged)]
 enum ParagraphInput {
     Text(String),
-    Full(ParagraphFull),
+    Full(Box<ParagraphFull>),
 }
 
 #[derive(Deserialize)]

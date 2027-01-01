@@ -257,7 +257,7 @@ test("decoding is scoped to the file tab and conversion uses the original disk h
   await app.press("file-encoding-gbk");
   await app.waitUntil(() => app.value("file-editor") === "const title = '中文';\n");
   expect(backend.calls.find(call => call.payload.textEncoding === "gbk")?.payload)
-    .toMatchObject({ workspaceId: "workspace-1", filePath: codePath });
+    .toMatchObject({ workspaceId: "workspace-1", filePath: codePath, maxBytes: 10 * 1024 * 1024 });
   expect(backend.writes).toHaveLength(0);
 
   await app.type("file-editor", "const title = '修改';");
@@ -932,7 +932,8 @@ test("YAML frontmatter and common Markdown lists/tables/images edit visually wit
   await app.press("file-save");
   await app.waitUntil(() => !app.shows("Unsaved changes"));
   expect(backend.writes[2].content).toContain("# Quick Guide");
-  expect(backend.writes[2].content).toContain("![Logo](./logo.png)");
+  // Inline images must stay inside their paragraph without splitting (NSH 0.12 #7509).
+  expect(backend.writes[2].content).toMatch(/Use [*_]italic[*_] and !\[Logo\]\(\.\/logo\.png\)\./);
 });
 
 test("raw HTML stays read-only in Preview and edits safely via Split or Source without corruption", async () => {

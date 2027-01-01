@@ -10,6 +10,8 @@ const CODEX_ACP_ARGS: &[&str] = &["--yes", "@agentclientprotocol/codex-acp@lates
 const LEGACY_CODEX_ACP_ARGS: &[&str] = &["--yes", "@zed-industries/codex-acp@latest"];
 
 const PI_ACP_PACKAGE: &str = "pi-acp@0.0.35";
+/// pi-acp 0.0.35 requires the get_available_thinking_levels RPC at session setup.
+pub(super) const PI_MIN_VERSION: &str = "0.81.0";
 const LEGACY_GEMINI_ARGS: &[&str] = &["--acp"];
 
 pub(crate) struct BuiltinAcpClientPreset {
@@ -28,6 +30,20 @@ pub(crate) struct BuiltinAcpClientPreset {
     /// before launching it. `None` — every preset but dsh — means the CLI is
     /// self-contained and the command runs as-is.
     pub(crate) bundled_profile: Option<&'static str>,
+}
+
+pub(super) fn executable_name(command: &str) -> &str {
+    let name = command.rsplit(['/', '\\']).next().unwrap_or_default();
+    [".exe", ".cmd", ".bat"]
+        .into_iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(name)
+}
+
+impl BuiltinAcpClientPreset {
+    pub(super) fn matches_launch(&self, config: &AcpClientConfig) -> bool {
+        executable_name(&config.command) == self.command && config.args == self.args
+    }
 }
 
 /// The profile directory OpenBitFun materializes for DeepSeek Harness. See
@@ -91,6 +107,17 @@ const BUILTIN_ACP_CLIENT_PRESETS: &[BuiltinAcpClientPreset] = &[
         args: &["acp"],
         tool_command: "agy",
         install_package: None,
+        adapter_package: None,
+        adapter_bin: None,
+        bundled_profile: None,
+    },
+    BuiltinAcpClientPreset {
+        id: "grok",
+        name: "Grok Build",
+        command: "grok",
+        args: &["agent", "stdio"],
+        tool_command: "grok",
+        install_package: Some("@xai-official/grok"),
         adapter_package: None,
         adapter_bin: None,
         bundled_profile: None,
@@ -246,6 +273,25 @@ mod tests {
         assert!(preset.adapter_package.is_none());
         assert!(!builtin_client_ids().any(|id| id == "gemini"));
         assert!(default_config_for_builtin_client("gemini").is_none());
+    }
+
+    #[test]
+    fn grok_preset_uses_the_native_acp_stdio_command() {
+        let preset = builtin_acp_client_preset("grok").expect("Grok Build preset");
+        assert_eq!(preset.name, "Grok Build");
+        assert_eq!(preset.command, "grok");
+        assert_eq!(preset.args, &["agent", "stdio"]);
+        assert_eq!(preset.tool_command, "grok");
+        assert_eq!(preset.install_package, Some("@xai-official/grok"));
+        assert!(preset.adapter_package.is_none());
+        assert!(preset.adapter_bin.is_none());
+        assert!(preset.bundled_profile.is_none());
+
+        let config = default_config_for_builtin_client("grok").expect("Grok Build config");
+        assert_eq!(config.name.as_deref(), Some("Grok Build"));
+        assert_eq!(config.command, "grok");
+        assert_eq!(config.args, vec!["agent", "stdio"]);
+        assert!(config.enabled);
     }
 
     #[test]

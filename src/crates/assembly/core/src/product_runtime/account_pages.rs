@@ -11,7 +11,8 @@ use openbitfun_services_integrations::remote_connect::{
     delete_page_from_relay, delete_page_version_on_relay, deploy_page_version_on_relay,
     join_relay_url, list_page_versions_from_relay, list_pages_from_relay,
     publish_page_content_on_relay, unpublish_page_from_relay, update_page_content_on_relay,
-    update_page_on_relay, PageInfo,
+    update_page_on_relay, PageInfo, PublishPageContentOnRelayParams,
+    UpdatePageContentOnRelayParams,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -107,17 +108,17 @@ pub async fn manage_with_account_context(
         files,
     } = request
     {
-        let result = publish_page_content_on_relay(
+        let result = publish_page_content_on_relay(PublishPageContentOnRelayParams {
             relay_url,
             token,
-            &slug,
-            &visibility,
-            title.as_deref(),
-            note.as_deref(),
+            slug: &slug,
+            visibility: &visibility,
+            title: title.as_deref(),
+            note: note.as_deref(),
             deploy,
-            directory.as_deref(),
-            files.as_ref(),
-        )
+            directory: directory.as_deref(),
+            files: files.as_ref(),
+        })
         .await
         .map_err(|error| error.to_string())?;
         if !is_current() {
@@ -168,16 +169,16 @@ pub async fn manage_with_account_context(
             ..
         } => {
             if files.is_some() || directory.is_some() {
-                let result = update_page_content_on_relay(
+                let result = update_page_content_on_relay(UpdatePageContentOnRelayParams {
                     relay_url,
                     token,
-                    &page,
-                    title.as_deref(),
-                    note.as_deref(),
+                    page: &page,
+                    title: title.as_deref(),
+                    note: note.as_deref(),
                     deploy,
-                    directory.as_deref(),
-                    files.as_ref(),
-                )
+                    directory: directory.as_deref(),
+                    files: files.as_ref(),
+                })
                 .await
                 .map_err(|error| error.to_string())?;
                 serde_json::to_value(result).map_err(|error| error.to_string())?
@@ -292,17 +293,17 @@ pub(crate) async fn publish(
         .read_account_context_for_generation(generation)
         .await
         .map_err(|error| error.to_string())?;
-    let result = publish_page_content_on_relay(
-        &relay_url,
-        &session.token,
-        &request.slug,
-        &request.visibility,
-        request.title.as_deref(),
-        request.note.as_deref(),
-        request.deploy,
-        request.directory.as_deref(),
-        request.files.as_ref(),
-    )
+    let result = publish_page_content_on_relay(PublishPageContentOnRelayParams {
+        relay_url: &relay_url,
+        token: &session.token,
+        slug: &request.slug,
+        visibility: &request.visibility,
+        title: request.title.as_deref(),
+        note: request.note.as_deref(),
+        deploy: request.deploy,
+        directory: request.directory.as_deref(),
+        files: request.files.as_ref(),
+    })
     .await
     .map_err(|error| error.to_string())?;
     if !account.account_context_is_current(generation) {

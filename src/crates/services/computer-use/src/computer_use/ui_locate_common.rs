@@ -427,6 +427,8 @@ mod tests {
     /// the platform-specific constructors. We only need the fields the
     /// mapping function reads.
     fn fake_display(x: i32, y: i32, w: u32, h: u32, scale: f32) -> DisplayInfo {
+        // SAFETY: `DisplayInfo` consists of numbers, a `bool` and a native display handle, for all
+        // of which zero is a valid bit pattern.
         let mut d: DisplayInfo = unsafe { std::mem::zeroed() };
         d.x = x;
         d.y = y;

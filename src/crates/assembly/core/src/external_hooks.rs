@@ -38,19 +38,14 @@ const HOOK_PROVIDER_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const HOOK_PROVIDER_DISCOVERY_TIMEOUT: Duration = Duration::from_millis(100);
 
+/// The result of preparing one import, shared by everyone who asks while it runs.
+type HookPreparation =
+    tokio::sync::OnceCell<Result<PreparedExternalHookImport, ExternalSourceProviderError>>;
+
 pub(crate) struct WorkspaceExternalHookCatalogService {
     coordinator: Arc<ExternalHookCatalogCoordinator>,
     refresh_gate: tokio::sync::Mutex<()>,
-    preparations: tokio::sync::Mutex<
-        BTreeMap<
-            (SourceKey, String),
-            Arc<
-                tokio::sync::OnceCell<
-                    Result<PreparedExternalHookImport, ExternalSourceProviderError>,
-                >,
-            >,
-        >,
-    >,
+    preparations: tokio::sync::Mutex<BTreeMap<(SourceKey, String), Arc<HookPreparation>>>,
 }
 
 impl WorkspaceExternalHookCatalogService {

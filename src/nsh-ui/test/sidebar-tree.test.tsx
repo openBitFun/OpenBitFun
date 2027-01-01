@@ -216,6 +216,37 @@ test("a peer menu checks that device even before it has offered an update", asyn
   await app.waitFor("id:sidebar-device-update-dev-b");
 });
 
+test("deleting the selected fleet session does not open a tab without its device", async () => {
+  const { app } = await openFleet();
+  await app.press("id:sidebar-session-session-2");
+  await app.press("id:sidebar-session-session-1");
+  await app.waitFor("id:workbench-session-dev-a/session-1");
+  await app.hover("id:sidebar-session-session-1");
+  await app.press("sidebar-session-actions-session-1");
+  await app.press("session-menu-delete-session-1");
+  await app.press("session-delete-confirm");
+  await app.waitFor("id:workbench-session-dev-a/session-1", { state: "gone" });
+  expect(app.shows("id:workbench-session-/session-1")).toBe(false);
+});
+
+test("removing a workspace in another client clears its current thread and tab", async () => {
+  const nav = navigator();
+  const { app, host } = await openFleet(nav);
+  await app.press("id:sidebar-session-session-5");
+  await app.waitUntil(() => host.fleetCalls.some(call =>
+    call.target === "dev-b" && call.command === "get_session_transcript_view"));
+  expect(app.accessibility("id:sidebar-session-session-5")?.selected).toBe(true);
+  nav.devices[1].workspaces = [];
+  const revision = ++nav.revision;
+  await app.host.send("openbitfun.obpFrames", [JSON.stringify({
+    jsonrpc: "2.0", method: "event",
+    params: { seq: revision, event: "fleet://index-changed", payload: { revision, deviceIds: ["dev-b"] } },
+  })]);
+  await app.waitFor("id:sidebar-session-session-5", { state: "gone" });
+  await app.waitFor("Build release", { state: "gone" });
+  expect(app.shows("id:sidebar-session-session-1")).toBe(true);
+});
+
 test("an unavailable fleet workspace stays visible, recovers, and can still be closed", async () => {
   const nav = navigator();
   const [workspace] = nav.devices[1].workspaces as Array<{ directoryUnavailable?: boolean }>;
@@ -362,6 +393,14 @@ test("a session's device badge unfolds that device in the sidebar", async () => 
   await app.waitUntil(() => app.accessibility("label:sidebar-device-toggle-dev-b")?.expanded === false);
   await app.press("id:session-breadcrumb-device");
   await app.waitUntil(() => app.accessibility("label:sidebar-device-toggle-dev-b")?.expanded === true);
+
+  await app.press("toggle-drawer");
+  await app.setViewport(850, 720);
+  await app.press("id:session-breadcrumb-device");
+  await app.waitFor("overlay-sidebar");
+  await app.waitFor("id:sidebar-session-session-5");
+  await app.setViewport(1280, 720);
+  expect(app.shows("id:docked-sidebar")).toBe(false);
 });
 
 test("a device's ⋯ opens Settings on that device", async () => {
@@ -465,8 +504,8 @@ test("a detached job log recycles offscreen events without dropping the end of t
   await app.press("device-jobs-local");
   await app.waitFor("dispatch-observe-long-job");
   await app.press("dispatch-observe-long-job");
-  const first = "text:running · event-0";
-  const last = "text:succeeded · event-299";
+  const first = "text:Working · event-0";
+  const last = "text:Done · event-299";
   await app.waitFor(first);
   expect(app.shows(last)).toBe(false);
   await app.scroll(first, 10000);
@@ -1019,6 +1058,84 @@ test("sidebar session timestamps always render compact English units (1s/1m/1h/1
   expect(selectedAgeStyle.fontWeight).toBe(400);
 });
 
+function publishWorkspaceIndex(app: Awaited<ReturnType<typeof open>>, nav: ReturnType<typeof navigator>) {
+  const revision = ++nav.revision;
+  return app.host.send("openbitfun.obpFrames", [JSON.stringify({
+    jsonrpc: "2.0", method: "event",
+    params: { seq: revision, event: "fleet://index-changed", payload: { revision, deviceIds: ["dev-a"] } },
+  })]);
+}
+
+test("a background completion below the preview stays visible while folding and paging, until opened", async () => {
+  const nav = navigator();
+  const [workspace] = nav.devices[0]!.workspaces as Array<{ sessions: Array<Record<string, unknown>> }>;
+  workspace.sessions[0]!.sessionId = "streaming";
+  const { app } = await openFleet(nav);
+  const session = "id:sidebar-session-streaming";
+  const more = "label:sidebar-show-more-workspace-1";
+  const header = "id:sidebar-workspace-row-workspace-1";
+  const foldedMark = "id:sidebar-workspace-active-mark-workspace-1";
+  await app.waitFor(`${session} >> label:Working`);
+  await app.press("id:sidebar-session-session-2");
+  await app.waitUntil(() => app.accessibility("id:sidebar-session-session-2")?.selected === true);
+
+  // The owner drops the finished turn out of the active prefix, below three newer sessions.
+  const finished = workspace.sessions.shift()!;
+  workspace.sessions.push({ ...finished, status: "idle", unread: true });
+  nav.totals.running = 0;
+  nav.totals.unread = 1;
+  await publishWorkspaceIndex(app, nav);
+  await app.waitFor(`${more} >> label:Done`);
+  expect(app.shows(session)).toBe(false);
+  expect(app.shows(foldedMark)).toBe(false);
+  await app.press(header);
+  await app.waitFor(foldedMark);
+  expect(app.accessibility(foldedMark)?.label).toBe("Done");
+  await app.press(header);
+  await app.waitFor(`${more} >> label:Done`);
+  await app.press(more);
+  await app.waitFor(`${session} >> label:Done`);
+  expect(app.shows(`${more} >> label:Done`)).toBe(false);
+  await app.press(session);
+  await app.waitUntil(() => !app.shows(`${session} >> label:Done`));
+  await app.press(header);
+  await app.waitUntil(() => !app.shows(session));
+  expect(app.shows(foldedMark)).toBe(false);
+});
+
+test("hidden live sessions take priority over unread results even with touch actions visible", async () => {
+  const nav = navigator();
+  const sessions = Array.from({ length: 100 }, (_, i) => ({
+    ...fleetSessionRow("dev-a", "workspace-1", `s-${i}`, `Thread ${i}`),
+    status: "idle", unread: i >= 3,
+  }));
+  sessions[98]!.status = "running";
+  sessions[99]!.status = "waiting";
+  nav.totals = { running: 1, waiting: 1, unread: 97 };
+  nav.devices = [fleetDeviceRow("dev-a", "Desktop", [
+    { workspaceId: "workspace-1", name: "Repo", rootPath: "/repo", isHostCurrent: true, sessions },
+  ], { isClientDevice: true })];
+  const { app } = await openFleet(nav, PHONE, "phone");
+  const foldedMark = "id:sidebar-workspace-active-mark-workspace-1";
+  await app.waitFor("label:sidebar-show-more-workspace-1 >> label:Needs you");
+  await app.press("label:sidebar-workspace-toggle-workspace-1");
+  await app.waitFor(foldedMark);
+  expect(app.accessibility(foldedMark)?.label).toBe("Needs you");
+  expect(app.shows("sidebar-new-session-workspace-1")).toBe(true);
+  sessions[99]!.status = "idle";
+  nav.totals.waiting = 0;
+  await publishWorkspaceIndex(app, nav);
+  await app.waitUntil(() => app.accessibility(foldedMark)?.label === "Working");
+  sessions[98]!.status = "idle";
+  nav.totals.running = 0;
+  await publishWorkspaceIndex(app, nav);
+  await app.waitUntil(() => app.accessibility(foldedMark)?.label === "Done");
+  await app.press("label:sidebar-workspace-toggle-workspace-1");
+  await app.waitFor("label:sidebar-show-more-workspace-1 >> label:Done");
+  expect(app.shows("id:sidebar-session-s-2")).toBe(true);
+  expect(app.shows("id:sidebar-session-s-3")).toBe(false);
+});
+
 test("leading active sessions stay visible past the 3-row preview and collapsed workspaces show their active mark", async () => {
   const nav = {
     revision: 13,
@@ -1068,4 +1185,55 @@ test("leading active sessions stay visible past the 3-row preview and collapsed 
   await app.hover("text:Workspaces");
   await app.waitFor("id:sidebar-workspace-active-mark-ws-active");
   expect(app.shows("label:sidebar-workspace-ws-active >> label:Needs you")).toBe(true);
+});
+
+test("detached jobs only offer remote destinations, use managed worktrees and lock a pending submit", async () => {
+  const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"]!;
+  let release!: () => void;
+  let started!: () => void;
+  const pending = new Promise<void>(resolve => { started = resolve; });
+  backend.handlers["openbitfun.invoke"] = data => {
+    const { action, request } = data as { action?: string; request?: { target?: { connectionId: string } } };
+    if (action === "dispatch_probe_target" && request?.target?.connectionId === "conn-2") {
+      return { ok: false, error: "OpenBitFun CLI dispatch runner is not installed on this device" };
+    }
+    if (action !== "dispatch_submit") return invoke(data);
+    return new Promise(resolve => {
+      release = () => resolve(invoke(data));
+      started();
+    });
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await showDevices(app);
+  await app.press("sidebar-device-actions-local");
+  await app.press("device-jobs-local");
+  await app.press("dispatch-form-toggle");
+  await app.waitFor("dispatch-source-workspace");
+  expect(app.shows("dispatch-workspace")).toBe(false);
+  await app.press("dispatch-target-select");
+  expect(app.shows("dispatch-target-local")).toBe(false);
+  await app.press("label:dispatch-target-ssh:conn-2");
+  await app.waitFor("dispatch-probe-retry");
+  expect(app.texts().some(line => line.includes("Install it there and retry."))).toBe(true);
+  expect(app.shows("dispatch-workspace")).toBe(false);
+  expect(app.enabled("dispatch-submit")).toBe(false);
+  await app.press("dispatch-target-select");
+  await app.press("label:dispatch-target-ssh:conn-1");
+  await app.type("dispatch-prompt", "Run the test suite");
+  const press = app.press("dispatch-submit");
+  await Promise.race([pending, press]);
+  try {
+    await app.waitFor("dispatch-submitting");
+    expect(app.shows("dispatch-probe-status")).toBe(false);
+    expect(app.enabled("dispatch-submit")).toBe(false);
+  } finally {
+    release();
+    await press;
+  }
+  await app.waitFor("dispatch-form-toggle");
+  expect(backend.submittedDispatch()).toMatchObject({
+    target: { kind: "ssh", connectionId: "conn-1", workspacePath: "" },
+    sourceWorkspaceId: "workspace-1",
+  });
 });

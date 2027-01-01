@@ -13,6 +13,7 @@ pub use openbitfun_product_domains::miniapp::worker::InstallResult;
 use openbitfun_services_integrations::miniapp::worker::{
     MiniAppWorkerEventSink, SharedMiniAppWorkerEventSink,
 };
+pub use openbitfun_services_integrations::miniapp::worker_pool::CallWithAppDirParams;
 use openbitfun_services_integrations::miniapp::worker_pool::{
     JsWorkerPool as ServiceJsWorkerPool, MiniAppWorkerPoolError, MiniAppWorkerPoolErrorKind,
 };
@@ -103,26 +104,10 @@ impl JsWorkerPool {
 
     pub async fn call_with_app_dir(
         &self,
-        worker_key: &str,
-        app_id: &str,
-        app_dir: &Path,
-        worker_revision: &str,
-        policy_json: &str,
-        permissions: Option<&NodePermissions>,
-        method: &str,
-        params: Value,
+        params: CallWithAppDirParams<'_>,
     ) -> OpenBitFunResult<Value> {
         self.inner
-            .call_with_app_dir(
-                worker_key,
-                app_id,
-                app_dir,
-                worker_revision,
-                policy_json,
-                permissions,
-                method,
-                params,
-            )
+            .call_with_app_dir(params)
             .await
             .map_err(map_worker_pool_error)
     }

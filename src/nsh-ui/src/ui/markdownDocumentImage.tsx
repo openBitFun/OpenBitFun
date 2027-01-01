@@ -1,6 +1,6 @@
 import { cleanup, effect, Image, signal, Text } from "nsh";
 import type { TextViewImage } from "nsh/base";
-import { invokeCommand } from "../bridge";
+import { readWorkspaceBinaryPreview } from "../workspaceBinaryFile";
 import { extensionOf } from "../format";
 import { tr } from "../i18n";
 import { basenameOfPath } from "../shared/workspaceUtils";
@@ -24,11 +24,10 @@ function readWorkspaceImage(workspace: MarkdownImageWorkspace, path: string): Pr
   if (pending) return pending;
   const ext = extensionOf(path);
   const mime = ext === "svg" ? "image/svg+xml" : ext === "jpg" ? "image/jpeg" : `image/${ext || "png"}`;
-  const request = invokeCommand<string>("read_file_content", {
+  const request = readWorkspaceBinaryPreview({
     workspaceId: workspace.workspaceId,
     workspacePath: workspace.workspacePath,
     filePath: path,
-    encoding: "base64",
   }, { target: workspace.deviceId || undefined })
     .then(encoded => encoded ? `data:${mime};base64,${encoded}` : null)
     .finally(() => pendingImages.delete(key));

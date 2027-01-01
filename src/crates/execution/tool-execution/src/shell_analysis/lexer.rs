@@ -183,10 +183,7 @@ impl Lexer<'_> {
         let mut dynamic = false;
         let mut executes = false;
         let mut quote = None;
-        loop {
-            let Some(c) = self.ch() else {
-                break;
-            };
+        while let Some(c) = self.ch() {
             if quote == Some('\'') {
                 self.bump();
                 if c == '\'' {

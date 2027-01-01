@@ -13,7 +13,7 @@ use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
 use async_trait::async_trait;
 pub use definitions::custom::{CustomMode, CustomSubagent, CustomSubagentKind};
 #[cfg(feature = "external-sources")]
-pub(crate) use definitions::external::ExternalProvidedAgent;
+pub(crate) use definitions::external::{ExternalProvidedAgent, ExternalProvidedAgentParams};
 pub use definitions::hidden::{
     CodeReviewAgent, DeepReviewAgent, OpenBitFunAgent, PersonalWhiteboardAgent,
 };
@@ -61,7 +61,7 @@ pub use registry::{
     get_agent_registry, AgentRegistry, CustomAgentDetail, CustomSubagentDetail,
     ExternalPrimaryAgentTurnBinding, ExternalSubagentGenerationLease,
     ExternalSubagentInvocationBinding, ExternalSubagentModelBinding, ExternalSubagentRegistration,
-    ExternalSubagentRoute,
+    ExternalSubagentRoute, UpdateCustomSubagentDefinitionParams,
 };
 use std::any::Any;
 

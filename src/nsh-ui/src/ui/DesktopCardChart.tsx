@@ -5,7 +5,7 @@ import {
 } from "../desktopCardChart";
 import { formatCardPercent, formatCardValue, type CardTone } from "../desktopCardData";
 import { tr } from "../i18n";
-import { palette, radii, space, textStyle } from "../theme";
+import { palette, radii, skinRadius, space, textStyle } from "../theme";
 import { TooltipBubble } from "./primitives";
 
 const ringSize = space.x6l + space.xl + space.xs;
@@ -43,9 +43,9 @@ function Breakdown(props: { parts: ChartPart[]; bars?: boolean; showShare: boole
           </If>
         </View>
         <If when={props.bars}>
-          <View style={{ height: space.xs, borderRadius: radii.pill, overflow: "hidden", backgroundColor: palette().surfaceTertiary }}>
+          <View style={{ height: space.xs, borderRadius: skinRadius(radii.pill), overflow: "hidden", backgroundColor: palette().surfaceTertiary }}>
             <View style={{ height: space.xs, width: `${part().fraction * 100}%`, backgroundColor: part().color,
-              borderRadius: radii.pill }} />
+              borderRadius: skinRadius(radii.pill) }} />
           </View>
         </If>
         <If when={part().hint}>{hint => <Text style={{ ...textStyle("micro", { color: palette().textMuted }), userSelect: "text" }}>{hint()}</Text>}</If>
@@ -116,7 +116,7 @@ function Ring(props: { parts: ChartPart[]; center: string }) {
 
 function Stack(props: { parts: ChartPart[] }) {
   return <View testID="desktop-card-chart-stack" style={{ height: space.sm + space.hair, flexDirection: "row",
-    borderRadius: radii.pill, overflow: "hidden", backgroundColor: palette().surfaceTertiary }}>
+    borderRadius: skinRadius(radii.pill), overflow: "hidden", backgroundColor: palette().surfaceTertiary }}>
     <Each of={props.parts} key={(_part, index) => String(index)}>
       {part => <View style={{ width: `${part().fraction * 100}%`, height: "100%", flexShrink: 0,
         backgroundColor: palette().surfaceElevated }}>

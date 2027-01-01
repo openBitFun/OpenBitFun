@@ -7,14 +7,26 @@ import { keymap, signal } from "nsh";
 // stays open never tears down the shared Escape binding via owner cleanup.
 interface EscapeEntry {
   onDismiss: () => void;
+  occludesNativeSurface: boolean;
   unbind: (() => void) | null;
 }
 const escapeStack: EscapeEntry[] = [];
 const occupied = signal(false);
+const occluding = signal(false);
 
 /** Background keyboard handlers must yield while an overlay owns Escape. */
 export function hasEscapeDismiss(): boolean {
   return occupied();
+}
+
+/** True while a modal, menu, popover, or drawer covers native OS surfaces such as WebViews. */
+export function hasOccludingOverlay(): boolean {
+  return occluding();
+}
+
+function syncFlags(): void {
+  occupied.set(escapeStack.length > 0);
+  occluding.set(escapeStack.some(entry => entry.occludesNativeSurface));
 }
 
 function dispatchTopEscape(): void {
@@ -27,7 +39,10 @@ function dispatchTopEscape(): void {
  * returns an unregister callback. Call inside a mounted overlay/sheet/drawer
  * and pair with `cleanup(...)`.
  */
-export function registerEscapeDismiss(onDismiss: () => void): () => void {
+export function registerEscapeDismiss(
+  onDismiss: () => void,
+  options?: { occludesNativeSurface?: boolean },
+): () => void {
   let unbind: (() => void) | null = null;
   try {
     // "always" + "overFocused": a focused field, editor, or terminal must not
@@ -36,16 +51,20 @@ export function registerEscapeDismiss(onDismiss: () => void): () => void {
   } catch {
     unbind = null;
   }
-  const entry: EscapeEntry = { onDismiss, unbind };
+  const entry: EscapeEntry = {
+    onDismiss,
+    occludesNativeSurface: options?.occludesNativeSurface ?? true,
+    unbind,
+  };
   escapeStack.push(entry);
-  occupied.set(true);
+  syncFlags();
   let removed = false;
   return () => {
     if (removed) return;
     removed = true;
     const idx = escapeStack.lastIndexOf(entry);
     if (idx >= 0) escapeStack.splice(idx, 1);
-    if (escapeStack.length === 0) occupied.set(false);
+    syncFlags();
     const stop = entry.unbind;
     entry.unbind = null;
     stop?.();

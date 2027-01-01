@@ -1,5 +1,5 @@
-import { effect, reduceMotion, signal, untracked, View, type JSX, type StyleProp, type TextStyle, type ViewProps, type ViewRef, type ViewStyle } from "nsh";
-import { focusPaint, ink, lineBoxHeight, selectedRowFontWeight, sizeToken, space, TextLabel, token, uiFontWeight, useAppearance, type Tone } from "./appearance";
+import { computed, effect, reduceMotion, signal, untracked, View, type JSX, type StyleProp, type TextStyle, type ViewProps, type ViewRef, type ViewStyle } from "nsh";
+import { focusPaint, ink, lineBoxHeight, selectedRowFontWeight, sizeToken, space, surfacePaint, TextLabel, token, uiFontWeight, useAppearance, type Tone } from "./appearance";
 import { Icon, type LibraryIconName } from "./icon";
 import { MOTION_DURATION, MOTION_SPRING, paintTransition, tactileActiveStyle } from "./motion";
 
@@ -39,6 +39,10 @@ export function SegmentedControl<T extends string>(props: {
 }) {
   const internal = signal<T | undefined>(props.defaultValue ?? props.options.find(item => !item.disabled)?.value);
   const selection = () => props.value ?? internal();
+  const selectedPaint = computed(() => {
+    const option = props.options.find(item => item.value === selection());
+    return surfacePaint("tab", { selected: true, disabled: props.disabled || option?.disabled, danger: option?.tone === "danger" });
+  });
   const metric = (key: string) => sizeToken("control.segmentedControl." + key);
   const large = () => props.size === "md";
   const small = () => props.size === "xs";
@@ -46,11 +50,7 @@ export function SegmentedControl<T extends string>(props: {
   const segmented = () => props.variant === "segmented";
   const border = () => segmented() ? 1 : 0;
   const pad = () => pills() ? 0 : metric(large() || (segmented() && !small()) ? "paddingMd" : "padding");
-  const trackRadius = () => {
-    if (!segmented()) return metric("radius");
-    if (small()) return sizeToken("radius.sm");
-    return sizeToken(large() ? "radius.lg" : "radius.md");
-  };
+  const trackRadius = () => small() ? sizeToken("radius.sm") : metric("radius");
   const itemHeight = () => {
     if (small()) return sizeToken("control.button.xsHeight") - 2 * (pad() + border());
     if (segmented()) {
@@ -61,9 +61,7 @@ export function SegmentedControl<T extends string>(props: {
   };
   const radius = () => {
     if (pills()) return large() ? sizeToken("radius.pill") : metric("pillSegmentRadius");
-    if (!segmented()) return metric("segmentRadius");
-    if (small()) return sizeToken("radius.xs");
-    return sizeToken(large() ? "radius.md" : "radius.sm");
+    return small() ? sizeToken("radius.xs") : metric("segmentRadius");
   };
   const frames = signal<Readonly<Record<string, { x: number; width: number }>>>({});
   const pointer = signal<ViewRef | null>(null);
@@ -128,19 +126,21 @@ export function SegmentedControl<T extends string>(props: {
       borderCurve: "continuous",
       borderWidth: border(),
       borderColor: segmented() ? token("color.border.subtle") : undefined,
-      backgroundColor: trackBg() }, props.style]}>
+      backgroundColor: trackBg() }, props.style, surfacePaint("tabBar").style]}>
     <View style={{ position: "relative", flexDirection: "row", flexWrap: props.wrap ? "wrap" : undefined, alignItems: "center",
       width: props.fill || props.wrap ? "100%" : undefined, maxWidth: props.scrollable ? undefined : "100%",
       minWidth: 0, flexGrow: props.fill || props.wrap ? 1 : 0, gap: trackGap() }}>
-      <If when={frame()}>{active => <View ref={node => pointer.set(node)} accessibilityElementsHidden
+      <If when={frame()}>{active => <View ref={node => pointer.set(node)} accessibilityElementsHidden testID="segmented-thumb"
         style={{ position: "absolute", left: active().x, top: 0, width: active().width, height: height(),
           boxSizing: "border-box", borderRadius: radius(), borderCurve: "continuous", backgroundColor: thumb(),
-          boxShadow: thumbShadow(), pointerEvents: "none" }} />}</If>
+          boxShadow: thumbShadow(), pointerEvents: "none", ...selectedPaint().style }} />}</If>
       <Each of={props.options} key={option => option.value}>{option => {
         const chosen = () => selection() === option().value;
         const disabled = () => props.disabled || option().disabled;
         const hovered = signal(false);
-        const color = () => token(disabled() ? "color.action.neutral.contentDisabled"
+        const paint = computed(() => chosen() ? selectedPaint()
+          : surfacePaint("tab", { hovered: hovered(), disabled: disabled(), danger: option().tone === "danger" }));
+        const color = () => paint().ink ?? token(disabled() ? "color.action.neutral.contentDisabled"
           : chosen() && option().tone ? ink[option().tone!]
           : chosen() && pills() ? "color.action.primary.content"
           : chosen() ? "color.content.primary"
@@ -160,7 +160,8 @@ export function SegmentedControl<T extends string>(props: {
             if (prior?.x === origin.x && prior.width === size.width) return;
             frames.update(all => ({ ...all, [option().value]: { x: origin.x, width: size.width } }));
           }}
-          hoverStyle={!disabled() && !chosen() && !pills() ? { backgroundColor: token("color.surface.subtle") } : undefined}
+          hoverStyle={!disabled() && !chosen() && !pills() && !paint().style?.backgroundColor
+            ? { backgroundColor: token("color.surface.subtle") } : undefined}
           activeStyle={disabled() ? undefined : tactileActiveStyle(0.98)}
           style={{ boxSizing: "border-box", flexDirection: "row", alignItems: "center", justifyContent: "center", height: height(),
             minWidth: 0, flexGrow: props.fill || props.wrap ? 1 : 0, flexBasis: width(), flexShrink: props.scrollable ? 0 : 1,
@@ -171,7 +172,9 @@ export function SegmentedControl<T extends string>(props: {
             backgroundColor: pills() ? chosen() ? token("color.action.primary.background") : thumb()
               : fallbackThumb() ? thumb() : "transparent",
             boxShadow: fallbackThumb() ? thumbShadow() : undefined,
-            ...paintTransition(MOTION_DURATION.fast) }}>
+            ...paintTransition(MOTION_DURATION.fast),
+            // The moving thumb owns the selected surface once its frame is known.
+            ...(!chosen() || !frame() ? paint().style : undefined) }}>
           {option().leading ?? (option().icon ? <Icon name={option().icon} size={metric(large() ? "iconSizeMd" : "iconSize")} tint={color()} /> : undefined)}
           <TextLabel size={font()} weight={chosen() ? selectedWeight() : sizeToken("type.label.md.fontWeight")}
             lineHeight={labelLine()}
@@ -182,7 +185,7 @@ export function SegmentedControl<T extends string>(props: {
               minWidth: large() ? 18 : 16,
               minHeight: large() ? 18 : 16,
               paddingHorizontal: large() ? 5 : 4,
-              borderRadius: sizeToken("radius.pill"),
+              borderRadius: sizeToken("radius.xs"), borderCurve: "continuous",
               alignItems: "center",
               justifyContent: "center",
               flexShrink: 0,

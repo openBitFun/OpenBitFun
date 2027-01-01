@@ -7,6 +7,8 @@
 
 pub mod operations;
 use crate::infrastructure::try_get_path_manager_arc;
+use openbitfun_services_integrations::review_platform::PullRequestFileDiffParams;
+use openbitfun_services_integrations::review_platform::ReviewIssueParams;
 use std::sync::Arc;
 
 pub use openbitfun_services_integrations::review_platform::{
@@ -269,7 +271,7 @@ impl ReviewPlatformService {
         repository: Option<&ReviewRepositoryLocator>,
     ) -> Result<ReviewPlatformIssueEvidence, ReviewPlatformError> {
         owner_service()?
-            .issue(
+            .issue(ReviewIssueParams {
                 platform,
                 host,
                 project_path,
@@ -277,7 +279,7 @@ impl ReviewPlatformService {
                 page,
                 per_page,
                 repository,
-            )
+            })
             .await
     }
 
@@ -336,7 +338,7 @@ impl ReviewPlatformService {
         file_page_hint: Option<u32>,
     ) -> Result<ReviewPlatformPullRequestFileDiff, ReviewPlatformError> {
         owner_service()?
-            .pull_request_file_diff(
+            .pull_request_file_diff(PullRequestFileDiffParams {
                 repository,
                 remote_id,
                 pull_request_id,
@@ -344,7 +346,7 @@ impl ReviewPlatformService {
                 expected_head_revision,
                 file_path,
                 file_page_hint,
-            )
+            })
             .await
     }
 

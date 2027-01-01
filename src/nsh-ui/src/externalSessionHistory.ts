@@ -2,7 +2,7 @@ import { batch, computed, signal, untracked } from "nsh";
 import type { ExternalTranscriptHistory } from "./api";
 import type { ComposerDraft } from "./composerDraftStore";
 import { backendConnection } from "./bridge";
-import { activeSessionKey, secondarySessionKey } from "./sessionIdentity";
+import { activeSessionKey, companionSessionKey, secondarySessionKey } from "./sessionIdentity";
 
 export const EXTERNAL_SESSION_NAMES: Readonly<Record<string, string>> = {
   codex: "Codex",
@@ -66,9 +66,11 @@ function historyFor(sessionKey: () => string | null) {
 
 const primaryHistorySlot = historyFor(activeSessionKey);
 const secondaryHistorySlot = historyFor(secondarySessionKey);
+const companionHistorySlot = historyFor(companionSessionKey);
 
 export const primaryExternalHistory = primaryHistorySlot.publicApi;
 export const secondaryExternalHistory = secondaryHistorySlot.publicApi;
+export const companionExternalHistory = companionHistorySlot.publicApi;
 
 /** Exchanges primary and secondary external-history banners in place on split swap. */
 export function swapExternalHistory(): void {

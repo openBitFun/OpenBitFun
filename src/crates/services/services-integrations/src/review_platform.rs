@@ -935,6 +935,28 @@ struct StoredReviewPlatformToken {
     updated_at: String,
 }
 
+/// Arguments of [`ReviewPlatformService::issue`].
+pub struct ReviewIssueParams<'a> {
+    pub platform: ReviewPlatformKind,
+    pub host: &'a str,
+    pub project_path: &'a str,
+    pub issue_id: &'a str,
+    pub page: Option<u32>,
+    pub per_page: Option<u32>,
+    pub repository: Option<&'a ReviewRepositoryLocator>,
+}
+
+/// Arguments of [`ReviewPlatformService::pull_request_file_diff`].
+pub struct PullRequestFileDiffParams<'a> {
+    pub repository: &'a ReviewRepositoryLocator,
+    pub remote_id: &'a str,
+    pub pull_request_id: &'a str,
+    pub expected_base_revision: &'a str,
+    pub expected_head_revision: &'a str,
+    pub file_path: &'a str,
+    pub file_page_hint: Option<u32>,
+}
+
 impl ReviewPlatformService {
     /// Creates a review-platform owner with an explicit workspace classifier.
     /// Product assembly should inject remote-aware classification here.
@@ -1368,14 +1390,17 @@ impl ReviewPlatformService {
 
     pub async fn issue(
         &self,
-        platform: ReviewPlatformKind,
-        host: &str,
-        project_path: &str,
-        issue_id: &str,
-        page: Option<u32>,
-        per_page: Option<u32>,
-        repository: Option<&ReviewRepositoryLocator>,
+        params: ReviewIssueParams<'_>,
     ) -> Result<ReviewPlatformIssueEvidence, ReviewPlatformError> {
+        let ReviewIssueParams {
+            platform,
+            host,
+            project_path,
+            issue_id,
+            page,
+            per_page,
+            repository,
+        } = params;
         let auth_tokens = self.load_stored_tokens().await?;
         let identity = ProviderIssueIdentity::new(platform, host, project_path, issue_id)?;
         let context = self
@@ -1452,14 +1477,17 @@ impl ReviewPlatformService {
 
     pub async fn pull_request_file_diff(
         &self,
-        repository: &ReviewRepositoryLocator,
-        remote_id: &str,
-        pull_request_id: &str,
-        expected_base_revision: &str,
-        expected_head_revision: &str,
-        file_path: &str,
-        file_page_hint: Option<u32>,
+        params: PullRequestFileDiffParams<'_>,
     ) -> Result<ReviewPlatformPullRequestFileDiff, ReviewPlatformError> {
+        let PullRequestFileDiffParams {
+            repository,
+            remote_id,
+            pull_request_id,
+            expected_base_revision,
+            expected_head_revision,
+            file_path,
+            file_page_hint,
+        } = params;
         let ctx = self
             .provider_context_for_repository(repository, Some(remote_id))
             .await?;

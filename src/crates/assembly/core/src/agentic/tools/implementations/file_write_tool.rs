@@ -61,6 +61,19 @@ impl Default for FileWriteTool {
     }
 }
 
+/// Arguments of [`FileWriteTool::write_success_result`].
+struct WriteSuccessResultParams<'a> {
+    logical_path: &'a str,
+    figure_uri: Option<&'a str>,
+    outcome: WriteLocalFileOutcome,
+    content_bytes: usize,
+    missing_path_fallback: bool,
+    path_format_warning: Option<&'a str>,
+    ignored_parameter_names: &'a [String],
+    plan_artifact_issues: Option<&'a [PlanArtifactIssue]>,
+    figure_rejection: Option<FigureContractRejection>,
+}
+
 impl FileWriteTool {
     pub fn new() -> Self {
         Self
@@ -198,17 +211,18 @@ impl FileWriteTool {
         }
     }
 
-    fn write_success_result(
-        logical_path: &str,
-        figure_uri: Option<&str>,
-        outcome: WriteLocalFileOutcome,
-        content_bytes: usize,
-        missing_path_fallback: bool,
-        path_format_warning: Option<&str>,
-        ignored_parameter_names: &[String],
-        plan_artifact_issues: Option<&[PlanArtifactIssue]>,
-        figure_rejection: Option<FigureContractRejection>,
-    ) -> ToolResult {
+    fn write_success_result(params: WriteSuccessResultParams<'_>) -> ToolResult {
+        let WriteSuccessResultParams {
+            logical_path,
+            figure_uri,
+            outcome,
+            content_bytes,
+            missing_path_fallback,
+            path_format_warning,
+            ignored_parameter_names,
+            plan_artifact_issues,
+            figure_rejection,
+        } = params;
         let model_path = model_figure_path(logical_path);
         let mut assistant_message = if missing_path_fallback {
             format!(
@@ -590,17 +604,17 @@ impl Tool for FileWriteTool {
         if file_already_exists
             && Self::existing_file_matches_content(context, &resolved, bytes).await?
         {
-            let mut result = Self::write_success_result(
-                &resolved.logical_path,
+            let mut result = Self::write_success_result(WriteSuccessResultParams {
+                logical_path: &resolved.logical_path,
                 figure_uri,
-                write_same_content_outcome(&resolved.logical_path),
-                bytes.len(),
+                outcome: write_same_content_outcome(&resolved.logical_path),
+                content_bytes: bytes.len(),
                 missing_path_fallback,
-                path_format_warning.as_deref(),
-                &ignored_parameter_names,
-                plan_artifact_issues.as_deref(),
+                path_format_warning: path_format_warning.as_deref(),
+                ignored_parameter_names: &ignored_parameter_names,
+                plan_artifact_issues: plan_artifact_issues.as_deref(),
                 figure_rejection,
-            );
+            });
             Self::check_figure(context, &mut result, &content).await;
             return Ok(vec![result]);
         }
@@ -649,17 +663,17 @@ impl Tool for FileWriteTool {
             .await;
         }
 
-        let mut result = Self::write_success_result(
-            &resolved.logical_path,
+        let mut result = Self::write_success_result(WriteSuccessResultParams {
+            logical_path: &resolved.logical_path,
             figure_uri,
             outcome,
-            bytes.len(),
+            content_bytes: bytes.len(),
             missing_path_fallback,
-            path_format_warning.as_deref(),
-            &ignored_parameter_names,
-            plan_artifact_issues.as_deref(),
+            path_format_warning: path_format_warning.as_deref(),
+            ignored_parameter_names: &ignored_parameter_names,
+            plan_artifact_issues: plan_artifact_issues.as_deref(),
             figure_rejection,
-        );
+        });
 
         Self::check_figure(context, &mut result, &content).await;
         Ok(vec![result])
@@ -668,7 +682,7 @@ impl Tool for FileWriteTool {
 
 #[cfg(test)]
 mod tests {
-    use super::{diagnose_plan_artifact, FileWriteTool};
+    use super::{diagnose_plan_artifact, FileWriteTool, WriteSuccessResultParams};
     use crate::agentic::tools::file_tool_guidance::{
         file_tool_guidance_message, is_file_tool_guidance_message, FILE_TOOL_GUIDANCE_PREFIX,
     };
@@ -1590,17 +1604,17 @@ mod tests {
         let content = "---\nname: Example\noverview: Overview\ntodos: []\n---\n";
         let issues = diagnose_plan_artifact(content);
 
-        let result = FileWriteTool::write_success_result(
+        let result = FileWriteTool::write_success_result(WriteSuccessResultParams {
             logical_path,
-            None,
-            super::write_file_success_outcome(logical_path, false, content),
-            content.len(),
-            false,
-            None,
-            &[],
-            Some(&issues),
-            None,
-        );
+            figure_uri: None,
+            outcome: super::write_file_success_outcome(logical_path, false, content),
+            content_bytes: content.len(),
+            missing_path_fallback: false,
+            path_format_warning: None,
+            ignored_parameter_names: &[],
+            plan_artifact_issues: Some(&issues),
+            figure_rejection: None,
+        });
         let ToolResult::Result {
             data,
             result_for_assistant,
@@ -1648,16 +1662,17 @@ mod tests {
 
         let warning = FileWriteTool::path_format_correction_warning(&resolved)
             .expect("normalization should produce a warning");
-        let result = FileWriteTool::write_success_result(
-            &resolved.logical_path,
-            None,
-            super::write_file_success_outcome(&resolved.logical_path, false, "content"),
-            "content".len(),
-            false,
-            Some(&warning),
-            &[],
-            None,
-        );
+        let result = FileWriteTool::write_success_result(WriteSuccessResultParams {
+            logical_path: &resolved.logical_path,
+            figure_uri: None,
+            outcome: super::write_file_success_outcome(&resolved.logical_path, false, "content"),
+            content_bytes: "content".len(),
+            missing_path_fallback: false,
+            path_format_warning: Some(&warning),
+            ignored_parameter_names: &[],
+            plan_artifact_issues: None,
+            figure_rejection: None,
+        });
         let ToolResult::Result {
             data,
             result_for_assistant,

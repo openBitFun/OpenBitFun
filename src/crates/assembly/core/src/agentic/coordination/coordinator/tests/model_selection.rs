@@ -375,8 +375,10 @@ fn model_pool_default_snapshot_and_subagent_inheritance_keep_intent() {
     let pool = ModelSelection::Pool {
         pool_id: "workers".into(),
     };
-    let mut defaults = AgentModelSelections::default();
-    defaults.mode = pool.clone();
+    let defaults = AgentModelSelections {
+        mode: pool.clone(),
+        ..AgentModelSelections::default()
+    };
     let mut config = SessionConfig::default();
     snapshot_normal_session_model(&mut config, &defaults).unwrap();
     assert_eq!(config.model_pool_id.as_deref(), Some("workers"));
@@ -597,15 +599,17 @@ async fn subagent_model_uses_session_choice_only_when_both_default_roles_are_uns
         )
         .await
         .unwrap();
-    let mut ai = AIConfig::default();
-    ai.models = ["chat", "main", "worker"]
-        .into_iter()
-        .map(|id| AIModelConfig {
-            id: id.into(),
-            enabled: true,
-            ..Default::default()
-        })
-        .collect();
+    let mut ai = AIConfig {
+        models: ["chat", "main", "worker"]
+            .into_iter()
+            .map(|id| AIModelConfig {
+                id: id.into(),
+                enabled: true,
+                ..Default::default()
+            })
+            .collect(),
+        ..AIConfig::default()
+    };
     for (fast, primary, expected) in [
         (None, None, "chat"),
         (None, Some("main"), "main"),

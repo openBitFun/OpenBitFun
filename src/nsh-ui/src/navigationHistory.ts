@@ -126,7 +126,9 @@ function installWebHistory(): void {
   cleanup(stop);
   effect(() => {
     const index = navIndex();
-    const scene = navHistory()[index];
+    const historyScene = navHistory()[index];
+    const currentScene = activeScene();
+    const scene = currentScene || historyScene;
     untracked(() => {
       if (browserMoves > 0) {
         browserMoves -= 1;
@@ -135,9 +137,13 @@ function installWebHistory(): void {
       }
       const url = UrlScheme.url();
       if (!url || !scene) return;
-      // A scene the user moved to is an entry of its own; an in-app back
-      // replaces the entry it leaves, so the browser never shows a stale one.
-      UrlScheme.setUrl(addressForScene(url, scene), { history: index > synced ? "push" : "replace" });
+      // A scene the user moved to is an entry of its own; an in-app back or
+      // direct scene replacement replaces the entry it leaves so the URL never drifts.
+      const historyMode = index > synced && scene === historyScene ? "push" : "replace";
+      const nextUrl = addressForScene(url, scene);
+      if (nextUrl !== url || historyMode === "push") {
+        UrlScheme.setUrl(nextUrl, { history: historyMode });
+      }
       synced = index;
     });
   });

@@ -1,6 +1,6 @@
 // Session actions (visual spec §4.5 `session.*`, ux-redesign §3.3 and §3.6):
 // the ⋯ menu a session row in All sessions and the session header share, and
-// the rename and delete dialogs it opens. One target names the session
+// the rename dialog and in-place delete confirmation. One target names the session
 // anywhere on the account: its device, workspace and id.
 //
 // Display only: every action is one backend command, routed to the device that
@@ -43,6 +43,10 @@ export interface SessionActionTarget {
   title: string;
   archived?: boolean;
   followsSource?: boolean;
+}
+
+export function sessionDeleteLabel(target: SessionActionTarget): string {
+  return tr(target.followsSource ? "sessions.externalHistoryRemove" : "common.delete");
 }
 
 const renameTarget = signal<SessionActionTarget | null>(null);
@@ -297,6 +301,7 @@ export function sessionMenuItems(
       danger: true,
       separator: true,
       confirmDelete: true,
+      confirmLabel: sessionDeleteLabel(target),
       confirmAccessibilityLabel: "session-delete-confirm",
       cancelAccessibilityLabel: "session-delete-cancel",
       accessibilityLabel: `session-menu-delete-${key}`,

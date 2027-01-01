@@ -2,7 +2,7 @@ import { computed, Scroll, Text, View } from "nsh";
 import { dateFormatterAtLocale } from "../../../shared/i18n/formatDate";
 import { createFigureWidgetReader } from "../figureReaderStore";
 import { currentLocale, tr } from "../i18n";
-import { componentAppearance, palette, radii, space, textStyle, uiFontWeight } from "../theme";
+import { componentAppearance, layout, palette, radii, space, textStyle, uiFontWeight } from "../theme";
 import { DesignSystemProvider } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import { CalendarCell, CalendarGrid } from "../../../../design-system/packages/nsh-ui/src/calendar";
 import { calendarDateKey, calendarDayAt, calendarPeriod, calendarViews as views, moveCalendarPeriod,
@@ -84,10 +84,12 @@ export function FigureCalendar(props: { figure: FigureWidget<"calendar">; showCa
     return time && minutes(time) >= from() && minutes(time) < to() ? time : undefined;
   };
 
+  // A transcript row grows with its contents. Give the inner scroll view room
+  // for the agenda, caption, controls, day label and current selection.
   return (
     <DesignSystemProvider appearance={componentAppearance()}>
     <Scroll wheelLineHeight={desktopWheelLineHeight()} testID="native-figure-calendar" smoothWheel scrollbar={true}
-      style={{ flex: 1, minHeight: 0, alignSelf: "stretch", borderRadius: radii.md, backgroundColor: figurePaint().canvas }}
+      style={{ height: AGENDA_HEIGHT + 4 * layout.touchTarget, alignSelf: "stretch", borderRadius: radii.md, backgroundColor: figurePaint().canvas }}
       contentStyle={{ gap: space.md, padding: space.sm }}>
       <If when={props.showCaption}>
         <Text style={{ ...textStyle("body"), fontWeight: uiFontWeight("600") }}>{props.figure.title}</Text>

@@ -20,6 +20,9 @@ pub mod providers;
 pub mod service;
 pub mod types;
 
+#[cfg(feature = "agent-runtime")]
+pub use service::SkinMediaTransferRequest;
+
 /// Typed settings mutations every host applies before its config-write transaction.
 pub use openbitfun_config_contracts::settings_mutations;
 

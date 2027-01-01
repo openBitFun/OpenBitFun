@@ -182,7 +182,7 @@ pub(crate) async fn run_stream_fixture_with_options(
     let unified_stream = UnboundedReceiverStream::new(rx_event).boxed();
     let cancellation_token = CancellationToken::new();
 
-    let result = tokio::time::timeout(
+    let Ok(result) = tokio::time::timeout(
         options.process_timeout,
         processor.process_stream(
             unified_stream,
@@ -197,12 +197,12 @@ pub(crate) async fn run_stream_fixture_with_options(
         ),
     )
     .await
-    .unwrap_or_else(|_| {
+    else {
         panic!(
             "stream fixture processing timed out after {:?} for provider {:?} fixture {}",
             options.process_timeout, provider, fixture_relative_path
         )
-    });
+    };
 
     let events = event_sink.drain_all().await;
 

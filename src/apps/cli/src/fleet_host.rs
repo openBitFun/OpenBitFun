@@ -44,7 +44,7 @@ use openbitfun_obp::server::{MeshAuthority, ObpBackend};
 use openbitfun_obp::EventHub;
 use openbitfun_product_domains::fleet::{
     FleetDeviceFacts, FleetDeviceRoute, FleetDeviceState, FleetDigest, FleetDigestRequest,
-    FleetHostKind, FleetRouteKind, FLEET_PROTOCOL_VERSION,
+    FleetHostKind, FleetRouteKind, FLEET_ACP, FLEET_PROTOCOL_VERSION,
 };
 use openbitfun_product_domains::remote_surface::{advertised_by, PeerHostKind};
 use serde_json::Value;
@@ -532,6 +532,44 @@ impl openbitfun_core::service::remote_connect::bot::BotFleetPort for CliBotFleet
             })
             .await
             .map_err(|error| error.into_message())
+    }
+}
+
+/// Resolve the signed-in fleet on demand. The ACP service outlives sign-out.
+pub(crate) struct CliAcpPeers;
+
+impl openbitfun_acp::FleetAcpPeers for CliAcpPeers {
+    fn self_device_id(&self) -> Option<String> {
+        current().map(|host| host.device_id().to_string())
+    }
+
+    fn devices(&self) -> Vec<openbitfun_acp::FleetAcpDevice> {
+        let Some(host) = current() else {
+            return Vec::new();
+        };
+        host.acp_peers()
+            .into_iter()
+            .map(|peer| openbitfun_acp::FleetAcpDevice {
+                id: peer.device_id,
+                name: peer.name,
+                online: peer.state == FleetDeviceState::Online,
+            })
+            .collect()
+    }
+
+    fn call<'a>(
+        &'a self,
+        device_id: &'a str,
+        args: Value,
+    ) -> FleetFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let host = current().ok_or_else(|| fleet_unavailable(FLEET_ACP))?;
+            let answer = host.call_acp(device_id, args).await?;
+            if !current().is_some_and(|active| Arc::ptr_eq(&host, &active)) {
+                return Err(fleet_unavailable(FLEET_ACP));
+            }
+            Ok(answer)
+        })
     }
 }
 

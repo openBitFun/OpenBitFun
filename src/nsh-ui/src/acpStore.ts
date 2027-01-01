@@ -1,13 +1,8 @@
 // External agents (ACP clients): the CLIs OpenBitFun can drive over the Agent
 // Client Protocol, and the stored document that configures them.
 //
-// The desktop page is a large surface — a local registry, a per-SSH-host
-// registry, install flows, requirement probes and a JSON editor. This surface
-// keeps the parts that need no remote host: the client list, the requirement
-// probe that tells a user why a client cannot run, stop/install for one client,
-// and the whole stored document (which is where a client this surface does not
-// draw is still edited). Per-connection install state is not drawn; the probe
-// and the list report this machine only.
+// Settings always target the selected device itself. The SSH workspace picker
+// reads its own probes without publishing them into device settings.
 
 import { tr } from "./i18n";
 import { computed, signal } from "nsh";
@@ -35,6 +30,9 @@ export interface AcpClient {
   readonly: boolean;
   status: string;
   permissionMode: string;
+  supportsModelSelection: boolean;
+  canClearDefaultModel: boolean;
+  defaultModelId?: string;
   toolName: string;
   sessionCount: number;
 }
@@ -52,6 +50,8 @@ export interface AcpRequirement {
 export interface AcpProbe {
   presetName: string;
   cliInstallable: boolean;
+  /** Minimum CLI version, supplied only when the host detects an outdated tool. */
+  readonly updateRequired?: string;
   id: string;
   tool: AcpRequirement | null;
   adapter: AcpRequirement | null;
@@ -99,6 +99,7 @@ function readClient(entry: unknown): AcpClient | null {
   const record = entry as Record<string, unknown>;
   const id = readString(record, ["id", "clientId", "client_id"]);
   if (!id) return null;
+  const subagent = record.subagent as { defaultModelId?: unknown } | null;
   return {
     id,
     name: readString(record, ["name", "displayName", "display_name"]) || id,
@@ -108,6 +109,9 @@ function readClient(entry: unknown): AcpClient | null {
     readonly: record.readonly === true,
     status: readString(record, ["status"]) || "stopped",
     permissionMode: readString(record, ["permissionMode", "permission_mode"]),
+    supportsModelSelection: record.supportsModelSelection === true,
+    canClearDefaultModel: record.canClearDefaultModel === true,
+    defaultModelId: typeof subagent?.defaultModelId === "string" ? subagent.defaultModelId : undefined,
     toolName: readString(record, ["toolName", "tool_name"]),
     sessionCount: typeof record.sessionCount === "number" ? record.sessionCount : 0,
   };
@@ -134,11 +138,27 @@ function readProbe(entry: unknown): AcpProbe | null {
     id,
     presetName: readString(record, ["presetName"]),
     cliInstallable: record.cliInstallable === true,
+    updateRequired: readString(record, ["updateRequired"]) || undefined,
     tool: readRequirement(record.tool),
     adapter: readRequirement(record.adapter),
     runnable: record.runnable === true,
     notes: Array.isArray(record.notes) ? record.notes.filter(value => typeof value === "string") : [],
   };
+}
+
+/** The host treats missing/blank connection ids as device-local probes. */
+export async function probeSshAcpClients(deviceId: string, remoteConnectionId: string, forceRefresh: boolean) {
+  if (!deviceId || !remoteConnectionId.trim()) throw new Error(tr("sessions.sshAcpDisconnected"));
+  const rows = await invokeCommand<unknown>("probe_acp_client_requirements", {
+    remoteConnectionId, forceRefresh,
+  }, { target: deviceId });
+  if (!Array.isArray(rows)) throw new Error(tr("sessions.mentionAcpFailed"));
+  return rows.map(readProbe).filter((probe): probe is AcpProbe => probe !== null);
+}
+
+export async function installSshAcpClient(deviceId: string, remoteConnectionId: string, clientId: string) {
+  if (!deviceId || !remoteConnectionId.trim()) throw new Error(tr("sessions.sshAcpDisconnected"));
+  await invokeSettingsMutation("install_acp_client_cli", { remoteConnectionId, clientId }, { target: deviceId });
 }
 
 /** The settings page is keyed by device. Re-read on every visit. */
@@ -238,16 +258,25 @@ export const ACP_PERMISSION_MODES = ["ask", "allow_once", "reject_once"] as cons
  * client list. A host without the command says it needs an update; the JSON
  * editor below stays available for it.
  */
-export async function setAcpPermissionMode(clientId: string, mode: string): Promise<void> {
-  if (acpBusy()) return;
-  const device = deviceContext();
+export function setAcpPermissionMode(clientId: string, mode: string): Promise<void> {
+  return updateAcpClient(deviceContext(), clientId, { permissionMode: mode });
+}
+
+export function setAcpDefaultModel(device: string, clientId: string, modelId: string | null): Promise<void> {
+  return updateAcpClient(device, clientId, { modelId });
+}
+
+async function updateAcpClient(
+  device: string, clientId: string, change: { permissionMode: string } | { modelId: string | null },
+): Promise<void> {
+  if (acpBusy() || device !== deviceContext()) return;
   acpBusy.set(clientId);
   acpNotice.set("");
   try {
-    await invokeSettingsMutation("set_acp_client_permission_mode", {
-      clientId,
-      permissionMode: mode,
-    }, { target: device });
+    await invokeSettingsMutation(
+      "modelId" in change ? "set_acp_client_default_model" : "set_acp_client_permission_mode",
+      { clientId, ...change }, { target: device },
+    );
     if (device !== deviceContext()) return;
     await loadAcpClients();
     if (device !== deviceContext()) return;
@@ -333,7 +362,15 @@ export async function stopAcpClient(clientId: string): Promise<void> {
 
 /** Installs one client's CLI through the host's package manager. */
 export async function installAcpClient(clientId: string): Promise<void> {
-  await clientAction("install_acp_client_cli", clientId, tr("settings.acp.installed"));
+  const label = tr(acpProbes()[clientId]?.updateRequired ? "settings.acp.updated" : "settings.acp.installed");
+  await clientAction("install_acp_client_cli", clientId, label);
+}
+
+function requiredCliUpdate(probe?: AcpProbe): string {
+  if (!probe?.updateRequired) return "";
+  return tr("settings.acp.updateRequired", {
+    name: probe.tool?.name || probe.presetName || probe.id, version: probe.updateRequired,
+  });
 }
 
 function missingRequirements(probe: AcpProbe): string[] {
@@ -345,10 +382,12 @@ function missingRequirements(probe: AcpProbe): string[] {
 
 /** The one-line state a row shows: a running client, or why it cannot run. */
 export function acpRowStatus(client: AcpClient): string {
+  const probe = acpProbes()[client.id];
+  const update = requiredCliUpdate(probe);
+  if (update) return update;
   if (client.status === "running") return tr("common.running");
   if (client.status === "starting") return tr("settings.acp.starting");
   if (client.status === "failed" || client.status === "error") return tr("settings.acp.unavailable");
-  const probe = acpProbes()[client.id];
   if (!probe) return !client.enabled ? tr("common.disabled") : client.command ? tr("common.enabled") : tr("settings.acp.noCommand");
   if (probe.runnable) return tr(client.enabled ? "settings.acp.ready" : "common.disabled");
   const missing = missingRequirements(probe);
@@ -359,6 +398,8 @@ export function acpRowStatus(client: AcpClient): string {
 
 /** The one-line availability hint for an unconfigured preset. */
 export function acpPresetStatus(probe: AcpProbe): string {
+  const update = requiredCliUpdate(probe);
+  if (update) return update;
   if (probe.runnable) return tr("settings.acp.presetReady");
   const missing = missingRequirements(probe);
   return missing.length > 0 ? tr("settings.acp.missing", { name: missing.join(", ") }) : "";

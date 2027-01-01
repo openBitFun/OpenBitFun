@@ -26,9 +26,11 @@ fn value(dictionary: &Dictionary, key: &str) -> Option<CFTypeRef> {
 }
 fn number(dictionary: &Dictionary, key: &str) -> Option<f64> {
     let value = value(dictionary, key)?;
+    // SAFETY: the value is non-null and the dictionary it was read from keeps it alive.
     if unsafe { CFGetTypeID(value) } != CFNumber::type_id() {
         return None;
     }
+    // SAFETY: the type ID above matched `CFNumber`; the get rule retains the value.
     unsafe { CFNumber::wrap_under_get_rule(value.cast()) }.to_f64()
 }
 
@@ -42,20 +44,24 @@ pub(super) fn list_windows() -> OpenBitFunResult<Vec<AppWindowInfo>> {
     }
     // Include off-screen/minimized windows so include_hidden refers to an
     // application's hidden state rather than whichever Space is visible.
+    // SAFETY: takes plain option values and returns null or a +1 array, which is checked below.
     let raw = unsafe { CGWindowListCopyWindowInfo(16, 0) };
     if raw.is_null() {
         return Err(OpenBitFunError::tool(
             "APP_DISCOVERY_UNAVAILABLE: WindowServer application inventory is unavailable",
         ));
     }
+    // SAFETY: `raw` is the non-null +1 array from the copy; the wrapper becomes its only owner.
     let windows: CFArray<CFTypeRef> = unsafe { CFArray::wrap_under_create_rule(raw) };
     let mut targets = Vec::new();
     // Many windows share a process; resolve each process's bundle id once.
     let mut bundle_ids = std::collections::HashMap::<i32, Option<String>>::new();
     for window in windows.iter() {
+        // SAFETY: the array keeps this entry alive during the iteration.
         if unsafe { CFGetTypeID(*window) } != Dictionary::type_id() {
             continue;
         }
+        // SAFETY: the type ID above matched a dictionary; the get rule retains it.
         let window = unsafe { Dictionary::wrap_under_get_rule((*window).cast()) };
         if number(&window, "kCGWindowLayer") != Some(0.0) {
             continue;
@@ -63,9 +69,11 @@ pub(super) fn list_windows() -> OpenBitFunResult<Vec<AppWindowInfo>> {
         let Some(bounds) = value(&window, "kCGWindowBounds") else {
             continue;
         };
+        // SAFETY: the value is non-null and the dictionary it was read from keeps it alive.
         if unsafe { CFGetTypeID(bounds) } != Dictionary::type_id() {
             continue;
         }
+        // SAFETY: the type ID above matched a dictionary; the get rule retains it.
         let bounds = unsafe { Dictionary::wrap_under_get_rule(bounds.cast()) };
         let (Some(width), Some(height)) = (
             number(&bounds, "Width").filter(|width| *width > 0.0),
@@ -85,7 +93,11 @@ pub(super) fn list_windows() -> OpenBitFunResult<Vec<AppWindowInfo>> {
             };
             let string = |key: &str| {
                 value(&window, key)
+                    // SAFETY: the value is non-null and the dictionary it was read from keeps it
+                    // alive.
                     .filter(|value| unsafe { CFGetTypeID(*value) } == CFString::type_id())
+                    // SAFETY: the filter only lets `CFString` values through; the get rule retains
+                    // it while it is copied.
                     .map(|value| unsafe { CFString::wrap_under_get_rule(value.cast()) }.to_string())
             };
             let bundle_id = bundle_ids
@@ -99,6 +111,7 @@ pub(super) fn list_windows() -> OpenBitFunResult<Vec<AppWindowInfo>> {
             // WindowServer omits kCGWindowIsOnscreen for windows that are not
             // on screen, so an absent key is an explicit off-screen fact.
             let is_on_screen = value(&window, "kCGWindowIsOnscreen")
+                // SAFETY: the value is non-null and the dictionary it was read from keeps it alive.
                 .filter(|value| unsafe { CFGetTypeID(*value) } == CFBoolean::type_id())
                 // SAFETY: the value is borrowed from the live window dictionary
                 // and was just checked to be a CFBoolean.

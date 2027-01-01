@@ -73,7 +73,8 @@ export const modelSettingsReadError = signal("");
 export const modelSettingsNotice = signal("");
 
 export interface ConnectionTestOutcome {
-  status: "idle" | "testing" | "success" | "error";
+  status: "idle" | "testing" | "success" | "partial" | "error";
+  retryImage?: boolean;
   success?: boolean;
   message?: string;
   responseTimeMs?: number;

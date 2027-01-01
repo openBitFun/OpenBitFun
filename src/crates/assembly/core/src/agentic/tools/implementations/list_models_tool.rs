@@ -54,9 +54,7 @@ fn fuzzy_match_score(term: &str, field: &str) -> Option<usize> {
     let mut next_index = 0;
     let mut gaps = 0;
     for character in term.chars() {
-        let Some(found) = field[next_index..].find(character) else {
-            return None;
-        };
+        let found = field[next_index..].find(character)?;
         gaps += found;
         next_index += found + character.len_utf8();
     }
@@ -314,18 +312,20 @@ mod tests {
     }
 
     fn configured_models() -> AIConfig {
-        let mut config = AIConfig::default();
-        config.models = vec![
-            model("main-gpt", "openai", "gpt-5-mini", "OpenAI", true),
-            model(
-                "claude-fast",
-                "anthropic",
-                "claude-3-7-sonnet",
-                "Anthropic",
-                true,
-            ),
-            model("disabled-gpt", "openai", "gpt-5", "OpenAI", false),
-        ];
+        let mut config = AIConfig {
+            models: vec![
+                model("main-gpt", "openai", "gpt-5-mini", "OpenAI", true),
+                model(
+                    "claude-fast",
+                    "anthropic",
+                    "claude-3-7-sonnet",
+                    "Anthropic",
+                    true,
+                ),
+                model("disabled-gpt", "openai", "gpt-5", "OpenAI", false),
+            ],
+            ..AIConfig::default()
+        };
         config.default_models.primary = Some("main-gpt".to_string());
         config.default_models.fast = Some("claude-fast".to_string());
         config

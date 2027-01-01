@@ -1,11 +1,14 @@
 //! ACP client management and ACP flow-session HostInvoke handlers for CLI Peer Host.
 
+use openbitfun_acp::client::{AdmitDialogTurnParams, PromptAgentStreamParams};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use openbitfun_acp::client::{
-    AcpClientPermissionMode, AcpClientStreamEvent, SetAcpSessionConfigOptionRequest,
-    SetAcpSessionModelRequest, SubmitAcpPermissionResponseRequest,
+    AcpClientPermissionMode, AcpClientStreamEvent, GetAcpClientsRequest,
+    GetAcpDelegationModelsRequest, SetAcpClientDefaultModelRequest,
+    SetAcpSessionConfigOptionRequest, SetAcpSessionModelRequest,
+    SubmitAcpPermissionResponseRequest,
 };
 use openbitfun_acp::AcpClientService;
 use openbitfun_core::agentic::image_analysis::ImageContextData;
@@ -39,6 +42,7 @@ struct AcpWorkspaceScope {
 
 impl AcpWorkspaceScope {
     async fn from_workspace(workspace: WorkspaceInfo) -> Result<Self, String> {
+        let remote_connection_id = AcpClientService::workspace_connection(&workspace)?;
         let session_storage_path =
             openbitfun_core::agentic::session::CoreSessionStorePort::default()
                 .resolve_workspace_storage(&workspace.id)
@@ -51,7 +55,7 @@ impl AcpWorkspaceScope {
             .and_then(|host| host.as_str())
             .map(str::to_string);
         Ok(Self {
-            remote_connection_id: workspace.remote_ssh_connection_id().map(str::to_string),
+            remote_connection_id,
             remote_ssh_host,
             workspace_path: workspace.root_path.to_string_lossy().into_owned(),
             workspace_id: workspace.id,
@@ -102,11 +106,12 @@ async fn resolve_optional_acp_workspace_scope(
     remote_connection_id: Option<&str>,
     remote_ssh_host: Option<&str>,
 ) -> Result<Option<AcpWorkspaceScope>, String> {
-    let has_id = workspace_id.map(str::trim).is_some_and(|id| !id.is_empty());
-    let has_path = workspace_path
-        .map(str::trim)
-        .is_some_and(|path| !path.is_empty());
-    if !has_id && !has_path {
+    if !AcpClientService::has_workspace_reference(
+        workspace_id,
+        workspace_path,
+        remote_connection_id,
+        remote_ssh_host,
+    ) {
         return Ok(None);
     }
     resolve_acp_workspace_scope(
@@ -190,7 +195,7 @@ struct CreateAcpFlowSessionRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StartAcpDialogTurnRequest {
+pub(crate) struct StartAcpDialogTurnRequest {
     session_id: String,
     client_id: String,
     user_input: String,
@@ -299,10 +304,45 @@ pub(crate) async fn initialize_acp_clients() -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-pub(crate) async fn get_acp_clients() -> Result<Value, String> {
+pub(crate) async fn get_acp_clients(state: &PeerHostState, args: &Value) -> Result<Value, String> {
+    let request =
+        serde_json::from_value::<Option<GetAcpClientsRequest>>(request_value(args).clone())
+            .map_err(|e| format!("Invalid ACP client listing request: {e}"))?
+            .unwrap_or_default();
     let service = acp_service().await?;
-    let clients = service.list_clients().await.map_err(|e| e.to_string())?;
+    let connection = AcpClientService::catalog_connection(
+        &state.workspace_service,
+        request.workspace_id.as_deref(),
+        None,
+        None,
+    )
+    .await?;
+    let clients = service
+        .client_listing_in_workspace(request, connection.as_deref())
+        .await
+        .map_err(|e| e.to_string())?;
     serde_json::to_value(clients).map_err(|e| format!("Failed to serialize ACP clients: {e}"))
+}
+
+pub(crate) async fn get_acp_delegation_models(
+    state: &PeerHostState,
+    args: &Value,
+) -> Result<Value, String> {
+    let request: GetAcpDelegationModelsRequest =
+        serde_json::from_value(request_value(args).clone())
+            .map_err(|e| format!("Invalid ACP delegation models request: {e}"))?;
+    let (workspace_path, connection) = request.workspace_scope(&state.workspace_service).await?;
+    let models = acp_service()
+        .await?
+        .delegation_models_in_workspace(
+            &request.client_id,
+            workspace_path.as_deref(),
+            connection.as_deref(),
+            request.model_id.as_deref(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(models).map_err(|e| format!("Failed to serialize ACP models: {e}"))
 }
 
 pub(crate) async fn probe_acp_client_requirements(args: &Value) -> Result<Value, String> {
@@ -358,6 +398,18 @@ pub(crate) async fn stop_acp_client(args: &Value) -> Result<Value, String> {
         .map_err(|e| format!("Invalid ACP client request: {e}"))?;
     service
         .stop_client(&request.client_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Value::Null)
+}
+
+pub(crate) async fn set_acp_client_default_model(args: &Value) -> Result<Value, String> {
+    let request: SetAcpClientDefaultModelRequest =
+        serde_json::from_value(request_value(args).clone())
+            .map_err(|e| format!("Invalid ACP default model request: {e}"))?;
+    acp_service()
+        .await?
+        .set_client_default_model(&request.client_id, request.model_id.as_deref())
         .await
         .map_err(|e| e.to_string())?;
     Ok(Value::Null)
@@ -542,15 +594,15 @@ pub(crate) async fn dispatch_acp_dialog_turn(
     }
 
     let Some(start) = service
-        .admit_dialog_turn(
-            &session_id,
-            &turn_id,
-            &request.client_id,
-            &user_input,
-            &original_user_input,
-            user_metadata,
-            session_storage_path.as_deref(),
-        )
+        .admit_dialog_turn(AdmitDialogTurnParams {
+            session: &session_id,
+            turn: &turn_id,
+            client: &request.client_id,
+            input: &user_input,
+            original_input: &original_user_input,
+            metadata: user_metadata,
+            storage: session_storage_path.as_deref(),
+        })
         .await?
     else {
         return Ok(Value::Null);
@@ -569,14 +621,16 @@ pub(crate) async fn dispatch_acp_dialog_turn(
         let mut terminal = None;
         let result = service
             .prompt_agent_stream(
-                &request.client_id,
-                request.user_input,
-                workspace_path,
-                remote_connection_id,
-                request.session_id.clone(),
-                Some(&turn_id),
-                session_storage_path.clone(),
-                request.timeout_seconds,
+                PromptAgentStreamParams {
+                    client_id: &request.client_id,
+                    prompt: request.user_input,
+                    workspace_path,
+                    remote_connection_id,
+                    openbitfun_session_id: request.session_id.clone(),
+                    admitted_turn: Some(&turn_id),
+                    session_storage_path: session_storage_path.clone(),
+                    timeout_seconds: request.timeout_seconds,
+                },
                 |event| {
                     match event {
                         AcpClientStreamEvent::ModelRoundStarted {
@@ -698,7 +752,8 @@ pub(crate) async fn dispatch_acp_dialog_turn(
                                 }),
                             )?;
                         }
-                        AcpClientStreamEvent::ConfigOptionsUpdated(_) => {
+                        AcpClientStreamEvent::ConfigOptionsUpdated(_)
+                        | AcpClientStreamEvent::CurrentModeUpdated(_) => {
                             emitter.emit(
                                 "agentic://acp-session-options-changed",
                                 json!({

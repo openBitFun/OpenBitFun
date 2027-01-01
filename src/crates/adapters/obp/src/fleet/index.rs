@@ -47,7 +47,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 
 use openbitfun_product_domains::fleet::*;
-use openbitfun_product_domains::remote_surface::FleetEntity;
+use openbitfun_product_domains::remote_surface::{FleetEntity, PeerHostCapability};
 
 use super::sync::{FleetPeerLinkInfo, FleetPeerPresence};
 use super::FleetEventSink;
@@ -309,6 +309,30 @@ impl FleetIndex {
             .devices
             .get(device_id)
             .map(|entry| entry.facts(device_id))
+    }
+
+    /// A cached capability can identify an offline peer, but never authorizes
+    /// a call after reconnect. Wait for the new link's hello first.
+    pub(super) fn runtime_peer(
+        &self,
+        device_id: &str,
+        capability: PeerHostCapability,
+    ) -> Option<FleetDeviceFacts> {
+        let state = self.lock();
+        let entry = state.devices.get(device_id)?;
+        if entry.is_self || !matches!(entry.host_kind, FleetHostKind::Desktop | FleetHostKind::Cli)
+        {
+            return None;
+        }
+        let facts = entry.facts(device_id);
+        if facts.state == FleetDeviceState::Online && entry.link.is_none() {
+            return None;
+        }
+        facts
+            .host_capabilities
+            .iter()
+            .any(|key| key == capability.key())
+            .then_some(facts)
     }
 
     pub(crate) fn expire_update_restarts(&self, now_ms: u64) {

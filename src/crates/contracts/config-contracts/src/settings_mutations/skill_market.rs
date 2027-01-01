@@ -101,7 +101,7 @@ pub struct SetSkillMarketSourcesRequest {
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum SkillMarketSaveResult {
-    Saved { settings: SkillMarketSettings },
+    Saved { settings: Box<SkillMarketSettings> },
     Conflict,
     InvalidUrl { index: usize },
     InvalidProvider { index: usize },

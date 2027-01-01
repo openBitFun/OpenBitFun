@@ -2,9 +2,9 @@ import {
   Overlay, Scroll, Text, View, computed, effect, keymap, safeArea, signal, untracked, windowSize,
   type Align, type Bounds, type JSX, type KeyEvent, type Placement, type Point, type ViewRef, type ViewStyle,
 } from "nsh";
-import { focusPaint, lineBoxHeight, selectedRowFontWeight, sizeToken, space, token, uiFontWeight, useAppearance, type UiAppearance } from "./appearance";
+import { focusPaint, lineBoxHeight, selectedRowFontWeight, sizeToken, space, SurfaceInk, surfacePaint, token, uiFontWeight, useAppearance, type UiAppearance } from "./appearance";
 import { Icon, type LibraryIconName } from "./icon";
-import { MenuConfirmItem, MenuItem, MenuList, MenuSection, MenuSeparator } from "./menu";
+import { MenuConfirmItem, MenuItem, MenuList, MenuSection, MenuSeparator, popupRowInk } from "./menu";
 import {
   MOTION_DURATION, SlidingRowHighlight, createRowMetrics,
   popoverOrigin, popupMenuTransform, pressTransition, tactileActiveStyle,
@@ -90,7 +90,7 @@ export function ListRowContent(props: ListRowContentProps) {
             when={Boolean(props.leading)}
             else={
               <Icon name={props.icon} size={menuSize("itemIconSize")}
-                tint={props.iconColor ?? token("color.content.muted")} />
+                tint={popupRowInk() ?? props.iconColor ?? token("color.content.muted")} />
             }
           >
             {props.leading}
@@ -100,7 +100,7 @@ export function ListRowContent(props: ListRowContentProps) {
       <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 2 }}>
         <Text
           style={{
-            color: props.titleColor ?? token("color.content.primary"),
+            color: popupRowInk() ?? props.titleColor ?? token("color.content.primary"),
             fontSize: textSize(13),
             fontWeight: uiFontWeight(props.titleWeight ?? "400"),
             lineHeight: lineHeight(),
@@ -114,7 +114,7 @@ export function ListRowContent(props: ListRowContentProps) {
           {sub => (
             <Text
               style={{
-                color: token("color.content.muted"),
+                color: popupRowInk() ?? token("color.content.muted"),
                 fontSize: textSize(12),
                 lineHeight: textLineHeight(12, 1.35),
                 fontVariant: ["tabular-nums"],
@@ -329,14 +329,15 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
   const isPillRow = (item: DropdownMenuItem | null | undefined) => pillMenu() && !item?.hint;
 
   const surfaceStyle = (): ViewStyle => {
+    const frame = menuSurfaceStyle();
     if (props.sheet) {
       return {
-        ...menuSurfaceStyle(),
+        ...frame,
         width: "100%",
         maxWidth: "100%",
         maxHeight: props.maxHeight,
-        borderTopLeftRadius: sizeToken("radius.2xl"),
-        borderTopRightRadius: sizeToken("radius.2xl"),
+        borderTopLeftRadius: surfacePaint("menu").style?.borderRadius ?? sizeToken("radius.2xl"),
+        borderTopRightRadius: surfacePaint("menu").style?.borderRadius ?? sizeToken("radius.2xl"),
         borderBottomLeftRadius: 0,
         borderBottomRightRadius: 0,
         borderBottomWidth: 0,
@@ -349,8 +350,8 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
       };
     }
     return {
-      ...menuSurfaceStyle(),
-      ...(pillMenu() ? { borderRadius: sizeToken("radius.xl") + space(1) } : {}),
+      ...frame,
+      ...(pillMenu() ? { borderRadius: surfacePaint("menu").style?.borderRadius ?? sizeToken("radius.xl") + space(1) } : {}),
       ...popoverWidth(),
       maxHeight: props.maxHeight,
       padding: menuSize("surfacePadding"),
@@ -361,15 +362,17 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
 
   return (
     <MenuList
+      testID={props.onBack ? "dropdown-submenu-surface" : "dropdown-menu-surface"}
       ref={node => { menuRef = node; node?.focus(); }}
       focusable={true}
-      accessibilityActiveDescendant={activeDescendant()}
+      accessibilityActiveDescendant={confirmingId() === null ? activeDescendant() : null}
       onKeyDown={typeahead}
       onLayout={props.onSheetHeight ? event => {
         if (event.bounds.size.height > 0) props.onSheetHeight?.(event.bounds.size.height);
       } : undefined}
       style={[surfaceStyle()]}
     >
+      <SurfaceInk.Provider value={() => surfacePaint("menu").ink}>
       <If when={Boolean(props.sheet)}>
         <View
           {...(props.sheetMotion?.panHandlers ?? {})}
@@ -407,6 +410,7 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
               activeRect={activeHighlightRect}
               instant={props.instantMotion}
               backgroundColor={() => (activeItem()?.danger ? token("color.status.danger.surface") : listRowHoverBg())}
+              style={surfacePaint("menuItem", { hovered: true, danger: activeItem()?.danger, selected: activeItem()?.active }).style}
               radius={isPillRow(activeItem()) ? sizeToken("radius.pill") : menuSize("itemRadius")}
             />
           </If>
@@ -414,14 +418,20 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
             {item => (
               <View
                 onLayout={props.sheet ? undefined : event => metrics.update(item().id, { wrapY: event.bounds.origin.y })}
-                style={{ gap: menuSize("rowGap") }}
+                style={{ gap: menuSize("rowGap"), display: item().confirmDelete ? "grid" : undefined }}
               >
                 <If when={item().separator}><MenuSeparator /></If>
                 <If when={item().header && item().label}><MenuSection label={item().label} /></If>
                 <If when={!item().header && Boolean(item().label)}>
-                  <If
-                    when={Boolean(item().confirmDelete && confirmingId() === item().id)}
-                    else={
+                  {() => {
+                    const confirming = () => confirmingId() === item().id;
+                    // Both states size the same grid cell. A separator, if present, takes the first row.
+                    const cellStyle = (visible: boolean): ViewStyle | undefined => item().confirmDelete ? {
+                      gridColumn: 1,
+                      gridRow: item().separator ? 2 : 1,
+                      visibility: visible ? undefined : "hidden",
+                    } : undefined;
+                    return <>
                       <MenuItem
                         ref={node => {
                           const id = item().id;
@@ -438,6 +448,9 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
                         focusable={false}
                         hoverable={false}
                         disabled={item().disabled}
+                        danger={item().danger}
+                        highlighted={activeItem()?.id === item().id}
+                        sliding={!!activeHighlightRect()}
                         tooltip={item().tooltip && !props.compactItemHeight ? props.renderTooltip?.(item().tooltip!) ?? item().tooltip : undefined}
                         label={item().accessibilityLabel ?? item().label}
                         accessibilityHint={item().tooltip}
@@ -446,6 +459,7 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
                         onMouseEnter={props.sheet ? undefined : () => { if (!item().disabled && confirmingId() === null && !props.expandedId) highlight(item().id); }}
                         onPress={() => activate(item())}
                         style={{
+                          ...cellStyle(!confirming()),
                           minHeight: props.compactItemHeight ?? menuSize("itemHeight"),
                           flexDirection: "row",
                           alignItems: "center",
@@ -488,7 +502,7 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
                                     <Text
                                       style={{
                                         maxWidth: 120,
-                                        color: token("color.content.muted"),
+                                        color: popupRowInk() ?? token("color.content.muted"),
                                         fontSize: textSize(12),
                                         lineHeight: textLineHeight(12, 1.3),
                                         numberOfLines: 1,
@@ -516,7 +530,7 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
                                           {part => (
                                             <Text
                                               style={{
-                                                color: token("color.content.muted"),
+                                                color: popupRowInk() ?? token("color.content.muted"),
                                                 fontSize: textSize(12),
                                                 fontVariant: ["tabular-nums"],
                                                 lineHeight: textLineHeight(12, 1.3),
@@ -533,35 +547,40 @@ function AnchoredMenuList(props: Pick<DropdownMenuProps, "compactItemHeight" | "
                                 <If when={Boolean(item().active) || reserveCheck()}>
                                   <View style={{ width: 13 }}>
                                     <If when={item().active}>
-                                      <Icon name="check" size={13} tint={token("color.accent.default")} />
+                                      <Icon name="check" size={13} tint={popupRowInk() ?? token("color.accent.default")} />
                                     </If>
                                   </View>
                                 </If>
                                 <If when={Boolean(item().submenu?.length)}>
-                                  <Icon name="chevron-right" size={14} tint={token("color.content.secondary")} />
+                                  <Icon name="chevron-right" size={14} tint={popupRowInk() ?? token("color.content.secondary")} />
                                 </If>
                               </>
                             ) : undefined
                           }
                         />
                       </MenuItem>
-                    }
-                  >
-                    <MenuConfirmItem label={item().id + "-inline-confirm"} compact={Boolean(props.compactItemHeight)}
-                      minHeight={props.compactItemHeight}
-                      cancelLabel={props.confirmationLabels.cancel} confirmLabel={item().confirmLabel ?? props.confirmationLabels.confirm}
-                      cancelAccessibilityLabel={item().cancelAccessibilityLabel ?? item().id + "-cancel"}
-                      confirmAccessibilityLabel={item().confirmAccessibilityLabel ?? item().id + "-confirm"}
-                      confirmTestID={item().confirmTestID}
-                      onCancel={() => props.onConfirmingChange(null)}
-                      onConfirm={() => { props.onClose(); item().onSelect?.(); }} />
-                  </If>
+                      <If when={item().confirmDelete}>
+                        <View style={{ ...cellStyle(confirming()), justifyContent: "center" }}>
+                          <MenuConfirmItem label={item().id + "-inline-confirm"} compact={Boolean(props.compactItemHeight)}
+                            active={confirming()}
+                            minHeight={props.compactItemHeight}
+                            cancelLabel={props.confirmationLabels.cancel} confirmLabel={item().confirmLabel ?? props.confirmationLabels.confirm}
+                            cancelAccessibilityLabel={item().cancelAccessibilityLabel ?? item().id + "-cancel"}
+                            confirmAccessibilityLabel={item().confirmAccessibilityLabel ?? item().id + "-confirm"}
+                            confirmTestID={item().confirmTestID}
+                            onCancel={() => props.onConfirmingChange(null)}
+                            onConfirm={() => { props.onClose(); item().onSelect?.(); }} />
+                        </View>
+                      </If>
+                    </>;
+                  }}
                 </If>
               </View>
             )}
           </Each>
         </View>
       </Scroll>
+      </SurfaceInk.Provider>
     </MenuList>
   );
 }

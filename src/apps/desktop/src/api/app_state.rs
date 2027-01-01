@@ -143,6 +143,7 @@ impl AppState {
                 })?,
         );
         if let Some(acp_service) = acp_client_service.as_ref() {
+            acp_service.set_fleet_peers(Arc::new(crate::fleet::DesktopAcpPeers));
             let weak_acp = Arc::downgrade(acp_service);
             openbitfun_core::product_runtime::register_external_session_execution_probe(Arc::new(
                 move |session_id| {

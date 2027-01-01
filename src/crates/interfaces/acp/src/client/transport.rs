@@ -1,5 +1,5 @@
 use agent_client_protocol::{
-    Agent, Channel, ConnectTo, ConnectionTo, Error, JsonRpcNotification, Role,
+    jsonrpcmsg, Agent, Channel, ConnectTo, ConnectionTo, Error, JsonRpcNotification, Role,
 };
 use futures::channel::{mpsc, oneshot};
 use futures::future::BoxFuture;
@@ -54,6 +54,9 @@ impl<R: Role, T: ConnectTo<R>> ConnectTo<R> for AcpTransport<T> {
         };
         let forward_incoming = async move {
             while let Some(message) = rx.next().await {
+                if is_vendor_extension_notification(&message) {
+                    continue;
+                }
                 incoming_tx
                     .unbounded_send(message)
                     .map_err(Error::into_internal_error)?;
@@ -90,5 +93,67 @@ impl<R: Role, T: ConnectTo<R>> ConnectTo<R> for AcpTransport<T> {
             },
             task.boxed(),
         )
+    }
+}
+
+/// Ignore incoming ACP vendor-extension notifications (`_*`, no JSON-RPC id),
+/// such as Grok Build's `_x.ai/*` status updates. ACP 0.12 otherwise sends back
+/// a `Method not found` error response with `id: null`.
+fn is_vendor_extension_notification(message: &Result<jsonrpcmsg::Message, Error>) -> bool {
+    matches!(
+        message,
+        Ok(jsonrpcmsg::Message::Request(request))
+            if request.id.is_none() && request.method.starts_with('_')
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_vendor_extension_notification;
+    use agent_client_protocol::{jsonrpcmsg, Error};
+    use serde_json::json;
+
+    fn parse(value: serde_json::Value) -> Result<jsonrpcmsg::Message, Error> {
+        serde_json::from_value(value).map_err(Error::into_internal_error)
+    }
+
+    #[test]
+    fn filters_only_incoming_vendor_extension_notifications() {
+        assert!(is_vendor_extension_notification(&parse(json!({
+            "jsonrpc": "2.0",
+            "method": "_x.ai/settings/update",
+            "params": { "dock_enabled": true }
+        }))));
+        assert!(is_vendor_extension_notification(&parse(json!({
+            "jsonrpc": "2.0",
+            "method": "_x.ai/session_notification",
+            "params": { "sessionId": "s-1" }
+        }))));
+
+        // Standard ACP notifications must pass through.
+        assert!(!is_vendor_extension_notification(&parse(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "s-1" }
+        }))));
+        // Incoming requests with an id must pass through even if prefixed with `_`.
+        assert!(!is_vendor_extension_notification(&parse(json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "_x.ai/custom_request",
+            "params": {}
+        }))));
+        assert!(!is_vendor_extension_notification(&parse(json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "session/request_permission",
+            "params": {}
+        }))));
+        // JSON-RPC responses must pass through.
+        assert!(!is_vendor_extension_notification(&parse(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "protocolVersion": 1 }
+        }))));
     }
 }

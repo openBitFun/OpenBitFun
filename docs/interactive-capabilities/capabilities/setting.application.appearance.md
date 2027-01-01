@@ -11,9 +11,9 @@ title_en: "Appearance"
 
 > 设置 / Setting
 
-自由切换跟随系统与 9 套内置主题，并定制全局界面字号、左侧导航栏固定项、对话内容宽度与会话侧边面板布局。
+让 Claw 根据描述创建并应用皮肤，为菜单、选择器、标签页等控件单独设置颜色和形状，定制会话与两侧栏的背景、花纹和动效。也可选择跟随系统或 9 套内置主题，调整字号、导航栏固定项、对话宽度和面板布局。
 
-Switch between Follow System and all 9 built-in themes, and customize UI font size, pinned left sidebar entries, conversation content width, and Side by side / Overlay session panels.
+Ask Claw to create a skin with custom colors and shapes for menus, pickers and tabs, separate chat and sidebar backgrounds, patterns and motion. Choose a built-in theme or follow the system. Adjust font size, sidebar pins, chat width and panel layout.
 
 ## 适用场景 / When to use it
 
@@ -30,6 +30,22 @@ Switch between Follow System and all 9 built-in themes, and customize UI font si
   - Choose Follow System or Dark, Light, Black & White, Midnight, Ink Charm, Ink Night, Cyber, Slate, or Tokyo Night built-in theme appearance
   - 说明：提供“跟随系统”及全部 9 套官方调校主题，涵盖经典深浅色、高对比黑白撞色、东方水墨质感（墨韵 / 墨夜）与夜间编程配色（午夜 / 赛博 / 石板灰 / 东京夜），点击即刻生效。
   - Why & how: Includes Follow System plus all 9 crafted built-in themes — Dark, Light, high-contrast Black & White, Ink Charm, Ink Night, Midnight, Cyber, Slate, and Tokyo Night — applied instantaneously.
+- **智能体可直接控制 / Direct Agent control** · 让 Claw 助理生成并应用自定义主题与皮肤
+  - Create and apply a custom theme or skin with Claw
+  - 说明：可分别设计菜单与菜单项、选择器与选项、标签栏与标签页、对话框、输入框、徽标、悬浮提示、消息提示和工具栏。支持切角、描边、发光、毛玻璃、网格、警戒条纹和动效。可使用上传或公开 HTTPS 的图片和视频作为背景。
+  - Why & how: Style menus and menu items, pickers and options, tab bars and tabs, dialogs, fields, badges, tooltips, toasts and toolbars separately. Choose cut corners, outlines, glow, glass, grids, hazard stripes or motion. Use an uploaded or public HTTPS image or video as the background.
+- **智能体可直接控制 / Direct Agent control** · 更换或移除主题背景
+  - Change or remove a theme background
+  - 说明：使用全局背景让一张图片或一个视频连续铺满三个区域，或单独修改某一区域。支持本机 MP4、WebM 视频及 WebP、PNG、JPEG 图片。
+  - Why & how: Span the workspace with one continuous background or change a single region of a custom theme. Supports local MP4, WebM, WebP, PNG and JPEG files.
+- **智能体可直接控制 / Direct Agent control** · 替换或恢复主题图标
+  - Replace or reset a theme icon
+  - 说明：让 Claw 用 SVG 路径绘制图标，或使用自己的 SVG、ICO、PNG 文件。导航栏和工具面板可单独指定图标，移除后恢复默认样式。
+  - Why & how: Ask Claw to draw an SVG path or supply your own SVG, ICO or PNG. Navigation and tool panes can override individual icons and reset them to the inherited style.
+- **智能体可直接控制 / Direct Agent control** · 删除自定义主题
+  - Delete a custom theme
+  - 说明：按 ID 删除一个自定义主题。删除正在使用的主题会切回相同明暗的内置主题，其他主题不受影响。
+  - Why & how: Delete one custom theme by ID. Removing the current theme selects the built-in light or dark theme that matches its scheme. Other selections stay unchanged.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 调整全局界面字号档位，或按 12–20 px 自定义像素大小并实时预览
   - Adjust global UI font-size presets or set a custom 12–20 px size with live preview
   - 说明：内置紧凑、小、默认、中等、大 5 个档位，并支持 12–20 px 精确自定义。这里控制的是界面与对话字号，代码字号可在「设备 → 编辑器」中独立调节。
@@ -51,8 +67,8 @@ Switch between Follow System and all 9 built-in themes, and customize UI font si
 
 1. 打开设置（⌘, / Ctrl+,），进入「偏好设置 → 外观」
    Open Settings (⌘, / Ctrl+,) and go to Preferences → Appearance
-2. 在顶部主题选择器中点选「跟随系统」或任意 9 套内置主题
-   Pick Follow System or any of the 9 built-in themes at the top
+2. 在顶部选择「跟随系统」、内置主题或已保存的自定义主题
+   Choose Follow System, a built-in theme, or a saved custom theme
 3. 向下滚动调节全局界面字号、左侧导航栏固定入口、对话内容宽度与会话侧边面板（并排 / 覆盖）模式
    Scroll down to tune UI font size, left sidebar pinned entries, conversation width, and Side by side / Overlay side-panel layout
 
@@ -62,23 +78,39 @@ Switch between Follow System and all 9 built-in themes, and customize UI font si
 
 | 操作 / Action | 中文说明 | English description |
 | --- | --- | --- |
-| 打开对应界面 / Open the UI | 进入 OpenBitFun 中对应的功能界面。 | Open the matching feature in OpenBitFun. |
+| 静默捕获当前界面预览图 / Silently capture a preview of the current OpenBitFun UI | 从当前已附着的桌面主窗口静默抓取一张渲染后的 PNG 预览图，供助理核对主题配色、对比度、控件形状和壁纸实际效果。不启动电脑操作，不弹出悬浮窗，也无需系统录屏权限；在无桌面窗口的 CLI、远端无界面主机或窗口隐藏/最小化时明确返回不可用。 | Silently capture a rendered PNG snapshot of the attached OpenBitFun desktop main window so the assistant can inspect actual theme colors, contrast, control shapes, and wallpaper rendering. Does not launch Computer Use, shows no floating overlay, and requires no OS screen-recording permission; returns an explicit unavailable error on headless CLI hosts or when the main window is hidden or minimized. |
 
 ## 可配置选项 / Configurable options
 
 | 选项 / Option | 可用值 / Values | 中文说明 | English description |
 | --- | --- | --- | --- |
-| 主题 / Theme | `system` / `openbitfun-light` / `openbitfun-monochrome` / `openbitfun-slate` / `openbitfun-dark` / `openbitfun-midnight` / `openbitfun-china-style` / `openbitfun-china-night` / `openbitfun-cyber` / `openbitfun-tokyo-night` | 选择跟随系统（system）或 9 套内置主题：暗色、浅色、黑白撞色、午夜、墨韵、墨夜、赛博、石板灰、东京夜。 | Choose Follow System (`system`) or any of the 9 built-in themes: Dark, Light, Black & White, Midnight, Ink Charm, Ink Night, Cyber, Slate, or Tokyo Night. |
+| 主题 / Theme | `system` / `openbitfun-light` / `openbitfun-monochrome` / `openbitfun-slate` / `openbitfun-dark` / `openbitfun-midnight` / `openbitfun-china-style` / `openbitfun-china-night` / `openbitfun-cyber` / `openbitfun-tokyo-night` | 使用 `system` 跟随系统，或指定内置主题 ID 或 `customThemes` 中已保存的主题 ID。 | Choose Follow System (`system`), a built-in ID, or a saved ID from `customThemes`. |
+| 创建并应用自定义主题 / Create and apply a custom theme | `object` | 一次 configure 保存并选用。value_object 含 name、scheme（light 或 dark）、background、accent，可加 sidebar 和 foreground，颜色用 #RRGGBB。新建时使用新名称，省略 id。编辑时复制 currentOptionValues 的 custom-theme，保留名称及未修改的字段。若 valueSchema.properties 含 id，保留原 id，旧版请省略。冲突时重新 get，核对目标后只重做用户要求的更改。可选 skin 支持独立控件形状、描边、发光、玻璃、字体、图标粗细、渐变、花纹、角标、警戒条纹和动效。仅当目标设备的结构定义包含 skin.controls 时，可在此为菜单与菜单项、选择器与选项、标签栏与标签页、对话框、输入框、徽标、悬浮提示、消息提示和工具栏单独设置形状、配色、填充透明度和效果。hover 和 selection 指定悬停和选中时的底色，文字颜色自动调整。可为左侧导航 skin.navigation 和右侧工具面板 skin.auxiliary 分别指定 background、foreground、accent、border、selection、selectedShape、纹理和媒体。工具面板移动后保留样式。用 skin.workspaceMedia 设置横跨三栏的全局背景。背景媒体仅用用户指定的来源，上传的图片和视频仅在执行设备保留。默认不加角标、条纹、发光或动效。仅在明确要求或参考图清楚显示角标时开启 corners。切角控件示例 `{"name":"黄昏前线","scheme":"dark","background":"#121315","accent":"#F5EB17","sidebar":"#1B1C1E","skin":{"shape":"cut","controls":{"menu":{"border":"#F5EB17"},"menuItem":{"selection":"#F5EB17","selectedShape":"cut"}}}}`。 | One configure call saves and selects the skin. Send name, scheme (light or dark), background and accent in value_object. Optional sidebar and foreground use #RRGGBB too. Create with a new name and no id. For edits copy custom-theme from currentOptionValues, keeping its name and unrelated fields. Keep its id only if valueSchema.properties includes id. On conflict, get again, verify the target and reapply only the requested edits. Optional skin controls shapes, outlines, glow, glass, font, icon weight, gradient, pattern, corners, stripes and motion. When the device exposes skin.controls, override shape, colors, fillOpacity and effects for menu, menuItem, picker, pickerItem, tabBar, tab, dialog, field, badge, tooltip, toast and toolbar. Use hover and selection for state fills with automatic text contrast. Style skin.navigation and skin.auxiliary independently with background, foreground, accent, border, selection, selectedShape, textures and media. The tool panel keeps its skin when moved. Use skin.workspaceMedia for a continuous background across all three regions. Use only requested media sources. Uploaded wallpapers stay on the executing device. Leave corner marks, stripes, glow and motion off by default. Enable corners only when explicitly requested or clearly visible in the reference. Example with cut controls `{"name":"Signal Yellow","scheme":"dark","background":"#121315","accent":"#F5EB17","sidebar":"#1B1C1E","skin":{"shape":"cut","controls":{"menu":{"border":"#F5EB17"},"menuItem":{"selection":"#F5EB17","selectedShape":"cut"}}}}`. |
+| 更换或移除主题背景 / Change or remove a theme background | `object` | 在 value_object 中传入 customThemes 中的准确 id、region 和 media。region 选 workspace 时，一张图片或一个视频横跨三栏。session 指会话、资料库和设置等标签页共用的主区域，navigation 指导航栏，auxiliary 指工具面板。支持本机 MP4、WebM 视频及 WebP、PNG、JPEG 图片。移除背景时用 clear=true 代替 media，移除全局背景后恢复各区背景。 | In value_object send the exact id from customThemes, region and media. Use workspace for one continuous background across all panes, session for the main pane shared by chat, Library, Settings and other tabs, navigation for the sidebar or auxiliary for the tools pane. Supports local MP4, WebM, WebP, PNG and JPEG files. Replace media with clear=true to remove a background. Clearing workspace restores individual pane backgrounds. |
+| 替换或恢复主题图标 / Replace or reset a theme icon | `object` | 单独修改图标时在 value_object 中传入已保存主题的 id、region、name 和 icon。session 为基础图标，navigation 和 auxiliary 可单独覆盖。按 name 枚举匹配实际图标，发送键用 arrow-up。绘制时传 24×24 的 SVG 路径，如 `{"path":"M3 3L22 12L3 21L7 12Z M7 12H22"}`，默认描边，实心用 fill=true。也可传 src 引用用户上传的 SVG、ICO 或 PNG。清除时用 clear=true 代替 icon。继续修改时使用返回的新 themeId。新建或批量修改用 skin.icons、skin.navigation.icons 或 skin.auxiliary.icons，键为图标名。 | For a single icon, send the saved theme id, region, name and icon in value_object. The session region sets the base icon. Navigation and auxiliary override it. Use a listed name such as arrow-up for Send. Draw a stroked 24×24 SVG path like `{"path":"M3 3L22 12L3 21L7 12Z M7 12H22"}`, add fill=true for solid artwork or use src for a user-supplied SVG, ICO or PNG. Pass clear=true instead of icon to reset. Use the returned themeId for the next edit. Create or batch-edit with skin.icons, skin.navigation.icons or skin.auxiliary.icons keyed by name. |
+| 删除自定义主题 / Delete a custom theme | `string` | 按 ID 删除一个自定义主题。删除正在使用的主题会切回相同明暗的内置主题，其他主题不受影响。仅在用户明确要求删除时，使用 get 返回的 customThemes 中的准确 ID 作为 value_string，目标不明确时先询问。 | Delete one custom theme by ID. Removing the current theme selects the built-in light or dark theme that matches its scheme. Other selections stay unchanged. Only on explicit request, pass the exact ID from customThemes as value_string. Clarify ambiguous requests first. |
 | 界面语言 / Interface language | `zh-CN` / `en-US` / `zh-TW` | 在简体中文（zh-CN）、English（en-US）与繁體中文（zh-TW）之间切换界面语言（图形入口位于「偏好设置 → 通用」）。 | Switch UI language among Simplified Chinese (`zh-CN`), English (`en-US`), and Traditional Chinese (`zh-TW`) (graphical selector lives in Preferences → General). |
 
 ## 可以直接对智能体说 / Try saying
 
+- “把左侧导航改成深灰底，选中会话用亮黄色切角，右侧工具面板加磨砂玻璃和警戒条纹”
+  - “Use a graphite sidebar with a yellow cut-corner selection and a frosted tool panel with hazard stripes”
+- “设计并应用黑黄工业风皮肤，按钮和输入框切角，背景加细网格、警戒条纹和缓慢扫描光”
+  - “Create and apply an industrial skin with yellow accents, cut corners on buttons and the composer, a fine grid, hazard stripes, and a slow scan”
+- “生成并应用一个深海主题，背景用深蓝，重点用薄荷绿，文字要清晰”
+  - “Create and apply a deep ocean theme with a navy background, mint accents, and easy-to-read text”
 - “帮我切换成东京夜主题”
   - “Switch to the Tokyo Night theme”
 - “把外观主题改成跟随系统”
   - “Set the theme to follow system appearance”
 - “把界面语言切成英文”
   - “Change the interface language to English”
+- “帮我删除之前创建的深海主题”
+  - “Delete the custom Deep Ocean theme”
+- “把我上传的 MP4 设为当前主题的主区域背景”
+  - “Use my uploaded MP4 as the main pane background for the current theme”
+- “为当前主题画一个纸飞机发送图标，把左侧栏的设置图标换成我上传的 SVG”
+  - “Draw a paper plane for the send icon and use my SVG for Settings in the navigation pane”
 
 ## 实用贴士 / Good to know
 
@@ -86,8 +118,8 @@ Switch between Follow System and all 9 built-in themes, and customize UI font si
   - Looking for the UI Language dropdown? It lives at the top of Preferences → General, or you can ask the Agent to switch it directly.
 - 调整这里的「界面字号」不会改变代码编辑区字体大小；想单独放大代码字号请前往「设置 → 设备 → 编辑器」。
   - UI Font Size scales menus and chat without altering code buffers—tune code font size independently under Settings → Device → Editor.
-- OpenBitFun 2.0 原生 NSH 界面聚焦 9 套高精度内置主题与设计 Token，1.x 时代的视觉皮肤包已随旧版前端下线。
-  - OpenBitFun 2.0’s native NSH frontend uses 9 crisp token-driven built-in themes; 1.x Visual Skin Packs were retired along with the legacy web UI.
+- 可先让 Claw 只给设计方案。同名更新会替换原主题。主题选择、自定义主题、背景和图标由各设备单独保存，不随账号同步。外部媒体需经各客户端允许后才加载。系统开启减弱动效时暂停动态背景。
+  - Ask Claw for a design first if you want to review it. Reusing a name updates that theme. Each device keeps its own theme selection, custom themes, backgrounds and icons. External media loads only after you allow it on each client. Reduced motion pauses animated backgrounds.
 
 关联条目 / Related: `setting.application.general`, `setting.application.development`, `feature.ai-assistant`
 

@@ -432,13 +432,15 @@ fn acp_external_agent_bridge_preserves_tool_contract() {
         acp_external_agent_tool_input_schema(),
         json!({
             "type": "object",
-            "x-property-order": ["prompt", "workspace_path", "timeout_seconds"],
+            "x-property-order": ["prompt", "model_id", "thought_level", "workspace_path", "timeout_seconds"],
             "properties": {
                 "prompt": {
                     "type": "string",
                     "minLength": 1,
                     "description": "The task or question to send to the external ACP agent."
                 },
+                "model_id": {"type":"string","minLength":1,"description":"Exact ACP model ID for this task only. See acp__list_models."},
+                "thought_level": {"type":"string","minLength":1,"description":"Optional exact thinking effort for model_id, from acp__list_models."},
                 "workspace_path": {
                     "type": "string",
                     "description": "Optional absolute workspace path. Defaults to the current OpenBitFun workspace."
@@ -454,6 +456,15 @@ fn acp_external_agent_bridge_preserves_tool_contract() {
         })
     );
 
+    assert!(
+        validate_acp_external_agent_tool_input(&json!({"prompt":"go","model_id":"provider/m"}))
+            .result
+    );
+    for bad in [json!(" "), json!(false), json!(null)] {
+        assert!(
+            !validate_acp_external_agent_tool_input(&json!({"prompt":"go","model_id":bad})).result
+        );
+    }
     let missing_prompt = validate_acp_external_agent_tool_input(&json!({}));
     assert!(!missing_prompt.result);
     assert_eq!(missing_prompt.error_code, Some(400));

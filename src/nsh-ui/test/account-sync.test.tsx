@@ -1,9 +1,13 @@
 // Account settings sync (wave 21): the Preferences caption shows only while the
 // backend reports sync as active, Account › Profile draws the switch and one
-// plain line only for a state the user can act on, and an applied account change repaints the theme
-// without the page doing anything itself.
+// plain line only for a state the user can act on. Only older entries sync themes.
 
+import { signal } from "nsh";
 import { expect, open, test } from "nsh/test";
+import { backendConnection, installBackendConnection } from "../src/bridge";
+import {
+  accountSyncBusy, accountSyncLoad, initAccountSync, setAccountSyncEnabled, themesDeviceLocal,
+} from "../src/accountSyncStore";
 import { createBackend, fleetDeviceRow, fleetObpHost } from "./support";
 
 const DESKTOP = { width: 1440, height: 900, platform: "macos" as const };
@@ -39,10 +43,50 @@ test("the Preferences caption follows the backend's sync state", async () => {
   expect(old.app.shows("settings-synced")).toBe(false);
 });
 
+test("entry failover reloads the theme policy and isolates pending sync writes", async () => {
+  const original = backendConnection();
+  const entry = signal({ deviceId: "current", protocol: 1 as const, cursorState: {} });
+  const writes: Array<() => void> = [];
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  installBackendConnection({
+    ...original, kind: "websocket", fleet: entry,
+    ready: async () => ({ version: null, platform: null, dataDir: null, fleet: entry() }),
+    invoke: async command => {
+      const status = entry().deviceId === "current" ? { themesDeviceLocal: true } : {};
+      if (command === "account_settings_sync_status") return status;
+      if (command === "account_settings_sync_set") return new Promise(resolve => writes.push(() => resolve(status)));
+      throw new Error(command);
+    },
+  });
+  try {
+    initAccountSync();
+    await settle();
+    expect(themesDeviceLocal()).toBe(true);
+    const previous = setAccountSyncEnabled(false);
+    expect(accountSyncBusy()).toBe(true);
+    entry.set({ ...entry(), deviceId: "legacy" });
+    await settle();
+    expect(accountSyncLoad()).toBe("ready");
+    expect(themesDeviceLocal()).toBe(false);
+    expect(accountSyncBusy()).toBe(false);
+    const next = setAccountSyncEnabled(false);
+    writes[0]();
+    await previous;
+    expect(themesDeviceLocal()).toBe(false);
+    expect(accountSyncBusy()).toBe(true);
+    writes[1]();
+    await next;
+    expect(accountSyncBusy()).toBe(false);
+  } finally {
+    installBackendConnection(original);
+  }
+});
+
 test("Account › Profile switches sync off and on", async () => {
   const { app } = await openSettings();
   await app.press("nav-settings-page-profile");
   await app.waitFor("account-sync-toggle");
+  expect(app.texts().some(text => text.includes("Each device keeps its own themes."))).toBe(true);
   // A healthy sync says nothing beyond the switch.
   expect(app.shows("account-sync-state")).toBe(false);
 
@@ -78,12 +122,13 @@ test("only a state the user can act on gets a line, and an old host asks for an 
   expect(old.app.shows("account-sync-toggle")).toBe(false);
 });
 
-test("the appearance is kept on the host, and an applied account change repaints it", async () => {
-  const backend = createBackend();
+test("older hosts can still refresh themes from their account events without promising device-only changes", async () => {
+  const backend = createBackend({ accountSync: { enabled: true, active: true, phase: "synced" } });
   const app = await open("../App.tsx", { ...DESKTOP, colorScheme: "dark", host: { handlers: backend.handlers } });
   await app.press("Settings");
   await app.press("nav-settings-page-appearance");
   await app.waitFor("appearance-follow-system");
+  expect(app.shows("settings-synced")).toBe(false);
   expect(app.shows("appearance-swatch-openbitfun-monochrome")).toBe(false);
   await app.press("appearance-follow-system");
   await app.waitFor("appearance-swatch-openbitfun-monochrome");
@@ -105,14 +150,14 @@ test("the appearance is kept on the host, and an applied account change repaints
   await app.waitFor("Showing the dark scheme");
   expect(app.shows("appearance-swatch-openbitfun-monochrome")).toBe(true);
 
-  // Another device switched back to Follow System; the swatch gallery hides again.
+  // The separate catalog record also prompts a re-read on older hosts.
   await backend.handlers["openbitfun.invoke"]({
     action: "set_config",
     request: { path: "appearance.selection", value: "system" },
   });
   await app.host.send("openbitfun.event", {
     event: "account://settings-applied",
-    payload: { keys: ["appearance.selection"] },
+    payload: { keys: ["appearance.generated_themes"] },
   });
   await app.waitUntil(() => !app.shows("appearance-swatch-openbitfun-monochrome"));
 });
@@ -145,7 +190,7 @@ async function openSettingsWithDelayedReads() {
   let delayed: string[] = [];
   host.handlers["openbitfun.obpSend"] = data => {
     const frame = JSON.parse((data as { frame: string }).frame);
-    const request = frame.params?.args?.request;
+    const request = frame.params?.command === "fleet_call" ? frame.params.args?.request : frame.params;
     const response = send(data);
     if (next && request?.command === next.command && (!next.path || request.args?.request?.path === next.path)) {
       delayed = response as string[];
@@ -167,6 +212,32 @@ async function openSettingsWithDelayedReads() {
     })]),
   };
 }
+
+test("a delayed profile refresh cannot undo a confirmed account sync change", async () => {
+  const { app, backend, delayRead, waitForRead, release } = await openSettingsWithDelayedReads();
+  await app.waitFor("settings-synced");
+  delayRead("account_settings_sync_status");
+  await app.press("nav-settings-page-profile");
+  await waitForRead();
+  await app.press("account-sync-toggle");
+  await app.waitUntil(() => app.accessibility("account-sync-toggle")?.checked === "false");
+  await release();
+  await app.press("account-sync-toggle");
+  const changes = backend.calls.filter(call => call.action === "account_settings_sync_set");
+  expect(changes.map(call => call.request)).toEqual([{ enabled: false }, { enabled: true }]);
+});
+
+test("a sync event received while Profile opens takes precedence over its pending status read", async () => {
+  const { app, delayRead, waitForRead, release, publish } = await openSettingsWithDelayedReads();
+  await app.waitFor("settings-synced");
+  delayRead("account_settings_sync_status");
+  await app.press("nav-settings-page-profile");
+  await waitForRead();
+  await publish("account://settings-sync-state", { enabled: false, active: false, phase: "off" });
+  await app.waitUntil(() => app.accessibility("account-sync-toggle")?.checked === "false");
+  await release();
+  expect(app.accessibility("account-sync-toggle")?.checked).toBe("false");
+});
 
 test("the composer switch follows a synced change and ignores a read started before the next save", async () => {
   const path = "app.flow_chat.show_permission_mode_control";
@@ -371,6 +442,8 @@ test("appearance preferences follow the fleet entry while editing another device
   await app.press("settings-scope-device-dev-b");
   await app.press("nav-settings-page-appearance");
   await app.waitFor("id:font-level-select");
+  await app.waitFor("Each device keeps its own themes. Text size, conversation width and pinned sidebar items sync across devices.");
+  expect(app.shows("Synced with your account")).toBe(false);
 
   await app.press("id:font-level-select");
   await app.press("label:font-level-large");
@@ -395,12 +468,16 @@ test("appearance preferences follow the fleet entry while editing another device
   await app.host.send("openbitfun.obpFrames", [
     JSON.stringify({ jsonrpc: "2.0", method: "event", params: {
       seq: 1, origin: "dev-a", originInstance: "dev-a-1",
-      event: "account://settings-applied", payload: { keys: ["font", "appearance.content_width"] },
+      event: "account://settings-applied", payload: { keys: [
+        "font", "appearance.content_width", "appearance.selection", "appearance.generated_themes",
+      ] },
     } }),
   ]);
   await app.waitUntil(() => app.value("id:font-size") === "19" && app.value("id:content-width") === "880");
   const refreshed = host.fleetCalls.slice(count).filter(call => call.command === "get_config"
-    && preferencePaths.includes(String((call.args.request as { path?: string })?.path)));
+    && [...preferencePaths, "appearance.custom_themes"].includes(String((call.args.request as { path?: string })?.path)));
+  expect(refreshed.some(call => ["appearance.selection", "appearance.custom_themes"]
+    .includes(String((call.args.request as { path?: string }).path)))).toBe(false);
   expect(refreshed.some(call => (call.args.request as { path?: string }).path === "font")).toBe(true);
   expect(refreshed.some(call => (call.args.request as { path?: string }).path === "appearance.content_width")).toBe(true);
   expect(refreshed.every(call => call.target === "dev-a")).toBe(true);

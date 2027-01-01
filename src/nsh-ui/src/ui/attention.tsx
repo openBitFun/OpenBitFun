@@ -32,6 +32,7 @@ import { DeviceBadge, StateMark, deviceException, type DeviceException, type Mar
 import { Icon } from "./icons";
 import { MOTION_DURATION, MOTION_LINEAR, paintTransition, pressTransition, tactileActiveStyle } from "./motion";
 import { AskUser } from "./AskUser";
+import { skinSurfaceStyle } from "./skinStyle";
 import { Button, focusRingStyle } from "./primitives";
 
 export { ANSWERED_HOLD_MS };
@@ -175,6 +176,7 @@ function OpenLink(props: { onOpen: () => void }) {
         paddingHorizontal: space.sm,
         borderRadius: radii.md,
         borderCurve: "continuous",
+        ...skinSurfaceStyle("button", { quiet: true }),
         cursor: "pointer",
         userSelect: "none",
         ...pressTransition(MOTION_DURATION.fast),
@@ -208,6 +210,7 @@ export function AttentionItem(props: AttentionItemProps) {
         borderWidth: placement() === "composer" ? 1 : 0,
         borderColor: palette().borderSubtle,
         backgroundColor: placement() === "composer" ? palette().canvas : undefined,
+        ...(placement() === "composer" ? skinSurfaceStyle("card", { quiet: true }) : undefined),
       }}
     >
       <If when={header()}>
@@ -292,6 +295,7 @@ export function AttentionItem(props: AttentionItemProps) {
               minHeight: compactLayout() ? layout.touchTarget : undefined,
               justifyContent: "center",
               borderRadius: radii.sm,
+              ...skinSurfaceStyle("button", { quiet: true }),
               cursor: "pointer",
               userSelect: "none",
               ...pressTransition(MOTION_DURATION.fast),
@@ -664,7 +668,7 @@ export interface ReviewNotesBarProps {
   testID?: string;
 }
 
-/** "{count} notes" + "Send to agent" in a radius-12 hairline box (spec §4.5). */
+/** "{count} notes" + "Send to agent" in a bordered card (spec §4.5). */
 export function ReviewNotesBar(props: ReviewNotesBarProps) {
   return (
     <If when={props.count > 0}>
@@ -681,6 +685,7 @@ export function ReviewNotesBar(props: ReviewNotesBarProps) {
           borderWidth: 1,
           borderColor: palette().borderSubtle,
           backgroundColor: palette().canvas,
+          ...skinSurfaceStyle("card", { quiet: true }),
         }}
       >
         <Text style={{ ...textStyle("label", { color: palette().text, tabular: true }), flex: 1, minWidth: 0 }}>

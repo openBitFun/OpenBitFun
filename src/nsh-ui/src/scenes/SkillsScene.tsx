@@ -1,10 +1,10 @@
 import { ResourceList, ResourceRow } from "../ui/ResourceList";
 import { TabGroup } from "../ui/TabGroup";
 import { cleanup, computed, effect, lifecycle, List, openUrl, Scroll, signal, Text, untracked, View } from "nsh";
-import { backendConnection, fleetActive, listenEvent } from "../bridge";
+import { backendConnection, listenEvent } from "../bridge";
 import { RECORDS_APPLIED_EVENT } from "../accountRecordsStore";
 import { revealPath } from "../fileStore";
-import { fleetDeviceById } from "../fleetStore";
+import { deviceSubtitle } from "../shared/deviceScope";
 import { formatCount, formatPlural } from "../format";
 import { localizeHostError, tr } from "../i18n";
 import { dirnameOfPath, isRemoteWorkspace, resolveWorkspaceMarkdownLink } from "../shared/workspaceUtils";
@@ -49,14 +49,15 @@ import {
   skillSearchQuery,
   skillsError,
   skillsCatalogContextKey,
-  skillsLoadedKey,
   skillsLoading,
   skillsNotice,
   skillsTab,
+  syncFolderInstallScope,
   toggleSkillGlobalDisabled,
   togglingSkillKey,
   validateFolderSkillPath,
   validatingFolder,
+  watchLibraryCatalogScope,
   type SkillDiagnostic,
   type SkillMarketRecord,
   type SkillRecord,
@@ -78,6 +79,7 @@ import {
 } from "../theme";
 import {
   LibraryActionButton,
+  useLibraryNotice,
   LibraryFilterBar,
   LibraryInsetDivider,
   LibraryModalField,
@@ -230,6 +232,7 @@ function projectScopeUnavailableReason(): string | null {
 }
 
 function FolderInstallModal() {
+  effect(syncFolderInstallScope);
   const projectDisabledReason = () => projectScopeUnavailableReason();
   const canInstall = () =>
     !folderInstallUnsupportedReason() &&
@@ -237,20 +240,11 @@ function FolderInstallModal() {
     Boolean(folderPathInput().trim()) &&
     folderValidation()?.valid === true;
 
-  const folderModalSubtitle = (): string | undefined => {
-    if (!fleetActive()) return undefined;
-    const dev = fleetDeviceById(deviceContext());
-    if (dev && !dev.isClientDevice && dev.name) {
-      return tr("ssh.deviceWorkspaceSubtitle", { device: dev.name });
-    }
-    return undefined;
-  };
-
   return (
     <ModalDialog
       open={installDrawerOpen()}
       title={tr("skills.installModalTitle")}
-      subtitle={folderModalSubtitle()}
+      subtitle={deviceSubtitle(deviceContext())}
       size="md"
       accessibilityLabel="skills-folder-install-dialog"
       onClose={() => installDrawerOpen.set(false)}
@@ -292,14 +286,17 @@ function FolderInstallModal() {
           {reason => <InlineBanner tone="warning" message={reason()} />}
         </If>
 
-        <LibraryModalField label={tr("skills.folderSource")}>
+        <LibraryModalField
+          label={tr("skills.folderSource")}
+          hint={!folderInstallUnsupportedReason() && !folderValidation() ? tr("skills.folderSourceHint") : undefined}
+        >
           <InputBox
             size="md"
             variant="soft"
             value={folderPathInput()}
             placeholder={tr("skills.folderPlaceholder")}
             leadingIcon="folder-open"
-            readonly={Boolean(folderInstallUnsupportedReason())}
+            readonly={Boolean(folderInstallUnsupportedReason()) || addingFolderSkill()}
             accessibilityLabel="skill-folder-path-input"
             trailing={
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
@@ -464,6 +461,7 @@ function InstalledSkillRow(props: { skill: SkillRecord }) {
                       danger: true,
                       separator: true,
                       confirmDelete: true,
+                      confirmLabel: tr("skills.deleteSkill"),
                       confirmAccessibilityLabel: "skill-delete-confirm",
                       cancelAccessibilityLabel: "skill-delete-cancel",
                       accessibilityLabel: `skill-menu-delete-${props.skill.key}`,
@@ -788,7 +786,7 @@ const installedSkillGroups = computed(() => {
 });
 
 export function SkillsScene(props: { embedded?: boolean }) {
-  let enteredScene = false;
+  useLibraryNotice(skillsNotice, () => skillsNotice.set(null));
   const groupSearch = signal("");
   const marketSettingsOpen = signal(false);
   let marketSearchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -805,13 +803,7 @@ export function SkillsScene(props: { embedded?: boolean }) {
     if (installedActive()) installedContext.set(skillsCatalogContextKey());
   });
 
-  effect(() => {
-    const key = skillsCatalogContextKey();
-    if (!enteredScene || untracked(() => skillsLoadedKey()) !== key) {
-      enteredScene = true;
-      untracked(() => { void loadSkillsCatalog(); });
-    }
-  });
+  watchLibraryCatalogScope(() => void loadSkillsCatalog());
   let lastLifecycle = untracked(() => lifecycle());
   effect(() => {
     const state = lifecycle();
@@ -1002,8 +994,9 @@ export function SkillsScene(props: { embedded?: boolean }) {
 
   return (
     <View
+      testID="skills-scene"
       onLayout={trackStudioWidth}
-      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}
     >
       <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }}>
         <If
@@ -1034,7 +1027,6 @@ export function SkillsScene(props: { embedded?: boolean }) {
             when={
               (!groupsActive() && (isRemoteWorkspace(activeWorkspace())
                 || (!directSkillManagementSupported() && !skillsLoading())))
-              || Boolean(skillsNotice())
             }
           >
             <View style={{ gap: space.sm }}>
@@ -1043,16 +1035,6 @@ export function SkillsScene(props: { embedded?: boolean }) {
               </If>
               <If when={skillsTab() === "installed" && !directSkillManagementSupported() && !skillsLoading()}>
                 <InlineBanner tone="neutral" icon="lock" message={tr("skills.togglesReadOnly")} />
-              </If>
-              <If when={skillsNotice() ?? ""}>
-                {notice => (
-                  <FloatingNotice
-                    tone="neutral"
-                    icon="check-circle"
-                    message={localizeHostError(notice())}
-                    onDismiss={() => skillsNotice.set(null)}
-                  />
-                )}
               </If>
             </View>
           </If>

@@ -65,6 +65,7 @@ import {
   type InputSize as SharedInputSize, type TextFieldProps as SharedTextFieldProps, type SearchInputProps as SharedSearchInputProps,
 } from "../../../../design-system/packages/nsh-ui/src/nativeFields";
 import { BotCharacter, Icon, type IconName } from "./icons";
+import { skinSurfaceStyle } from "./skinStyle";
 import {
   MOTION_DURATION,
   MOTION_EASE_OUT,
@@ -181,7 +182,11 @@ export function Button(props: ButtonProps) {
       tooltip={resolveTooltip(props.tooltip, props.label)} accessibilityLabel={props.accessibilityLabel}
       buttonRef={props.buttonRef}
       hitSlop={touchSlop(buttonTargetHeight(props.style, controlHeight[size()]), size() === "xs" ? 3 : undefined)}
-      style={props.style} onPress={() => { dismissAllTooltips(); props.onPress(); }} />
+      style={[props.style, skinSurfaceStyle("button", {
+        primary: variant() === "primary" || variant() === "accent",
+        quiet: props.disabled || props.loading || props.variant === "danger" || props.tone === "danger" ||
+          variant() === "text" || variant() === "quiet" || variant() === "ghost",
+      })]} onPress={() => { dismissAllTooltips(); props.onPress(); }} />
   </UiTheme.Provider>;
 }
 
@@ -224,7 +229,10 @@ export function IconButton(props: IconButtonProps) {
       loading={props.loading} disabled={props.disabled} focusable={props.focusable} expanded={props.expanded} testID={props.testID}
       buttonRef={node => { if (node) props.buttonRef?.(node); }}
       tooltip={resolveTooltip(props.tooltip)} hitSlop={touchSlop(box(), size() === "xs" ? 3 : undefined)}
-      style={props.style} onPress={() => { dismissAllTooltips(); props.onPress(); }} />
+      style={[props.style, skinSurfaceStyle("icon", {
+        primary: props.variant === "primary",
+        quiet: props.disabled || props.loading || props.tone === "danger" || props.variant !== "primary",
+      })]} onPress={() => { dismissAllTooltips(); props.onPress(); }} />
   </UiTheme.Provider>;
 }
 
@@ -254,7 +262,7 @@ export function ConfigSectionHeader(props: { title: string; description?: string
 export function ConfigSection(props: ConfigSectionProps) {
   return <UiTheme.Provider value={controlAppearance()}>
     <FormSection {...props} description={props.subtitle} compact={ConfigFormCompactContext()()} selectable={SettingsTextSelectionContext()}
-      bodyStyle={[props.inline ? undefined : { backgroundColor: palette().surfaceSubtle }, props.bodyStyle]} />
+      bodyStyle={[props.inline ? undefined : { backgroundColor: palette().surfaceSubtle, ...skinSurfaceStyle("card") }, props.bodyStyle]} />
   </UiTheme.Provider>;
 }
 
@@ -395,6 +403,7 @@ export type BadgeSize = "xs" | "sm";
 
 export interface BadgeProps {
   label: string;
+  ink?: string;
   tone?: BadgeTone;
   size?: BadgeSize;
   surface?: ControlSurface;
@@ -410,7 +419,8 @@ export function Badge(props: BadgeProps) {
   return <UiTheme.Provider value={controlAppearance(props.surface)}>
     <LibraryStatusPill label={props.label} tone={props.tone} compact={props.size === "xs"} appearance="badge" surface={surface()}
       shape={props.pill ? "pill" : "rounded"} bordered={props.bordered} accessibilityLabel={props.accessibilityLabel}
-      labelStyle={{ fontVariant: ["tabular-nums"] }} style={props.style} />
+      labelStyle={{ fontVariant: ["tabular-nums"], ...(props.ink ? { color: props.ink } : {}) }}
+      style={[props.style, props.ink ? { backgroundColor: "transparent", borderColor: props.ink } : undefined]} />
   </UiTheme.Provider>;
 }
 
@@ -584,7 +594,7 @@ export interface SectionCardProps {
 export function SectionCard(props: SectionCardProps) {
   return <UiTheme.Provider value={controlAppearance("canvas")}>
     <LibraryCard border="default" radius={radii.lg} padding={16} gap={14}
-      style={[{ boxShadow: elevationShadow(0) }, props.style]}>
+      style={[{ boxShadow: elevationShadow(0) }, props.style, skinSurfaceStyle("card")]}>
       <If when={Boolean(props.title || props.subtitle || props.right || props.trailing)}>
         <LibraryCardHeader contentAlign="center" contentGap={3} style={{ gap: 10 }}
           action={(props.right || props.trailing) ? <View style={{ flexShrink: 0 }}>{props.right ?? props.trailing}</View> : undefined}>
@@ -606,6 +616,7 @@ export type StatusDotKind = "accent" | "warning" | "danger" | "success" | "muted
 export type { StatusDotVariant };
 
 export interface StatusDotProps {
+  ink?: string;
   kind?: StatusDotKind;
   size?: number;
   /** The working pulse: the dot itself breathes (`pulse`, 1600 ms). */
@@ -630,7 +641,7 @@ export function StatusDot(props: StatusDotProps) {
   return <UiTheme.Provider value={controlAppearance(props.surface)}>
     <LibraryStatusDot testID={props.testID} accessibilityLabel={props.accessibilityLabel} size={props.size}
       variant={props.variant} pulse={props.pulse}
-      color={dotColor(props.kind ?? "accent", props.surface ?? SurfaceContext())} />
+      color={props.ink ?? dotColor(props.kind ?? "accent", props.surface ?? SurfaceContext())} />
   </UiTheme.Provider>;
 }
 
@@ -680,6 +691,10 @@ export type IconCircleButtonProps = Omit<LibraryIconCircleButtonProps, "icon" | 
 export function IconCircleButton(props: IconCircleButtonProps) {
   return <UiTheme.Provider value={controlAppearance()}>
     <LibraryIconCircleButton {...props} palette={palette()} tooltip={resolveTooltip(props.tooltip)}
+      style={[props.style, skinSurfaceStyle("icon", {
+        primary: props.variant === "primary" || props.variant === "solid" || props.variant === "accent",
+        quiet: props.disabled || props.variant === "ghost",
+      })]}
       hitSlop={touchSlop(props.size ?? 30, (props.size ?? 30) < 26 ? 4 : undefined)} focusVisibleStyle={focusRingStyle()} />
   </UiTheme.Provider>;
 }

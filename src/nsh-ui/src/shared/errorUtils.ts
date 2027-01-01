@@ -20,3 +20,10 @@ export function errorMessageOf(error: unknown, fallback = ""): string {
 export function isTransferCancelled(error: unknown): boolean {
   return errorMessageOf(error) === "Transfer cancelled";
 }
+
+/** Current file owners reject the read before encoding. Older ones can hit OBP's frame guard. */
+export function isFileContentTooLarge(error: unknown): boolean {
+  const message = errorMessageOf(error);
+  return message.includes("FILE_CONTENT_TOO_LARGE:") ||
+    (message.includes("response_too_large") && message.includes("read_file_content"));
+}

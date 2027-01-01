@@ -322,7 +322,7 @@ fn prompt_command_shell_path_bytes(path: &Path) -> Vec<u8> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        return path.as_os_str().as_bytes().to_vec();
+        path.as_os_str().as_bytes().to_vec()
     }
     #[cfg(windows)]
     {
@@ -1656,6 +1656,18 @@ struct WorkspaceExternalSourceService {
     tool_decision_gate_waiting: tokio::sync::Notify,
     #[cfg(test)]
     tool_decision_gate_acquired: tokio::sync::Notify,
+}
+
+/// Arguments of [`WorkspaceExternalSourceService::expand_command`].
+struct ExpandCommandParams<'a> {
+    name: &'a str,
+    arguments: &'a str,
+    native_commands: &'a [NativePromptCommandDescriptor],
+    expected_candidate_id: Option<&'a str>,
+    expected_content_version: Option<&'a str>,
+    expected_native_conflict_key: Option<&'a str>,
+    expected_preference_revision: Option<u64>,
+    shell_review_decision: Option<&'a PromptCommandShellReviewDecision>,
 }
 
 impl WorkspaceExternalSourceService {
@@ -4106,15 +4118,18 @@ impl WorkspaceExternalSourceService {
 
     async fn expand_command(
         self: &Arc<Self>,
-        name: &str,
-        arguments: &str,
-        native_commands: &[NativePromptCommandDescriptor],
-        expected_candidate_id: Option<&str>,
-        expected_content_version: Option<&str>,
-        expected_native_conflict_key: Option<&str>,
-        expected_preference_revision: Option<u64>,
-        shell_review_decision: Option<&PromptCommandShellReviewDecision>,
+        params: ExpandCommandParams<'_>,
     ) -> Result<PromptCommandInvocationOutcome, String> {
+        let ExpandCommandParams {
+            name,
+            arguments,
+            native_commands,
+            expected_candidate_id,
+            expected_content_version,
+            expected_native_conflict_key,
+            expected_preference_revision,
+            shell_review_decision,
+        } = params;
         // Explicit invocation refreshes first, so a stable deletion cannot be
         // bypassed by an old menu projection.
         let snapshot = self.refresh_preserving_worker_recovery().await?;
@@ -4375,10 +4390,12 @@ impl WorkspaceExternalSourceService {
             if was_available {
                 continue;
             }
-            let mut config = FileWatcherConfig::default();
-            config.watch_recursively = root.recursive;
-            config.ignore_hidden_files = false;
-            config.debounce_interval_ms = 350;
+            let config = FileWatcherConfig {
+                watch_recursively: root.recursive,
+                ignore_hidden_files: false,
+                debounce_interval_ms: 350,
+                ..FileWatcherConfig::default()
+            };
             let path = root.path.to_string_lossy().to_string();
             match watcher.watch_path(&path, Some(config)).await {
                 Ok(()) => {
@@ -4741,7 +4758,7 @@ fn sanitize_external_snapshot_locations(
             .unwrap_or(ExternalSourceScope::WorkspaceLocal);
         remember_location(scope, directory);
     }
-    replacements.sort_by(|left, right| right.0.len().cmp(&left.0.len()));
+    replacements.sort_by_key(|(raw, _)| std::cmp::Reverse(raw.len()));
     let sanitize_message = |message: &mut String| {
         for (raw, safe) in &replacements {
             if message.contains(raw) {
@@ -5084,7 +5101,9 @@ pub(crate) async fn collect_external_mcp_import_candidates(
                     .prepare_import_guarded(&definition.id, &definition.behavior_version)
                 {
                     Ok(prepared) => {
-                        crate::external_mcp_import::ExternalMcpImportPreparation::Prepared(prepared)
+                        crate::external_mcp_import::ExternalMcpImportPreparation::Prepared(
+                            Box::new(prepared),
+                        )
                     }
                     Err(error) => {
                         crate::external_mcp_import::ExternalMcpImportPreparation::Unavailable(
@@ -7510,8 +7529,8 @@ pub async fn external_source_discovery_snapshot(
                 id.clone(),
                 ecosystem
                     .capabilities
-                    .iter()
-                    .filter_map(|(capability, _)| {
+                    .keys()
+                    .filter_map(|capability| {
                         integration_capability_is_discoverable(
                             &discovery_policy,
                             id.as_str(),
@@ -7831,29 +7850,45 @@ pub async fn set_external_source_enabled(
         .await
 }
 
+/// Arguments of [`expand_external_prompt_command`].
+pub struct ExpandExternalPromptCommandParams<'a> {
+    pub workspace_id: Option<&'a str>,
+    pub name: &'a str,
+    pub arguments: &'a str,
+    pub native_commands: Vec<NativePromptCommandDescriptor>,
+    pub expected_candidate_id: Option<&'a str>,
+    pub expected_content_version: Option<&'a str>,
+    pub expected_native_conflict_key: Option<&'a str>,
+    pub expected_preference_revision: Option<u64>,
+    pub shell_review_decision: Option<&'a PromptCommandShellReviewDecision>,
+}
+
 pub async fn expand_external_prompt_command(
-    workspace_id: Option<&str>,
-    name: &str,
-    arguments: &str,
-    native_commands: Vec<NativePromptCommandDescriptor>,
-    expected_candidate_id: Option<&str>,
-    expected_content_version: Option<&str>,
-    expected_native_conflict_key: Option<&str>,
-    expected_preference_revision: Option<u64>,
-    shell_review_decision: Option<&PromptCommandShellReviewDecision>,
+    params: ExpandExternalPromptCommandParams<'_>,
 ) -> Result<PromptCommandInvocationOutcome, String> {
+    let ExpandExternalPromptCommandParams {
+        workspace_id,
+        name,
+        arguments,
+        native_commands,
+        expected_candidate_id,
+        expected_content_version,
+        expected_native_conflict_key,
+        expected_preference_revision,
+        shell_review_decision,
+    } = params;
     service_for(workspace_id)
         .await?
-        .expand_command(
+        .expand_command(ExpandCommandParams {
             name,
             arguments,
-            &native_commands,
+            native_commands: &native_commands,
             expected_candidate_id,
             expected_content_version,
             expected_native_conflict_key,
             expected_preference_revision,
             shell_review_decision,
-        )
+        })
         .await
 }
 

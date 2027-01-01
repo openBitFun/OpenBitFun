@@ -3425,7 +3425,7 @@ test('resolved third-party feature unions reject global capability regressions',
     {
       name: 'image',
       version: '0.25.10',
-      features: ['bmp', 'gif', 'jpeg', 'png', 'tiff', 'webp'],
+      features: ['bmp', 'gif', 'ico', 'jpeg', 'png', 'tiff', 'webp'],
     },
     {
       name: 'libgit2-sys',
@@ -5135,19 +5135,23 @@ test('core loopback WebSocket fixture cannot broaden the runtime dependency', ()
 });
 
 // Icon codecs must never pull animation or unrelated product features into small hosts.
-test('workspace icon image codecs remain an exact feature-owned slice', () => {
+test('workspace and skin icon codecs stay isolated to their owning features', () => {
   const pkg = {
     ...packageAt('openbitfun-services-core', 'src/crates/services/services-core/Cargo.toml', [{
       name: 'image', kind: null, optional: true, uses_default_features: false, features: [],
     }]),
     features: {
       'pet-packages': ['dep:image', 'image/gif', 'image/jpeg', 'image/png', 'image/webp'],
+      'skin-icons': ['dep:image', 'image/ico', 'image/png', 'dep:resvg', 'dep:svgtypes'],
       'workspace-icons': ['dep:image', 'image/jpeg', 'image/png', 'image/webp'],
     },
   };
   assert.deepEqual(findThirdPartyCapabilityFeatureViolations([pkg]), []);
   pkg.features['workspace-icons'].push('image/gif');
-  assert.match(findThirdPartyCapabilityFeatureViolations([pkg]).map(v => v.message).join('\n'), /workspace-icons.*unexpected.*gif/);
+  pkg.features['skin-icons'].push('image/jpeg');
+  const messages = findThirdPartyCapabilityFeatureViolations([pkg]).map(v => v.message).join('\n');
+  assert.match(messages, /workspace-icons.*unexpected.*gif/);
+  assert.match(messages, /skin-icons.*unexpected.*jpeg/);
 });
 
 

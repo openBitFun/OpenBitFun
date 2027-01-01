@@ -86,6 +86,9 @@ function withPresence(backend: Backend, state: PresenceState): Backend {
         return { ok: true, value: { enabled: true, desktopPinningSupported: true, cards: state.cards } };
       case "desktop_card_set_bounds":
         return { ok: true, value: null };
+      case "desktop_card_delete":
+        state.cards = state.cards.filter(item => item.id !== request?.cardId);
+        return { ok: true, value: null };
       case "desktop_card_set_visible": {
         const found = card(request?.cardId);
         if (!found) return { ok: false, error: "Desktop card not found" };
@@ -230,6 +233,31 @@ test("a visible card opens its window where the store placed it and a move goes 
   // Deleted elsewhere: the window goes.
   await app.host.send("openbitfun.obpFrames", [eventFrame("desktop-card://changed", { cardId: "card-b", card: null, deleted: true })]);
   await app.waitUntil(() => posts.some(post => post.action === "close" && post.id === "desktop-card-card-b"));
+});
+
+test("a floating card confirms deletion in its header without repeating the title or moving the content", async () => {
+  const { host } = presenceHost(freshState());
+  const app = await open(PRESENCE, { ...DESKTOP, host: { handlers: host.handlers } });
+  await app.waitFor("text:Tag the release");
+  const body = app.layout("text:Tag the release");
+  const deletes = () => host.fleetCalls.filter(call => call.command === "desktop_card_delete");
+
+  await app.press("card-menu-card-a");
+  await app.chooseMenuItem("Delete card");
+  await app.waitFor("card-delete-confirm-card-a");
+  expect(app.count("text:Ship 2.0")).toBe(1);
+  expect(app.layout("text:Tag the release")).toEqual(body);
+  await app.press("card-delete-cancel-card-a");
+  await app.waitFor("card-menu-card-a");
+  expect(deletes()).toHaveLength(0);
+
+  await app.press("card-menu-card-a");
+  await app.chooseMenuItem("Delete card");
+  await app.press("card-delete-confirm-card-a");
+  await app.waitUntil(() => app.window("desktop-card-card-a").state() === null);
+  expect(deletes()).toHaveLength(1);
+  expect(deletes()[0].target).toBe("dev-a");
+  expect(deletes()[0].args).toEqual({ request: { cardId: "card-a" } });
 });
 
 test("the pet window follows the fleet's attention and a press shows the main window", async () => {
@@ -470,6 +498,14 @@ test("a phone or a browser opens no window: cards show inline in Library and the
   const tick = host.fleetCalls.find(call => call.command === "desktop_card_set_checklist_item");
   expect(tick?.target).toBe("dev-a");
   expect(tick?.args).toEqual({ request: { cardId: "card-a", itemId: "i1", done: true } });
+
+  // Inline cards keep confirmation in the shared menu.
+  await app.press("card-menu-card-a");
+  await app.press("card-delete-card-a");
+  await app.waitFor("role:menu >> label:card-delete-confirm-card-a");
+  await app.press("delete-cancel");
+  await app.waitFor("card-delete-card-a");
+  expect(host.fleetCalls.some(call => call.command === "desktop_card_delete")).toBe(false);
 });
 
 test("the same saved donut card renders in its desktop window and in the phone library", async () => {

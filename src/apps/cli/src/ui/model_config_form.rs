@@ -133,7 +133,7 @@ pub(crate) enum ModelFormAction {
     /// No action, key consumed
     None,
     /// User saved the form
-    Save(ModelFormResult),
+    Save(Box<ModelFormResult>),
     /// User cancelled
     Cancel,
 }
@@ -469,11 +469,8 @@ impl ModelConfigFormState {
     }
 
     fn toggle_active_bool(&mut self) {
-        match self.active_field {
-            FormField::SkipSslVerify => {
-                self.skip_ssl_verify = !self.skip_ssl_verify;
-            }
-            _ => {}
+        if self.active_field == FormField::SkipSslVerify {
+            self.skip_ssl_verify = !self.skip_ssl_verify;
         }
     }
 
@@ -780,7 +777,7 @@ impl ModelConfigFormState {
         } else {
             let result = self.build_result();
             self.hide();
-            ModelFormAction::Save(result)
+            ModelFormAction::Save(Box::new(result))
         }
     }
 

@@ -103,7 +103,27 @@ export interface SpaceAgentEntry {
 
 export type SpaceChatHostMode = "standalone" | "sidebar";
 
+export interface SpaceChatBindResolution {
+  status: "unbound" | "found" | "missing";
+  sessionId: string | null;
+  workspaceId: string | null;
+  workspacePath: string;
+  isRemoteWorkspace?: boolean;
+  sessionName?: string;
+}
+
+export interface SpaceChatSubmitTarget {
+  sessionId?: string;
+  workspaceId?: string;
+  scopeId?: string;
+  title?: string;
+  workspaceSubdir?: string;
+  createIfMissing?: boolean;
+}
+
 export interface SpaceWindowChatHooks {
+  bind?(params: Record<string, unknown>, resolved: SpaceChatBindResolution): void;
+  unbind?(): void;
   claim(params: Record<string, unknown>): void;
   focusSession(sessionId: string): Promise<void>;
   release(): void;
@@ -113,7 +133,14 @@ export interface SpaceWindowChatHooks {
   open?(params: Record<string, unknown>): Promise<unknown> | unknown;
   toggle?(params: Record<string, unknown>): Promise<unknown> | unknown;
   close?(): void;
+  /** Optional legacy front-end handler; when omitted, `chat.sendMessage` submits directly via backend `chat.submitTurn`. */
   sendMessage?(params: Record<string, unknown>): Promise<unknown>;
+  acceptHandoff?(requestId: string | null, sessionId?: string, workspaceId?: string): string | void;
+  /** Reserve the composer request before invoking the host, then settle on its reply. */
+  beginAgentRun?(requestId: string | null, sessionId?: string): ((error?: string) => void) | undefined;
+  resolveSubmitTarget?(params: Record<string, unknown>): SpaceChatSubmitTarget;
+  onTurnSubmitted?(result: Record<string, unknown>, params: Record<string, unknown>): void;
+  onSessionCreated?(result: Record<string, unknown>): void;
   getHostMode?(): SpaceChatHostMode;
   acceptedRun?(result: unknown, requestId: string | null): void;
   getRequestId?(): string | null;
@@ -126,6 +153,8 @@ export interface SpaceFrameDeps {
   deliver: (message: unknown) => void;
   /** `"tab"` (default, in-product view) or `"window"` (native desktop NSH window). */
   kind?: "tab" | "window";
+  /** Reopening an app on this device may take over the old view's nonce. */
+  deviceId?: string;
   openUrl?: (url: string) => void;
   writeClipboard?: (text: string) => void;
   readClipboard?: () => Promise<string>;
@@ -232,6 +261,10 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+// A new view of the same app can take over the nonce before close returns.
+// Keep the barrier only while an old session finishes accepted snapshots.
+const closingDrafts = new Map<string, Promise<void>>();
+
 /** One open Space view: its identity on the device and its event cursor. */
 export class SpaceFrameSession {
   readonly status = signal<SpaceFrameStatus>("opening");
@@ -246,9 +279,11 @@ export class SpaceFrameSession {
   private bindingGeneration = 0;
   private permissionTick = 0;
   private loaded = false;
+  private appearance?: { mode: string; vars: Record<string, string> };
   private capabilities: string[] = [];
   private actions: string[] = [];
   private readonly agentTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly drafts = new Map<string, { pending?: { value: unknown }; done: Promise<unknown> }>();
 
   constructor(
     readonly appId: string,
@@ -269,6 +304,32 @@ export class SpaceFrameSession {
     return this.deps.invoke(method, { ...this.identity(), ...params });
   }
 
+  private draftScope(): string {
+    return JSON.stringify([this.deps.deviceId ?? "", this.appId]);
+  }
+
+  /** Only opt-in snapshots can supersede one another. Custom Worker calls
+   * and ordinary storage.set calls must retain their original semantics. */
+  private saveDraft(key: string, value: unknown): Promise<unknown> {
+    const last = this.drafts.get(key);
+    if (last?.pending) {
+      last.pending.value = value;
+      return last.done;
+    }
+    const identity = this.identity();
+    const payload = { key, value };
+    const send = () => {
+      const queued = this.drafts.get(key);
+      if (queued?.pending === payload) queued.pending = undefined;
+      return this.deps.invoke("rpc", { ...identity, method: "worker.call", params: { method: "storage.set", params: payload } });
+    };
+    const done = (last ? last.done.then(send, send) : send()).finally(() => {
+      if (this.drafts.get(key)?.done === done) this.drafts.delete(key);
+    });
+    this.drafts.set(key, { pending: last ? payload : undefined, done });
+    return done;
+  }
+
   /** Sends a host event (`chrome:action`, `chat:userMessage`, etc.) into the MiniApp document. */
   sendEvent(event: string, payload: unknown): void {
     this.event(event, payload);
@@ -277,6 +338,16 @@ export class SpaceFrameSession {
   /** Loads the compact chat snapshot for a session owned by this window instance. */
   loadChatSnapshot(sessionId: string): Promise<unknown> {
     return this.call("chatSnapshot", { sessionId });
+  }
+
+  /** Resolves a persisted normal session on the Space's device via backend `chat.resolveSession`. */
+  resolveBoundChatSession(params: Record<string, unknown>): Promise<unknown> {
+    return this.call("rpc", { method: "chat.resolveSession", params });
+  }
+
+  /** Creates a visible normal session with persistent `miniappBinding` on the Space's device. */
+  createBoundChatSession(params: Record<string, unknown>): Promise<unknown> {
+    return this.call("rpc", { method: "chat.createSession", params });
   }
 
   /** Cancels an active MiniApp agent turn for this window instance. */
@@ -300,8 +371,19 @@ export class SpaceFrameSession {
     return requests;
   }
 
+  /** Preserve the current view's accepted edits before either host mode takes over. */
+  async prepareTransfer(): Promise<void> {
+    if (this.status() === "closed") throw new Error("MiniApp content view changed");
+    const generation = this.generation;
+    while (this.drafts.size) {
+      await Promise.all(Array.from(this.drafts.values(), item => item.done));
+      if (generation !== this.generation) throw new Error("MiniApp content view changed");
+    }
+  }
+
   /** Requests moving this standalone window back into an in-product tab view. */
-  transferToTab(): Promise<unknown> {
+  async transferToTab(): Promise<unknown> {
+    await this.prepareTransfer();
     return this.call("tab", {});
   }
 
@@ -315,6 +397,11 @@ export class SpaceFrameSession {
     this.composerGeneration += 1;
     this.bindingGeneration += 1;
     try {
+      const closing = closingDrafts.get(this.draftScope());
+      if (closing) {
+        await closing;
+        if (generation !== this.generation) return;
+      }
       const answer = (await this.deps.invoke("open", {
         appId: this.appId,
         workspacePath: this.workspacePath,
@@ -358,9 +445,18 @@ export class SpaceFrameSession {
     }
   }
 
+  /** A cached app can have a different compiled theme or browser preference. */
+  setAppearance(mode: string, vars: Record<string, string>): void {
+    this.appearance = { mode, vars };
+    if (this.loaded) this.event("appearanceChange", this.appearance);
+  }
+
   /** The page finished loading: the view becomes the app's presentation. */
   async pageLoaded(): Promise<void> {
-    if (this.loaded || !this.bootstrap()) return;
+    if (!this.bootstrap()) return;
+    // Docking remounts a new document on the same ready view.
+    if (this.appearance) this.event("appearanceChange", this.appearance);
+    if (this.loaded) return;
     const generation = this.generation;
     this.loaded = true;
     try {
@@ -488,6 +584,7 @@ export class SpaceFrameSession {
 
   /** A message the page posted (`window.nsh.postMessage`). */
   async receive(raw: string): Promise<void> {
+    if (this.status() === "closed") return;
     let data: Record<string, any>;
     try {
       data = JSON.parse(raw);
@@ -524,7 +621,9 @@ export class SpaceFrameSession {
         return;
       }
       if (method === "openbitfun/request-appearance") {
-        this.event("appearanceChange", { mode: boot?.appearanceMode ?? "dark", vars: {} });
+        const appearance = this.appearance ?? { mode: boot?.appearanceMode ?? "dark", vars: {} };
+        reply(appearance);
+        this.event("appearanceChange", appearance);
         return;
       }
       if (method === "openbitfun/request-chat-host-mode") {
@@ -536,6 +635,18 @@ export class SpaceFrameSession {
       if (method === "openbitfun/sandbox-wheel") return;
       if (PRIVATE_HOST_RPCS.has(method)) {
         throw new Error("Private MiniApp host operation");
+      }
+      if (method === "worker.call" && typeof params.params?.key === "string") {
+        const { key, value, coalesce } = params.params;
+        if (params.method === "storage.set" && coalesce === true) {
+          reply(await this.saveDraft(key, value));
+          return;
+        }
+        // A remounted document may read the key on the same, still-open view.
+        if (params.method === "storage.get" && this.drafts.has(key)) {
+          await this.drafts.get(key)!.done.catch(() => undefined);
+          if (generation !== this.generation) return;
+        }
       }
       if (LOCAL_METHODS.has(method)) {
         // The device decides whether this app may; this client only performs it.
@@ -598,6 +709,100 @@ export class SpaceFrameSession {
         const assertCurrent = () => {
           if (generation !== this.generation) throw new Error("MiniApp content view changed");
         };
+        if (method === "chat.bind") {
+          const claim = ++this.composerGeneration;
+          const binding = ++this.bindingGeneration;
+          const rawResolved = (await this.call("rpc", {
+            method: "chat.resolveSession",
+            params: {
+              ...(typeof params.sessionId === "string" && params.sessionId.trim() ? { sessionId: params.sessionId.trim() } : {}),
+              ...(typeof params.scopeId === "string" && params.scopeId.trim() ? { scopeId: params.scopeId.trim() } : {}),
+              ...(typeof params.workspaceId === "string" && params.workspaceId.trim() ? { workspaceId: params.workspaceId.trim() } : {}),
+            },
+          })) as Record<string, unknown> | null;
+          assertCurrent();
+          if (claim !== this.composerGeneration || binding !== this.bindingGeneration) {
+            throw new Error("MiniApp chat binding changed");
+          }
+          const rawStatus = text(rawResolved?.status);
+          const resolved: SpaceChatBindResolution = {
+            status: rawStatus === "found" || rawStatus === "missing" ? rawStatus : "unbound",
+            sessionId: typeof rawResolved?.sessionId === "string" && rawResolved.sessionId ? rawResolved.sessionId : null,
+            workspaceId: typeof rawResolved?.workspaceId === "string" && rawResolved.workspaceId ? rawResolved.workspaceId : null,
+            workspacePath: text(rawResolved?.workspacePath),
+            isRemoteWorkspace: rawResolved?.isRemoteWorkspace === true,
+            ...(typeof rawResolved?.sessionName === "string" ? { sessionName: rawResolved.sessionName } : {}),
+          };
+          if (this.deps.chat.bind) {
+            this.deps.chat.bind(params, resolved);
+          } else {
+            this.deps.chat.claim(params);
+          }
+          reply({
+            ...resolved,
+            hostMode: this.deps.chat.getHostMode?.() ?? "standalone",
+          });
+          return;
+        }
+        if (method === "chat.unbind") {
+          this.composerGeneration += 1;
+          this.bindingGeneration += 1;
+          if (this.deps.chat.unbind) this.deps.chat.unbind();
+          else this.deps.chat.release();
+          reply(null);
+          return;
+        }
+        if (method === "chat.resolveSession") {
+          const result = await this.call("rpc", { method: "chat.resolveSession", params });
+          assertCurrent();
+          reply(result ?? null);
+          return;
+        }
+        if (method === "chat.createSession") {
+          const result = (await this.call("rpc", { method: "chat.createSession", params })) as Record<string, unknown> | null;
+          assertCurrent();
+          if (result && typeof result === "object") {
+            this.deps.chat.onSessionCreated?.(result);
+          }
+          reply(result ?? null);
+          return;
+        }
+        if (method === "chat.submitTurn" || method === "chat.sendMessage") {
+          const reqId = typeof params.chatRequestId === "string" ? params.chatRequestId : null;
+          const accepted = this.deps.chat.acceptHandoff?.(reqId, params.sessionId, params.workspaceId);
+          if (accepted) params.chatRequestId = accepted;
+        }
+        if (method === "chat.submitTurn") {
+          const target = this.deps.chat.resolveSubmitTarget?.(params) ?? {};
+          const submitParams: Record<string, unknown> = {
+            ...params,
+            ...(target.sessionId ? { sessionId: target.sessionId } : {}),
+            ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
+            ...(target.scopeId ? { scopeId: target.scopeId } : {}),
+            ...(target.title ? { title: target.title } : {}),
+            ...(target.workspaceSubdir ? { workspaceSubdir: target.workspaceSubdir } : {}),
+            ...(target.createIfMissing !== undefined ? { createIfMissing: target.createIfMissing } : {}),
+          };
+          const result = (await this.call("rpc", { method: "chat.submitTurn", params: submitParams })) as Record<string, unknown> | null;
+          assertCurrent();
+          if (result && typeof result === "object") {
+            this.deps.chat.onTurnSubmitted?.(result, submitParams);
+          }
+          reply(result ?? null);
+          return;
+        }
+        if (method === "chat.cancelTurn") {
+          const result = await this.call("rpc", { method: "chat.cancelTurn", params });
+          assertCurrent();
+          reply(result ?? null);
+          return;
+        }
+        if (method === "chat.getTurnText") {
+          const result = await this.call("rpc", { method: "chat.getTurnText", params });
+          assertCurrent();
+          reply(result ?? null);
+          return;
+        }
         if (method === "chat.claimComposer") {
           const claim = ++this.composerGeneration;
           await this.call("rpc", { method: "authorizeLocal", params: { action: method } });
@@ -608,14 +813,17 @@ export class SpaceFrameSession {
           return;
         }
         if (method === "chat.focusSession") {
+          const sessionId = text(params.sessionId);
           const binding = ++this.bindingGeneration;
-          await this.call("rpc", {
-            method: "authorizeLocal",
-            params: { action: method, sessionId: params.sessionId },
-          });
-          assertCurrent();
-          if (binding !== this.bindingGeneration) throw new Error("MiniApp chat binding changed");
-          await this.deps.chat.focusSession(text(params.sessionId));
+          if (sessionId !== "normal-session") {
+            await this.call("rpc", {
+              method: "authorizeLocal",
+              params: { action: method, sessionId },
+            });
+            assertCurrent();
+            if (binding !== this.bindingGeneration) throw new Error("MiniApp chat binding changed");
+          }
+          await this.deps.chat.focusSession(sessionId);
           assertCurrent();
           reply(null);
           return;
@@ -664,23 +872,42 @@ export class SpaceFrameSession {
           return;
         }
         if (method === "chat.sendMessage") {
-          const auth = await this.call("rpc", {
-            method: "authorizeLocal",
-            params: {
-              action: method,
-              ...(Array.isArray(params.contextFiles) ? { contextFiles: params.contextFiles } : {}),
-            },
-          });
+          if (this.deps.chat.sendMessage) {
+            const auth = await this.call("rpc", {
+              method: "authorizeLocal",
+              params: {
+                action: method,
+                ...(Array.isArray(params.contextFiles) ? { contextFiles: params.contextFiles } : {}),
+              },
+            });
+            assertCurrent();
+            const writtenContextFiles =
+              auth && typeof auth === "object" && Array.isArray((auth as Record<string, unknown>).contextFiles)
+                ? (auth as Record<string, unknown>).contextFiles
+                : undefined;
+            const result = await this.deps.chat.sendMessage(
+              writtenContextFiles ? { ...params, writtenContextFiles } : params,
+            );
+            assertCurrent();
+            reply(result ?? null);
+            return;
+          }
+          const target = this.deps.chat.resolveSubmitTarget?.(params) ?? {};
+          const submitParams: Record<string, unknown> = {
+            ...params,
+            prompt: params.prompt ?? params.text,
+            ...(target.sessionId ? { sessionId: target.sessionId } : {}),
+            ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
+            ...(target.scopeId ? { scopeId: target.scopeId } : {}),
+            ...(target.title ? { title: target.title } : {}),
+            ...(target.workspaceSubdir ? { workspaceSubdir: target.workspaceSubdir } : {}),
+            ...(target.createIfMissing !== undefined ? { createIfMissing: target.createIfMissing } : {}),
+          };
+          const result = (await this.call("rpc", { method: "chat.submitTurn", params: submitParams })) as Record<string, unknown> | null;
           assertCurrent();
-          if (!this.deps.chat.sendMessage) throw new Error("chat.sendMessage is unavailable in this host");
-          const writtenContextFiles =
-            auth && typeof auth === "object" && Array.isArray((auth as Record<string, unknown>).contextFiles)
-              ? (auth as Record<string, unknown>).contextFiles
-              : undefined;
-          const result = await this.deps.chat.sendMessage(
-            writtenContextFiles ? { ...params, writtenContextFiles } : params,
-          );
-          assertCurrent();
+          if (result && typeof result === "object") {
+            this.deps.chat.onTurnSubmitted?.(result, submitParams);
+          }
           reply(result ?? null);
           return;
         }
@@ -753,13 +980,22 @@ export class SpaceFrameSession {
           return;
         }
       }
-      const chatRequestId = this.deps.chat?.getRequestId?.() ?? null;
-      const result = await this.call("rpc", { method, params });
+      const run = method === "agent.run" ? this.deps.chat : undefined;
+      const requestId = typeof params.chatRequestId === "string" ? params.chatRequestId : run?.getRequestId?.() ?? null;
+      const finish = run?.beginAgentRun?.(requestId, params.sessionId);
+      let result: unknown;
+      try {
+        result = await this.call("rpc", { method, params });
+      } catch (error) {
+        finish?.(errorText(error));
+        throw error;
+      }
+      finish?.();
       if (generation !== this.generation) throw new Error("MiniApp content view changed");
-      if (method === "agent.run") this.deps.chat?.acceptedRun?.(result, chatRequestId);
+      run?.acceptedRun?.(result, requestId);
       reply(result);
     } catch (error) {
-      if (/identity mismatch|lease expired/i.test(errorText(error))) this.fail(error);
+      if (generation === this.generation && /identity mismatch|lease expired/i.test(errorText(error))) this.fail(error);
       refuse(error);
     }
   }
@@ -838,6 +1074,16 @@ export class SpaceFrameSession {
     this.stop();
     this.deps.chat?.release();
     this.status.set("closed");
-    if (wasOpen) await this.call("close").catch(() => undefined);
+    if (!wasOpen) return;
+    const release = async () => { await this.call("close").catch(() => undefined); };
+    if (!this.drafts.size) return release();
+    const scope = this.draftScope();
+    const closing = Promise.allSettled(Array.from(this.drafts.values(), item => item.done)).then(release);
+    closingDrafts.set(scope, closing);
+    try {
+      await closing;
+    } finally {
+      if (closingDrafts.get(scope) === closing) closingDrafts.delete(scope);
+    }
   }
 }

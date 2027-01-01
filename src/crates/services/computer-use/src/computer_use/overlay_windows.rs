@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn blend_keeps_frame_under_transparent_and_mixes_translucent_pixels() {
-        let mut frame = [0u8, 0, 200, 255].repeat(1);
+        let mut frame = [0u8, 0, 200, 255].to_vec();
         blend_premultiplied(
             &mut frame,
             (1, 1),

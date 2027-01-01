@@ -58,6 +58,7 @@ export interface MergedDiscoveredModel {
 
 export interface ConnectionTestResult {
   success: boolean;
+  image_input_success?: boolean;
   response_time_ms?: number;
   responseTimeMs?: number;
   model_response?: string;
@@ -211,8 +212,8 @@ export function buildTransientModelConfig(
     context_window: Number.isFinite(parsedContext) && parsedContext > 0 ? Math.trunc(parsedContext) : null,
     max_tokens: Number.isFinite(parsedMaxTokens) && parsedMaxTokens > 0 ? Math.trunc(parsedMaxTokens) : null,
     enabled: true,
-    category: "general_chat",
-    capabilities: ["text_chat"],
+    category: draft.category,
+    capabilities: draft.action === "editModel" && source?.category === draft.category ? source.capabilities : [],
     recommended_for: [],
     auth: source?.auth ?? { type: "api_key" },
   };
@@ -486,12 +487,18 @@ function outcomeFromResult(result: ConnectionTestResult | null | undefined): Con
     return { status: "error", success: false, errorDetails: tr("settings.models.testEmpty") };
   }
   const timeMs = result.response_time_ms ?? result.responseTimeMs;
+  const imageSummary = (passed: boolean) => [
+    tr(passed ? "settings.models.imageCheckPassed" : "settings.models.imageCheckPartial"),
+    timeMs !== undefined ? tr("format.durationMs", { count: formatCount(timeMs) }) : "",
+  ].filter(Boolean).join(" · ");
   if (result.success) {
     return {
       status: "success",
       success: true,
       responseTimeMs: timeMs,
-      message: result.message_code === "tool_calls_not_detected" ? tr("settings.models.toolsUnverified")
+      message: result.image_input_success === true ? [imageSummary(true),
+        result.message_code === "tool_calls_not_detected" ? tr("settings.models.toolsUnverified") : ""].filter(Boolean).join(" · ")
+        : result.message_code === "tool_calls_not_detected" ? tr("settings.models.toolsUnverified")
         : timeMs !== undefined ? tr("settings.models.connectedMs", { time: formatCount(timeMs) }) : tr("common.connected"),
     };
   }
@@ -505,10 +512,15 @@ function outcomeFromResult(result: ConnectionTestResult | null | undefined): Con
   else if (category && !["invalid_request", "model_error", "network", "unknown"].includes(category) && modelErrorReasons[category]) message = tr(modelErrorReasons[category]);
   else if (result.message_code && connectionTestMessages[result.message_code]) message = tr(connectionTestMessages[result.message_code]);
   else message = localizeHostError(detail || (status ? `HTTP ${status}` : ""), "model") || tr("settings.models.testFailed");
+  // An older host can report a mismatch, but cannot retry just the image stage.
+  if (result.image_input_success === false || result.message_code === "image_input_check_failed") {
+    return { status: "partial", success: false, responseTimeMs: timeMs, errorDetails: message,
+      message: imageSummary(false), retryImage: result.image_input_success === false };
+  }
   return { status: "error", success: false, responseTimeMs: timeMs, errorDetails: message };
 }
 
-export async function testDraftConnection(draft: ModelDraft): Promise<void> {
+export async function testDraftConnection(draft: ModelDraft, imageOnly = false): Promise<void> {
   const customBody = draft.action === "create" ? draft.customRequestBody.trim() : "";
   if (customBody) {
     let body: unknown;
@@ -537,6 +549,7 @@ export async function testDraftConnection(draft: ModelDraft): Promise<void> {
   const current = () => draftTestOutcome() === testing && device === deviceContext();
   try {
     const result = await invokeCommand<ConnectionTestResult>("test_ai_config_connection", {
+      ...(imageOnly ? { imageOnly: true } : {}),
       config: customBody ? {
         ...config, custom_request_body: customBody, custom_request_body_mode: draft.customRequestBodyMode,
       } : config,
@@ -552,7 +565,7 @@ export async function testDraftConnection(draft: ModelDraft): Promise<void> {
   }
 }
 
-export async function testSavedModelConnection(model: StoredModel): Promise<void> {
+export async function testSavedModelConnection(model: StoredModel, imageOnly = false): Promise<void> {
   if (model.enabled === false || modelUnavailableReason(model)) return;
   const testing: ConnectionTestOutcome = { status: "testing" };
   modelTestOutcomes.update(current => new Map(current).set(model.id, testing));
@@ -560,6 +573,7 @@ export async function testSavedModelConnection(model: StoredModel): Promise<void
   try {
     const result = await invokeCommand<ConnectionTestResult>("test_ai_config_connection", {
       config: model,
+      ...(imageOnly ? { imageOnly: true } : {}),
     });
     outcome = outcomeFromResult(result);
   } catch (error) {

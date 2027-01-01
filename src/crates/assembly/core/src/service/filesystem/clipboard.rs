@@ -254,6 +254,7 @@ impl Destination<'_> {
                         PasteOperation::Entry {
                             name: name.into(),
                             directory: entry.directory,
+                            keep_both: false,
                         },
                     )
                     .await?;
@@ -579,16 +580,30 @@ async fn stream_peer_file_into(
     Ok(offset)
 }
 
-async fn copy_peer_item_into_destination(
-    host: &dyn FleetControlHost,
-    destination: &Destination<'_>,
+/// Arguments of [`copy_peer_item_into_destination`].
+struct CopyPeerItemIntoDestinationParams<'a> {
+    host: &'a dyn FleetControlHost,
+    destination: &'a Destination<'a>,
     target_is_remote: bool,
-    source_peer: &str,
-    source_workspace_id: Option<&str>,
-    source_path: &str,
-    parent: &str,
+    source_peer: &'a str,
+    source_workspace_id: Option<&'a str>,
+    source_path: &'a str,
+    parent: &'a str,
+}
+
+async fn copy_peer_item_into_destination(
+    params: CopyPeerItemIntoDestinationParams<'_>,
     mut progress: impl FnMut(u64, u64) + Send,
 ) -> Result<bool> {
+    let CopyPeerItemIntoDestinationParams {
+        host,
+        destination,
+        target_is_remote,
+        source_peer,
+        source_workspace_id,
+        source_path,
+        parent,
+    } = params;
     let selection =
         collect_peer_source_tree(host, source_peer, source_workspace_id, source_path).await?;
     let total = selection.total_bytes;
@@ -618,6 +633,7 @@ async fn copy_peer_item_into_destination(
                     PasteOperation::Entry {
                         name: entry.name.clone(),
                         directory: entry.directory,
+                        keep_both: false,
                     },
                 )
                 .await?;
@@ -765,13 +781,15 @@ pub async fn paste_files_with_fleet(
     for (index, source_path) in request.source_paths.iter().enumerate() {
         progress(index, 0, 0);
         match copy_peer_item_into_destination(
-            host,
-            &destination,
-            target_is_remote,
-            peer_id,
-            source_workspace_id,
-            source_path,
-            &request.target_directory,
+            CopyPeerItemIntoDestinationParams {
+                host,
+                destination: &destination,
+                target_is_remote,
+                source_peer: peer_id,
+                source_workspace_id,
+                source_path,
+                parent: &request.target_directory,
+            },
             |done, total| progress(index, done, total),
         )
         .await
@@ -864,16 +882,25 @@ fn safe_attachment_segment(raw: &str) -> String {
         })
         .collect();
     let trimmed = cleaned.trim_start_matches('.');
-    let mut end = trimmed.len().min(180);
+    if trimmed.is_empty() {
+        return "attachment".to_string();
+    }
+    const SEGMENT_BYTES: usize = 180;
+    if trimmed.len() <= SEGMENT_BYTES {
+        return trimmed.to_owned();
+    }
+    // Keep the extension when shortening a staged name. The attachment URI
+    // is the only filename the agent has for identifying an MP4 or WebM.
+    let suffix = trimmed
+        .rfind('.')
+        .map(|index| &trimmed[index..])
+        .filter(|extension| extension.len() + 4 <= SEGMENT_BYTES)
+        .unwrap_or_default();
+    let mut end = SEGMENT_BYTES - suffix.len();
     while !trimmed.is_char_boundary(end) {
         end -= 1;
     }
-    let slice = &trimmed[..end];
-    if slice.is_empty() {
-        "attachment".to_string()
-    } else {
-        slice.to_string()
-    }
+    format!("{}{suffix}", &trimmed[..end])
 }
 
 fn inline_image_mime_for_extension(name: &str) -> Option<&'static str> {
@@ -953,7 +980,8 @@ fn relative_posix_path(source: &Path, workspace_root: Option<&Path>) -> Option<S
 /// Stage controller-local files, folders, or images for a session composer.
 ///
 /// - Same-machine local workspace: verifies existence, real file/folder kind,
-///   dimensions, and workspace-relative path without copying bytes.
+///   dimensions, and workspace-relative path without copying bytes. Local
+///   video attachments use the same private runtime snapshots as peer uploads.
 /// - Fleet peer or remote SSH/Docker workspace: reads images into inline data
 ///   URLs and streams files/folders in 768 KiB SHA-256-verified chunks into
 ///   `openbitfun://runtime/<workspaceId>/attachments/<uploadId>/...` via
@@ -1106,8 +1134,19 @@ pub async fn stage_controller_attachments(
             }
         }
 
-        // 2. Local same-machine local workspace: zero-copy canonical reference with exact kind/size.
-        if !requires_staging {
+        // 2. An explicit video attachment can be imported as a skin without
+        // giving the Agent permission to open arbitrary controller paths.
+        // Keep ordinary local files and directories as zero-copy references.
+        let stage_local_video = local_workspace_root.is_some()
+            && meta.is_file()
+            && meta.len() > 0
+            && source
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("webm")
+                });
+        if !requires_staging && !stage_local_video {
             let relative_path = relative_posix_path(source, local_workspace_root.as_deref());
             response.files.push(StagedFileAttachment {
                 source_path: source_str.clone(),
@@ -1122,7 +1161,7 @@ pub async fn stage_controller_attachments(
             continue;
         }
 
-        // 3. Peer device or remote SSH/Docker workspace: stream into runtime attachment URI.
+        // 3. Stream into a runtime attachment URI on the executing host.
         if workspace_id.is_empty() {
             response.failed.push(FailedFile {
                 path: source_str,
@@ -1194,7 +1233,7 @@ pub async fn stage_controller_attachments(
             .iter()
             .try_fold(0u64, |sum, entry| sum.checked_add(entry.bytes))
         {
-            Some(total) if total <= MAX_CONTROLLER_ATTACHMENT_BYTES => total,
+            Some(total) if stage_local_video || total <= MAX_CONTROLLER_ATTACHMENT_BYTES => total,
             _ => {
                 response.failed.push(FailedFile {
                     path: source_str,
@@ -1617,6 +1656,64 @@ mod tests {
         assert!(local.files[1].is_directory);
         assert!(local.files[1].relative_path.is_none());
         assert!(!local.files[1].staged);
+
+        // 4. The same-machine picker can authorize a streaming video snapshot.
+        // Its media container is validated later, when the skin is imported.
+        let mp4 = controller_dir.path().join("sky.MP4");
+        let webm = controller_dir.path().join("clouds 2.webm");
+        let large = controller_dir
+            .path()
+            .join(format!("{}.mp4", "云".repeat(62)));
+        std::fs::write(&mp4, b"mp4 attachment").unwrap();
+        std::fs::write(&webm, b"webm attachment").unwrap();
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(MAX_CONTROLLER_ATTACHMENT_BYTES + 1)
+            .unwrap();
+        let videos = |workspace_id: String| StageControllerAttachmentsRequest {
+            source_paths: vec![mp4.clone(), webm.clone(), large.clone()],
+            workspace_id,
+            target_device_id: None,
+            transfer_id: None,
+        };
+        let local = stage_controller_attachments(&peer, videos(owner.id.clone()), |_, _, _| {})
+            .await
+            .unwrap();
+        assert!(local.failed.is_empty(), "{:?}", local.failed);
+        assert_eq!(local.files.len(), 3);
+        for (file, source) in local.files.iter().zip([&mp4, &webm]) {
+            assert!(file.staged);
+            assert!(file
+                .path
+                .starts_with(&format!("openbitfun://runtime/{}/attachments/", owner.id)));
+            assert!(file
+                .path
+                .ends_with(source.file_name().unwrap().to_str().unwrap()));
+            let (target, _) = CoreServiceAgentRuntime::scoped_remote_file_target_with_identity(
+                &file.path,
+                None,
+                Some(&owner.id),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                std::fs::read(target.path).unwrap(),
+                std::fs::read(source).unwrap()
+            );
+        }
+        assert!(local.files[2].staged);
+        assert!(local.files[2].path.ends_with(".mp4"));
+        assert_eq!(
+            local.files[2].size_bytes,
+            MAX_CONTROLLER_ATTACHMENT_BYTES + 1
+        );
+        let unbound = stage_controller_attachments(&peer, videos(String::new()), |_, _, _| {})
+            .await
+            .unwrap();
+        assert_eq!(unbound.files.len(), 3);
+        assert!(unbound.files.iter().all(|file| !file.staged));
     }
 
     struct SourcePeerHost {

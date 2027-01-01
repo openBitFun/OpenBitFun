@@ -301,7 +301,8 @@ cwd = "."
         .unwrap();
     assert_eq!(prepared.environment.values().next().unwrap(), "secret");
     assert!(!format!("{prepared:?}").contains("secret"));
-    for name in ["referenced_env"] {
+    {
+        let name = "referenced_env";
         let server = snapshot
             .servers
             .iter()

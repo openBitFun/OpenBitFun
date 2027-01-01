@@ -44,7 +44,7 @@ export function WindowsChromeTitleBar(props: {
  * toolbar header, keeping scrolled content clear of the OS caption buttons and
  * giving the top strip a native drag / double-click-maximize region.
  */
-export function CaptionDragStrip(props: { testID?: string; backgroundColor?: string } = {}) {
+export function CaptionDragStrip(props: { testID?: string } = {}) {
   const captionInset = SceneCaptionInset();
   const atWindowTop = SceneAtWindowTop();
   const tabs = SceneWorkbenchTabs();
@@ -60,7 +60,6 @@ export function CaptionDragStrip(props: { testID?: string; backgroundColor?: str
           flexDirection: "row",
           paddingLeft: tabs?.visible() ? space.xs : undefined,
           paddingRight: tabs?.visible() ? captionInset() : undefined,
-          backgroundColor: props.backgroundColor ?? palette().canvas,
           borderBottomWidth: tabs?.visible() ? 1 : undefined,
           borderColor: palette().borderSubtle,
         }}

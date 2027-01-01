@@ -7,7 +7,7 @@
 //!   active incoming sessions so this machine can show a live indicator banner with one-click
 //!   disconnect.
 //! - Native Desktop viewer (`remote_desktop_local_viewer_open/close`, `ControllerLocal`)
-//!   negotiates one media endpoint and returns a private loopback URL for the NSH window.
+//!   opens a native RustDesk window or returns a private loopback URL for the Web Viewer.
 
 use std::sync::{Arc, OnceLock};
 
@@ -20,12 +20,13 @@ use openbitfun_product_domains::remote_desktop::{
     RemoteDesktopLocalViewerCloseRequest, RemoteDesktopLocalViewerCloseResponse,
     RemoteDesktopLocalViewerOpenRequest, RemoteDesktopLocalViewerOpenResponse,
     RemoteDesktopOpenRequest, RemoteDesktopOpenResponse, RemoteDesktopSetUnlockRequest,
-    RemoteDesktopTransportMode, RemoteDesktopUnlockStatusResponse,
-    REMOTE_DESKTOP_HOST_INDICATOR_EVENT, REMOTE_DESKTOP_VIEWER_CLOSED_EVENT,
+    RemoteDesktopUnlockStatusResponse, REMOTE_DESKTOP_HOST_INDICATOR_EVENT,
+    REMOTE_DESKTOP_VIEWER_CLOSED_EVENT,
 };
 use openbitfun_remote_desktop::host::{LinkProvider, RemoteDesktopHostManager};
 use openbitfun_remote_desktop::viewer::RemoteDesktopViewerManager;
 use openbitfun_services_integrations::remote_connect::device;
+use serde::Deserialize;
 use serde_json::json;
 
 // A viewer may still be waiting for a fleet response when its account is
@@ -57,7 +58,7 @@ fn session_current(scope: &watch::Receiver<usize>) -> bool {
 
 /// Close both directions and prevent reopening while the caller is replacing
 /// credentials. The guard also unblocks a new connection after a failed logout,
-/// without restoring any previous viewer, clipboard lease or input stream.
+/// without restoring any previous viewer or input stream.
 pub(crate) async fn retire_account_sessions() -> impl Drop {
     stop_desktop_sessions(device::remote_control_allowed().unwrap_or(false)).await
 }
@@ -128,8 +129,8 @@ pub(super) async fn close_all_host_sessions() {
     host_manager().close_all(false).await;
 }
 
-/// A transfer issues multiple RPCs, including cleanup after cancellation. Bind
-/// each one to the original account, including a change and immediate sign-in.
+/// Bind the close request to the original account, even across a sign-out
+/// followed by immediate sign-in.
 async fn scoped_call<T>(
     mut scope: watch::Receiver<usize>,
     rpc: impl std::future::Future<Output = Result<T, String>>,
@@ -144,7 +145,7 @@ async fn scoped_call<T>(
     }
 }
 
-/// Reports the installed engines and OS permissions without starting capture.
+/// Reports RustDesk availability and OS permissions without starting capture.
 // @backend-command
 pub async fn remote_desktop_capabilities(
     request: RemoteDesktopCapabilitiesRequest,
@@ -175,7 +176,7 @@ pub async fn remote_desktop_open(
     res
 }
 
-/// Applies live controls (zero-PIN pairing, stats polling, and optional remote unlock).
+/// Reads session statistics or locks the host and disconnects on explicit request.
 // @backend-command
 pub async fn remote_desktop_control(
     request: RemoteDesktopControlRequest,
@@ -219,8 +220,8 @@ pub async fn remote_desktop_unlock_status() -> Result<RemoteDesktopUnlockStatusR
 }
 
 /// Turns local "Allow remote desktop control" on or off (`ControllerLocal`).
-/// Turning it on needs this device's login password, which is checked and
-/// encrypted on this device only. Turning it off ends open sessions and wipes it.
+/// Enabling access requires local verification. The password is never stored.
+/// Turning access off ends open sessions.
 // @backend-command
 pub async fn remote_desktop_set_unlock(
     request: RemoteDesktopSetUnlockRequest,
@@ -228,8 +229,7 @@ pub async fn remote_desktop_set_unlock(
     host_manager().set_access(request).await
 }
 
-/// Opens a RustDesk Remote Desktop session on the target device and binds a local
-/// loopback viewer endpoint for the NSH window.
+/// Opens a RustDesk session with the native client or the host's Web Viewer.
 // @backend-command
 pub async fn remote_desktop_local_viewer_open(
     request: RemoteDesktopLocalViewerOpenRequest,
@@ -243,7 +243,7 @@ pub async fn remote_desktop_local_viewer_open(
         return Err("targetDeviceId is required".to_string());
     }
 
-    let config = request.config.clone();
+    let config = request.config;
     let link = crate::mesh::global().map(|rt| rt.link());
     let local_device_id = crate::mesh::global().and_then(|rt| rt.status().device_id);
     let same_host = local_device_id.as_deref() == Some(target_id.as_str());
@@ -262,12 +262,9 @@ pub async fn remote_desktop_local_viewer_open(
         openbitfun_remote_desktop::binaries::find_rustdesk_client().is_some();
 
     let open_req = RemoteDesktopOpenRequest {
-        controller_name: controller_name.clone(),
+        controller_name,
         controller_device_id: local_device_id,
-        sunshine_base_port: None,
         host_viewer: !use_native_rustdesk_client,
-        offer_glass_link: false,
-        offer_rustdesk_link: true,
         config: config.clone(),
     };
 
@@ -286,8 +283,17 @@ pub async fn remote_desktop_local_viewer_open(
     if !session_current(&scope) {
         return Err("desktop_account_changed".into());
     }
-    let opened: RemoteDesktopOpenResponse = serde_json::from_value(fleet_resp)
-        .map_err(|e| format!("invalid remote_desktop_open response: {e}"))?;
+    let opened = match RemoteDesktopOpenResponse::deserialize(&fleet_resp) {
+        Ok(opened) => opened,
+        Err(_) => {
+            // The host may already have started the session. Close it without logging
+            // the response, which contains a one-time credential.
+            if let Some(id) = fleet_resp["sessionId"].as_str().filter(|id| !id.is_empty()) {
+                notify_host_closed(scope, target_id, id.to_owned(), "unsupported_protocol").await;
+            }
+            return Err("unsupported_protocol".into());
+        }
+    };
 
     let tunnel_link = if same_host { None } else { link };
     let session_id = opened.session_id.clone();
@@ -331,17 +337,10 @@ pub async fn remote_desktop_local_viewer_open(
         chroma_444: opened.chroma_444,
         active_display: opened.active_display,
         displays: opened.displays,
-        unlocked_automatically: opened.unlocked_automatically,
-        allow_unlock_device: opened.capabilities.allow_unlock_device,
         screen_locked: opened.capabilities.screen_locked,
-        clipboard_channel_connected: opened_viewer.native_clipboard,
-        supports_lock_and_disconnect: opened.transport_mode
-            == RemoteDesktopTransportMode::RustdeskLink
-            && opened.capabilities.supports_lock_and_disconnect
+        supports_lock_and_disconnect: opened.capabilities.supports_lock_and_disconnect
             && !config.view_only,
-        supports_file_transfer: opened.transport_mode == RemoteDesktopTransportMode::RustdeskLink
-            && opened.capabilities.supports_file_transfer
-            && !config.view_only,
+        supports_file_transfer: opened.capabilities.supports_file_transfer && !config.view_only,
     })
 }
 
@@ -438,7 +437,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sign_out_cancels_pending_transfer_and_rejects_delayed_cleanup() {
+    async fn sign_out_cancels_pending_rpc_and_rejects_delayed_cleanup() {
         let scope = watch::channel(0).0;
         let lease = scope.subscribe();
         let attempt = scoped_call(lease.clone(), async {

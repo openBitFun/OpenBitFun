@@ -43,7 +43,9 @@ export const optionalDependencyFeatureOwnerRules = [
       'services-core optional implementation dependencies must stay behind their exact owner capability',
     dependencies: [
       { depName: 'tempfile', ownerFeatures: ['offline-renderer'] },
-      { depName: 'image', ownerFeatures: ['pet-packages', 'workspace-icons'] },
+      { depName: 'image', ownerFeatures: ['pet-packages', 'skin-icons', 'workspace-icons'] },
+      { depName: 'resvg', ownerFeatures: ['skin-icons'] },
+      { depName: 'svgtypes', ownerFeatures: ['skin-icons'] },
       { depName: 'zip', ownerFeatures: ['pet-packages'] },
       { depName: 'uuid', ownerFeatures: ['offline-renderer', 'pet-packages', 'resource-capacity', 'workspace-icons'] },
       { depName: 'aes-gcm', ownerFeatures: ['credential-vault'] },
@@ -146,7 +148,6 @@ export const optionalDependencyFeatureOwnerRules = [
       'agent-runtime optional dependencies must stay behind their exact runtime capability',
     dependencies: [
       { depName: 'async-trait', ownerFeatures: ['agent-runtime', 'native-hook-runtime'] },
-      { depName: 'openbitfun-agent-stream', ownerFeatures: ['agent-runtime'] },
       { depName: 'openbitfun-agent-tools', ownerFeatures: ['agent-runtime'] },
       { depName: 'openbitfun-core-types', ownerFeatures: ['agent-runtime', 'definition-contracts', 'account-routing'] },
       { depName: 'openbitfun-events', ownerFeatures: ['agent-runtime'] },
@@ -341,7 +342,7 @@ export const optionalDependencyFeatureOwnerRules = [
       { depName: 'hex', ownerFeatures: ['hook-import', 'mcp', 'miniapp-market', 'plugin-source', 'remote-connect'] },
       { depName: 'hostname', ownerFeatures: ['remote-connect', 'remote-persistence'] },
       { depName: 'image', ownerFeatures: ['miniapp-market', 'remote-connect'] },
-      { depName: 'local-ip-address', ownerFeatures: ['remote-connect'] },
+      { depName: 'openbitfun-events', ownerFeatures: ['file-watch', 'remote-connect'] },
       { depName: 'libc', ownerFeatures: ['plugin-source'] },
       { depName: 'mac_address', ownerFeatures: ['remote-connect'] },
       { depName: 'md5', ownerFeatures: ['remote-connect'] },
@@ -505,16 +506,7 @@ export const capabilityContractDependencyRules = [
         capabilityEdge(['plugin-runtime']),
         capabilityEdge(['agent-api'], { kind: 'dev' }),
       ])],
-      ['openbitfun-runtime-services', capabilityConsumer([
-        capabilityEdge([
-          'git-port',
-          'remote-exec-port',
-          'remote-workspace-ports',
-          'runtime-event-port',
-          'terminal-port',
-          'workspace-ports',
-        ]),
-      ])],
+      // runtime-services re-exports the embedded SDK registry and consumes no ports directly.
       ['openbitfun-sdk-host', capabilityConsumer([
         capabilityEdge(['agent-api']),
         capabilityEdge(['permission'], { kind: 'dev' }),
@@ -665,7 +657,6 @@ export const capabilityContractDependencyRules = [
         'definition-contracts',
         'native-hook-runtime',
         'dep:async-trait',
-        'dep:openbitfun-agent-stream',
         'dep:openbitfun-agent-tools',
         'dep:openbitfun-core-types',
         'dep:openbitfun-events',
@@ -951,6 +942,7 @@ export const coreClosedFeatureProfileRules = [
       'openbitfun-services-core/session-event-format',
       'openbitfun-services-core/permission',
       'openbitfun-services-core/runtime-ownership',
+      'openbitfun-services-core/skin-icons',
       'openbitfun-services-core/session-git',
       'openbitfun-services-core/token-usage-statistics',
       'openbitfun-services-core/workspace-text-runtime',
@@ -1772,6 +1764,13 @@ export const coreClosedFeatureProfileRules = [
     allowedTransitiveFeatureRefs: ['filesystem', 'local-storage', 'process-runtime'],
     exact: true,
     reason: 'workspace icon metadata must compose only the workspace catalog and bounded asset service',
+  },
+  {
+    manifestPath: 'src/crates/services/services-core/Cargo.toml',
+    featureName: 'skin-icons',
+    requiredFeatureRefs: ['dep:image', 'image/png', 'image/ico', 'dep:resvg', 'dep:svgtypes'],
+    exact: true,
+    reason: 'theme icons need only PNG and ICO codecs and static vector parsing and rendering',
   },
   {
     manifestPath: 'src/crates/services/services-core/Cargo.toml',

@@ -19,6 +19,8 @@ use super::LINUX_LEGACY_AX_UNAVAILABLE;
 use super::{require_macos_background_input, resolve_pid_macos};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use super::{CachedInteractiveView, CachedVisualMarkView};
+#[cfg(target_os = "macos")]
+use crate::computer_use::macos_bg_input::{BgClickChromiumParams, BgDragParams};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use log::warn;
 use openbitfun_agent_tools::computer_use_host::error::{OpenBitFunError, OpenBitFunResult};
@@ -773,20 +775,20 @@ impl NativeComputerUseHost {
                 };
                 crate::computer_use::control_session::spawn_blocking(move || {
                     macos::catch_objc(|| {
-                        crate::computer_use::macos_bg_input::bg_drag(
+                        crate::computer_use::macos_bg_input::bg_drag(BgDragParams {
                             pid,
-                            x0,
-                            y0,
-                            x1,
-                            y1,
-                            Some((x0 - wx, y0 - wy)),
-                            Some((x1 - wx, y1 - wy)),
-                            Some(wid),
+                            from_x: x0,
+                            from_y: y0,
+                            to_x: x1,
+                            to_y: y1,
+                            from_local: Some((x0 - wx, y0 - wy)),
+                            to_local: Some((x1 - wx, y1 - wy)),
+                            wid: Some(wid),
                             duration_ms,
                             steps,
-                            &[],
+                            modifiers: &[],
                             button,
-                        )
+                        })
                     })
                 })
                 .await
@@ -980,14 +982,16 @@ impl NativeComputerUseHost {
                         {
                             let [wx, wy, _, _] = win_bounds_for_click;
                             return crate::computer_use::macos_bg_input::bg_click_chromium(
-                                pid,
-                                x,
-                                y,
-                                x - wx,
-                                y - wy,
-                                wid_for_click,
-                                cnt,
-                                &mods_for_bg,
+                                BgClickChromiumParams {
+                                    pid,
+                                    screen_x: x,
+                                    screen_y: y,
+                                    win_local_x: x - wx,
+                                    win_local_y: y - wy,
+                                    wid: wid_for_click,
+                                    click_count: cnt,
+                                    modifiers: &mods_for_bg,
+                                },
                             );
                         }
                         crate::computer_use::macos_bg_input::bg_click_with_hold(
@@ -2207,47 +2211,6 @@ fn app_wait_observation_ready(
     Ok(false)
 }
 
-#[cfg(test)]
-mod app_wait_tests {
-    use super::*;
-
-    fn snapshot(digest: &str) -> AppStateSnapshot {
-        serde_json::from_value(serde_json::json!({
-            "app":{"name":"Fixture","pid":421,"running":true},
-            "tree_text":"", "digest":digest, "captured_at_ms":1
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn app_wait_already_changed_succeeds_on_first_observation() {
-        let pred = AppWaitPredicate::DigestChanged {
-            prev_digest: "before".into(),
-        };
-        assert!(app_wait_observation_ready(&snapshot("after"), &pred, false, 1000).unwrap());
-        assert!(app_wait_observation_ready(&snapshot("after"), &pred, true, 0).unwrap());
-    }
-
-    #[test]
-    fn app_wait_unsatisfied_deadline_is_an_error_with_last_digest() {
-        let pred = AppWaitPredicate::DigestChanged {
-            prev_digest: "unchanged".into(),
-        };
-        assert!(!app_wait_observation_ready(&snapshot("unchanged"), &pred, false, 1000).unwrap());
-        let error = app_wait_observation_ready(&snapshot("unchanged"), &pred, true, 1000)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("WAIT_TIMEOUT"));
-        assert!(error.contains("Last observed digest: unchanged"));
-    }
-
-    #[test]
-    fn app_wait_missing_requested_node_does_not_match() {
-        let pred = AppWaitPredicate::NodeEnabled { idx: 3 };
-        assert!(!app_wait_observation_ready(&snapshot("state"), &pred, false, 1000).unwrap());
-    }
-}
-
 /// Stable lowercase-hex SHA1 over a *layout-only* canonical payload:
 /// `i|node_idx|role|subrole|x_bucket,y_bucket,w_bucket,h_bucket`.
 ///
@@ -2768,5 +2731,46 @@ impl NativeComputerUseHost {
                     cached.marks.len()
                 ))
             })
+    }
+}
+
+#[cfg(test)]
+mod app_wait_tests {
+    use super::*;
+
+    fn snapshot(digest: &str) -> AppStateSnapshot {
+        serde_json::from_value(serde_json::json!({
+            "app":{"name":"Fixture","pid":421,"running":true},
+            "tree_text":"", "digest":digest, "captured_at_ms":1
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn app_wait_already_changed_succeeds_on_first_observation() {
+        let pred = AppWaitPredicate::DigestChanged {
+            prev_digest: "before".into(),
+        };
+        assert!(app_wait_observation_ready(&snapshot("after"), &pred, false, 1000).unwrap());
+        assert!(app_wait_observation_ready(&snapshot("after"), &pred, true, 0).unwrap());
+    }
+
+    #[test]
+    fn app_wait_unsatisfied_deadline_is_an_error_with_last_digest() {
+        let pred = AppWaitPredicate::DigestChanged {
+            prev_digest: "unchanged".into(),
+        };
+        assert!(!app_wait_observation_ready(&snapshot("unchanged"), &pred, false, 1000).unwrap());
+        let error = app_wait_observation_ready(&snapshot("unchanged"), &pred, true, 1000)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("WAIT_TIMEOUT"));
+        assert!(error.contains("Last observed digest: unchanged"));
+    }
+
+    #[test]
+    fn app_wait_missing_requested_node_does_not_match() {
+        let pred = AppWaitPredicate::NodeEnabled { idx: 3 };
+        assert!(!app_wait_observation_ready(&snapshot("state"), &pred, false, 1000).unwrap());
     }
 }

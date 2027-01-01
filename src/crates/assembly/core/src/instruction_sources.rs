@@ -252,7 +252,7 @@ mod tests {
     #[tokio::test]
     async fn catalog_reuses_reader_precedence_and_projects_scope_without_contents() {
         use super::test_support::{lock_environment, EnvironmentGuard};
-        let _environment = lock_environment();
+        let _environment = lock_environment().await;
         let temp = tempfile::tempdir().unwrap();
         let workspace = temp.path().join("workspace");
         let xdg = temp.path().join("xdg");
@@ -381,15 +381,13 @@ mod tests {
 pub(crate) mod test_support {
     use std::ffi::OsString;
     use std::path::Path;
-    use std::sync::{Mutex, MutexGuard, OnceLock};
+    use tokio::sync::{Mutex, MutexGuard};
 
-    static ENVIRONMENT: OnceLock<Mutex<()>> = OnceLock::new();
+    static ENVIRONMENT: Mutex<()> = Mutex::const_new(());
 
-    pub(crate) fn lock_environment() -> MutexGuard<'static, ()> {
-        ENVIRONMENT
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .expect("instruction environment lock")
+    /// Held across awaits: the environment belongs to the whole process.
+    pub(crate) async fn lock_environment() -> MutexGuard<'static, ()> {
+        ENVIRONMENT.lock().await
     }
 
     pub(crate) struct EnvironmentGuard {

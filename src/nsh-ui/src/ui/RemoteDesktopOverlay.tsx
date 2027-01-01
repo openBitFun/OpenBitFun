@@ -1,5 +1,5 @@
 // Remote Desktop viewer surface (rendered inside a standalone OS window on Desktop,
-// or as a full-viewport overlay on Mobile/Browser) and the controlled-host indicator pill.
+// or as a full-viewport overlay on mobile) and the controlled-host indicator pill.
 //
 // Backed by the isolated `openbitfun-rustdesk` sidecar: the NSH toolbar sends typed
 // JSON intents directly to the loopback RustDesk Web Viewer via `WebView.postMessage`.
@@ -46,7 +46,6 @@ import {
   remoteDesktopDisplays,
   remoteDesktopError,
   remoteDesktopFps,
-  remoteDesktopHostAllowUnlock,
   remoteDesktopHostScreenLocked,
   remoteDesktopHostSessions,
   remoteDesktopInputUnavailable,
@@ -65,7 +64,6 @@ import {
   remoteDesktopShowStats,
   remoteDesktopTarget,
   remoteDesktopTouchMode,
-  remoteDesktopUnlocking,
   remoteDesktopViewerKeyboardVisible,
   remoteDesktopViewerUrl,
   remoteDesktopViewOnly,
@@ -80,7 +78,6 @@ import {
   toggleRemoteDesktopClipboardSync,
   toggleRemoteDesktopFiles,
   toggleRemoteDesktopStats,
-  unlockRemoteDesktop,
   type RemoteDesktopBitrateKbps,
   type RemoteDesktopCodecChoice,
   type RemoteDesktopFps,
@@ -163,12 +160,8 @@ function touchModeLabel(mode: RemoteDesktopTouchMode): string {
       return tr("remoteDesktop.touchMode.pointAndDrag");
     case "mouseRelative":
       return tr("remoteDesktop.touchMode.mouseRelative");
-    case "touch":
-      return tr("remoteDesktop.touchMode.touch");
     case "tablet":
       return tr("remoteDesktop.touchMode.tablet");
-    case "localCursor":
-      return tr("remoteDesktop.touchMode.localCursor");
   }
 }
 
@@ -220,7 +213,7 @@ export function RemoteDesktopSurface(props: {
         gap: space.xs, borderRadius: radii.sm }}
       activeStyle={{ backgroundColor: palette().accentSoft }}>
       <Icon name={icon} size={19} color={palette().text} />
-      <Text style={{ ...textStyle("caption", { color: palette().textSecondary }), fontSize: 11, numberOfLines: 1 }}>{label}</Text>
+      <Text style={{ ...textStyle("micro", { color: palette().textSecondary }), numberOfLines: 1 }}>{label}</Text>
     </View>
   );
   const compactToolbar = () => isMobileSurface() && (compactLayout() || landscapeRail());
@@ -584,12 +577,6 @@ export function RemoteDesktopSurface(props: {
     },
     statsItem(),
     { label: tr("remoteDesktop.shortcuts"), submenu: shortcuts() },
-    ...(remoteDesktopHostAllowUnlock() && remoteDesktopHostScreenLocked()
-      ? [
-          { type: "separator" as const },
-          { label: tr("remoteDesktop.unlockDevice"), onSelect: () => void unlockRemoteDesktop() },
-        ]
-      : []),
     { type: "separator" },
     reconnectItem(),
     ...(remoteDesktopCanLock()
@@ -644,16 +631,13 @@ export function RemoteDesktopSurface(props: {
     }
 
     if (mobile) {
-      const selected = remoteDesktopTouchMode();
-      const active =
-        selected === "touch" ? "pointAndDrag" : selected === "localCursor" ? "mouseRelative" : selected;
       items.push(
         { id: "rd-hdr-touch", label: tr("remoteDesktop.touchMode"), header: true },
         ...(remoteDesktopNativeTouch() ? TABLET_TOUCH_MODES : RUSTDESK_TOUCH_MODES).map((mode) => ({
           id: `rd-touch-${mode}`,
           testID: `rd-touch-${mode}`,
           label: touchModeLabel(mode),
-          active: active === mode,
+          active: remoteDesktopTouchMode() === mode,
           onSelect: () => {
             controlsMenuOpen.set(false);
             setRemoteDesktopTouchMode(mode);
@@ -670,19 +654,6 @@ export function RemoteDesktopSurface(props: {
           },
         },
       );
-    }
-
-    if (remoteDesktopHostAllowUnlock() && remoteDesktopHostScreenLocked()) {
-      items.push({
-        id: "rd-unlock-device",
-        label: tr("remoteDesktop.unlockDevice"),
-        icon: "key",
-        separator: mobile,
-        onSelect: () => {
-          controlsMenuOpen.set(false);
-          void unlockRemoteDesktop();
-        },
-      });
     }
 
     if (remoteDesktopCanLock()) {
@@ -836,40 +807,6 @@ export function RemoteDesktopSurface(props: {
 
           <View style={{ flexDirection: landscapeRail() ? "column" : "row", alignItems: "center",
             justifyContent: "space-evenly", height: landscapeRail() ? "100%" : undefined, gap: space.xs, flexShrink: 0 }}>
-            <If
-              when={
-                remoteDesktopPhase() === "connected" &&
-                !remoteDesktopViewOnly() &&
-                remoteDesktopHostAllowUnlock() &&
-                remoteDesktopHostScreenLocked()
-              }
-            >
-              <If
-                when={compactToolbar()}
-                else={
-                  <Button
-                    testID="remote-desktop-unlock-button"
-                    label={tr("remoteDesktop.unlockDevice")}
-                    leadingIcon="key"
-                    variant="secondary"
-                    size="sm"
-                    loading={remoteDesktopUnlocking()}
-                    onPress={() => void unlockRemoteDesktop()}
-                  />
-                }
-              >
-                <IconButton
-                  testID="remote-desktop-unlock-button"
-                  icon="key"
-                  size="sm"
-                  loading={remoteDesktopUnlocking()}
-                  accessibilityLabel={tr("remoteDesktop.unlockDevice")}
-                  tooltip={tr("remoteDesktop.unlockDevice")}
-                  onPress={() => void unlockRemoteDesktop()}
-                />
-              </If>
-            </If>
-
             <If
               when={
                 isMobileSurface() &&
@@ -1118,7 +1055,7 @@ export function RemoteDesktopSurface(props: {
               alignItems: "center",
               gap: space.xs,
               padding: space.xs,
-              borderRadius: radii.pill,
+              borderRadius: radii.lg, borderCurve: "continuous",
               backgroundColor: palette().glassOverlayBg,
               borderWidth: 1,
               borderColor: palette().borderSubtle,
@@ -1258,12 +1195,7 @@ export function RemoteDesktopOverlay(): JSX.Element {
 function IncomingSessionRow(props: { session: RemoteDesktopHostSessionInfo }) {
   const pending = signal(false);
   const name = () => props.session.controllerName || tr("device.remoteDesktop");
-  const access = () =>
-    props.session.viewOnly === true
-      ? tr("remoteDesktop.viewOnly")
-      : props.session.viewOnly === false
-        ? tr("remoteDesktop.controlMode")
-        : tr("common.connected");
+  const access = () => tr(props.session.viewOnly ? "remoteDesktop.viewOnly" : "remoteDesktop.controlMode");
   async function disconnect() {
     if (pending()) return;
     pending.set(true);
@@ -1323,7 +1255,7 @@ export function RemoteDesktopHostBanner(): JSX.Element {
           gap: space.xs,
           paddingVertical: space.xs,
           paddingHorizontal: space.sm,
-          borderRadius: expanded() ? radii.lg : radii.pill,
+          borderRadius: radii.lg, borderCurve: "continuous",
           backgroundColor: palette().surfaceElevated,
           borderWidth: 1,
           borderColor: palette().border,

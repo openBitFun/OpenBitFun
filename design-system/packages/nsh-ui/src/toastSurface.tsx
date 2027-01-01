@@ -1,5 +1,5 @@
 import { platform, signal, View, type JSX, type StyleProp, type ViewRef, type ViewStyle } from "nsh";
-import { sizeToken, space, TextLabel, token, useAppearance } from "./appearance";
+import { sizeToken, space, SurfaceInk, surfacePaint, TextLabel, token, useAppearance } from "./appearance";
 import { IconButton } from "./controls";
 import type { AlertTone } from "./feedback";
 import { Icon, type LibraryIconName } from "./icon";
@@ -8,11 +8,11 @@ const toastIcons = {
   neutral: "info", info: "info", success: "check-circle", warning: "warning", danger: "alert-circle",
 } as const satisfies Record<Exclude<AlertTone, "error">, LibraryIconName>;
 
-function ToastText(props: { text: string; heading: boolean; testID?: string }) {
+function ToastText(props: { text: string; heading: boolean; testID?: string; ink?: string }) {
   const size = () => useAppearance().scaleText?.(13) ?? 13;
   return <TextLabel testID={props.testID} size={size()} weight={props.heading ? "600" : "500"}
     lineHeight={Math.round(size() * 1.4)}
-    style={{ minWidth: 0, numberOfLines: 3, textOverflow: "ellipsis" }}>{props.text}</TextLabel>;
+    style={{ minWidth: 0, numberOfLines: 3, textOverflow: "ellipsis", color: props.ink ?? token("color.content.primary") }}>{props.text}</TextLabel>;
 }
 
 /** A toast's presentation. The caller controls its placement, lifetime, and actions. */
@@ -41,6 +41,7 @@ export function ToastSurface(props: {
   const touchFirst = platform.os === "ios" || platform.os === "android";
   const tone = () => props.tone === "error" ? "danger" : props.tone ?? "info";
   const assertive = () => tone() === "danger" || tone() === "warning";
+  const paint = () => surfacePaint("toast", { danger: tone() === "danger" });
   const closable = () => Boolean(props.closeLabel && props.onDismiss);
   const copyVisible = () => touchFirst || hovered() || copyFocused();
   const copyLabel = () => (copied() && props.copiedLabel) || props.copyLabel || "";
@@ -59,15 +60,16 @@ export function ToastSurface(props: {
       borderRadius: sizeToken("radius.lg"), borderCurve: "continuous", borderWidth: sizeToken("border.width.default"),
       borderColor: token(tone() === "neutral" ? "color.border.default" : `color.status.${tone()}.border`),
       backgroundColor: props.surfaceColor ?? token("color.surface.raised"),
-      boxShadow: token("shadow.overlay"), pointerEvents: "box-none" }, props.style]}>
+      boxShadow: token("shadow.overlay"), pointerEvents: "box-none" }, props.style, paint().style]}>
+    <SurfaceInk.Provider value={() => paint().ink}>
     <View style={{ marginRight: space(2), flexShrink: 0, pointerEvents: "none" }}>
       <Icon name={props.icon ?? toastIcons[tone()]} size={15}
         tint={token(tone() === "neutral" ? "color.content.secondary" : `color.status.${tone()}.content`)} />
     </View>
     <View style={{ flex: 1, minWidth: 0, gap: space(1), pointerEvents: "box-none" }}>
       <View selectable onMouseEnter={() => hovered.set(true)} style={{ minWidth: 0, gap: space(1), userSelect: "text" }}>
-        <If when={props.title && props.message}><ToastText text={props.title!} heading /></If>
-        <ToastText text={props.message ?? props.title ?? ""} heading={!props.message} testID="toast-message" />
+        <If when={props.title && props.message}><ToastText text={props.title!} heading ink={paint().ink} /></If>
+        <ToastText text={props.message ?? props.title ?? ""} heading={!props.message} ink={paint().ink} testID="toast-message" />
       </View>
       {props.actions}
     </View>
@@ -85,5 +87,6 @@ export function ToastSurface(props: {
       <IconButton testID="toast-dismiss" label={props.closeLabel!} name="close" iconSize={12}
         shape="square" size="xs" variant="quiet" onPress={() => props.onDismiss?.()} style={{ marginLeft: space(2) }} />
     </If>
+    </SurfaceInk.Provider>
   </View>;
 }

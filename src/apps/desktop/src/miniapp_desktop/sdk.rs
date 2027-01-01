@@ -9,83 +9,6 @@ fn encode(value: impl Serialize) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|e| e.to_string())
 }
 
-const MAX_CHAT_CONTEXT_FILES: usize = 16;
-const MAX_CHAT_CONTEXT_TOTAL_BYTES: usize = 8 * 1024 * 1024;
-
-fn validate_chat_context_filename(name: &str) -> Result<String, String> {
-    let trimmed = name.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 128
-        || trimmed == "."
-        || trimmed == ".."
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains("..")
-        || trimmed.chars().any(|ch| ch.is_control())
-    {
-        return Err(format!("Invalid MiniApp context filename: {name}"));
-    }
-    Ok(trimmed.to_string())
-}
-
-async fn write_chat_context_files(
-    state: &AppState,
-    app_id: &str,
-    files: &[Value],
-) -> Result<Vec<Value>, String> {
-    if files.len() > MAX_CHAT_CONTEXT_FILES {
-        return Err(format!(
-            "Too many MiniApp context files (max {MAX_CHAT_CONTEXT_FILES})"
-        ));
-    }
-    let mut prepared: Vec<(String, String)> = Vec::with_capacity(files.len());
-    let mut total_bytes: usize = 0;
-    for entry in files {
-        let Some(obj) = entry.as_object() else {
-            return Err("MiniApp context file entry must be an object".into());
-        };
-        let raw_name = obj
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "MiniApp context file requires a string name".to_string())?;
-        let name = validate_chat_context_filename(raw_name)?;
-        let content_val = obj
-            .get("content")
-            .ok_or_else(|| format!("MiniApp context file '{name}' requires content"))?;
-        let content = match content_val {
-            Value::String(text) => text.clone(),
-            other => serde_json::to_string_pretty(other).map_err(|e| e.to_string())?,
-        };
-        total_bytes = total_bytes.saturating_add(content.len());
-        if total_bytes > MAX_CHAT_CONTEXT_TOTAL_BYTES {
-            return Err(format!(
-                "MiniApp context files exceed size limit ({MAX_CHAT_CONTEXT_TOTAL_BYTES} bytes)"
-            ));
-        }
-        prepared.push((name, content));
-    }
-
-    let data_dir = crate::api::miniapp_api::resolve_miniapp_data_dir(state, app_id).await;
-    let context_dir = data_dir.join("context").join("latest");
-    tokio::task::spawn_blocking(move || -> Result<Vec<Value>, String> {
-        std::fs::create_dir_all(&context_dir)
-            .map_err(|e| format!("Failed to create MiniApp context directory: {e}"))?;
-        let mut written = Vec::with_capacity(prepared.len());
-        for (name, content) in prepared {
-            let target = context_dir.join(&name);
-            std::fs::write(&target, content.as_bytes())
-                .map_err(|e| format!("Failed to write MiniApp context file '{name}': {e}"))?;
-            written.push(json!({
-                "name": name,
-                "path": target.to_string_lossy().to_string(),
-            }));
-        }
-        Ok(written)
-    })
-    .await
-    .map_err(|e| format!("MiniApp context file task failed: {e}"))?
-}
-
 pub(crate) async fn call(
     app: &HostHandle,
     instance: &MiniAppInstance,
@@ -93,7 +16,7 @@ pub(crate) async fn call(
     method: String,
     mut params: Value,
 ) -> Result<Value, String> {
-    let state = crate::host::State::from(app.state::<AppState>());
+    let state = app.state::<AppState>();
     let miniapp = state
         .miniapp_manager
         .get(&instance.app_id)
@@ -198,7 +121,7 @@ pub(crate) async fn call(
                 params["appDataWorkspace"] = json!("");
             }
             let result =
-                agent::miniapp_agent_ensure_session(state, crate::host::State::from(app.state()), decode(params)?).await?;
+                agent::miniapp_agent_ensure_session(state, app.state(), decode(params)?).await?;
             host.sessions.lock().unwrap_or_else(|p| p.into_inner())
                 .entry(instance.instance_id.clone()).or_default().insert(result.session_id.clone());
             encode(result)
@@ -217,13 +140,13 @@ pub(crate) async fn call(
                 }
             }
             let result =
-                agent::miniapp_agent_run(state, crate::host::State::from(app.state()), crate::host::State::from(app.state()), decode(params)?).await?;
+                agent::miniapp_agent_run(state, app.state(), app.state(), decode(params)?).await?;
             host.sessions.lock().unwrap_or_else(|p| p.into_inner())
                 .entry(instance.instance_id.clone()).or_default().insert(result.session_id.clone());
             encode(result)
         }
         "agent.cancel" => {
-            agent::miniapp_agent_cancel(state, crate::host::State::from(app.state()), decode(params)?).await?;
+            agent::miniapp_agent_cancel(state, app.state(), decode(params)?).await?;
             Ok(Value::Null)
         }
         "agent.whiteboardSession" => {
@@ -232,7 +155,7 @@ pub(crate) async fn call(
             Ok(Value::Null)
         }
         "agent.turnText" => {
-            encode(agent::miniapp_agent_turn_text(state, crate::host::State::from(app.state()), decode(params)?).await?)
+            encode(agent::miniapp_agent_turn_text(state, app.state(), decode(params)?).await?)
         }
         // Reloading a view does not revoke accepted work. Explicit cancellation
         // remains available by the session/turn identity owned by the application.
@@ -249,6 +172,12 @@ pub(crate) async fn call(
             }
             encode(super::deck_render::render_slide_page(decode(params)?).await?)
         }
+        "chat.resolveSession" => super::chat::resolve_session(app, instance, params).await,
+        "chat.createSession" => super::chat::create_bound_session(app, instance, params).await,
+        "chat.bindSession" => super::chat::bind_normal_session(app, instance, params).await,
+        "chat.submitTurn" => super::chat::submit_normal_turn(app, instance, params).await,
+        "chat.cancelTurn" => super::chat::cancel_normal_turn(app, instance, params).await,
+        "chat.getTurnText" => super::chat::normal_turn_text(app, instance, params).await,
         "authorizeLocal" => {
             let action = string(&params, "action")?;
             let permissions = miniapp.permissions.host.as_ref();
@@ -268,19 +197,30 @@ pub(crate) async fn call(
                     .notifications
                     .as_ref()
                     .is_some_and(|p| p.system),
-                "chat.open" | "chat.toggle" | "chat.close" => true,
-                "chat.sendMessage" | "chat.claimComposer" => {
-                    miniapp.permissions.agent.as_ref().is_some_and(|p| p.enabled)
-                        || super::chat::chat_allowed(&miniapp.permissions, strict)
-                }
-                "chat.focusSession" => {
-                    super::chat::chat_allowed(&miniapp.permissions, strict)
+                "chat.open" | "chat.toggle" | "chat.close" | "chat.bind" | "chat.unbind" => true,
+                "chat.sendMessage" | "chat.claimComposer" | "chat.focusSession" => {
+                    super::chat::chat_submit_allowed(&miniapp.permissions)
                 }
                 _ => false,
             };
             if action == "chat.focusSession" {
                 let session_id = string(&params, "sessionId")?;
-                super::chat::require_session(&host, &instance.instance_id, &session_id)?;
+                // Allow legacy hidden sessions owned by this instance, bound normal
+                // sessions, and the retired "normal-session" placeholder so older
+                // bundles degrade cleanly instead of breaking topic navigation.
+                if session_id != "normal-session"
+                    && !super::chat::has_tracked_session(&host, &instance.instance_id, &session_id)
+                {
+                    let resolved = super::chat::resolve_session(
+                        app,
+                        instance,
+                        json!({ "sessionId": session_id }),
+                    )
+                    .await?;
+                    if resolved.get("status").and_then(Value::as_str) != Some("found") {
+                        super::chat::require_session(&host, &instance.instance_id, &session_id)?;
+                    }
+                }
             }
             if !granted {
                 return Err(format!("MiniApp lacks permission for {action}"));
@@ -288,9 +228,10 @@ pub(crate) async fn call(
             if action == "chat.sendMessage" {
                 if let Some(files) = params.get("contextFiles").and_then(Value::as_array) {
                     if !files.is_empty() {
-                        let written = write_chat_context_files(
+                        let written = super::chat::write_chat_context_files(
                             state.inner(),
                             &instance.app_id,
+                            None,
                             files,
                         )
                         .await?;
@@ -362,6 +303,7 @@ const AGENTIC_EVENTS: &[&str] = &[
     "dialog-turn-completed",
     "dialog-turn-failed",
     "dialog-turn-cancelled",
+    "dialog-turn-interrupted",
     "token-usage-updated",
     "subagent-session-linked",
 ];
@@ -424,17 +366,70 @@ pub(crate) fn sync_event_subscriptions(app: &HostHandle) {
                 return;
             };
             let parent = payload["parentSessionId"].as_str();
+            let event_turn_id = payload["turnId"]
+                .as_str()
+                .or_else(|| payload["turn_id"].as_str());
+            let terminal_status = match event_name {
+                "dialog-turn-completed" if payload["success"].as_bool() != Some(false) => {
+                    Some("completed")
+                }
+                "dialog-turn-cancelled" => Some("cancelled"),
+                "dialog-turn-interrupted" => Some("interrupted"),
+                "dialog-turn-completed" | "dialog-turn-failed" => Some("failed"),
+                _ => None,
+            };
             let host = handle.state::<DesktopMiniApps>();
             let mut owners = host.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let mut normal_turns = host.normal_turns.lock().unwrap_or_else(|p| p.into_inner());
             let mut shells = host.shells.lock().unwrap_or_else(|p| p.into_inner());
             let mut enriched: Option<Value> = None;
             for lease in shells.values_mut() {
+                let mut should_forward = false;
+
+                // 1. Legacy hidden `miniapp-agent` sessions owned by this instance.
                 let sessions = owners.entry(lease.instance_id.clone()).or_default();
                 if sessions.contains(session)
                     || (event_name == "subagent-session-linked"
                         && parent.is_some_and(|parent| sessions.contains(parent)))
                 {
                     sessions.insert(session.to_owned());
+                    should_forward = true;
+                }
+
+                // 2. 2.0 normal-session turns submitted by this instance (turn-scoped,
+                //    zero cross-talk from unrelated user turns in the same session).
+                if let Some(tracked_list) = normal_turns.get_mut(&lease.instance_id) {
+                    for tracked in tracked_list.iter_mut() {
+                        if event_name == "subagent-session-linked"
+                            && parent == Some(tracked.session_id.as_str())
+                            && tracked.terminal_status.is_none()
+                        {
+                            tracked.subagent_sessions.insert(session.to_owned());
+                            should_forward = true;
+                            continue;
+                        }
+                        if tracked.subagent_sessions.contains(session)
+                            && tracked.terminal_status.is_none()
+                        {
+                            should_forward = true;
+                            continue;
+                        }
+                        if tracked.session_id == session {
+                            let turn_matches = match event_turn_id {
+                                Some(tid) => tid == tracked.turn_id,
+                                None => tracked.terminal_status.is_none(),
+                            };
+                            if turn_matches {
+                                should_forward = true;
+                                if let Some(status) = terminal_status {
+                                    tracked.terminal_status = Some(status.to_owned());
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if should_forward {
                     let event_payload = enriched.get_or_insert_with(|| {
                         let mut cloned = payload.clone();
                         cloned["sourceEvent"] = json!(event_name);

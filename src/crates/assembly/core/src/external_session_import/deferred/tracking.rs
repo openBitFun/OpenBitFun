@@ -464,16 +464,16 @@ pub(super) async fn refresh_reference(
     } else {
         #[cfg(test)]
         super::test_io::record(root, |counts| counts.conversions += 1);
-        convert_document(
-            &id,
-            &workspace,
-            &project,
-            &entry.metadata.agent_type,
-            &entry.metadata.session_name,
-            &document,
-            true,
-            true,
-        )
+        convert_document(ConvertDocumentParams {
+            session_id: &id,
+            workspace: &workspace,
+            project: &project,
+            agent_id: &entry.metadata.agent_type,
+            session_name: &entry.metadata.session_name,
+            document: &document,
+            include_tool_history: true,
+            include_thinking: true,
+        })
         .map_err(|error| index_error(error.detail))?
     };
     if cached.is_none() && !super::legacy::validate_native(root, &entry, &bundle).await? {
@@ -1242,9 +1242,16 @@ mod tests {
             "codex",
             "source-1",
         );
-        let native = convert_document(
-            &id, &workspace, &workspace, "primary", "Original", &original, true, true,
-        )
+        let native = convert_document(ConvertDocumentParams {
+            session_id: &id,
+            workspace: &workspace,
+            project: &workspace,
+            agent_id: "primary",
+            session_name: "Original",
+            document: &original,
+            include_tool_history: true,
+            include_thinking: true,
+        })
         .unwrap();
         let store = OfflineSessionImportStore::new(&root);
         store.write_bundle_atomic(&native).await.unwrap();
@@ -1360,9 +1367,16 @@ mod tests {
                 ecosystem,
                 "source-1",
             );
-            let native = convert_document(
-                &id, &workspace, &workspace, "primary", "Original", &original, true, true,
-            )
+            let native = convert_document(ConvertDocumentParams {
+                session_id: &id,
+                workspace: &workspace,
+                project: &workspace,
+                agent_id: "primary",
+                session_name: "Original",
+                document: &original,
+                include_tool_history: true,
+                include_thinking: true,
+            })
             .unwrap();
             OfflineSessionImportStore::new(&root)
                 .write_bundle_atomic(&native)
@@ -1774,16 +1788,16 @@ mod tests {
     async fn legacy_native_import_remains_independent_and_source_gets_its_own_view() {
         let (_temp, workspace, root, _manager) = fixture();
         let document = document(candidate("codex", "source-1", &workspace.root_path));
-        let mut native = convert_document(
-            "old-import",
-            &workspace,
-            &workspace,
-            "primary",
-            "Old copy",
-            &document,
-            true,
-            true,
-        )
+        let mut native = convert_document(ConvertDocumentParams {
+            session_id: "old-import",
+            workspace: &workspace,
+            project: &workspace,
+            agent_id: "primary",
+            session_name: "Old copy",
+            document: &document,
+            include_tool_history: true,
+            include_thinking: true,
+        })
         .unwrap();
         native.turns[0].user_message.content = "Locally edited".into();
         let store = OfflineSessionImportStore::new(&root);

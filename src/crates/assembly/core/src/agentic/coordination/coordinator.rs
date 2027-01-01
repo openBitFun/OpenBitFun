@@ -4,6 +4,11 @@
 
 mod blank_session;
 mod external_delegation;
+use crate::agentic::coordination::background_outcomes::WaitForOutcomesParams;
+use crate::agentic::coordination::native_subagent_recovery::NativeChildMetadataParams;
+use crate::agentic::tools::tool_context_runtime::BuildToolDescriptionContextParams;
+use crate::agentic::CompleteDialogTurnParams;
+use crate::agentic::CompleteRecoveredDialogTurnParams;
 pub use external_delegation::{ExternalDelegationTurn, ExternalSubagentExecutor};
 pub(super) mod native_subagent_recovery;
 
@@ -724,15 +729,17 @@ fn build_turn_tool_context(
         vars.insert("acp_transport".into(), "true".into());
     }
     crate::agentic::tools::tool_context_runtime::build_tool_description_context(
-        agent_type,
-        workspace,
-        workspace_services,
-        Some(session_id),
-        None,
-        None,
-        None,
-        &vars,
-        restrictions,
+        BuildToolDescriptionContextParams {
+            agent_type,
+            workspace,
+            workspace_services,
+            session_id: Some(session_id),
+            terminal_port: None,
+            remote_exec_port: None,
+            primary_model_facts: None,
+            context_vars: &vars,
+            runtime_tool_restrictions: restrictions,
+        },
     )
 }
 
@@ -791,6 +798,42 @@ pub struct SubagentResult {
 pub enum SubagentResultStatus {
     Completed,
     PartialTimeout,
+}
+
+/// A settled turn releases the scheduler queue even when its final text only
+/// explains why the delegated task could not be completed.
+pub(super) enum SettledSubagentTurn {
+    Returned(SubagentResult),
+    Unsuccessful { text: String, finish_reason: String },
+}
+
+impl SettledSubagentTurn {
+    fn from_execution(execution: &ExecutionResult, text: String, session_id: &str) -> Self {
+        if execution.success {
+            Self::Returned(SubagentResult::completed(text).with_session_id(session_id.to_owned()))
+        } else {
+            Self::Unsuccessful {
+                text,
+                finish_reason: execution.effective_finish_reason.clone(),
+            }
+        }
+    }
+
+    pub(super) fn response_text(&self) -> &str {
+        match self {
+            Self::Returned(result) => &result.text,
+            Self::Unsuccessful { text, .. } => text,
+        }
+    }
+
+    pub(super) fn into_task_result(self) -> OpenBitFunResult<SubagentResult> {
+        match self {
+            Self::Returned(result) => Ok(result),
+            Self::Unsuccessful { finish_reason, .. } => Err(OpenBitFunError::tool(format!(
+                "Subagent task ended unsuccessfully: {finish_reason}"
+            ))),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1696,6 +1739,110 @@ pub struct ConversationCoordinator {
     hook_registry: openbitfun_agent_runtime::native_hooks::RuntimeHookRegistry,
 }
 
+/// Arguments of [`ConversationCoordinator::create_session_with_workspace_and_creator_internal`].
+struct CreateSessionWithWorkspaceAndCreatorInternalParams {
+    session_id: Option<String>,
+    session_name: String,
+    agent_type: String,
+    config: SessionConfig,
+    workspace_path: String,
+    created_by: Option<String>,
+    transient: bool,
+}
+
+/// Arguments of [`ConversationCoordinator::finalize_turn_in_workspace`].
+struct FinalizeTurnInWorkspaceParams<'a> {
+    session_id: &'a str,
+    turn_id: &'a str,
+    turn_index: usize,
+    agent_type: &'a str,
+    user_input: &'a str,
+    workspace_path: &'a str,
+    // Pre-resolved on-disk session storage path (mirror dir for remote workspaces).
+    // When present we use it directly so we never re-resolve without remote SSH info
+    // (which would slugify a raw remote POSIX path under `~/.openbitfun/projects/`).
+    resolved_session_storage_path: Option<&'a std::path::Path>,
+    status: crate::service::session::TurnStatus,
+    user_message_metadata: Option<serde_json::Value>,
+}
+
+/// Arguments of [`ConversationCoordinator::finalize_persisted_turn_in_workspace_if_needed`].
+struct FinalizePersistedTurnInWorkspaceIfNeededParams<'a> {
+    session_manager: &'a SessionManager,
+    session_id: &'a str,
+    turn_id: &'a str,
+    turn_index: usize,
+    agent_type: &'a str,
+    user_input: &'a str,
+    workspace_path: Option<&'a str>,
+    resolved_session_storage_path: Option<&'a std::path::Path>,
+    status: Option<crate::service::session::TurnStatus>,
+    user_message_metadata: Option<serde_json::Value>,
+}
+
+/// Arguments of [`ConversationCoordinator::create_hidden_agent_session_with_durability`].
+struct CreateHiddenAgentSessionWithDurabilityParams {
+    session_id: Option<String>,
+    session_name: String,
+    agent_type: String,
+    config: SessionConfig,
+    created_by: Option<String>,
+    kind: SessionKind,
+    transient: bool,
+}
+
+/// Arguments of [`ConversationCoordinator::wrap_user_input`].
+struct WrapUserInputParams<'a> {
+    session_id: &'a str,
+    turn_index: usize,
+    agent_type: &'a str,
+    previous_agent_type: Option<&'a str>,
+    user_input: String,
+    enable_tools: bool,
+    turn_tool_context: &'a ToolUseContext,
+}
+
+/// Arguments of [`ConversationCoordinator::start_btw_turn`].
+pub struct StartBtwTurnParams<'a> {
+    pub request_id: &'a str,
+    pub parent_session_id: &'a str,
+    pub child_session_id: &'a str,
+    pub child_session_name: Option<&'a str>,
+    pub question: &'a str,
+    pub submission_policy: DialogSubmissionPolicy,
+    pub model_id: Option<&'a str>,
+    pub image_contexts: Option<Vec<ImageContextData>>,
+    pub parent_dialog_turn_id: Option<&'a str>,
+    pub parent_turn_index: Option<usize>,
+    pub user_message_metadata: Option<serde_json::Value>,
+    pub initial_model_selection: Option<openbitfun_runtime_ports::AgentSessionModelSelection>,
+    pub initial_model_target: Option<openbitfun_runtime_ports::AgentSessionModelTargetSelection>,
+}
+
+/// Arguments of [`ConversationCoordinator::wait_for_background_subagent_outcomes`].
+#[cfg(test)]
+pub(crate) struct WaitForBackgroundSubagentOutcomesParams<'a> {
+    pub(crate) parent_session_id: &'a str,
+    pub(crate) bg_task_ids: &'a [String],
+    pub(crate) wait_mode: BackgroundSubagentWaitMode,
+    pub(crate) timeout: Duration,
+    pub(crate) delivered_parent_dialog_turn_id: &'a str,
+    pub(crate) cancellation_token: Option<&'a CancellationToken>,
+    pub(crate) round_injection_preemption_token: Option<&'a CancellationToken>,
+}
+
+/// Arguments of [`ConversationCoordinator::wait_for_background_subagent_outcomes_with_selection`].
+pub(crate) struct WaitForBackgroundSubagentOutcomesWithSelectionParams<'a> {
+    pub(crate) parent_session_id: &'a str,
+    pub(crate) bg_task_ids: &'a [String],
+    pub(crate) select_all_when_empty: bool,
+    pub(crate) wait_mode: BackgroundSubagentWaitMode,
+    pub(crate) timeout: Duration,
+    pub(crate) delivered_parent_dialog_turn_id: &'a str,
+    pub(crate) cancellation_token: Option<&'a CancellationToken>,
+    pub(crate) round_injection_preemption_token: Option<&'a CancellationToken>,
+}
+
 impl ConversationCoordinator {
     pub(crate) async fn resolve_workspace_id_for_config(
         &self,
@@ -2000,7 +2147,7 @@ impl ConversationCoordinator {
             .then_some(session.config.agent_route_owner);
         let expected_route_key = agent_type
             .eq_ignore_ascii_case(&session.agent_type)
-            .then(|| session.config.agent_route_key.as_deref())
+            .then_some(session.config.agent_route_key.as_deref())
             .flatten();
         Self::resolve_primary_agent_for_workspace(
             agent_type,
@@ -3339,27 +3486,32 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         created_by: Option<String>,
     ) -> OpenBitFunResult<Session> {
         self.create_session_with_workspace_and_creator_internal(
-            session_id,
-            session_name,
-            agent_type,
-            config,
-            workspace_path,
-            created_by,
-            false,
+            CreateSessionWithWorkspaceAndCreatorInternalParams {
+                session_id,
+                session_name,
+                agent_type,
+                config,
+                workspace_path,
+                created_by,
+                transient: false,
+            },
         )
         .await
     }
 
     async fn create_session_with_workspace_and_creator_internal(
         &self,
-        session_id: Option<String>,
-        session_name: String,
-        agent_type: String,
-        mut config: SessionConfig,
-        workspace_path: String,
-        created_by: Option<String>,
-        transient: bool,
+        params: CreateSessionWithWorkspaceAndCreatorInternalParams,
     ) -> OpenBitFunResult<Session> {
+        let CreateSessionWithWorkspaceAndCreatorInternalParams {
+            session_id,
+            session_name,
+            agent_type,
+            mut config,
+            workspace_path,
+            created_by,
+            transient,
+        } = params;
         // Persist the workspace binding inside the session config so execution can
         // consistently restore the correct workspace regardless of the entry point.
         config.workspace_path = Some(workspace_path.clone());
@@ -3592,20 +3744,18 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
     /// authority for terminal text. This fallback therefore never overwrites
     /// an existing record, which could be either a projected checkpoint or the
     /// completed Runtime record.
-    async fn finalize_turn_in_workspace(
-        session_id: &str,
-        turn_id: &str,
-        turn_index: usize,
-        agent_type: &str,
-        user_input: &str,
-        workspace_path: &str,
-        // Pre-resolved on-disk session storage path (mirror dir for remote workspaces).
-        // When present we use it directly so we never re-resolve without remote SSH info
-        // (which would slugify a raw remote POSIX path under `~/.openbitfun/projects/`).
-        resolved_session_storage_path: Option<&std::path::Path>,
-        status: crate::service::session::TurnStatus,
-        user_message_metadata: Option<serde_json::Value>,
-    ) {
+    async fn finalize_turn_in_workspace(params: FinalizeTurnInWorkspaceParams<'_>) {
+        let FinalizeTurnInWorkspaceParams {
+            session_id,
+            turn_id,
+            turn_index,
+            agent_type,
+            user_input,
+            workspace_path,
+            resolved_session_storage_path,
+            status,
+            user_message_metadata,
+        } = params;
         use crate::agentic::persistence::PersistenceManager;
         use crate::infrastructure::PathManager;
         use crate::service::session::{
@@ -3751,29 +3901,29 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         let persistence_result = match recovery_generation {
             Some(execution_generation) => {
                 session_manager
-                    .complete_recovered_dialog_turn(
+                    .complete_recovered_dialog_turn(CompleteRecoveredDialogTurnParams {
                         session_id,
                         turn_id,
                         execution_generation,
-                        final_response.clone(),
-                        &execution_result.new_messages,
+                        final_response: final_response.clone(),
+                        new_messages: &execution_result.new_messages,
                         stats,
-                        Some(execution_result.effective_finish_reason.clone()),
-                        Some(execution_result.has_final_response),
-                    )
+                        finish_reason: Some(execution_result.effective_finish_reason.clone()),
+                        has_final_response: Some(execution_result.has_final_response),
+                    })
                     .await
             }
             None => {
                 session_manager
-                    .complete_dialog_turn(
+                    .complete_dialog_turn(CompleteDialogTurnParams {
                         session_id,
                         turn_id,
-                        final_response.clone(),
-                        &execution_result.new_messages,
+                        final_response: final_response.clone(),
+                        new_messages: &execution_result.new_messages,
                         stats,
-                        Some(execution_result.effective_finish_reason.clone()),
-                        Some(execution_result.has_final_response),
-                    )
+                        finish_reason: Some(execution_result.effective_finish_reason.clone()),
+                        has_final_response: Some(execution_result.has_final_response),
+                    })
                     .await
             }
         };
@@ -4497,23 +4647,26 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
     }
 
     async fn finalize_persisted_turn_in_workspace_if_needed(
-        session_manager: &SessionManager,
-        session_id: &str,
-        turn_id: &str,
-        turn_index: usize,
-        agent_type: &str,
-        user_input: &str,
-        workspace_path: Option<&str>,
-        resolved_session_storage_path: Option<&std::path::Path>,
-        status: Option<crate::service::session::TurnStatus>,
-        user_message_metadata: Option<serde_json::Value>,
+        params: FinalizePersistedTurnInWorkspaceIfNeededParams<'_>,
     ) {
+        let FinalizePersistedTurnInWorkspaceIfNeededParams {
+            session_manager,
+            session_id,
+            turn_id,
+            turn_index,
+            agent_type,
+            user_input,
+            workspace_path,
+            resolved_session_storage_path,
+            status,
+            user_message_metadata,
+        } = params;
         if !session_manager.should_persist_session_id(session_id) {
             return;
         }
 
         if let (Some(workspace_path), Some(status)) = (workspace_path, status) {
-            Self::finalize_turn_in_workspace(
+            Self::finalize_turn_in_workspace(FinalizeTurnInWorkspaceParams {
                 session_id,
                 turn_id,
                 turn_index,
@@ -4523,7 +4676,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 resolved_session_storage_path,
                 status,
                 user_message_metadata,
-            )
+            })
             .await;
         }
     }
@@ -4561,27 +4714,32 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         kind: SessionKind,
     ) -> OpenBitFunResult<Session> {
         self.create_hidden_agent_session_with_durability(
-            session_id,
-            session_name,
-            agent_type,
-            config,
-            created_by,
-            kind,
-            false,
+            CreateHiddenAgentSessionWithDurabilityParams {
+                session_id,
+                session_name,
+                agent_type,
+                config,
+                created_by,
+                kind,
+                transient: false,
+            },
         )
         .await
     }
 
     async fn create_hidden_agent_session_with_durability(
         &self,
-        session_id: Option<String>,
-        session_name: String,
-        agent_type: String,
-        config: SessionConfig,
-        created_by: Option<String>,
-        kind: SessionKind,
-        transient: bool,
+        params: CreateHiddenAgentSessionWithDurabilityParams,
     ) -> OpenBitFunResult<Session> {
+        let CreateHiddenAgentSessionWithDurabilityParams {
+            session_id,
+            session_name,
+            agent_type,
+            config,
+            created_by,
+            kind,
+            transient,
+        } = params;
         if transient {
             self.session_manager
                 .create_transient_session_with_id_and_details(
@@ -4652,14 +4810,17 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
 
     async fn wrap_user_input(
         &self,
-        session_id: &str,
-        turn_index: usize,
-        agent_type: &str,
-        previous_agent_type: Option<&str>,
-        user_input: String,
-        enable_tools: bool,
-        turn_tool_context: &ToolUseContext,
+        params: WrapUserInputParams<'_>,
     ) -> OpenBitFunResult<WrappedUserInputPayload> {
+        let WrapUserInputParams {
+            session_id,
+            turn_index,
+            agent_type,
+            previous_agent_type,
+            user_input,
+            enable_tools,
+            turn_tool_context,
+        } = params;
         let workspace = turn_tool_context.workspace.as_ref();
         let agent_registry = get_agent_registry();
         agent_registry
@@ -7667,18 +7828,18 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         );
 
         let wrapped_user_input_payload = self
-            .wrap_user_input(
-                &session_id,
+            .wrap_user_input(WrapUserInputParams {
+                session_id: &session_id,
                 turn_index,
-                &runtime_agent_type,
-                previous_agent_type
+                agent_type: &runtime_agent_type,
+                previous_agent_type: previous_agent_type
                     .as_deref()
                     .map(str::trim)
                     .filter(|value| !value.is_empty()),
                 user_input,
-                session.config.enable_tools,
-                &turn_tool_context,
-            )
+                enable_tools: session.config.enable_tools,
+                turn_tool_context: &turn_tool_context,
+            })
             .await?;
         let effective_user_input = wrapped_user_input_payload.content.clone();
 
@@ -8374,16 +8535,18 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             _guard.mark_settled();
 
             Self::finalize_persisted_turn_in_workspace_if_needed(
-                session_manager.as_ref(),
-                &session_id_clone,
-                &turn_id_clone,
-                turn_index,
-                &effective_agent_type_clone,
-                &user_input_for_workspace,
-                session_workspace_path.as_deref(),
-                session_storage_path_for_finalize.as_deref(),
-                workspace_turn_status,
-                user_message_metadata_clone,
+                FinalizePersistedTurnInWorkspaceIfNeededParams {
+                    session_manager: session_manager.as_ref(),
+                    session_id: &session_id_clone,
+                    turn_id: &turn_id_clone,
+                    turn_index,
+                    agent_type: &effective_agent_type_clone,
+                    user_input: &user_input_for_workspace,
+                    workspace_path: session_workspace_path.as_deref(),
+                    resolved_session_storage_path: session_storage_path_for_finalize.as_deref(),
+                    status: workspace_turn_status,
+                    user_message_metadata: user_message_metadata_clone,
+                },
             )
             .await;
         });
@@ -8899,16 +9062,18 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             _guard.mark_settled();
 
             Self::finalize_persisted_turn_in_workspace_if_needed(
-                session_manager.as_ref(),
-                &session_id,
-                &turn_id,
-                turn_index,
-                &effective_agent_type,
-                &user_input,
-                session_workspace_path.as_deref(),
-                session_storage_path.as_deref(),
-                workspace_turn_status,
-                user_message_metadata,
+                FinalizePersistedTurnInWorkspaceIfNeededParams {
+                    session_manager: session_manager.as_ref(),
+                    session_id: &session_id,
+                    turn_id: &turn_id,
+                    turn_index,
+                    agent_type: &effective_agent_type,
+                    user_input: &user_input,
+                    workspace_path: session_workspace_path.as_deref(),
+                    resolved_session_storage_path: session_storage_path.as_deref(),
+                    status: workspace_turn_status,
+                    user_message_metadata,
+                },
             )
             .await;
         });
@@ -11323,8 +11488,9 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         cancel_token: Option<&CancellationToken>,
         timeout_seconds: Option<u64>,
     ) -> OpenBitFunResult<SubagentResult> {
-        self.run_hidden_subagent(request, cancel_token, timeout_seconds, None)
-            .await
+        self.execute_prepared_hidden_subagent(request, cancel_token, timeout_seconds)
+            .await?
+            .into_task_result()
     }
 
     async fn run_hidden_subagent(
@@ -11333,7 +11499,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         cancel_token: Option<&CancellationToken>,
         timeout_seconds: Option<u64>,
         resume_generation: Option<u32>,
-    ) -> OpenBitFunResult<SubagentResult> {
+    ) -> OpenBitFunResult<SettledSubagentTurn> {
         let HiddenSubagentExecutionRequest {
             external_executor,
             requested_agent_id: _,
@@ -11533,13 +11699,15 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             None => {
                 let session = self
                     .create_hidden_agent_session_with_durability(
-                        None,
-                        session_name.clone(),
-                        logical_agent_type.clone(),
-                        session_config.clone(),
-                        created_by.clone(),
-                        session_kind,
-                        transient,
+                        CreateHiddenAgentSessionWithDurabilityParams {
+                            session_id: None,
+                            session_name: session_name.clone(),
+                            agent_type: logical_agent_type.clone(),
+                            config: session_config.clone(),
+                            created_by: created_by.clone(),
+                            kind: session_kind,
+                            transient,
+                        },
                     )
                     .await?;
                 let session_id = session.session_id.clone();
@@ -11596,6 +11764,11 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 .await;
         }
         drop(session_name);
+        // An ACP request can wait for capacity while the workspace catalog
+        // is updated. Keep the admitted connection through final dispatch.
+        let external_connection = external_executor
+            .as_ref()
+            .and_then(|_| session_config.remote_connection_id.clone());
         drop(session_config);
         drop(created_by);
         drop(prompt_cache_source_session_id);
@@ -11695,16 +11868,16 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                         .is_some_and(|p| p.kind == SessionKind::Standard);
                 let metadata = if eligible {
                     Some(
-                        self.native_child_metadata(
-                            &session,
-                            &agent_type,
-                            &context,
-                            permission_runtime_ceiling.as_ref(),
-                            delegation_policy,
-                            &runtime_tool_restrictions,
-                            index,
-                            initial_deadline,
-                        )
+                        self.native_child_metadata(NativeChildMetadataParams {
+                            session: &session,
+                            agent_type: &agent_type,
+                            context: &context,
+                            ceiling: permission_runtime_ceiling.as_ref(),
+                            policy: delegation_policy,
+                            restrictions: &runtime_tool_restrictions,
+                            turn_index: index,
+                            deadline: initial_deadline,
+                        })
                         .await?,
                     )
                 } else {
@@ -11935,15 +12108,17 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             let subagent_remote_exec_port = self.remote_exec_port();
             let subagent_tool_context =
                 crate::agentic::tools::tool_context_runtime::build_tool_description_context(
-                    &agent_type,
-                    subagent_workspace.as_ref(),
-                    subagent_services.as_ref(),
-                    Some(&session_id),
-                    subagent_terminal_port.as_ref(),
-                    subagent_remote_exec_port.as_ref(),
-                    None,
-                    &context,
-                    &runtime_tool_restrictions,
+                    BuildToolDescriptionContextParams {
+                        agent_type: &agent_type,
+                        workspace: subagent_workspace.as_ref(),
+                        workspace_services: subagent_services.as_ref(),
+                        session_id: Some(&session_id),
+                        terminal_port: subagent_terminal_port.as_ref(),
+                        remote_exec_port: subagent_remote_exec_port.as_ref(),
+                        primary_model_facts: None,
+                        context_vars: &context,
+                        runtime_tool_restrictions: &runtime_tool_restrictions,
+                    },
                 );
             let snapshot_resolution =
                 resolve_skill_agent_snapshot_for_turn(&agent_type, true, &subagent_tool_context)
@@ -11999,6 +12174,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                     execution_context,
                     initial_messages,
                     external_cancel,
+                    external_connection,
                 )
                 .await;
             }
@@ -12132,16 +12308,18 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                     )
                     .await;
                     Self::finalize_persisted_turn_in_workspace_if_needed(
-                        self.session_manager.as_ref(),
-                        &session_id,
-                        &dialog_turn_id,
-                        turn_index,
-                        &logical_agent_type,
-                        &user_input_text,
-                        subagent_workspace_path.as_deref(),
-                        subagent_session_storage_path.as_deref(),
-                        Some(crate::service::session::TurnStatus::Error),
-                        None,
+                        FinalizePersistedTurnInWorkspaceIfNeededParams {
+                            session_manager: self.session_manager.as_ref(),
+                            session_id: &session_id,
+                            turn_id: &dialog_turn_id,
+                            turn_index,
+                            agent_type: &logical_agent_type,
+                            user_input: &user_input_text,
+                            workspace_path: subagent_workspace_path.as_deref(),
+                            resolved_session_storage_path: subagent_session_storage_path.as_deref(),
+                            status: Some(crate::service::session::TurnStatus::Error),
+                            user_message_metadata: None,
+                        },
                     )
                     .await;
                     error!(
@@ -12223,16 +12401,18 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 )
                 .await;
                 Self::finalize_persisted_turn_in_workspace_if_needed(
-                    self.session_manager.as_ref(),
-                    &session_id,
-                    &dialog_turn_id,
-                    turn_index,
-                    &logical_agent_type,
-                    &user_input_text,
-                    subagent_workspace_path.as_deref(),
-                    subagent_session_storage_path.as_deref(),
-                    Some(crate::service::session::TurnStatus::Cancelled),
-                    None,
+                    FinalizePersistedTurnInWorkspaceIfNeededParams {
+                        session_manager: self.session_manager.as_ref(),
+                        session_id: &session_id,
+                        turn_id: &dialog_turn_id,
+                        turn_index,
+                        agent_type: &logical_agent_type,
+                        user_input: &user_input_text,
+                        workspace_path: subagent_workspace_path.as_deref(),
+                        resolved_session_storage_path: subagent_session_storage_path.as_deref(),
+                        status: Some(crate::service::session::TurnStatus::Cancelled),
+                        user_message_metadata: None,
+                    },
                 )
                 .await;
 
@@ -12296,16 +12476,19 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                         )
                         .await;
                         Self::finalize_persisted_turn_in_workspace_if_needed(
-                            self.session_manager.as_ref(),
-                            &session_id,
-                            &dialog_turn_id,
-                            turn_index,
-                            &logical_agent_type,
-                            &user_input_text,
-                            subagent_workspace_path.as_deref(),
-                            subagent_session_storage_path.as_deref(),
-                            Some(crate::service::session::TurnStatus::Completed),
-                            None,
+                            FinalizePersistedTurnInWorkspaceIfNeededParams {
+                                session_manager: self.session_manager.as_ref(),
+                                session_id: &session_id,
+                                turn_id: &dialog_turn_id,
+                                turn_index,
+                                agent_type: &logical_agent_type,
+                                user_input: &user_input_text,
+                                workspace_path: subagent_workspace_path.as_deref(),
+                                resolved_session_storage_path: subagent_session_storage_path
+                                    .as_deref(),
+                                status: Some(crate::service::session::TurnStatus::Completed),
+                                user_message_metadata: None,
+                            },
                         )
                         .await;
                         if response_text.trim().is_empty() {
@@ -12390,7 +12573,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                     registry.remove(&session_id);
 
                     execution_scope.disarm();
-                    return Ok(partial_result);
+                    return Ok(SettledSubagentTurn::Returned(partial_result));
                 }
 
                 let timeout_error = OpenBitFunError::Timeout(timeout_error_message.clone());
@@ -12405,16 +12588,18 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                 )
                 .await;
                 Self::finalize_persisted_turn_in_workspace_if_needed(
-                    self.session_manager.as_ref(),
-                    &session_id,
-                    &dialog_turn_id,
-                    turn_index,
-                    &logical_agent_type,
-                    &user_input_text,
-                    subagent_workspace_path.as_deref(),
-                    subagent_session_storage_path.as_deref(),
-                    Some(crate::service::session::TurnStatus::Error),
-                    None,
+                    FinalizePersistedTurnInWorkspaceIfNeededParams {
+                        session_manager: self.session_manager.as_ref(),
+                        session_id: &session_id,
+                        turn_id: &dialog_turn_id,
+                        turn_index,
+                        agent_type: &logical_agent_type,
+                        user_input: &user_input_text,
+                        workspace_path: subagent_workspace_path.as_deref(),
+                        resolved_session_storage_path: subagent_session_storage_path.as_deref(),
+                        status: Some(crate::service::session::TurnStatus::Error),
+                        user_message_metadata: None,
+                    },
                 )
                 .await;
 
@@ -12435,9 +12620,9 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         // cleanup_guard automatically cleans up token on scope exit (via Drop trait)
 
         // Persist turn lifecycle before cleaning up the hidden subagent runtime.
-        let (workspace_turn_status, response_text) = match result {
+        let (workspace_turn_status, settled) = match result {
             Ok(exec_result) => {
-                Self::persist_completed_dialog_turn(
+                let (status, text) = Self::persist_completed_dialog_turn(
                     self.event_queue.as_ref(),
                     self.session_manager.as_ref(),
                     None,
@@ -12446,7 +12631,11 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                     &exec_result,
                     generation,
                 )
-                .await
+                .await;
+                (
+                    status,
+                    SettledSubagentTurn::from_execution(&exec_result, text, &session_id),
+                )
             }
             Err(e) => {
                 let _ = self
@@ -12475,16 +12664,18 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
                     .await
                 };
                 Self::finalize_persisted_turn_in_workspace_if_needed(
-                    self.session_manager.as_ref(),
-                    &session_id,
-                    &dialog_turn_id,
-                    turn_index,
-                    &logical_agent_type,
-                    &user_input_text,
-                    subagent_workspace_path.as_deref(),
-                    subagent_session_storage_path.as_deref(),
-                    Some(turn_status),
-                    None,
+                    FinalizePersistedTurnInWorkspaceIfNeededParams {
+                        session_manager: self.session_manager.as_ref(),
+                        session_id: &session_id,
+                        turn_id: &dialog_turn_id,
+                        turn_index,
+                        agent_type: &logical_agent_type,
+                        user_input: &user_input_text,
+                        workspace_path: subagent_workspace_path.as_deref(),
+                        resolved_session_storage_path: subagent_session_storage_path.as_deref(),
+                        status: Some(turn_status),
+                        user_message_metadata: None,
+                    },
                 )
                 .await;
                 error!(
@@ -12506,19 +12697,22 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             }
         };
         Self::finalize_persisted_turn_in_workspace_if_needed(
-            self.session_manager.as_ref(),
-            &session_id,
-            &dialog_turn_id,
-            turn_index,
-            &logical_agent_type,
-            &user_input_text,
-            subagent_workspace_path.as_deref(),
-            subagent_session_storage_path.as_deref(),
-            Some(workspace_turn_status),
-            None,
+            FinalizePersistedTurnInWorkspaceIfNeededParams {
+                session_manager: self.session_manager.as_ref(),
+                session_id: &session_id,
+                turn_id: &dialog_turn_id,
+                turn_index,
+                agent_type: &logical_agent_type,
+                user_input: &user_input_text,
+                workspace_path: subagent_workspace_path.as_deref(),
+                resolved_session_storage_path: subagent_session_storage_path.as_deref(),
+                status: Some(workspace_turn_status),
+                user_message_metadata: None,
+            },
         )
         .await;
 
+        let response_text = settled.response_text();
         // SubagentStop hooks observe the settled subagent turn. A blocking
         // decision is recorded for the operator; it does not restart the
         // subagent, because its result has already been persisted.
@@ -12526,7 +12720,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             subagent_hook_facts,
             &session_id,
             &agent_type,
-            Some(response_text.as_str()).filter(|text| !text.trim().is_empty()),
+            Some(response_text).filter(|text| !text.trim().is_empty()),
         )
         .await
         {
@@ -12536,9 +12730,9 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             );
         }
 
-        // Clean up subagent session resources after successful execution
+        // Clean up subagent session resources after settlement.
         debug!(
-            "Subagent successful execution produced final text: agent_type={}, session_id={}, dialog_turn_id={}, parent_session_id={}, parent_dialog_turn_id={}, parent_tool_call_id={}, text_len={}, duration_ms={}",
+            "Subagent turn settled: agent_type={}, session_id={}, dialog_turn_id={}, parent_session_id={}, parent_dialog_turn_id={}, parent_tool_call_id={}, text_len={}, duration_ms={}",
             agent_type,
             session_id,
             dialog_turn_id,
@@ -12550,7 +12744,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         );
         let cleanup_started_at = Instant::now();
         debug!(
-            "Subagent cleanup starting after successful execution: agent_type={}, session_id={}, dialog_turn_id={}, parent_session_id={}, parent_dialog_turn_id={}, parent_tool_call_id={}",
+            "Subagent cleanup starting after settlement: agent_type={}, session_id={}, dialog_turn_id={}, parent_session_id={}, parent_dialog_turn_id={}, parent_tool_call_id={}",
             agent_type,
             session_id,
             dialog_turn_id,
@@ -12565,7 +12759,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             );
         } else {
             debug!(
-                "Subagent cleanup completed after successful execution: agent_type={}, session_id={}, dialog_turn_id={}, parent_session_id={}, parent_dialog_turn_id={}, parent_tool_call_id={}, cleanup_duration_ms={}",
+                "Subagent cleanup completed after settlement: agent_type={}, session_id={}, dialog_turn_id={}, parent_session_id={}, parent_dialog_turn_id={}, parent_tool_call_id={}, cleanup_duration_ms={}",
                 agent_type,
                 session_id,
                 dialog_turn_id,
@@ -12590,18 +12784,19 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         );
 
         debug!(
-            "Subagent result returning to caller: agent_type={}, session_id={}, dialog_turn_id={}, parent_session_id={}, parent_dialog_turn_id={}, parent_tool_call_id={}, status=completed, text_len={}, total_duration_ms={}",
+            "Subagent result returning to caller: agent_type={}, session_id={}, dialog_turn_id={}, parent_session_id={}, parent_dialog_turn_id={}, parent_tool_call_id={}, success={}, text_len={}, total_duration_ms={}",
             agent_type,
             session_id,
             dialog_turn_id,
             parent_session_id,
             parent_dialog_turn_id,
             parent_tool_call_id,
+            matches!(&settled, SettledSubagentTurn::Returned(_)),
             response_text.len(),
             subagent_started_at.elapsed().as_millis()
         );
         execution_scope.disarm();
-        Ok(SubagentResult::completed(response_text).with_session_id(session_id))
+        Ok(settled)
     }
 
     pub async fn capture_fork_agent_context_snapshot(
@@ -12776,22 +12971,22 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         ))
     }
 
-    pub async fn start_btw_turn(
-        &self,
-        request_id: &str,
-        parent_session_id: &str,
-        child_session_id: &str,
-        child_session_name: Option<&str>,
-        question: &str,
-        submission_policy: DialogSubmissionPolicy,
-        model_id: Option<&str>,
-        image_contexts: Option<Vec<ImageContextData>>,
-        parent_dialog_turn_id: Option<&str>,
-        parent_turn_index: Option<usize>,
-        user_message_metadata: Option<serde_json::Value>,
-        initial_model_selection: Option<openbitfun_runtime_ports::AgentSessionModelSelection>,
-        initial_model_target: Option<openbitfun_runtime_ports::AgentSessionModelTargetSelection>,
-    ) -> OpenBitFunResult<String> {
+    pub async fn start_btw_turn(&self, params: StartBtwTurnParams<'_>) -> OpenBitFunResult<String> {
+        let StartBtwTurnParams {
+            request_id,
+            parent_session_id,
+            child_session_id,
+            child_session_name,
+            question,
+            submission_policy,
+            model_id,
+            image_contexts,
+            parent_dialog_turn_id,
+            parent_turn_index,
+            user_message_metadata,
+            initial_model_selection,
+            initial_model_target,
+        } = params;
         if request_id.trim().is_empty() {
             return Err(OpenBitFunError::Validation(
                 "request_id is required".to_string(),
@@ -13835,13 +14030,15 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
 
         let session = self
             .create_hidden_agent_session_with_durability(
-                None,
-                request.session_name.clone(),
-                request.logical_agent_type.clone(),
-                request.session_config.clone(),
-                request.created_by.clone(),
-                request.session_kind,
-                request.transient,
+                CreateHiddenAgentSessionWithDurabilityParams {
+                    session_id: None,
+                    session_name: request.session_name.clone(),
+                    agent_type: request.logical_agent_type.clone(),
+                    config: request.session_config.clone(),
+                    created_by: request.created_by.clone(),
+                    kind: request.session_kind,
+                    transient: request.transient,
+                },
             )
             .await?;
         let session_id = session.session_id.clone();
@@ -13915,18 +14112,17 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             .await
     }
 
-    /// Execute subagent task directly
-    /// DialogTurnStarted event not needed for now
-    ///
-    /// Returns SubagentResult with the final text response
-    pub(super) async fn execute_prepared_hidden_subagent(
-        &self,
+    /// Preserve the settled turn for scheduling before reporting the task result.
+    /// Keep the cold-start future behind one allocation. Forwarding it through
+    /// multiple async callers otherwise exhausts the stack in ACP delegation
+    /// while loading the child session's project configuration.
+    pub(super) fn execute_prepared_hidden_subagent<'a>(
+        &'a self,
         request: HiddenSubagentExecutionRequest,
-        cancel_token: Option<&CancellationToken>,
+        cancel_token: Option<&'a CancellationToken>,
         timeout_seconds: Option<u64>,
-    ) -> OpenBitFunResult<SubagentResult> {
-        self.execute_hidden_subagent_internal(request, cancel_token, timeout_seconds)
-            .await
+    ) -> futures::future::BoxFuture<'a, OpenBitFunResult<SettledSubagentTurn>> {
+        Box::pin(self.run_hidden_subagent(request, cancel_token, timeout_seconds, None))
     }
 
     async fn await_hidden_subagent_receiver(
@@ -14069,49 +14265,57 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
     #[cfg(test)]
     pub(crate) async fn wait_for_background_subagent_outcomes(
         &self,
-        parent_session_id: &str,
-        bg_task_ids: &[String],
-        wait_mode: BackgroundSubagentWaitMode,
-        timeout: Duration,
-        delivered_parent_dialog_turn_id: &str,
-        cancellation_token: Option<&CancellationToken>,
-        round_injection_preemption_token: Option<&CancellationToken>,
+        params: WaitForBackgroundSubagentOutcomesParams<'_>,
     ) -> OpenBitFunResult<BackgroundSubagentWaitResult> {
-        self.wait_for_background_subagent_outcomes_with_selection(
+        let WaitForBackgroundSubagentOutcomesParams {
             parent_session_id,
             bg_task_ids,
-            true,
             wait_mode,
             timeout,
             delivered_parent_dialog_turn_id,
             cancellation_token,
             round_injection_preemption_token,
+        } = params;
+        self.wait_for_background_subagent_outcomes_with_selection(
+            WaitForBackgroundSubagentOutcomesWithSelectionParams {
+                parent_session_id,
+                bg_task_ids,
+                select_all_when_empty: true,
+                wait_mode,
+                timeout,
+                delivered_parent_dialog_turn_id,
+                cancellation_token,
+                round_injection_preemption_token,
+            },
         )
         .await
     }
 
     pub(crate) async fn wait_for_background_subagent_outcomes_with_selection(
         &self,
-        parent_session_id: &str,
-        bg_task_ids: &[String],
-        select_all_when_empty: bool,
-        wait_mode: BackgroundSubagentWaitMode,
-        timeout: Duration,
-        delivered_parent_dialog_turn_id: &str,
-        cancellation_token: Option<&CancellationToken>,
-        round_injection_preemption_token: Option<&CancellationToken>,
+        params: WaitForBackgroundSubagentOutcomesWithSelectionParams<'_>,
     ) -> OpenBitFunResult<BackgroundSubagentWaitResult> {
+        let WaitForBackgroundSubagentOutcomesWithSelectionParams {
+            parent_session_id,
+            bg_task_ids,
+            select_all_when_empty,
+            wait_mode,
+            timeout,
+            delivered_parent_dialog_turn_id,
+            cancellation_token,
+            round_injection_preemption_token,
+        } = params;
         self.background_subagent_outcomes
-            .wait_for(
+            .wait_for(WaitForOutcomesParams {
                 parent_session_id,
-                bg_task_ids,
+                requested_bg_task_ids: bg_task_ids,
                 select_all_when_empty,
                 wait_mode,
                 timeout,
                 delivered_parent_dialog_turn_id,
                 cancellation_token,
                 round_injection_preemption_token,
-            )
+            })
             .await
     }
 
@@ -14429,7 +14633,7 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
         let request = self.prepare_subagent_execution_request(request).await?;
         let Some(scheduler) = self.dialog_scheduler() else {
             return self
-                .execute_prepared_hidden_subagent(request, cancel_token, timeout_seconds)
+                .execute_hidden_subagent_internal(request, cancel_token, timeout_seconds)
                 .await;
         };
         let submit_result = match scheduler
@@ -15073,6 +15277,30 @@ Update the persona files and delete BOOTSTRAP.md as soon as bootstrap is complet
             .await
     }
 
+    /// ACP owns turn execution but the session host owns titles and events.
+    /// Only the original admission of the first persisted turn can invoke this.
+    pub async fn title_external_session(
+        &self,
+        storage_path: &Path,
+        session_id: &str,
+        first_turn_id: &str,
+    ) -> OpenBitFunResult<()> {
+        let allow_ai = is_ai_session_title_generation_enabled().await;
+        if let Some(resolved) = self
+            .session_manager
+            .title_external_session(storage_path, session_id, first_turn_id, allow_ai)
+            .await?
+        {
+            self.emit_event(AgenticEvent::SessionTitleGenerated {
+                session_id: session_id.to_owned(),
+                title: resolved.title,
+                method: resolved.method.as_str().to_owned(),
+            })
+            .await;
+        }
+        Ok(())
+    }
+
     /// Generate session title
     ///
     /// Use AI to generate a concise and accurate session title based on user message content.
@@ -15440,24 +15668,26 @@ async fn create_agent_session_from_runtime_request(
     };
     let session = coordinator
         .create_session_with_workspace_and_creator_internal(
-            session_id,
-            session_name,
-            request.agent_type,
-            SessionConfig {
-                tool_presentation_mode: Default::default(),
-                agent_route_key: request.agent_route_key,
-                workspace_path: Some(workspace_path.clone()),
-                project_workspace_path: request.project_workspace_path,
-                execution_target: request.execution_target,
-                workspace_id: request.workspace_id,
-                remote_connection_id: request.remote_connection_id,
-                remote_ssh_host: request.remote_ssh_host,
-                model_id: request.model_id,
-                ..Default::default()
+            CreateSessionWithWorkspaceAndCreatorInternalParams {
+                session_id,
+                session_name,
+                agent_type: request.agent_type,
+                config: SessionConfig {
+                    tool_presentation_mode: Default::default(),
+                    agent_route_key: request.agent_route_key,
+                    workspace_path: Some(workspace_path.clone()),
+                    project_workspace_path: request.project_workspace_path,
+                    execution_target: request.execution_target,
+                    workspace_id: request.workspace_id,
+                    remote_connection_id: request.remote_connection_id,
+                    remote_ssh_host: request.remote_ssh_host,
+                    model_id: request.model_id,
+                    ..Default::default()
+                },
+                workspace_path,
+                created_by,
+                transient,
             },
-            workspace_path,
-            created_by,
-            transient,
         )
         .await
         .map_err(map_core_error)?;
@@ -16757,20 +16987,20 @@ impl ConversationCoordinator {
             "tool_error"
         };
         if let Err(error) = session_manager
-            .complete_dialog_turn(
-                &session_id,
-                &turn_id,
-                String::new(),
-                &new_messages,
-                TurnStats {
+            .complete_dialog_turn(CompleteDialogTurnParams {
+                session_id: &session_id,
+                turn_id: &turn_id,
+                final_response: String::new(),
+                new_messages: &new_messages,
+                stats: TurnStats {
                     total_rounds: 1,
                     total_tools: results.len(),
                     total_tokens: 0,
                     duration_ms,
                 },
-                Some(finish_reason.to_string()),
-                Some(false),
-            )
+                finish_reason: Some(finish_reason.to_string()),
+                has_final_response: Some(false),
+            })
             .await
         {
             Self::persist_failed_dialog_turn(

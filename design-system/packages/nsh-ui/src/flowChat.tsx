@@ -66,7 +66,8 @@ export function ChatComposerQueue(props: { title: string; count?: number | strin
             style={{ flex: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis" }}>{props.title}</TextLabel>
           <If when={props.count != null}>
             <View style={props.integrated
-              ? { paddingHorizontal: space(1) + 2, paddingVertical: 1, borderRadius: 999, backgroundColor: token("color.surface.subtle") }
+              ? { paddingHorizontal: space(1) + 2, paddingVertical: 1, borderRadius: sizeToken("radius.xs"),
+                borderCurve: "continuous", backgroundColor: token("color.surface.subtle") }
               : undefined}>
               <TextLabel size={11} weight="500" tone="muted" style={{ fontVariant: ["tabular-nums"], lineHeight: 15 }}>{props.count}</TextLabel>
             </View>

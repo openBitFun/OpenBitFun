@@ -450,6 +450,83 @@ test("files scene edits code and markdown files, tracks open tabs, uses dropdown
   await app.waitFor("Explorer");
 });
 
+test("a growing disk file cannot displace a draft on watch, tab restore, keep or reload", async () => {
+  const backend = createWorkbenchBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  const path = "/repo/main.rs";
+  let grown = false;
+  let reads = 0;
+  let checks = 0;
+  backend.handlers["openbitfun.invoke"] = data => {
+    const { action, request } = data as { action: string; request: { path?: string; filePath?: string } };
+    if (action === "read_file_content" && request?.filePath === path) reads++;
+    if (grown && action === "get_file_metadata" && request?.path === path) {
+      checks++;
+      return { ok: true, value: { size: 64 * 1024 * 1024 }, transport: "dev" };
+    }
+    return invoke(data);
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openToolScene(app, "files");
+  await app.press("main.rs");
+  await app.waitFor("file-editor");
+  await app.type("file-editor", "// my edits\n");
+  await app.waitFor("Unsaved changes");
+  const draft = app.value("file-editor");
+  grown = true;
+  await app.host.send("openbitfun.event", {
+    event: "file-system-changed", payload: [{ path, kind: "modify", timestamp: 1 }],
+  });
+  await app.waitFor("main.rs changed on disk while you were editing it.");
+  expect(checks).toBe(1);
+  await app.press("README.md");
+  await app.waitFor("file-tab-dirty-main.rs");
+  await app.press("file-tab-main.rs");
+  await app.waitUntil(() => checks === 2 && app.shows("file-disk-keep"));
+  expect(app.value("file-editor")).toBe(draft);
+  await app.press("file-disk-keep");
+  await app.waitFor("64 MB is too large to preview here: open it in an external app.");
+  expect(checks).toBe(3);
+  await app.press("file-disk-reload");
+  await app.waitUntil(() => checks === 4 && app.shows("file-disk-keep"));
+  expect(app.value("file-editor")).toBe(draft);
+  expect(app.shows("Unsaved changes")).toBe(true);
+  expect(reads).toBe(1);
+  expect(backend.fileWrites).toHaveLength(0);
+
+  grown = false;
+  backend.externalWrite(path, "fn small_again() {}");
+  await app.press("file-disk-reload");
+  await app.waitUntil(() => app.value("file-editor") === "fn small_again() {}");
+  expect(app.shows("Unsaved changes")).toBe(false);
+  expect(reads).toBe(2);
+});
+
+test("the watcher replaces a clean editor with a preview fallback if the file grows during the read", async () => {
+  const backend = createWorkbenchBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  let grown = false;
+  backend.handlers["openbitfun.invoke"] = data => {
+    const { action } = data as { action: string };
+    if (grown && action === "read_file_content") {
+      return { ok: false, error: "FILE_CONTENT_TOO_LARGE: File is too large for a single reply.", transport: "dev" };
+    }
+    return invoke(data);
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openToolScene(app, "files");
+  await app.press("main.rs");
+  await app.waitFor("file-editor");
+  grown = true;
+  await app.host.send("openbitfun.event", {
+    event: "file-system-changed", payload: [{ path: "/repo/main.rs", kind: "modify", timestamp: 1 }],
+  });
+  await app.waitFor("This file is too large to preview. Download it or open it in another app.");
+  expect(app.shows("file-disk-keep")).toBe(false);
+  expect(app.shows("file-editor")).toBe(false);
+  expect(app.shows("file-open-external")).toBe(true);
+});
+
 test("files and git stack list then detail with a back control when the scene is narrow", async () => {
   const backend = createWorkbenchBackend();
   // A trusted repository for the Git half; everything else is the workbench host.
@@ -1476,8 +1553,10 @@ test("terminal scene attaches the shells the host already runs for the workspace
     .toEqual([{ sessionId: "agent-term-1" }]);
   await app.waitFor("terminal-1 %");
 
+  expect(app.shows("terminal-viewport")).toBe(true);
   await app.press("×");
   await app.waitFor("No active shell");
+  expect(app.shows("terminal-viewport")).toBe(false);
 });
 
 test("terminal follows the saved default shell and changing renderer settings reuses the running shell", async () => {

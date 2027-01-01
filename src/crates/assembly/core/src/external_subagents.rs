@@ -7,8 +7,8 @@
 
 use crate::agentic::agents::{
     external_subagent_runtime_key, get_agent_registry, AgentInfo, AgentSource,
-    ExternalProvidedAgent, ExternalSubagentModelBinding, ExternalSubagentRegistration,
-    ExternalSubagentRoute,
+    ExternalProvidedAgent, ExternalProvidedAgentParams, ExternalSubagentModelBinding,
+    ExternalSubagentRegistration, ExternalSubagentRoute,
 };
 use crate::agentic::tools::registry::get_all_registered_tools;
 use crate::agentic::workspace::workspace_route_key;
@@ -177,16 +177,16 @@ pub(super) fn project_external_subagents_read_only(
     let facts = ProductFacts::default();
     let mut state = ExternalSubagentProductState::default();
     for definition in &snapshot.definitions {
-        let resolved = resolve_external_candidate(
+        let resolved = resolve_external_candidate(ResolveExternalCandidateParams {
             workspace_id,
             workspace_root,
             execution_domain_id,
             definition,
-            &source_map,
-            &snapshot.provider_labels,
-            &facts,
-            decisions.model_bindings,
-        );
+            sources: &source_map,
+            provider_labels: &snapshot.provider_labels,
+            facts: &facts,
+            model_bindings: decisions.model_bindings,
+        });
         let ecosystem_active = resolved.source_keys.iter().all(|source_key| {
             source_map
                 .get(source_key)
@@ -740,16 +740,16 @@ fn reconcile_with_facts(
     let mut by_logical = BTreeMap::<String, Vec<ResolvedExternalCandidate>>::new();
 
     for definition in &snapshot.definitions {
-        let resolved = resolve_external_candidate(
+        let resolved = resolve_external_candidate(ResolveExternalCandidateParams {
             workspace_id,
             workspace_root,
             execution_domain_id,
             definition,
-            &source_map,
-            &snapshot.provider_labels,
+            sources: &source_map,
+            provider_labels: &snapshot.provider_labels,
             facts,
-            decisions.model_bindings,
-        );
+            model_bindings: decisions.model_bindings,
+        });
         let ecosystem_active = resolved.source_keys.iter().all(|source_key| {
             source_map
                 .get(source_key)
@@ -962,19 +962,34 @@ fn finalized_model_binding_groups(
         .collect()
 }
 
-fn resolve_external_candidate(
-    workspace_id: Option<&str>,
-    workspace_root: Option<&Path>,
-    execution_domain_id: &str,
-    definition: &ExternalSubagentDefinition,
-    sources: &BTreeMap<
+/// Arguments of [`resolve_external_candidate`].
+struct ResolveExternalCandidateParams<'a> {
+    workspace_id: Option<&'a str>,
+    workspace_root: Option<&'a Path>,
+    execution_domain_id: &'a str,
+    definition: &'a ExternalSubagentDefinition,
+    sources: &'a BTreeMap<
         SourceKey,
-        &openbitfun_product_domains::external_sources::ExternalSourceRecord,
+        &'a openbitfun_product_domains::external_sources::ExternalSourceRecord,
     >,
-    provider_labels: &BTreeMap<ProviderId, String>,
-    facts: &ProductFacts,
-    model_bindings: &BTreeMap<String, ExternalSubagentModelBindingTarget>,
+    provider_labels: &'a BTreeMap<ProviderId, String>,
+    facts: &'a ProductFacts,
+    model_bindings: &'a BTreeMap<String, ExternalSubagentModelBindingTarget>,
+}
+
+fn resolve_external_candidate(
+    params: ResolveExternalCandidateParams<'_>,
 ) -> ResolvedExternalCandidate {
+    let ResolveExternalCandidateParams {
+        workspace_id,
+        workspace_root,
+        execution_domain_id,
+        definition,
+        sources,
+        provider_labels,
+        facts,
+        model_bindings,
+    } = params;
     let mut compatibility = definition.compatibility;
     let mut diagnostics = definition
         .diagnostic_codes
@@ -1337,17 +1352,17 @@ fn install_active_candidate(
         "Approved external agent profile from {}.",
         candidate.provider_label
     );
-    let agent = Arc::new(ExternalProvidedAgent::new(
-        runtime_key.clone(),
-        candidate.definition.display_name.clone(),
-        runtime_description,
-        candidate.definition.prompt.expose().to_string(),
+    let agent = Arc::new(ExternalProvidedAgent::new(ExternalProvidedAgentParams {
+        runtime_key: runtime_key.clone(),
+        name: candidate.definition.display_name.clone(),
+        description: runtime_description,
+        prompt: candidate.definition.prompt.expose().to_string(),
         tools,
-        candidate.definition.permission_constraints.clone(),
-        None,
-        candidate.readonly,
-        candidate.definition.behavior_version.as_str().to_string(),
-    ));
+        permission_constraints: candidate.definition.permission_constraints.clone(),
+        temperature: None,
+        readonly: candidate.readonly,
+        behavior_version: candidate.definition.behavior_version.as_str().to_string(),
+    }));
     let model_binding = match &candidate.model {
         ResolvedCandidateModel::Fixed(model) => ExternalSubagentModelBinding::Fixed {
             model_id: model.runtime_id.clone(),

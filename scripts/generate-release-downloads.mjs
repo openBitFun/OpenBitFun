@@ -2,6 +2,7 @@
 import { existsSync, realpathSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { isPreviewVersion } from './release-channel.mjs';
 import { releaseFiles, releasePlatforms } from './release-assets.mjs';
 
 const start = '<!-- openbitfun-downloads:start -->';
@@ -53,7 +54,7 @@ export function releaseNotes({ repo, tag, version, assets, body = '', partial = 
     '| --- | --- | --- |',
     ...rows,
   ];
-  if (names.has(android) && version === '2.0.0-preview.2') {
+  if (names.has(android) && isPreviewVersion(version)) {
     section.push('', '**Android Beta.1 users** · This APK uses a new release certificate. ' +
       'Back up any local app data before uninstalling Beta.1. Uninstalling clears local data. ' +
       'Then install the new APK and sign in again.');

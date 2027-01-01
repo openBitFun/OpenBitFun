@@ -64,7 +64,7 @@ impl FileLockManager {
     /// Tries to acquire a file lock.
     pub async fn try_acquire_lock(
         &self,
-        file_path: &PathBuf,
+        file_path: &Path,
         session_id: &str,
         tool_name: &str,
     ) -> SnapshotResult<bool> {
@@ -107,7 +107,7 @@ impl FileLockManager {
     }
 
     /// Releases a file lock.
-    pub async fn release_lock(&self, file_path: &PathBuf, session_id: &str) -> SnapshotResult<()> {
+    pub async fn release_lock(&self, file_path: &Path, session_id: &str) -> SnapshotResult<()> {
         let mut locks = self.locks.write().await;
 
         if let Some(existing_lock) = locks.get(file_path.as_os_str()) {
@@ -141,7 +141,7 @@ impl FileLockManager {
     }
 
     /// Returns the file lock status.
-    pub async fn get_lock_status(&self, file_path: &PathBuf) -> Option<FileLock> {
+    pub async fn get_lock_status(&self, file_path: &Path) -> Option<FileLock> {
         let locks = self.locks.read().await;
         locks.get(file_path.as_os_str()).cloned()
     }
@@ -225,7 +225,7 @@ impl FileLockManager {
     }
 
     /// Processes the waiting queue.
-    async fn process_waiting_queue(&self, file_path: &PathBuf) -> SnapshotResult<()> {
+    async fn process_waiting_queue(&self, file_path: &Path) -> SnapshotResult<()> {
         let mut waiting_queue = self.waiting_queue.write().await;
 
         if let Some(queue) = waiting_queue.get_mut(file_path.as_os_str()) {
@@ -290,7 +290,7 @@ impl FileLockManager {
         let cutoff_time = SystemTime::now() - std::time::Duration::from_secs(max_wait_minutes * 60);
         let mut cleaned_count = 0;
 
-        for (_, queue) in waiting_queue.iter_mut() {
+        for queue in waiting_queue.values_mut() {
             let original_len = queue.len();
             queue.retain(|item| item.requested_at > cutoff_time);
             cleaned_count += original_len - queue.len();

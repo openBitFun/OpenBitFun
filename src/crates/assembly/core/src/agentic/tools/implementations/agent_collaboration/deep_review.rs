@@ -1,5 +1,33 @@
 use super::*;
 
+/// Arguments of [`LaunchReviewAgentTool::wait_for_deep_review_provider_capacity_retry`].
+pub(super) struct WaitForDeepReviewProviderCapacityRetryParams<'a> {
+    pub(super) session_id: &'a str,
+    pub(super) dialog_turn_id: &'a str,
+    pub(super) tool_id: &'a str,
+    pub(super) subagent_type: &'a str,
+    pub(super) conc_policy: &'a DeepReviewConcurrencyPolicy,
+    pub(super) reason: DeepReviewCapacityQueueReason,
+    pub(super) max_wait_seconds: u64,
+    pub(super) is_optional_reviewer: bool,
+}
+
+/// Arguments of [`LaunchReviewAgentTool::emit_deep_review_queue_state`].
+pub(super) struct EmitDeepReviewQueueStateParams<'a> {
+    pub(super) session_id: &'a str,
+    pub(super) dialog_turn_id: &'a str,
+    pub(super) tool_id: &'a str,
+    pub(super) subagent_type: &'a str,
+    pub(super) status: DeepReviewQueueStatus,
+    pub(super) reason: Option<DeepReviewCapacityQueueReason>,
+    pub(super) queued_reviewer_count: usize,
+    pub(super) active_reviewer_count: usize,
+    pub(super) optional_reviewer_count: Option<usize>,
+    pub(super) effective_parallel_instances: Option<usize>,
+    pub(super) queue_elapsed_ms: u64,
+    pub(super) max_queue_wait_seconds: u64,
+}
+
 impl LaunchReviewAgentTool {
     pub(super) fn deep_review_launch_batch_for_task(
         subagent_type: &str,
@@ -99,15 +127,18 @@ impl LaunchReviewAgentTool {
     }
 
     pub(super) async fn wait_for_deep_review_provider_capacity_retry(
-        session_id: &str,
-        dialog_turn_id: &str,
-        tool_id: &str,
-        subagent_type: &str,
-        conc_policy: &DeepReviewConcurrencyPolicy,
-        reason: DeepReviewCapacityQueueReason,
-        max_wait_seconds: u64,
-        is_optional_reviewer: bool,
+        params: WaitForDeepReviewProviderCapacityRetryParams<'_>,
     ) -> DeepReviewProviderQueueWaitOutcome {
+        let WaitForDeepReviewProviderCapacityRetryParams {
+            session_id,
+            dialog_turn_id,
+            tool_id,
+            subagent_type,
+            conc_policy,
+            reason,
+            max_wait_seconds,
+            is_optional_reviewer,
+        } = params;
         deep_review_task_adapter::wait_for_provider_capacity_retry(
             session_id,
             dialog_turn_id,
@@ -135,20 +166,21 @@ impl LaunchReviewAgentTool {
         deep_review_task_adapter::record_provider_capacity_retry_success(dialog_turn_id, reason);
     }
 
-    pub(super) async fn emit_deep_review_queue_state(
-        session_id: &str,
-        dialog_turn_id: &str,
-        tool_id: &str,
-        subagent_type: &str,
-        status: DeepReviewQueueStatus,
-        reason: Option<DeepReviewCapacityQueueReason>,
-        queued_reviewer_count: usize,
-        active_reviewer_count: usize,
-        optional_reviewer_count: Option<usize>,
-        effective_parallel_instances: Option<usize>,
-        queue_elapsed_ms: u64,
-        max_queue_wait_seconds: u64,
-    ) {
+    pub(super) async fn emit_deep_review_queue_state(params: EmitDeepReviewQueueStateParams<'_>) {
+        let EmitDeepReviewQueueStateParams {
+            session_id,
+            dialog_turn_id,
+            tool_id,
+            subagent_type,
+            status,
+            reason,
+            queued_reviewer_count,
+            active_reviewer_count,
+            optional_reviewer_count,
+            effective_parallel_instances,
+            queue_elapsed_ms,
+            max_queue_wait_seconds,
+        } = params;
         deep_review_task_adapter::emit_queue_state(
             session_id,
             dialog_turn_id,

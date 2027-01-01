@@ -36,6 +36,9 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   { id: "panel.toggleLeft", keystroke: "mod+b", labelKey: "shortcuts.action.sidebar", scope: "shell" },
   { id: "panel.toggleRight", keystroke: "mod+j", labelKey: "shortcuts.action.sidePane", scope: "shell" },
   { id: "panel.toggleTerminal", keystroke: "ctrl+`", labelKey: "shortcuts.action.terminal", scope: "shell" },
+  { id: "terminal.split", keystroke: "mod+shift+d", labelKey: "shortcuts.action.splitTerminal", scope: "view" },
+  { id: "terminal.nextPane", keystroke: "mod+alt+]", labelKey: "shortcuts.action.nextTerminal", scope: "view" },
+  { id: "terminal.previousPane", keystroke: "mod+alt+[", labelKey: "shortcuts.action.previousTerminal", scope: "view" },
   { id: "file.save", keystroke: "mod+s", labelKey: "shortcuts.action.save", scope: "view" },
   { id: "search.inView", keystroke: "mod+f", labelKey: "shortcuts.action.find", scope: "view" },
   // Ctrl+G across all platforms matches VS Code and preserves macOS Cmd+G / Cmd+Shift+G for Find Next / Previous.

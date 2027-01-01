@@ -332,7 +332,7 @@ mod tests {
             .unwrap()
             .unwrap();
         coordinator
-            .delete_direct_child_agents(&parent.session_id, &[deleted_id.clone()])
+            .delete_direct_child_agents(&parent.session_id, std::slice::from_ref(&deleted_id))
             .await
             .unwrap();
         let active = agent_lifecycle_child(

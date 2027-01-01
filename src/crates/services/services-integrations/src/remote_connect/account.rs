@@ -109,13 +109,16 @@ struct PeerCipher {
     kind: Option<String>,
 }
 
+/// Ciphers by peer device; each is derived once, however many callers wait for it.
+type PeerCiphers = HashMap<String, Arc<OnceCell<Arc<PeerCipher>>>>;
+
 /// Device-scoped account credentials and a locally owned X25519 private key.
 #[derive(Clone)]
 pub struct AccountSession {
     pub token: String,
     pub user_id: String,
     pub master_key: [u8; MASTER_KEY_LEN],
-    peer_keys: Arc<Mutex<HashMap<String, Arc<OnceCell<Arc<PeerCipher>>>>>>,
+    peer_keys: Arc<Mutex<PeerCiphers>>,
     peer_generation: Arc<AtomicU64>,
 }
 

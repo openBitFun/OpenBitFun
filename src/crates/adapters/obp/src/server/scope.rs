@@ -24,6 +24,7 @@
 //! models), never a paired client. Desktop media, clipboard and input are only
 //! offered to the owner and authenticated account devices with a Link endpoint.
 
+use openbitfun_product_domains::fleet::FLEET_ACP;
 use openbitfun_product_domains::remote_surface::{
     event_stance, operation, EventStance, OperationSurface, PeerStance,
 };
@@ -102,9 +103,11 @@ const CLOUD_AGENT_ANSWER_COMMANDS: &[&str] = &[
 const CLOUD_AGENT_FORBIDDEN_COMMANDS: &[&str] = &[
     "set_superagent_settings",
     "set_skill_market_sources",
+    "set_acp_client_default_model",
     "set_config",
     "import_config",
     "reset_config",
+    FLEET_ACP,
     openbitfun_product_domains::fleet::FLEET_APPLY_UPDATE,
     openbitfun_product_domains::fleet::FLEET_CHECK_PEER_UPDATE,
     openbitfun_product_domains::fleet::FLEET_CHECK_UPDATE,
@@ -199,6 +202,13 @@ pub(super) fn check_wire_command_rpc(
             serde_json::json!({ "kind": "forbidden", "command": command, "scope": scope.wire_name() })
         )
     };
+    // ACP transports can start an external agent. Only the authenticated
+    // device link may carry them, even when the caller holds an owner token.
+    if command == FLEET_ACP && !matches!(scope, Scope::AccountDevice { .. }) {
+        return Err(denied(format!(
+            "forbidden_for_scope: command '{command}' requires a same-account device link"
+        )));
+    }
     if scope.is_owner() {
         if !direct_loopback
             && openbitfun_product_domains::remote_desktop::is_local_desktop_setting(command)
@@ -540,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn owner_runs_everything_and_paired_clients_follow_the_registry() {
+    fn owner_runs_product_commands_and_paired_clients_follow_the_registry() {
         let paired = Scope::PairedClient {
             client_id: "c1".into(),
         };
@@ -552,6 +562,29 @@ mod tests {
         assert!(check(&paired, "obp_create_pairing").is_err());
         assert!(check(&paired, "no_such_command").is_err());
         assert!(check(&paired, "open_workspace").is_ok());
+    }
+
+    #[test]
+    fn fleet_acp_requires_an_account_device_and_a_host_handler() {
+        let account = Scope::AccountDevice {
+            device_id: "peer".into(),
+        };
+        let handles_acp = |command: &str| command == FLEET_ACP;
+        assert!(check_command(&account, FLEET_ACP, &handles_acp).is_ok());
+        assert!(check_command(&account, FLEET_ACP, &|_| false).is_err());
+        for scope in [
+            Scope::Owner,
+            Scope::PairedClient {
+                client_id: "pair".into(),
+            },
+            cloud(),
+        ] {
+            let error = check_command(&scope, FLEET_ACP, &handles_acp).unwrap_err();
+            assert!(error.starts_with("forbidden_for_scope:"), "{error}");
+        }
+        assert!(
+            check_cloud_agent_call(FLEET_ACP, &Value::Null, &CloudAgentPolicy::default()).is_err()
+        );
     }
 
     #[test]
@@ -611,6 +644,7 @@ mod tests {
         assert!(cloud.is_mesh_device());
         for command in [
             "open_workspace",
+            "get_acp_delegation_models",
             "get_config",
             "dispatch_target_probe",
             "dispatch_target_submit",
@@ -705,6 +739,7 @@ mod tests {
             "dispatch_target_answer",
             "dispatch_target_query",
             "dispatch_target_workspace_provision",
+            "get_acp_delegation_models",
             "open_workspace",
             "obp_remote_command",
         ] {
@@ -833,6 +868,7 @@ mod tests {
             "fleet_call",
             "set_superagent_settings",
             "set_skill_market_sources",
+            "set_acp_client_default_model",
             "set_config",
             "import_config",
             "reset_config",

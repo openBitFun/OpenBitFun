@@ -251,7 +251,12 @@ SSH model sync sends the controller's provider API models and their routing sett
 The controller checks explicit model channels against the target's
 `model_channel_routing_v1` capability before writing the target configuration.
 
-The manual target picker lists local execution and saved SSH hosts. Both the picker and submission probe the existing CLI. Install or upgrade the CLI on the target before dispatching. Agent tools can also submit to a same-account device.
+The manual target picker lists saved SSH hosts and, on the desktop controller,
+other devices on the account. Start local work in a session. The form shows
+the controller's source workspace. The target creates a managed worktree for
+the job and the job details show its actual path. Both the picker and submission
+probe the target runtime. Install or upgrade the CLI on the target before
+dispatching.
 
 Account-device transport wraps target verbs in names reserved for detached
 dispatch, such as `dispatch_target_submit`. They are handled before the

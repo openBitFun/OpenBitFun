@@ -75,10 +75,20 @@ import {
   bindAcpTurnAgent,
   bindPendingTurnId,
   clearPendingTurn,
+  companionChatOpen,
+  companionSessionDevice,
+  companionSessionId,
+  companionSessionKey,
+  companionWorkspaceId,
   deviceContext,
   deviceIdOfKey,
+  getCompanionPaneBridge,
   getSecondaryPaneBridge,
   loadTurns,
+  notifySessionHistoryChanged,
+  onCompanionRunningTurnSnapshot,
+  onCompanionSessionSwitch,
+  onCompanionStreamCleared,
   onRunningTurnSnapshot,
   onSecondaryRunningTurnSnapshot,
   onSecondarySessionSwitch,
@@ -174,7 +184,7 @@ interface ParkedTurn {
 }
 
 interface LivePaneSlot {
-  readonly pane: 0 | 1;
+  readonly pane: 0 | 1 | 2;
   readonly liveTurn: Signal<LiveTurnState | null>;
   readonly hasText: Signal<boolean>;
   readonly hasThinking: Signal<boolean>;
@@ -294,10 +304,41 @@ const secondarySlot = createSlot({
   getRunningTurnId: key => runningTurns()[key] ?? null,
 });
 
+const companionSlot = createSlot({
+  pane: 2,
+  isActive: (sessionId, origin) =>
+    companionChatOpen() &&
+    Boolean(sessionId) &&
+    sessionId === companionSessionId() &&
+    origin === companionSessionDevice(),
+  stillViewing: (sessionId, origin) =>
+    companionChatOpen() && companionSessionId() === sessionId && companionSessionDevice() === origin,
+  getSessionId: () => companionSessionId(),
+  getDeviceId: () => companionSessionDevice(),
+  getWorkspaceId: () => companionWorkspaceId(),
+  getTurns: () => getCompanionPaneBridge()?.getTurns() ?? [],
+  getPendingTurn: () => getCompanionPaneBridge()?.getPendingTurn() ?? null,
+  setPendingTurn: (...args) => getCompanionPaneBridge()?.setPendingTurn(...args),
+  bindPendingTurnId: (sessionId, turnId, userText, images) =>
+    getCompanionPaneBridge()?.bindPendingTurnId(sessionId, turnId, userText, images),
+  clearPendingTurn: (sessionId, key, expectedTurnId) =>
+    getCompanionPaneBridge()?.clearPendingTurn(sessionId, key, expectedTurnId),
+  loadTurns: (sessionId, options) =>
+    getCompanionPaneBridge()?.loadTurns(sessionId, options) ?? Promise.resolve(null),
+  setTurnError: message => getCompanionPaneBridge()?.setTurnError(message),
+  getRunningTurnId: key => runningTurns()[key] ?? null,
+});
+
+function slotByPane(pane: 0 | 1 | 2): LivePaneSlot {
+  return pane === 2 ? companionSlot : pane === 1 ? secondarySlot : primarySlot;
+}
+
 /** Structured live rounds & tools for the active session's in-flight/settling turn. */
 export const liveTurn = primarySlot.liveTurn;
 /** Structured live rounds & tools for the secondary split pane's in-flight/settling turn. */
 export const secondaryLiveTurn = secondarySlot.liveTurn;
+/** Structured live rounds & tools for the MiniApp companion floating chat window. */
+export const companionLiveTurn = companionSlot.liveTurn;
 
 export const hasLiveText = computed<boolean>(() => primarySlot.hasText());
 export const hasLiveThinking = computed<boolean>(() => primarySlot.hasThinking());
@@ -476,8 +517,8 @@ export function roundThinkingSignal(roundId: string): Accessor<string> {
 export function getLiveRoundText(roundId: string): string {
   return primarySlot.roundStreams.get(roundId)?.text.displayed() ?? "";
 }
-export function liveTextStartedAt(pane: 0 | 1, roundId: string, start: number): number | undefined {
-  const entry = (pane === 1 ? secondarySlot : primarySlot).roundStreams.get(roundId);
+export function liveTextStartedAt(pane: 0 | 1 | 2, roundId: string, start: number): number | undefined {
+  const entry = slotByPane(pane).roundStreams.get(roundId);
   return entry?.text.tailOffset === start ? entry.textStartedAt : undefined;
 }
 export function getLiveRoundThinking(roundId: string): string {
@@ -489,8 +530,8 @@ export function hasLiveRoundText(roundId: string): boolean {
 export function hasLiveRoundTailText(roundId: string): boolean {
   return primarySlot.roundStreams.get(roundId)?.text.hasTail() ?? false;
 }
-export function hasLiveRoundTextRange(pane: 0 | 1, roundId: string, start: number, end: number): boolean {
-  const text = (pane === 1 ? secondarySlot : primarySlot).roundStreams.get(roundId)?.text.displayedText ?? "";
+export function hasLiveRoundTextRange(pane: 0 | 1 | 2, roundId: string, start: number, end: number): boolean {
+  const text = slotByPane(pane).roundStreams.get(roundId)?.text.displayedText ?? "";
   return hasVisibleTextFrom(text, start, end);
 }
 export function hasLiveRoundThinking(roundId: string): boolean {
@@ -510,6 +551,21 @@ export function hasSecondaryLiveRoundTailText(roundId: string): boolean {
 }
 export function hasSecondaryLiveRoundThinking(roundId: string): boolean {
   return secondarySlot.roundStreams.get(roundId)?.thinking.hasAny() ?? false;
+}
+export function getCompanionLiveRoundText(roundId: string): string {
+  return companionSlot.roundStreams.get(roundId)?.text.displayed() ?? "";
+}
+export function getCompanionLiveRoundThinking(roundId: string): string {
+  return companionSlot.roundStreams.get(roundId)?.thinking.displayed() ?? "";
+}
+export function hasCompanionLiveRoundText(roundId: string): boolean {
+  return companionSlot.roundStreams.get(roundId)?.text.hasAny() ?? false;
+}
+export function hasCompanionLiveRoundTailText(roundId: string): boolean {
+  return companionSlot.roundStreams.get(roundId)?.text.hasTail() ?? false;
+}
+export function hasCompanionLiveRoundThinking(roundId: string): boolean {
+  return companionSlot.roundStreams.get(roundId)?.thinking.hasAny() ?? false;
 }
 
 // ── Round / Turn object construction ─────────────────────────────────────────
@@ -783,9 +839,18 @@ function attemptOf(payload: { attemptId?: string; attempt_id?: string } | null |
   return typeof id === "string" && id ? id : undefined;
 }
 
+function slotsForSession(sessionId: string, origin: string = eventOrigin): LivePaneSlot[] {
+  const matched: LivePaneSlot[] = [];
+  if (primarySlot.isActive(sessionId, origin)) matched.push(primarySlot);
+  if (secondarySlot.isActive(sessionId, origin)) matched.push(secondarySlot);
+  if (companionSlot.isActive(sessionId, origin)) matched.push(companionSlot);
+  return matched;
+}
+
 function slotForSession(sessionId: string, origin: string = eventOrigin): LivePaneSlot | null {
   if (secondarySlot.isActive(sessionId, origin)) return secondarySlot;
   if (primarySlot.isActive(sessionId, origin)) return primarySlot;
+  if (companionSlot.isActive(sessionId, origin)) return companionSlot;
   return null;
 }
 
@@ -853,6 +918,16 @@ export function resetSecondaryLiveTurn(sessionKeyToClear?: string): void {
   batch(() => {
     clearSlotStreams(secondarySlot);
     secondarySlot.liveTurn.set(null);
+  });
+  if (sessionKeyToClear) {
+    settlingTurns.delete(sessionKeyToClear);
+  }
+}
+
+export function resetCompanionLiveTurn(sessionKeyToClear?: string): void {
+  batch(() => {
+    clearSlotStreams(companionSlot);
+    companionSlot.liveTurn.set(null);
   });
   if (sessionKeyToClear) {
     settlingTurns.delete(sessionKeyToClear);
@@ -1457,6 +1532,14 @@ export function hydrateSecondaryRunningTurn(
   hydrateSlotSnapshot(secondarySlot, sessionId, device, snapshot);
 }
 
+export function hydrateCompanionRunningTurn(
+  sessionId: string,
+  device: string,
+  snapshot: RunningTurnSnapshot,
+): void {
+  hydrateSlotSnapshot(companionSlot, sessionId, device, snapshot);
+}
+
 // ── Slot event reducers (one shared implementation for Primary & Secondary) ──
 
 function applyTextChunkToSlot(slot: LivePaneSlot, sessionId: string, payload: TextChunkPayload): void {
@@ -1753,6 +1836,10 @@ export function subscribeAgentEvents(): void {
     resetSecondaryLiveTurn(secondarySessionKey() ?? undefined);
   });
 
+  onCompanionStreamCleared(() => {
+    resetCompanionLiveTurn(companionSessionKey() ?? undefined);
+  });
+
   onSessionSwitch((phase, sessionId, key) => {
     if (phase === "leave") parkSlotTurn(primarySlot, sessionId, key, false);
     else if (phase === "enter") {
@@ -1772,6 +1859,14 @@ export function subscribeAgentEvents(): void {
     }
   });
 
+  onCompanionSessionSwitch((phase, sessionId, key) => {
+    if (phase === "leave" || phase === "close") parkSlotTurn(companionSlot, sessionId, key, true);
+    else if (phase === "enter") {
+      restoreSlotTurn(companionSlot, sessionId, key);
+      if (key) refreshSubagentActivity(key, companionSlot.getWorkspaceId());
+    }
+  });
+
   onSplitPaneTransfer(event => {
     if (event.kind === "swap") swapLiveSlots();
     else promoteSecondaryLiveSlot(event.previousPrimaryId, event.previousPrimaryKey);
@@ -1782,8 +1877,18 @@ export function subscribeAgentEvents(): void {
     if (event.kind === "swap") resumeSettlingSlot(secondarySlot);
   });
 
-  onRunningTurnSnapshot(hydrateRunningTurn);
-  onSecondaryRunningTurnSnapshot(hydrateSecondaryRunningTurn);
+  onRunningTurnSnapshot((id, snapshot) => {
+    if (snapshot) hydrateRunningTurn(id, snapshot);
+    else settleSlotFromView(primarySlot, id);
+  });
+  onSecondaryRunningTurnSnapshot((id, device, snapshot) => {
+    if (snapshot) hydrateSecondaryRunningTurn(id, device, snapshot);
+    else settleSlotFromView(secondarySlot, id);
+  });
+  onCompanionRunningTurnSnapshot((id, device, snapshot) => {
+    if (snapshot) hydrateCompanionRunningTurn(id, device, snapshot);
+    else settleSlotFromView(companionSlot, id);
+  });
 
   onAgentEvent<TextChunkPayload>("agentic://text-chunk", payload => {
     if (!payload) return;
@@ -1800,9 +1905,9 @@ export function subscribeAgentEvents(): void {
         showTurnPhase(key, turnOf(payload) ?? untracked(runningTurns)[key], thinking ? "thinking" : undefined);
       }
     }
-    const slot = explicitSession ? slotForSession(explicitSession) : primarySlot;
-    if (slot) {
-      applyTextChunkToSlot(slot, rawSession, payload);
+    const slots = explicitSession ? slotsForSession(explicitSession) : [primarySlot];
+    if (slots.length > 0) {
+      for (const slot of slots) applyTextChunkToSlot(slot, rawSession, payload);
       return;
     }
     if (explicitSession) parkEvent("chunk", payload as Record<string, unknown>);
@@ -1815,9 +1920,9 @@ export function subscribeAgentEvents(): void {
     if (isStaleTurnStreamEvent(rawSession, turnOf(payload))) return;
 
     if (rawSession) showTurnPhase(keyOf(rawSession), null);
-    const slot = explicitSession ? slotForSession(explicitSession) : primarySlot;
-    if (slot) {
-      applyRoundStartedToSlot(slot, rawSession, payload);
+    const slots = explicitSession ? slotsForSession(explicitSession) : [primarySlot];
+    if (slots.length > 0) {
+      for (const slot of slots) applyRoundStartedToSlot(slot, rawSession, payload);
       return;
     }
     if (explicitSession) parkEvent("roundStarted", payload as Record<string, unknown>);
@@ -1832,9 +1937,9 @@ export function subscribeAgentEvents(): void {
     if (rawSession && untracked(turnVisuals).get(keyOf(rawSession))?.phase === "thinking") {
       showTurnPhase(keyOf(rawSession), null);
     }
-    const slot = explicitSession ? slotForSession(explicitSession) : primarySlot;
-    if (slot) {
-      applyRoundCompletedToSlot(slot, payload);
+    const slots = explicitSession ? slotsForSession(explicitSession) : [primarySlot];
+    if (slots.length > 0) {
+      for (const slot of slots) applyRoundCompletedToSlot(slot, payload);
       return;
     }
     if (explicitSession) parkEvent("roundCompleted", payload as Record<string, unknown>);
@@ -1847,9 +1952,9 @@ export function subscribeAgentEvents(): void {
     const explicitSession = sessionOf(payload);
     const session = explicitSession || activeSessionId();
     if (session && !isStaleTurnStreamEvent(session, turnOf(payload))) showTurnPhase(keyOf(session), null);
-    const slot = explicitSession ? slotForSession(explicitSession) : primarySlot;
-    if (slot) {
-      applyAttemptSupersededToSlot(slot, payload);
+    const slots = explicitSession ? slotsForSession(explicitSession) : [primarySlot];
+    if (slots.length > 0) {
+      for (const slot of slots) applyAttemptSupersededToSlot(slot, payload);
       return;
     }
     if (explicitSession) parkEvent("superseded", payload as Record<string, unknown>);
@@ -1885,9 +1990,9 @@ export function subscribeAgentEvents(): void {
       removeReviewWait(keyOf(rawSession), reviewTurn, reviewToolId);
     }
 
-    const slot = explicitSession ? slotForSession(explicitSession) : primarySlot;
-    if (slot) {
-      applyToolEventToSlot(slot, rawSession, payload);
+    const slots = explicitSession ? slotsForSession(explicitSession) : [primarySlot];
+    if (slots.length > 0) {
+      for (const slot of slots) applyToolEventToSlot(slot, rawSession, payload);
       return;
     }
     if (explicitSession) parkEvent("tool", payload as Record<string, unknown>);
@@ -1899,9 +2004,9 @@ export function subscribeAgentEvents(): void {
     const rawSession = explicitSession || activeSessionId() || "";
     if (!rawSession || isStaleTurnStreamEvent(rawSession, turnOf(payload))) return;
 
-    const slot = explicitSession ? slotForSession(explicitSession) : primarySlot;
-    if (slot) {
-      applySteeringToSlot(slot, rawSession, payload);
+    const slots = explicitSession ? slotsForSession(explicitSession) : [primarySlot];
+    if (slots.length > 0) {
+      for (const slot of slots) applySteeringToSlot(slot, rawSession, payload);
       return;
     }
     if (explicitSession) parkEvent("steering", payload as Record<string, unknown>);
@@ -1911,7 +2016,8 @@ export function subscribeAgentEvents(): void {
     const running = turnOf(payload);
     const sessionId = sessionOf(payload);
     const key = keyOf(sessionId);
-    const slot = sessionId ? slotForSession(sessionId) : primarySlot;
+    const slots = sessionId ? slotsForSession(sessionId) : [primarySlot];
+    const primaryMatchedSlot = slots[0] ?? null;
     // Journal events carry the runtime-owned client id. The handoff request
     // itself is only a draft and cannot establish the agent that ran.
     const meta = payload?.userMessageMetadata;
@@ -1920,7 +2026,7 @@ export function subscribeAgentEvents(): void {
     if (sessionId && running && agentType && isAcpAgentType(agentType)) {
       if (!snapshotStepStart) {
         if (followedTurns.has(followedTurnKey(key, running))
-          || slot?.getTurns().some(turn => turn.turnId === running && turn.settled)) return;
+          || primaryMatchedSlot?.getTurns().some(turn => turn.turnId === running && turn.settled)) return;
         // An older start can arrive for the first time after a newer client
         // took over. The host journal orders these even outside the loaded page.
         const cursor = runtimeEventCursor(payload);
@@ -1969,14 +2075,16 @@ export function subscribeAgentEvents(): void {
             : undefined;
 
     const preview = running ? steeringBubblesFor(key).find(bubble => bubble.turnId === running) : undefined;
-    if (slot) {
-      const targetSession = sessionId || slot.getSessionId() || "";
+    if (slots.length > 0) {
       batch(() => {
-        if (preview) {
-          slot.setPendingTurn(targetSession, preview.text, preview.turnId, preview.images);
-          dismissSteeringBubble(key, preview.turnId);
+        if (preview) dismissSteeringBubble(key, preview.turnId);
+        for (const slot of slots) {
+          const targetSession = sessionId || slot.getSessionId() || "";
+          if (preview) {
+            slot.setPendingTurn(targetSession, preview.text, preview.turnId, preview.images);
+          }
+          applyTurnStartedToSlot(slot, targetSession, running, userInput, dequeuedImages, agentType);
         }
-        applyTurnStartedToSlot(slot, targetSession, running, userInput, dequeuedImages, agentType);
       });
       return;
     }
@@ -2004,7 +2112,7 @@ export function subscribeAgentEvents(): void {
   });
 
   const handleTerminalTurnEvent = (
-    kind: "completed" | "cancelled" | "interrupted" | "failed",
+    kind: "completed" | "cancelled" | "interrupted" | "failed" | "settled",
     payload: TurnEventPayload | null,
   ) => {
     const rawSession = sessionOf(payload);
@@ -2012,7 +2120,9 @@ export function subscribeAgentEvents(): void {
     const eventTurnId = turnOf(payload);
     const drainQueue = true;
 
-    if (rawSession && eventTurnId) {
+    // A history fence identifies the persisted turn but carries no outcome.
+    const hasOutcome = kind !== "settled";
+    if (hasOutcome && rawSession && eventTurnId) {
       recordPlanBuildTurn(
         keyOf(rawSession),
         eventTurnId,
@@ -2028,21 +2138,21 @@ export function subscribeAgentEvents(): void {
 
     if (sessionId) {
       const key = keyOf(sessionId);
-      if (!snapshotStepStart && untracked(runningTurns)[key]) {
+      if (hasOutcome && !snapshotStepStart && untracked(runningTurns)[key]) {
         turnCue.set({ key, kind: kind === "completed" && payload?.success === false ? "failed" : kind });
       }
       showTurnPhase(key, null);
     }
     endTurn(payload);
     if (sessionId) {
-      recordSubagentTurnEnded(keyOf(sessionId), kind, eventTurnId ?? undefined);
+      if (hasOutcome) recordSubagentTurnEnded(keyOf(sessionId), kind, eventTurnId ?? undefined);
       clearQuestionsForSession(sessionId, eventOrigin);
       clearPermissionsForSession(sessionId, eventOrigin);
       if (kind === "completed") clearSessionFailed(sessionId, eventOrigin);
     }
 
-    const slot = rawSession ? slotForSession(rawSession) : primarySlot;
-    if (!slot) {
+    const slots = rawSession ? slotsForSession(rawSession) : [primarySlot];
+    if (slots.length === 0) {
       if (kind === "failed" && rawSession) markSessionFailed(rawSession, eventOrigin);
       if (rawSession) {
         const key = keyOf(rawSession);
@@ -2055,34 +2165,36 @@ export function subscribeAgentEvents(): void {
       return;
     }
 
-    flushSlotStreams(slot);
-    if (rawSession) refreshSubagentActivity(keyOf(rawSession), slot.getWorkspaceId());
-
-    const effectiveTurnId = eventTurnId ?? slot.liveTurn()?.turnId ?? (slot.pane === 0 ? runningTurnId() : null);
     const message = kind === "failed" ? payload?.error ?? payload?.message ?? payload?.reason : undefined;
+    for (const slot of slots) {
+      flushSlotStreams(slot);
+      if (rawSession) refreshSubagentActivity(keyOf(rawSession), slot.getWorkspaceId());
 
-    batch(() => {
-      slot.setRunningTurnId?.(null);
-      const currentLive = slot.liveTurn();
-      if (currentLive && (!effectiveTurnId || !currentLive.turnId || currentLive.turnId === effectiveTurnId)) {
-        slot.liveTurn.set({ ...currentLive, settling: true });
-      }
-      if (typeof message === "string" && message.trim()) {
-        slot.setTurnError(message.trim());
-      }
-    });
+      const effectiveTurnId = eventTurnId ?? slot.liveTurn()?.turnId ?? (slot.pane === 0 ? runningTurnId() : null);
 
-    if (sessionId) {
-      settlingTurns.set(keyOf(sessionId), { turnId: effectiveTurnId, afterPersist: kind !== "completed" });
-      void settleSlotCompletedTurn(slot, sessionId, effectiveTurnId, kind !== "completed");
-      if (drainQueue) void loadQueueForSession(sessionId, true, queueDevice);
-    } else {
       batch(() => {
-        clearSlotStreams(slot);
-        slot.liveTurn.set(null);
-        if (kind === "failed") slot.clearPendingTurn();
+        slot.setRunningTurnId?.(null);
+        const currentLive = slot.liveTurn();
+        if (currentLive && (!effectiveTurnId || !currentLive.turnId || currentLive.turnId === effectiveTurnId)) {
+          slot.liveTurn.set({ ...currentLive, settling: true });
+        }
+        if (typeof message === "string" && message.trim()) {
+          slot.setTurnError(message.trim());
+        }
       });
+
+      if (sessionId) {
+        settlingTurns.set(keyOf(sessionId), { turnId: effectiveTurnId, afterPersist: kind !== "completed" });
+        void settleSlotCompletedTurn(slot, sessionId, effectiveTurnId, kind !== "completed");
+      } else {
+        batch(() => {
+          clearSlotStreams(slot);
+          slot.liveTurn.set(null);
+          if (kind === "failed") slot.clearPendingTurn();
+        });
+      }
     }
+    if (sessionId && drainQueue) void loadQueueForSession(sessionId, true, queueDevice);
   };
 
   onAgentEvent<TurnEventPayload>("agentic://dialog-turn-completed", payload => {
@@ -2151,12 +2263,21 @@ export function subscribeAgentEvents(): void {
           ? payload.settled_turn_id
           : null;
     if (!sessionId) return;
-    invalidateSessionLineage(keyOf(sessionId));
+    const key = keyOf(sessionId);
+    invalidateSessionLineage(key);
+    notifySessionHistoryChanged(sessionId, eventOrigin);
 
-    const slot = slotForSession(sessionId);
-    if (slot) {
+    // The terminal event can be missing. Release only the exact running turn
+    // so a delayed history update cannot stop its successor.
+    if (settledTurnId && untracked(runningTurns)[key] === settledTurnId) {
+      handleTerminalTurnEvent("settled", { sessionId, turnId: settledTurnId });
+      void refreshSessionsSilently();
+      return;
+    }
+
+    const slots = slotsForSession(sessionId);
+    for (const slot of slots) {
       const origin = eventOrigin;
-      const key = keyOf(sessionId);
       if (settlingTurns.has(key) || slot.liveTurn()?.settling) {
         const existing = settlingTurns.get(key);
         settlingTurns.set(key, {

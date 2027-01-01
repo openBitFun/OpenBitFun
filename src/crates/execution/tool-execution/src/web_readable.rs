@@ -363,11 +363,18 @@ mod tests {
     };
 
     #[test]
-    fn webfetch_text_alias_normalizes_to_markdown() {
-        assert!(matches!(
-            normalize_requested_format(Some("text")).expect("format alias should work"),
-            RequestedWebFetchFormat::Markdown
-        ));
+    fn webfetch_format_normalization_preserves_defaults_and_aliases() {
+        use RequestedWebFetchFormat::{Json, Markdown, Raw};
+
+        for (input, expected) in [
+            (None, Markdown),
+            (Some("markdown"), Markdown),
+            (Some("text"), Markdown),
+            (Some("raw"), Raw),
+            (Some("json"), Json),
+        ] {
+            assert_eq!(normalize_requested_format(input), Ok(expected), "{input:?}");
+        }
     }
 
     #[test]
@@ -431,6 +438,7 @@ mod tests {
         let result = extract_markdown_with_text_fallback(html, "https://example.com/article")
             .expect("readable extraction should succeed");
         assert_eq!(result.content_representation, "markdown");
+        assert_eq!(result.extractor, "legible");
         assert_eq!(result.title.as_deref(), Some("Hello World"));
         assert!(result.content.contains("primary article content"));
         assert!(!result.content.contains("Ignore this footer"));

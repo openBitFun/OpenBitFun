@@ -3,6 +3,7 @@ import { sizeToken, UiTheme } from "../../../../design-system/packages/nsh-ui/sr
 import { DocumentTabs } from "../../../../design-system/packages/nsh-ui/src/navigation";
 import { LIBRARY_TAB_ICONS } from "../sidebarNavigation";
 import { fleetActive } from "../bridge";
+import { deviceTree } from "../deviceTree";
 import { fleetNavigator, fleetSessionRow } from "../fleetStore";
 import { accountStatus } from "../homeStore";
 import { tr, type MessageKey } from "../i18n";
@@ -10,8 +11,9 @@ import {
   activeScene, activeSession, activeSessionDevice, activeSessionId, activeWorkspaceId, closeSessionView,
   deviceContext, libraryTab, navigateScene, selectSession, sessionSummaryOnDevice, sessions, type SceneId,
 } from "../state";
-import { componentAppearance, palette, space } from "../theme";
+import { componentAppearance, palette, skinPaint, space } from "../theme";
 import { workbenchTabs as tabs, type WorkbenchTarget } from "../workbenchTabStore";
+import { StateMark } from "./fleet";
 import { Icon, type IconName } from "./icons";
 import { motionReduced, desktopWheelLineHeight } from "./motion";
 import { ContextMenuOverlay, type DropdownMenuItem } from "./overlays";
@@ -146,6 +148,15 @@ function titleOf(target: WorkbenchTarget): string {
 function iconOf(target: WorkbenchTarget): IconName {
   if (target.scene === "library") return LIBRARY_TAB_ICONS[target.section];
   return sceneIcons[target.scene] ?? "message-circle";
+}
+
+/** A hidden sidebar and its background tabs share the same host receipt. */
+function backgroundMark(target: WorkbenchTarget) {
+  if (target.scene !== "sessions" || currentTarget()?.id === target.id) return null;
+  const device = fleetActive() ? deviceTree().find(row => row.deviceId === target.deviceId) : deviceTree()[0];
+  const workspace = device?.workspaces.find(row => row.workspaceId === target.workspaceId);
+  const mark = workspace?.sessions.find(row => row.sessionId === target.sessionId)?.mark;
+  return mark && mark !== "idle" && mark !== "stopped" ? mark : null;
 }
 
 function activate(tab: WorkbenchTarget, after?: () => void): void {
@@ -390,6 +401,7 @@ export function WorkbenchTabs(props: { onNewSession?: () => void } = {}) {
         alignItems: "center",
         alignSelf: "stretch",
         gap: space.xs,
+        ...skinPaint("tabBar").style,
       }}
     >
       {scrollButton("left")}
@@ -418,8 +430,13 @@ export function WorkbenchTabs(props: { onNewSession?: () => void } = {}) {
                 id: target.id,
                 label: titleOf(target),
                 labelTestID: target.scene === "sessions" && active ? "session-title" : undefined,
-                leading: <Icon name={iconOf(target)} size={tabIconSize()} color={active ? palette().text : palette().textMuted} />,
-                trailing: target.pinned ? <Icon name="pin" size={tabIconSize()} color={palette().textSecondary} /> : undefined,
+                renderLeading: ink => (
+                  <If when={backgroundMark(target)}
+                    else={<Icon name={iconOf(target)} size={tabIconSize()} color={ink ?? (active ? palette().text : palette().textMuted)} />}>
+                    {mark => <StateMark state={mark()} size={12} />}
+                  </If>
+                ),
+                renderTrailing: target.pinned ? ink => <Icon name="pin" size={tabIconSize()} color={ink ?? palette().textSecondary} /> : undefined,
                 closeLabel: tr("workbench.closeTab", { title: titleOf(target) }),
               };
             })}
@@ -439,6 +456,7 @@ export function WorkbenchTabs(props: { onNewSession?: () => void } = {}) {
           icon="plus"
           boxSize={tabHeight()}
           iconSize={space.lg}
+          iconColor={skinPaint("tabBar").ink}
           testID="workbench-new-tab"
           accessibilityLabel={tr("nav.newSession")}
           tooltip={tr("nav.newSession")}

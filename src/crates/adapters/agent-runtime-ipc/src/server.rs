@@ -334,7 +334,7 @@ async fn run_initialized_connection(
                     continue;
                 };
                 match completed {
-                    Ok(InterruptibleLineageReadResult::Completed(result)) => match result {
+                    Ok(InterruptibleLineageReadResult::Completed(result)) => match *result {
                         Ok(result) => {
                             send_operation_result(
                                 config.request_timeout,
@@ -531,7 +531,9 @@ async fn run_initialized_connection(
                         match tokio::time::timeout(request_timeout, handler.execute(operation))
                             .await
                         {
-                            Ok(result) => InterruptibleLineageReadResult::Completed(result),
+                            Ok(result) => {
+                                InterruptibleLineageReadResult::Completed(Box::new(result))
+                            }
                             Err(_) => InterruptibleLineageReadResult::Deadline,
                         }
                     });
@@ -633,13 +635,14 @@ async fn run_initialized_connection(
                     // the revert, so the connection must drop its provisional view.
                     *active_turn_id = None;
                 }
-                let response = RuntimeIpcFrame::Response { request_id, result };
+                let response = RuntimeIpcFrame::Response {
+                    request_id,
+                    result: Box::new(result),
+                };
                 let revert_response = matches!(
                     &response,
-                    RuntimeIpcFrame::Response {
-                        result: RuntimeIpcOperationResult::SessionReverted { .. },
-                        ..
-                    }
+                    RuntimeIpcFrame::Response { result, .. }
+                        if matches!(**result, RuntimeIpcOperationResult::SessionReverted { .. })
                 );
                 let response_bytes = match serialize_frame_with_limit(
                     &response,
@@ -676,6 +679,7 @@ async fn run_initialized_connection(
                 let RuntimeIpcFrame::Response { result, .. } = &response else {
                     unreachable!("response frame was just constructed")
                 };
+                let result = result.as_ref();
                 let created_session_id = match result {
                     RuntimeIpcOperationResult::SessionCreated { session } => {
                         Some(session.session_id.as_str())
@@ -790,7 +794,7 @@ enum ConnectionInput {
 }
 
 enum InterruptibleLineageReadResult {
-    Completed(Result<RuntimeIpcOperationResult, RuntimeIpcError>),
+    Completed(Box<Result<RuntimeIpcOperationResult, RuntimeIpcError>>),
     Deadline,
 }
 
@@ -1056,7 +1060,10 @@ async fn send_operation_result(
     request_id: u64,
     result: RuntimeIpcOperationResult,
 ) -> Result<(), RuntimeIpcServerError> {
-    let frame = RuntimeIpcFrame::Response { request_id, result };
+    let frame = RuntimeIpcFrame::Response {
+        request_id,
+        result: Box::new(result),
+    };
     match timeout_write(timeout, stream, &frame).await {
         Err(RuntimeIpcServerError::Io(RuntimeIpcIoError::FrameTooLarge { .. })) => {
             send_error(

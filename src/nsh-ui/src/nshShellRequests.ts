@@ -65,6 +65,18 @@ export function fileUrlToPath(url: string): string {
   return /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path;
 }
 
+function toCaptureBounds(
+  bounds: { origin: { x: number; y: number }; size: { width: number; height: number } } | undefined,
+): { x: number; y: number; width: number; height: number } | undefined {
+  if (!bounds) return undefined;
+  return {
+    x: bounds.origin.x,
+    y: bounds.origin.y,
+    width: bounds.size.width,
+    height: bounds.size.height,
+  };
+}
+
 function showMainWindow(): void {
   const win = mainWindow();
   if (!win) throw new Error("The main window is not available");
@@ -103,6 +115,38 @@ const OPERATIONS: Record<string, Operation> = {
   "window.toggleFullscreen": async (_args, deps) => {
     await deps.shell.toggleFullscreen();
     return mainWindowFacts();
+  },
+  "window.capture": async (args, deps) => {
+    if (typeof deps.shell.captureWindow !== "function") {
+      throw new Error("unsupported_in_native_host: shell operation window.capture");
+    }
+    const win = mainWindow();
+    const state = win?.state();
+    if (!win || !state) {
+      throw new Error("The OpenBitFun main window is not available to capture");
+    }
+    if (!state.visible || state.minimized) {
+      throw new Error("The OpenBitFun main window is hidden or minimized and cannot be captured");
+    }
+    // Wait briefly so recent appearance/layout updates finish painting before capture.
+    await new Promise<void>(resolve => setTimeout(resolve, 40));
+    const freshState = win.state();
+    if (!freshState || !freshState.visible || freshState.minimized) {
+      throw new Error("The OpenBitFun main window is hidden or minimized and cannot be captured");
+    }
+    const maxDimension =
+      typeof args.maxDimension === "number" && Number.isFinite(args.maxDimension)
+        ? Math.floor(args.maxDimension)
+        : undefined;
+    const captured = await deps.shell.captureWindow({
+      maxDimension,
+      bounds: toCaptureBounds(freshState.bounds),
+      contentBounds: toCaptureBounds(freshState.contentBounds),
+    });
+    return {
+      ...captured,
+      windowMode: freshState.mode,
+    };
   },
   "app.quit": async () => {
     Application.quit();
@@ -160,6 +204,11 @@ const OPERATIONS: Record<string, Operation> = {
 /** The operations this shell runs, as it announces them to the backend. */
 export const SHELL_OPERATIONS: readonly string[] = Object.keys(OPERATIONS).sort();
 
+/** Operations available on `shell`, excluding optional capabilities the host does not offer. */
+export function announcedShellOperations(shell: WindowShell): string[] {
+  return SHELL_OPERATIONS.filter(op => op !== "window.capture" || typeof shell.captureWindow === "function");
+}
+
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message || String(error);
   return typeof error === "string" ? error : JSON.stringify(error);
@@ -199,7 +248,7 @@ export function startNshShellRequests(deps: NshShellRequestDeps): () => void {
     void answerShellRequest(request, deps);
   });
   void deps
-    .invokeCommand<{ ops?: string[] }>("host_shell_attach", { ops: [...SHELL_OPERATIONS] })
+    .invokeCommand<{ ops?: string[] }>("host_shell_attach", { ops: announcedShellOperations(deps.shell) })
     .catch(error => {
       // An older backend without the channel: its own commands keep refusing
       // what needs the shell, which the UI already reports.

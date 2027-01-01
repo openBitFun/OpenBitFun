@@ -1089,7 +1089,7 @@ function GenBadge(props: { node: GenElement }) {
         gap: 4,
         paddingHorizontal: 8,
         paddingVertical: 2,
-        borderRadius: radii.pill,
+        borderRadius: radii.sm, borderCurve: "continuous",
         backgroundColor: tone().bg,
       }}
     >

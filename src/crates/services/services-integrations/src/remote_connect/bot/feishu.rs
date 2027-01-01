@@ -83,6 +83,12 @@ pub fn event_dedup_key(event: &serde_json::Value) -> Option<String> {
         })
 }
 
+/// Known event ids, and the same ids in arrival order for expiry.
+type SeenEvents = (
+    std::collections::HashSet<String>,
+    std::collections::VecDeque<(std::time::Instant, String)>,
+);
+
 /// Bounded, TTL'd set of Feishu events already dispatched.
 ///
 /// Feishu redelivers an event whose acknowledgement it did not receive (for
@@ -92,10 +98,7 @@ pub fn event_dedup_key(event: &serde_json::Value) -> Option<String> {
 /// original, the bot has no per-bot persistence for provider event state, and
 /// a restart already reconnects with a fresh subscription.
 pub struct FeishuEventDeduper {
-    seen: std::sync::Mutex<(
-        std::collections::HashSet<String>,
-        std::collections::VecDeque<(std::time::Instant, String)>,
-    )>,
+    seen: std::sync::Mutex<SeenEvents>,
     ttl: std::time::Duration,
     capacity: usize,
 }
@@ -1209,6 +1212,18 @@ fn encode_frame(frame: &FeishuFrame) -> Vec<u8> {
     buf
 }
 
+fn ensure_feishu_success(body: &serde_json::Value, operation: &str) -> Result<()> {
+    if body.get("code").and_then(|code| code.as_i64()) != Some(0) {
+        return Err(anyhow!(
+            "Feishu {operation} rejected: {}",
+            body.get("msg")
+                .and_then(|message| message.as_str())
+                .unwrap_or("invalid response")
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1307,16 +1322,4 @@ mod tests {
     fn decode_frame_rejects_malformed_binary_payload() {
         assert!(decode_frame(b"not a feishu protobuf frame").is_none());
     }
-}
-
-fn ensure_feishu_success(body: &serde_json::Value, operation: &str) -> Result<()> {
-    if body.get("code").and_then(|code| code.as_i64()) != Some(0) {
-        return Err(anyhow!(
-            "Feishu {operation} rejected: {}",
-            body.get("msg")
-                .and_then(|message| message.as_str())
-                .unwrap_or("invalid response")
-        ));
-    }
-    Ok(())
 }

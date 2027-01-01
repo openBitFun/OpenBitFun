@@ -2,7 +2,7 @@ import { openUrl, signal, Text, View } from "nsh";
 import { controllerAppVersion, invokeCommand } from "../bridge";
 import { formatPercent } from "../format";
 import { localizeHostError, tr } from "../i18n";
-import { compactLayout, controlHeight, palette, radii, space, textStyle, uiFontWeight } from "../theme";
+import { compactLayout, controlHeight, palette, radii, skinRadius, space, textStyle, uiFontWeight } from "../theme";
 import { Spinner } from "./motion";
 import { ModalDialog, pushToast } from "./overlays";
 import { Button, IconButton, LoadingSpinner, StatusDot } from "./primitives";
@@ -198,7 +198,7 @@ function AboutUpdatePanel(props: AboutDialogProps) {
               style={{
                 width: "100%",
                 height: 4,
-                borderRadius: radii.pill,
+                borderRadius: skinRadius(radii.pill),
                 backgroundColor: palette().segmentedTrackBg,
                 overflow: "hidden",
               }}
@@ -207,7 +207,7 @@ function AboutUpdatePanel(props: AboutDialogProps) {
                 style={{
                   width: progressRatio() === null ? "24%" : `${Math.round((progressRatio() ?? 0) * 100)}%`,
                   height: "100%",
-                  borderRadius: radii.pill,
+                  borderRadius: skinRadius(radii.pill),
                   backgroundColor: palette().accent,
                   opacity: progressRatio() === null ? 0.45 : 1,
                 }}

@@ -1,5 +1,5 @@
 import { signal, View, type JSX, type StyleProp, type ViewStyle } from "nsh";
-import { sizeToken, space, TextLabel, token } from "./appearance";
+import { shapeStyle, sizeToken, space, TextLabel, token } from "./appearance";
 import { VoiceParticleLogo, type VoiceParticleAudioReader } from "./brand";
 import { IconButton } from "./controls";
 import { ScrollArea } from "./content";
@@ -72,6 +72,7 @@ export function VoiceCallPanel(props: VoiceCallPanelProps) {
   return <View role="region" accessibilityLabel={props.title} onLayout={event => height.set(event.bounds.size.height)}
     style={[{ width: "100%", minWidth: 0, minHeight: 280, overflow: "hidden",
       borderRadius: embedded() ? 0 : space(8) + space(1),
+      ...(embedded() ? undefined : shapeStyle("card", props.style)),
       backdropFilter: embedded() ? undefined : token("overlay.dialog.footerBlur"),
       backgroundColor: embedded() ? "transparent" : alpha(token("color.content.onLight"), 0.8) }, props.style]}>
     <VoiceCallHeader title={props.title} backLabel={props.labels.back} closeLabel={props.labels.close} onBack={props.onBack} onClose={props.onClose} />

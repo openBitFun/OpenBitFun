@@ -8,7 +8,7 @@
 
 import { Clipboard, computed, openUrl, signal } from "nsh";
 import { readAccountIdentity, type AccountIdentity } from "./accountIdentity";
-import { entryDeviceId, invokeCommand, invokeRawCommand, listenEvent } from "./bridge";
+import { backendConnection, entryDeviceId, invokeCommand, invokeRawCommand, listenEvent } from "./bridge";
 import { isValidGitHubAuthUrl } from "./controller/controllerPort";
 import { formatCount, formatTimestamp, formatTokens } from "./format";
 import { currentLocale, localizeHostError, tr } from "./i18n";
@@ -283,20 +283,35 @@ function ensureHomeEventSubscriptions(): void {
       insightsProgress.set(`${line || tr("settings.insights.generating")}${progressCount}`);
     }
   });
-  listenEvent<Record<string, unknown>>("account-identity-changed", () => {
-    void loadAccountState().then(() => {
-      notifyAccountAuthChanged(isAccountSignedIn());
-    });
-  });
-  listenEvent<Record<string, unknown>>("account://login-state", () => {
-    void loadAccountState().then(() => {
-      notifyAccountAuthChanged(isAccountSignedIn());
-    });
-  });
+  const refresh = () => void readAccountState(true);
+  listenEvent("account-identity-changed", refresh);
+  listenEvent("account://login-state", refresh);
 }
 
-export async function loadAccountState(): Promise<void> {
+interface AccountRead {
+  connection: ReturnType<typeof backendConnection>;
+  notify: boolean;
+  done?: Promise<void>;
+}
+let accountRead: AccountRead | null = null;
+
+export function loadAccountState(): Promise<void> {
+  return readAccountState(false);
+}
+
+function readAccountState(notify: boolean): Promise<void> {
   ensureHomeEventSubscriptions();
+  const connection = backendConnection();
+  // If Settings starts a newer read, it inherits an outstanding login event
+  // only from this connection. Notify once the winning identity is visible.
+  const read: AccountRead = { connection, notify: notify || (accountRead?.connection === connection && accountRead.notify) };
+  accountRead = read;
+  read.done = fetchAccountState(read);
+  return read.done;
+}
+
+async function fetchAccountState(read: AccountRead): Promise<void> {
+  const { connection } = read;
   const [statusRes, infoRes] = await Promise.allSettled([
     invokeRawCommand<{
       logged_in?: boolean;
@@ -306,6 +321,11 @@ export async function loadAccountState(): Promise<void> {
     }>("account_status", {}),
     invokeRawCommand<Record<string, unknown> | null>("account_identity", {}),
   ]);
+  // Sign-in and the market consult the visible identity after awaiting this
+  // read. If it lost the race, wait for the replacement on this connection.
+  if (read !== accountRead) return accountRead?.connection === connection ? accountRead.done : undefined;
+  accountRead = null;
+  if (connection !== backendConnection()) return;
 
   if (statusRes.status === "fulfilled" && statusRes.value) {
     const raw = statusRes.value;
@@ -326,6 +346,7 @@ export async function loadAccountState(): Promise<void> {
   } else {
     accountIdentity.set(null);
   }
+  if (read.notify) notifyAccountAuthChanged(isAccountSignedIn());
 }
 
 /**
@@ -400,8 +421,7 @@ export async function verifyEmailCode(code: string): Promise<boolean> {
     );
     emailChallenge.set(null);
     accountIdentity.set(readAccountIdentity(answer.identity));
-    await loadAccountState();
-    notifyAccountAuthChanged(true);
+    await readAccountState(true);
     return true;
   } catch (error) {
     authError.set(emailSignInError(error));
@@ -544,8 +564,7 @@ export async function pollGitHubSignIn(opts?: {
       githubAuthFlow.set(null);
       authError.set("");
       authNotice.set(tr("auth.signedInNotice"));
-      await loadAccountState();
-      notifyAccountAuthChanged(true);
+      await readAccountState(true);
       return "authorized";
     }
     if (status === "expired") {
@@ -580,11 +599,15 @@ export function cancelGitHubSignIn(): void {
 
 export async function signOutAccount(): Promise<void> {
   if (authLoading()) return;
+  const connection = backendConnection();
+  const isCurrent = () => connection === backendConnection();
   authLoading.set(true);
   authError.set("");
   authNotice.set("");
   try {
-    await invokeRawCommand<unknown>("account_logout", {});
+    await invokeRawCommand<unknown>("account_logout", {}, { isCurrent });
+    if (!isCurrent()) return;
+    accountRead = null;
     accountIdentity.set(null);
     emailChallenge.set(null);
     accountStatus.set({ loggedIn: false, userId: null });
@@ -592,7 +615,7 @@ export async function signOutAccount(): Promise<void> {
     authNotice.set(tr("auth.signedOutNotice"));
     notifyAccountAuthChanged(false);
   } catch (error) {
-    authError.set(localizeHostError(error));
+    if (isCurrent()) authError.set(localizeHostError(error));
   } finally {
     authLoading.set(false);
   }

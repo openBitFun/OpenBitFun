@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Existing version tag (e.g. v2.0.0-preview.2). Leave blank to sign the selected main commit."
+        description: "Existing version tag (e.g. v2.0.0-preview.3). Leave blank to sign the selected main commit."
         type: string
         required: false
       publish:

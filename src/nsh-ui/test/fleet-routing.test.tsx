@@ -345,6 +345,40 @@ test("the first catalogue page cannot reopen a deleted session or drop a concurr
   expect(reads).toBe(2);
 });
 
+test("a plain assistant lookup must not start a chat on a different device after the fleet handshake", async () => {
+  const { signal } = await import("nsh");
+  const { activeScene } = await import("../src/state");
+  const { noteFleetEntryDevice } = await import("../src/bridge");
+  const { chatWithAssistant, selectedAssistant, loadAssistants } = await import("../src/assistantStore");
+  const connection = fakeConnection(null);
+  const hello = signal<FleetHelloAnswer | null>(null);
+  connection.fleet = () => hello();
+  const invoke = connection.invoke.bind(connection);
+  let finish!: () => void;
+  connection.invoke = (command, args) => {
+    if (command === "get_assistant_workspaces") return Promise.resolve([{ id: "asst", name: "Muse" }]);
+    if (command === "list_persisted_sessions_page" && (args?.request as { workspace_id?: string }).workspace_id === "asst") {
+      return new Promise(resolve => { finish = () => resolve({ sessions: [] }); });
+    }
+    return invoke(command, args);
+  };
+  installBackendConnection(connection);
+  noteFleetEntryDevice("dev-a");
+  await loadAssistants();
+  activeScene.set("library");
+  chatWithAssistant(selectedAssistant()!);
+  await settle();
+  // The connection is unchanged but its now-known fleet target differs.
+  hello.set({ ...ENTRY, deviceId: "dev-b" });
+  activeWorkspaceKey.set({ deviceId: "dev-b", workspaceId: "ws-1" });
+  expect(deviceContext()).toBe("dev-b");
+  finish();
+  await settle();
+  expect(activeScene()).toBe("library");
+  expect(activeWorkspaceKey()).toEqual({ deviceId: "dev-b", workspaceId: "ws-1" });
+  expect(lastCall(connection, "create_session")).toBeUndefined();
+});
+
 test("a delayed agent binding belongs to the original device after switching to a same-id session", async () => {
   const { chooseAgentMode } = await import("../src/agentModeStore");
   const { chosenAgentType, sessions, sessionAgentTypes } = await import("../src/state");
@@ -525,6 +559,104 @@ test("a terminal profile's startup command follows the shell when the device swi
   expect(lastCall(connection, "terminal_send_command").args).toMatchObject({
     request: { target: "dev-b", args: { request: { sessionId: "peer-shell", command: "pwd" } } },
   });
+});
+
+test("a split on another device reads its directory and opens its shell there, apart from the same id here", async () => {
+  const { splitTerminalPane, terminalId, terminalLayout, terminalTabs } = await import("../src/terminalStore");
+  const connection = fakeConnection(ENTRY);
+  const invoke = connection.invoke.bind(connection);
+  connection.invoke = async (command, args) => {
+    const result = await invoke(command, args);
+    const inner = (args?.request as { command?: string })?.command;
+    if (inner === "terminal_get") return { id: "pty", cwd: "/home/b/repo/crates" };
+    if (inner === "terminal_create") return { id: "pty-2" };
+    return result;
+  };
+  installBackendConnection(connection);
+  await refreshFleetNavigator({ full: true });
+  await settle();
+  selectSession("s-b1", "dev-b", "ws-1", { freshlyCreated: true });
+  terminalTabs.set(["dev-a", "dev-b"].map(deviceId => ({
+    id: "pty", deviceId, workspaceId: "ws-1", title: "shell", status: "running", buffer: "", named: false,
+  })));
+  terminalId.set("pty");
+  await splitTerminalPane("pty");
+  expect(lastCall(connection, "terminal_get").args).toMatchObject({
+    request: { target: "dev-b", args: { sessionId: "pty" } },
+  });
+  expect(lastCall(connection, "terminal_create").args).toMatchObject({
+    request: { target: "dev-b", args: { request: { workspaceId: "ws-1", workingDirectory: "/home/b/repo/crates" } } },
+  });
+  const drawn = () => terminalLayout().groups.map(group => group.stacks.map(stack => stack.panes.map(pane => pane.id)));
+  expect(drawn()).toEqual([[["pty", "pty-2"]]]);
+  // The other device's arrangement is its own.
+  selectSession("s-a1", "dev-a", "ws-1", { freshlyCreated: true });
+  expect(drawn()).toEqual([[["pty"]]]);
+  terminalTabs.set([]);
+  terminalId.set(null);
+});
+
+test("a split restart or a pending group close cannot close another device's matching terminal", async () => {
+  const { splitTerminalPane, restartTerminal, prepareTerminalClose, terminalId, terminalTabs } = await import("../src/terminalStore");
+  const connection = fakeConnection(ENTRY);
+  const invoke = connection.invoke.bind(connection);
+  const select = (device: "a" | "b") => selectSession(`s-${device}1`, `dev-${device}`, "ws-1", { freshlyCreated: true });
+  let created = 0;
+  connection.invoke = async (command, args) => {
+    const result = await invoke(command, args);
+    const inner = (args?.request as { command?: string })?.command;
+    if (inner === "terminal_create") {
+      if (++created === 2) select("a");
+      return { id: `close-test-${created}` };
+    }
+    if (inner === "terminal_close") select("a");
+    return result;
+  };
+  installBackendConnection(connection);
+  await refreshFleetNavigator({ full: true });
+  await settle();
+  select("b");
+  terminalTabs.set(["dev-a", "dev-b"].flatMap(deviceId =>
+    (deviceId === "dev-a" ? ["close-test-0", "close-test-1"] : ["close-test-0"]).map(id => ({
+      id, deviceId, workspaceId: "ws-1", title: "shell", status: "running", buffer: "", named: false,
+    }))));
+  terminalId.set("close-test-0");
+  await splitTerminalPane("close-test-0");
+  await restartTerminal("close-test-0");
+  expect(activeSessionKey()).toBe("dev-a/s-a1");
+  expect(lastCall(connection, "terminal_close")).toBe(undefined);
+  select("b");
+  const pending = prepareTerminalClose(["close-test-0", "close-test-1"]);
+  await pending.close();
+  expect(lastCall(connection, "terminal_close").args).toMatchObject({
+    request: { target: "dev-b", args: { request: { sessionId: "close-test-0" } } },
+  });
+  expect(terminalTabs().filter(tab => tab.deviceId === "dev-a").length).toBe(2);
+  terminalTabs.set([]);
+  terminalId.set(null);
+});
+
+test("the outline and the search tree of a peer's files are computed by the entry", async () => {
+  const explorer = await import("../src/explorerStore");
+  const { openFile, searchResults } = await import("../src/fileStore");
+  const connection = fakeConnection(ENTRY);
+  installBackendConnection(connection);
+  await refreshFleetNavigator({ full: true });
+  await settle();
+  selectSession("s-b1", "dev-b", "ws-1", { freshlyCreated: true });
+  await settle();
+  openFile.set({ path: "/home/b/repo/a.rs", content: "fn a() {}", kind: "code" } as never);
+  explorer.setOutlineOpen(true);
+  explorer.watchOutline();
+  explorer.watchSearchTree();
+  searchResults.set([{ path: "/home/b/repo/a.rs", name: "a.rs" }] as never);
+  await settle();
+  expect(lastCall(connection, "get_document_outline")?.args).toMatchObject({ request: { target: "dev-a" } });
+  expect(lastCall(connection, "build_search_tree")?.args).toMatchObject({ request: { target: "dev-a" } });
+  // The watchers stay for the run; closed and without results they are idle.
+  explorer.setOutlineOpen(false);
+  searchResults.set([]);
+  openFile.set(null);
 });
 
 test("events carry their origin; the entry's untagged events are the entry's", async () => {

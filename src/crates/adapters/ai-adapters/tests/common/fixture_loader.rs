@@ -7,7 +7,8 @@ pub(crate) fn load_fixture_bytes(relative_path: &str) -> Vec<u8> {
 }
 
 fn fixtures_root() -> PathBuf {
+    // The SDK ships the wire captures with its standalone stream tests.
+    // Replay those same bytes through the product adapters and event sink.
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
+        .join("../../../../third_party/agent-sdk/src/crates/runtime/tests/fixtures")
 }

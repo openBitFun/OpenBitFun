@@ -166,7 +166,7 @@ process.
   display language orders installed Simplified and Traditional Chinese fallback
   families. Chinese text requires a system font with those glyphs, such as
   Microsoft YaHei UI / Microsoft JhengHei UI on Windows or Noto Sans CJK on
-  Linux. On Windows, `patches/nsh-0.11.1/windows.patch` keeps DirectWrite in
+  Linux. On Windows, `patches/nsh-0.12.0/windows.patch` keeps DirectWrite in
   `DWRITE_RENDERING_MODE_DEFAULT` through 125% (`scale < 1.49`) so 100% and
   125% execute each font's `gasp` and TrueType hinting bytecode before
   switching to `DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC` at 150%+. Windows
@@ -525,6 +525,7 @@ and profiles taking precedence. SSH workspaces use the remote login shell.
 | Shell session lifecycle | `tools/terminal` | ported (`terminal_create`, `terminal_write`, `terminal_resize`, `terminal_close`) |
 | Output streaming | `tools/terminal` | ported (`terminal_event` with `Data` / `Exit`, plus a `terminal_get_history` replay on attach. `terminal-output` is a different, remote-stream notification that carries no bytes: subscribing to it left the widget blank) |
 | Tabs and multiple terminals | `content-canvas` | ported (`terminalStore` keeps one tab per host session with its own scrollback, so a background shell's bytes are kept but not drawn; `New shell` opens another, a tab press redraws its own buffer, a tab close closes the host session and falls back to the last remaining shell). Driven in the real window: `New shell` moved the header to `2 shells`, the tab strip listed both, and `Close` removed one |
+| Split terminals and tab groups | none | added (`src/terminalLayout.ts` + `TerminalScene`: a tab can show several terminals, tabs can sit in groups side by side, or stacked in a tall pane, and move by menu, by dragging or with the split and next/previous shortcuts. The arrangement is this surface's own, per device and workspace; it is matched with `terminal_list`, so closed shells drop out and an agent's new shell joins the group in use. A split starts in the directory `terminal_get` reports for the terminal beside it. An SSH shell reports the directory it was opened in, so a split there starts in that one) |
 | Shell profiles and detection | `tools/terminal` | done (`terminal_get_shells` fills a `Shell: <name>` picker with the shells the host reports and skips the ones it marks unavailable; the choice is what `New shell` starts — `shellId` when the host names one, plus `shellType` for a plain enum name, because a `Custom("...")` debug name cannot deserialize back — and it persists in this app's `Storage` so the next launch starts the same shell. The `Profiles` panel keeps named profiles per workspace id: a shell plus an optional startup command, persisted by the owning host under `terminal.profiles` in config and managed through `get_terminal_profiles` / `upsert_terminal_profile` / `delete_terminal_profile` (with `import_terminal_profiles` on the backend; the retired client-local `openbitfun.nsh.terminal-profiles.v1` storage key is no longer written) so every client of one backend sees the same list. Opening one starts that shell under the profile's name and types the command into it. The desktop's `manualTerminalProfileService` entries are **not** reused, because they bind a profile to a chat session and this surface's tabs are host terminal sessions; writing there would hand the desktop records it cannot resolve). Round-tripped in the real window: `Save profile` reported `Saved Terminal 1`, the profile was still listed after the app restarted, and `Open Terminal 1` started a third shell whose tab reads `Terminal 1` and whose startup command ran (`echo profile-ok` printed `profile-ok`), so the write path reaches the PTY with its newline. Pressing Return inside the widget itself is the part automation cannot drive; see the verification note below | |
 | Shell title | `tools/terminal` | ported (the host's `terminal_event` `TitleChanged` and the widget's own `onTitleChange` both reach `applyTerminalTitle`: a tab started without a name follows the title the program sets — `vim notes.md`, an ssh host — and a tab a profile named keeps that name, so a saved profile is not renamed by whatever runs inside it) |
 | Command links and decorations | `tools/terminal` | blocked by the widget (ANSI colors, bold and reverse video come from xterm's own parser behind `Terminal`, so the decorations a shell emits are drawn; a press on a link in the output is not reportable: `Terminal` exposes `onData` / `onResize` / `onTitleChange` and write/reset/focus methods, and `onLinkPress` belongs to `TextView`, not to the terminal. The desktop surface resolves output links itself — an `https:` URL opens externally, a workspace path opens in the editor, and `ssh://` / port-forward URIs consult saved connections — so its behavior cannot be reproduced without a link hook, and inventing a side list of scraped URLs would not be the same interaction. Re-checked at build 76: the widget gained `onTitleChange` in the meantime but still has no link hook, so this stays blocked until it offers one) |
@@ -535,6 +536,7 @@ and profiles taking precedence. SSH workspaces use the remote login shell.
 |---|---|---|
 | File tree & breadcrumb bar | `tools/file-explorer` | ported (`explorer_get_children` at the workspace root with interactive breadcrumb folder navigation) |
 | Lazy directory loading | `tools/file-explorer` | ported (a directory is read the first time it expands; children are cached per path and dropped after a mutation there) |
+| Folder chains, outline, search tree | none | added (`src/explorerStore.ts`: `get_directory_chains` joins folders with a single child into one row, locally and over SSH; `get_document_outline` lists the symbols of the open text and `build_search_tree` groups results by folder, both answered by the host the client is attached to because only the text sent counts. An older host keeps the plain tree and list with a stated reason) |
 | Create / rename / delete / paste | `WorkspaceAPI` commands | ported (`create_file`, `create_directory`, `rename_file`, `delete_file`, `delete_directory` with recursive delete behind `InlineConfirmBar`, and `paste_files` for the clipboard's files) |
 | Search (files, contents) | `search_*` commands | ported (`search_files`; `Names` matches file names, `Contents` greps inside files and lists one row per matching line with its preview, and a hit opens in the preview) |
 | Git decorations | `tools/git` | ported (`git_get_status` on the workspace root: a `Changes n` strip over the tree names the branch, lists each changed path with its porcelain letter and opens that file's diff; a workspace that is not a repository simply stays undecorated) |
@@ -563,6 +565,7 @@ and profiles taking precedence. SSH workspaces use the remote login shell.
 |---|---|---|
 | Repository probe, trust recovery & agent init | `tools/git`, `git_api` | ported (`GitScene` + `src/gitWorkbenchStore.ts`: `effect`-gated `git_is_repository` and `git_get_repository_trust`; handles `trust_required` with `git_trust_repository` + manual command fallback, and `not_a_repository` with `Initialize with Agent`) |
 | Working copy, AI commit message, Discard & unified diff | `tools/git`, `git_agent_api` | ported (`git_get_status` split into `Staged`, `Unstaged`, `Untracked`, `Conflicts`; `git_add_files`, flat `git_reset_files` (`staged: true` unstages; `staged: false` discards tracked/conflict edits, with `delete_file` for untracked), `git_commit` with `Amend` toggle, `git_pull`, `git_push`, `quick_commit_message` with `generate_commit_message` fallback, and `<DiffView>` per file) |
+| Change tree, partial staging, stash | none | added (`GitChangeList` + `GitPatchPane`: `git_get_change_overview` returns the grouped directory tree with line counts, `git_stage_lines` stages or unstages whole changes or chosen lines and refuses a diff that has changed since it was read, `git_commit_and_push` reports the two steps apart, and `git_list_stashes` / `git_get_stash_files` / `git_stash_push` / `git_stash_apply` / `git_stash_drop` serve the stash group. All run on the workspace's own host, SSH included; an older host keeps the flat list and whole-file staging) |
 | Branches, commit history graph & Worktrees | `tools/git` | ported (`git_get_enhanced_branches` with `git_get_branches` fallback, `git_checkout_branch`, `git_create_branch`, `git_delete_branch`, `git_get_commits`, plus `git_get_graph` and `Worktrees` tab (`git_list_worktrees`, `git_add_worktree`, `git_remove_worktree`) on local workspaces — skipped with an explicit notice on remote workspaces; supports `{ compact?: boolean }` `AuxPane` layout) |
 
 ### Remote Workspaces & SSH
@@ -596,13 +599,13 @@ platform-specific capabilities:
 
 The native desktop runner (`src/apps/desktop-nsh/native/Cargo.toml`) and mobile
 native module (`src/apps/mobile-nsh/native/Cargo.toml`) pin the `nsh-*` crates
-to `=0.11.1` (`v0.11.1`) and declare `rust-version = "1.97"`. The matching
+to `=0.12.0` (`v0.12.0`) and declare `rust-version = "1.97"`. The matching
 pinned NSH CLI (`scripts/ci/install-nsh.mjs`) is downloaded (SHA-256 verified)
 and installed automatically by `pnpm install`:
 
 - `pnpm install` runs `node scripts/ci/install-nsh.mjs --postinstall`, which
-  reuses an existing matching `v0.11.1` installation if present or downloads
-  the pinned `v0.11.1` release archive into `~/.nsh/bin`, then links/shims it
+  reuses an existing matching `v0.12.0` installation if present or downloads
+  the pinned `v0.12.0` release archive into `~/.nsh/bin`, then links/shims it
   into `node_modules/.bin/nsh`. `pnpm-workspace.yaml` sets
   `optimisticRepeatInstall: false` so `pnpm install` still runs `postinstall`
   on existing checkouts after pulling an NSH bump even when `pnpm-lock.yaml` is
@@ -657,16 +660,15 @@ generated `.d.ts` contracts. Check every item below in the same change:
      **before** rebasing. Drop any patch or workaround that upstream has
      already shipped instead of carrying dead patches forward.
    - Rebase the remaining patches (development restart exit code `75`,
-     Windows 125% DirectWrite hinting, macOS and web scrollbar placement,
-     idle web canvas snapshots, the Android loopback manifest and the
-     HarmonyOS adapter) into
+     embedded browser WebView compatibility, Windows 125% DirectWrite hinting,
+     the Android loopback manifest and the HarmonyOS adapter) into
      `patches/nsh-<version>/`, and delete the previous `patches/nsh-<old>/`
      directory. Prefer an adapter revision that supports the new NSH over the
      version port in `harmonyos.patch`, and drop that part once there is one.
    - Re-check tracked upstream workarounds and platform shims against the new
      NSH source to retire any that upstream has resolved:
      - `src/nsh-ui/src/ui/PromptReferenceEditor.tsx` (macOS initial sink priming
-       on `autoFocus` with non-empty text — still required on `0.11.1`)
+       on `autoFocus` with non-empty text — still required on `0.12.0`)
      - `src/apps/desktop-nsh/native/src/file_dialogs.rs` (the bridge's
        directory, file and export dialogs, over NSH's `file_dialog()`: exports
        are written by Rust, so JS needs no `fs.write` grant)
@@ -683,12 +685,9 @@ generated `.d.ts` contracts. Check every item below in the same change:
      - `src/nsh-ui/host.js` (`prepareBundleRealm`). The Web player still
        starts the app inside an empty iframe. Recheck whether the player can
        load it from a URL under the UI loader's service worker scope.
-     - `third_party/quickjs-jit-stdlib/OPENBITFUN-PATCH.md` (the desktop
-       override for NSH's exact 0.15.3 dependency). Remove it once NSH's
-       selected version supports stable RSA.
      - `src/nsh-ui/src/ui/terminalColors.ts` (ANSI 16-color SGR rewriter with
        separate `foreground` / `foregroundOnColor` / `background` palettes +
-       DEC 2004 bracketed paste tracker — `nsh-base 0.11.1` ships a flat
+       DEC 2004 bracketed paste tracker — `nsh-base 0.12.0` ships a flat
        `Terminal.palette` prop `#6306`, so the contrast-preserving split and
        bracketed paste tracker remain required)
 4. **Refresh `.nsh/types` & audit API/behavior changes**:
@@ -1307,7 +1306,7 @@ body, so they go through `invokeCommand` like the rest of the settings surface.
 
 ## Risks and open decisions
 
-- NSH is pinned at `0.11.1` (`v0.11.1`): APIs can still change across 0.x
+- NSH is pinned at `0.12.0` (`v0.12.0`): APIs can still change across 0.x
   releases, and `.nsh/types` is generated truth. Re-run `nsh check` after
   toolchain updates. Keep capabilities explicit in `src/apps/desktop-nsh/nsh.json`
   and `src/nsh-ui/nsh.json` (which grant `application`, `clipboard`, `picker`,

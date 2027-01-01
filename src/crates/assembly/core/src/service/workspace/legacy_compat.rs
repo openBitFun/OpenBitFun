@@ -872,7 +872,7 @@ mod tests {
         json.as_object_mut().unwrap().remove("workspace_kind");
         let mut legacy: SessionConfig = serde_json::from_value(json).unwrap();
         let resolved = resolve_legacy_workspace_reference(
-            &[local.clone()],
+            std::slice::from_ref(&local),
             None,
             &path,
             None,

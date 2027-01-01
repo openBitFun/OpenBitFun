@@ -1,7 +1,29 @@
-import { signal, View, type JSX, type StyleProp, type ViewStyle } from "nsh";
+import { computed, context, signal, View, type JSX, type StyleProp, type ViewStyle } from "nsh";
 import { Input, type InputProps } from "nsh/base";
-import { space, textRecipe, sizeToken, token } from "./appearance";
+import { space, SurfaceInk, surfacePaint, surfaceShape, textRecipe, sizeToken, token, type UiSurfaceState } from "./appearance";
 import { useFieldSurface } from "./formLayout";
+
+// Only the owner of a painted field can choose an ink for its children.
+// Standalone editors (including composers) keep the colors of their own surface.
+export const FieldInk = context<() => string | undefined>(() => undefined);
+export const fieldInk = () => FieldInk()();
+
+export function fieldInputColors() {
+  const color = fieldInk();
+  return color ? { color, caretColor: color, placeholderColor: color } : undefined;
+}
+
+export function createFieldPaint(state: () => UiSurfaceState = () => ({})) {
+  const hovered = signal(false);
+  const paint = computed(() => {
+    const flags = state();
+    const base = surfacePaint("field", flags);
+    if (flags.disabled || flags.danger || !hovered()) return base;
+    const over = surfacePaint("field", { ...flags, hovered: true });
+    return { style: over.style ? { ...base.style, ...over.style } : base.style, ink: over.ink ?? base.ink };
+  });
+  return { paint, ink: () => paint().ink, enter: () => hovered.set(true), leave: () => hovered.set(false) };
+}
 
 /** Paint inside a centred row without clipping its input, focus or press target. */
 export function ControlBackground(props: {
@@ -26,11 +48,13 @@ export function FieldInput(props: InputProps) {
   return <Input {...props} autoCorrect={props.autoCorrect ?? false} style={[textRecipe("type.label.md"), {
     minWidth: 0, color: token("color.content.primary"), placeholderColor: token("color.field.placeholder"),
     caretColor: token("color.accent.default"),
-  }, props.style]} />;
+  }, props.style, props.disabled || props.accessibilityState?.invalid ? undefined : fieldInputColors()]} />;
 }
 
 export function FieldSurface(props: {
   appearance?: "field" | "soft" | "embedded" | "panel";
+  /** A nested row inside a panel already painted by its parent. */
+  nested?: boolean;
   shape?: "field" | "pill";
   disabled?: boolean;
   invalid?: boolean;
@@ -48,12 +72,19 @@ export function FieldSurface(props: {
   const interactive = () => !props.disabled && !embedded();
   const inset = () => props.surfaceHeight !== undefined && !embedded() && !panel();
   const focused = signal(false);
+  const field = createFieldPaint(() => ({ disabled: props.disabled, danger: props.invalid }));
+  const inheritedInk = FieldInk();
+  const parentInk = SurfaceInk();
+  const paint = () => props.nested ? undefined : field.paint().style;
+  const ink = () => props.nested ? inheritedInk() : field.ink()
+    ?? (embedded() && !props.disabled && !props.invalid && !paint()?.backgroundColor ? parentInk() : undefined);
   const radius = () => embedded() ? 0 : sizeToken(panel() ? "radius.lg" : props.shape === "pill" ? "radius.pill" : "radius.base");
   const border = (state: "border" | "borderHover" | "borderActive") =>
     token(props.invalid ? "color.status.danger.border" : `color.field.${state}`);
   const background = () => embedded() || ambient() ? "transparent" : token(panel() ? "color.surface.raised"
     : kind() === "soft" ? "color.surface.subtle" : "color.field.background");
   return <View testID={props.testID} role={props.onPressPadding ? "group" : undefined}
+    onMouseEnter={props.nested ? undefined : field.enter} onMouseLeave={props.nested ? undefined : field.leave}
     onPress={interactive() ? props.onPressPadding : undefined}
     focusable={props.onPressPadding ? false : undefined} style={[{
     boxSizing: "border-box", minWidth: 0, flexDirection: panel() ? "column" : "row",
@@ -62,20 +93,24 @@ export function FieldSurface(props: {
     borderWidth: embedded() || inset() ? 0 : sizeToken("border.width.default"), borderColor: border("border"),
     borderRadius: radius(),
     borderCurve: "continuous", backgroundColor: inset() ? "transparent" : background(), boxShadow: panel() ? token("shadow.menu") : undefined,
-  }, props.style]}
+  }, props.style, inset() ? surfaceShape(paint()) : paint()]}
     onFocusIn={inset() ? () => focused.set(true) : undefined}
     onFocusOut={inset() ? () => focused.set(false) : undefined}
     hoverStyle={interactive() && !inset() ? {
       borderColor: border("borderHover"), backgroundColor: kind() === "field" && !ambient() ? token("color.field.backgroundHover") : background(),
+      ...paint(),
     } : undefined}
     focusWithinStyle={interactive() && !inset() ? { borderColor: border("borderActive"), boxShadow: props.focusShadow } : undefined}>
     <If when={inset() ? props.surfaceHeight : undefined}>{height =>
-      <ControlBackground maxHeight={height()} style={{
+      <ControlBackground maxHeight={height()} testID={props.testID && props.testID + "-surface"} style={{
         borderWidth: sizeToken("border.width.default"), borderRadius: radius(), backgroundColor: background(),
         borderColor: border(focused() && interactive() ? "borderActive" : "border"),
         boxShadow: focused() && interactive() ? props.focusShadow : undefined,
+        ...paint(),
       }} />
     }</If>
-    {props.children}
+    <FieldInk.Provider value={ink}>
+      <SurfaceInk.Provider value={ink}>{props.children}</SurfaceInk.Provider>
+    </FieldInk.Provider>
   </View>;
 }

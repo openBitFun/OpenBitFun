@@ -41,6 +41,7 @@ import { STATIC_MARKDOWN_OPTIONS, createMarkdownCodeActions, createMarkdownStyle
 import { readChatCatalogForDevice } from "../modelStore";
 import { modelPickerCatalog } from "../ui/modelPickerCatalog";
 import { backendConnection, entryDeviceId, fleetActive, invokeCommand, windowShellId } from "../bridge";
+import { controllerPort } from "../controller/controllerPort";
 import { fleetDeviceById, fleetDevices, refreshFleetNavigator } from "../fleetStore";
 import { confirmBtwClose, setConfirmBtwClose } from "../btwStore";
 import { isCommandUnavailable } from "../hostCommands";
@@ -50,6 +51,7 @@ import { isRemoteWorkspace } from "../shared/workspaceUtils";
 import { errorMessageOf } from "../shared/errorUtils";
 import { SnapshotColumns, SnapshotMetrics, SnapshotWorkspaceRow, UnidentifiedSnapshots } from "./SnapshotStorageView";
 import { ImageGenerationSettings } from "./ImageGenerationSettings";
+import { ThemeMediaDialog } from "./ThemeMediaDialog";
 import type { UsageActivityCell, UsageActivityView } from "../usageActivity";
 import { StateMark, deviceGlyphIcon, stateColor } from "../ui/fleet";
 import { CaptionDragStrip } from "../ui/titleBar";
@@ -138,6 +140,7 @@ import {
 import { accountDisplay } from "../accountDisplay";
 import {
   ACP_PERMISSION_MODES,
+  type AcpClient,
   acpBusy,
   acpClients,
   acpJsonDirty,
@@ -165,6 +168,7 @@ import {
   openAcpJson,
   probeAcpClients,
   saveAcpJson,
+  setAcpDefaultModel,
   setAcpPermissionMode,
   stopAcpClient,
 } from "../acpStore";
@@ -473,7 +477,6 @@ import {
   sectionOfField,
   sectionTitle,
   setSectionNotice,
-  settingsLoaded,
   settingsNotice,
   settingsValues,
   settingsValuesCurrent,
@@ -488,6 +491,7 @@ import {
 import { findConfiguredTerminalShell, loadTerminalPreferences, loadTerminalShells, terminalPreferences, terminalShells } from "../terminalStore";
 import {
   cleanSnapshotStorage, inspectSnapshotStorage, setConfig, unarchiveSession,
+  getAcpDelegationModels, type AcpDelegationModels,
   deletePersistedSession, listDeviceArchivedSessions, type ArchivedSession, type DeviceArchive,
   type SnapshotPeriod, type SnapshotStorageOverview,
 } from "../api";
@@ -503,9 +507,14 @@ import {
   type TaskModelChoice,
 } from "../taskModelStore";
 import {
-  APPEARANCE_PRESETS,
+  activePaneSkin,
+  activeSkin,
+  panePalette,
+  type PaneSkin,
+  appearancePresets,
   appearanceId,
   appearanceMode,
+  customThemes,
   compactLayout,
   componentChromeAppearance,
   componentAppearance,
@@ -519,6 +528,7 @@ import {
   radii,
   resolvedAppearanceId,
   resolvedScheme,
+  skinRadius,
   space,
   lineBoxHeight,
   textLineHeight,
@@ -531,14 +541,19 @@ import {
   selectedRowFontWeight,
   uiFontWeight,
   type AppearanceId,
+  type AppearancePreset,
+  type CustomTheme,
 } from "../theme";
+import { allowSkinMedia, externalSkinHost, skinMediaAllowed } from "../ui/SessionSkin";
+import { BackdropFrame, previewFrame, SkinBackdrop } from "../ui/SkinBackdrop";
+import { navigationAppearance, paneSelectionText, skinSurfaceStyle } from "../ui/skinStyle";
 import { UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import { Button as SharedButton, FIELD_SAVE_MIN_WIDTH } from "../../../../design-system/packages/nsh-ui/src/controls";
 import { AppearancePreviewCard, PageHeader } from "../../../../design-system/packages/nsh-ui/src/content";
 import { Empty } from "../../../../design-system/packages/nsh-ui/src/feedback";
 import { FieldChoiceRow } from "../../../../design-system/packages/nsh-ui/src/formLayout";
 import { NavigationHeading, NavigationItem } from "../../../../design-system/packages/nsh-ui/src/navigation";
-import { applyAppearance, chooseAppearancePreset, currentAppearanceSelection, setFollowSystemAppearance } from "../themeStore";
+import { applyAppearance, chooseAppearancePreset, currentAppearanceSelection, deleteCustomTheme, setFollowSystemAppearance } from "../themeStore";
 import { SIDEBAR_NAV_ENTRIES, sidebarNavEntryById } from "../sidebarNavigation";
 import {
   clearSidebarPinsWriteIssue,
@@ -565,6 +580,7 @@ import {
   clearAccountSyncWriteError,
   loadAccountSync,
   setAccountSyncEnabled,
+  themesDeviceLocal,
 } from "../accountSyncStore";
 import { openAccountAuthModal } from "../ui/AccountAuthModal";
 import { Icon, type IconName } from "../ui/icons";
@@ -585,6 +601,7 @@ import {
 import {
   FloatingNotice,
   DropdownMenu,
+  type DropdownMenuItem,
   ModalDialog,
   SelectDropdown,
   listRowHoverBg,
@@ -944,7 +961,7 @@ export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = [
         labelKey: "settings.page.externalAgents",
         descriptionKey: "settings.page.externalAgentsDesc",
         icon: "agent",
-        keywords: ["acp", "external agent", "claude code", "codex", "opencode", "外部代理", "外部智能体"],
+        keywords: ["acp", "external agent", "claude code", "codex", "opencode", "外部代理", "外部智能体", "delegation model", "委派模型", "默认委派模型"],
         anchors: [{ id: "acp", labelKey: "settings.page.externalAgents" }],
       },
       {
@@ -1062,6 +1079,7 @@ export function canOpenSettingsSearchTarget(id: SettingsPageId, anchor?: string)
   if (!page || !settingsPageVisible(page)) return false;
   if (pageId === "storage" && !snapshotStorageAvailable()) return false;
   const section = anchor ?? SETTINGS_PAGE_ALIASES[id]?.anchor;
+  if (settingsCompact() && (section === "general" || section === "general-window" || section === "sidebar-navigation")) return false;
   return !section || page.anchors.some(entry => entry.id === section) ||
     SETTINGS_SECTIONS.some(entry => resolveSettingsPage(entry.page) === pageId && entry.id === section);
 }
@@ -1098,20 +1116,36 @@ const settingsSearchIndex = computed<SettingsSearchRecord[]>(() => {
   for (const group of SETTINGS_PAGE_GROUPS) {
     for (const page of visibleSettingsPages(group)) {
       const pageLabel = tr(page.labelKey);
-      const detail = tr(page.descriptionKey);
+      const compactGeneral = page.id === "general" && settingsCompact();
+      const detail = compactGeneral ? [tr("settings.language.title"), tr("settings.section.turnFooter")].join(" · ") : tr(page.descriptionKey);
       const context = [tr(group.labelKey), pageLabel].join(" › ");
       const common = { pageId: page.id, icon: page.icon };
       records.push({ ...common, key: "page:" + page.id, label: pageLabel, context, detail,
-        terms: [pageLabel, detail, page.id, ...page.keywords] });
+        terms: [pageLabel, detail, page.id, ...(compactGeneral ? [] : page.keywords)] });
+      // These two controls are rendered outside the declarative field sections.
+      if (page.id === "general") {
+        const language = tr("settings.language.title");
+        const hint = tr("settings.language.hint");
+        records.push({ ...common, key: "field:interface-language", label: language, detail: hint, context,
+          anchor: "general-language", terms: [language, hint, "language", "locale", "语言", "中文", "英文"] });
+        if (canOpenSettingsSearchTarget(page.id, "general")) {
+          const login = tr("settings.field.launchAtLogin");
+          const loginHint = tr("settings.field.launchAtLoginDesc");
+          records.push({ ...common, key: "field:launch-at-login", label: login, detail: loginHint, context,
+            anchor: "general", terms: [login, loginHint, "launchAtLogin"] });
+        }
+      }
       for (const anchor of page.anchors) {
+        if (!canOpenSettingsSearchTarget(page.id, anchor.id)) continue;
         const label = tr(anchor.labelKey);
         records.push({ ...common, key: "anchor:" + page.id + ":" + anchor.id, label, context, detail,
           anchor: anchor.id, terms: [label, anchor.id] });
       }
       for (const section of sectionsByPage.get(page.id) ?? []) {
+        if (!canOpenSettingsSearchTarget(page.id, section.id)) continue;
         for (const field of section.fields) {
           const label = fieldLabel(field);
-          const hint = fieldHint(field) ?? detail;
+          const hint = fieldHint(field) ?? "";
           const sectionLabel = sectionTitle(section);
           records.push({ ...common, key: "field:" + field.id, label, detail: hint,
             context: sectionLabel === pageLabel ? context : context + " › " + sectionLabel,
@@ -1130,8 +1164,12 @@ export function findSettingsHits(query: string, limit = 30): SettingsSearchHit[]
   const matches = settingsSearchIndex().filter(record =>
     record.terms.some(text => text.toLowerCase().includes(needle)));
   const matchedDetails = new Set(matches.filter(record => record.anchor).map(record => record.pageId));
+  const rank = (record: SettingsSearchRecord) => {
+    const name = record.label.toLowerCase();
+    return name === needle ? 0 : name.includes(needle) ? 1 : 2;
+  };
   return matches.filter(record => record.anchor || !matchedDetails.has(record.pageId) ||
-    record.label.toLowerCase() === needle).slice(0, limit);
+    record.label.toLowerCase() === needle).sort((a, b) => rank(a) - rank(b)).slice(0, limit);
 }
 
 const settingsSearchResults = computed(() => findSettingsHits(settingsSearchQuery()));
@@ -1356,6 +1394,34 @@ const APPEARANCE_PRESET_KEYS: Record<AppearanceId, MessageKey> = {
   "openbitfun-tokyo-night": "settings.appearance.presetTokyoNight",
 };
 
+function appearancePresetLabel(preset: AppearancePreset): string {
+  const key = APPEARANCE_PRESET_KEYS[preset.id];
+  return key ? tr(key) : preset.label;
+}
+
+function appearanceThemeOptions(): ReadonlyArray<SelectDropdownOption<string>> {
+  const custom: SelectDropdownOption<string>[] = [];
+  const builtin: SelectDropdownOption<string>[] = [];
+  for (const preset of appearancePresets()) {
+    const option: SelectDropdownOption<string> = {
+      value: preset.id,
+      label: appearancePresetLabel(preset),
+      accessibilityLabel: `appearance-theme-${preset.id}`,
+    };
+    (preset.id.startsWith("custom-") ? custom : builtin).push(option);
+  }
+  return [
+    ...custom,
+    {
+      value: "system",
+      label: tr("settings.appearance.systemTheme"),
+      separator: custom.length > 0,
+      accessibilityLabel: "appearance-theme-system",
+    },
+    ...builtin,
+  ];
+}
+
 const FONT_LEVEL_KEYS: Record<FontLevel, MessageKey> = {
   compact: "settings.appearance.fontCompact",
   small: "settings.appearance.fontSmall",
@@ -1566,16 +1632,21 @@ async function commitDraft(spec: FieldSpec): Promise<boolean> {
     clearDraft(spec);
     return true;
   }
-  const raw = draftOf(spec).trim();
+  const device = deviceContext();
+  const draft = draftOf(spec);
+  const save = async (value: unknown) => {
+    const ok = await writeField(spec, value);
+    if (ok && deviceContext() === device && drafts()[spec.id] === draft) clearDraft(spec);
+    return ok;
+  };
+  const raw = draft.trim();
   if (spec.kind === "number") {
     if (!raw || (spec.clearable && Number(raw) === 0)) {
       if (!spec.clearable) {
         clearDraft(spec);
         return true;
       }
-      const ok = await writeField(spec, null);
-      if (ok) clearDraft(spec);
-      return ok;
+      return save(null);
     }
     const parsed = Number(raw);
     if (!Number.isFinite(parsed)) {
@@ -1584,13 +1655,9 @@ async function commitDraft(spec: FieldSpec): Promise<boolean> {
       if (section) setSectionNotice(section.id, message);
       return false;
     }
-    const ok = await writeField(spec, clampNumber(spec, parsed));
-    if (ok) clearDraft(spec);
-    return ok;
+    return save(clampNumber(spec, parsed));
   }
-  const ok = await writeField(spec, raw);
-  if (ok) clearDraft(spec);
-  return ok;
+  return save(raw);
 }
 
 /**
@@ -2526,7 +2593,9 @@ function FieldSection(props: {
             alignItems: "center",
             justifyContent: "center",
             borderRadius: radii.md,
+            borderCurve: "continuous",
             cursor: "pointer",
+            ...skinSurfaceStyle("icon", { quiet: true }),
           }}
           hoverStyle={{ backgroundColor: palette().surfaceSubtle }}
           activeStyle={tactileActiveStyle(0.99)}
@@ -2649,6 +2718,7 @@ function SelectableChip(props: {
         backgroundColor: activeBg(),
         cursor: "pointer",
         userSelect: "none",
+        ...skinSurfaceStyle("button", { quiet: true }),
         ...pressTransition(MOTION_DURATION.fast),
       }}
       hoverStyle={{ backgroundColor: props.active ? activeBg() : palette().surfaceSubtle }}
@@ -3989,6 +4059,82 @@ function McpSection() {
   );
 }
 
+function AcpDefaultModelPicker(props: { client: AcpClient }) {
+  const anchor = signal<ViewRef | null>(null);
+  const open = signal(false);
+  const catalog = signal<AcpDelegationModels | null>(null);
+  const failure = signal("");
+  // The page and its rows are keyed by device and client respectively.
+  const device = deviceContext();
+  const clientId = props.client.id;
+  const id = "acp-default-model-" + clientId;
+  const title = () => tr("settings.acp.delegationModel");
+  const selected = () => catalog() ? catalog()?.defaultModelId : props.client.defaultModelId;
+  const fullLabel = () => [props.client.name, title(), props.client.defaultModelId].filter(Boolean).join(" · ");
+  let generation = 0;
+  const close = () => {
+    ++generation;
+    open.set(false);
+  };
+  cleanup(close);
+
+  async function discover() {
+    const read = ++generation;
+    const current = () => read === generation && device === deviceContext();
+    catalog.set(null);
+    failure.set("");
+    open.set(true);
+    if (!props.client.supportsModelSelection) return;
+    try {
+      const result = await getAcpDelegationModels({ clientId }, { target: device });
+      if (!current()) return;
+      if (result?.clientId !== clientId || !Array.isArray(result.availableModels)) {
+        failure.set(tr("settings.acp.modelsFailed"));
+      } else {
+        catalog.set(result);
+      }
+    } catch (error) {
+      if (current()) failure.set(isCommandUnavailable(error, "get_acp_delegation_models")
+        ? tr("settings.notice.hostUpdateRequired") : localizeHostError(error) || tr("settings.acp.modelsFailed"));
+    }
+  }
+
+  function items(): DropdownMenuItem[] {
+    const models = catalog()?.availableModels;
+    const rows: DropdownMenuItem[] = [
+      { id: "heading", header: true, label: title() },
+      // A stale override must remain removable even when the agent cannot start.
+      { id: "inherit", testID: id + "-inherit", label: tr("settings.acp.inheritModel"),
+        active: !selected(), onSelect: () => void setAcpDefaultModel(device, clientId, null) },
+    ];
+    if (!props.client.supportsModelSelection) return rows;
+    if (failure()) {
+      rows.push({ id: "retry", testID: id + "-retry", label: tr("common.retry"), hint: failure(),
+        keepOpenOnSelect: true, onSelect: () => void discover() });
+    } else if (!models?.length) {
+      rows.push({ id: "status", disabled: true, label: tr(models ? "settings.acp.noModels" : "common.loading") });
+    } else {
+      for (const model of models) {
+        rows.push({
+          id: "model-" + model.id, testID: id + "-option-" + model.id, label: model.name || model.id,
+          hint: [model.providerName, model.name && model.name !== model.id ? model.id : ""].filter(Boolean).join(" · "),
+          active: selected() === model.id, onSelect: () => void setAcpDefaultModel(device, clientId, model.id),
+        });
+      }
+    }
+    return rows;
+  }
+
+  return <>
+    <Button label={props.client.defaultModelId || title()} variant="outline" size="sm" pill={false}
+      leadingIcon="cpu" trailingIcon="chevron-down" testID={id} buttonRef={anchor.set} expanded={open()}
+      style={{ maxWidth: textSize(176) }} accessibilityLabel={fullLabel()} tooltip={fullLabel()}
+      disabled={Boolean(acpBusy())} onPress={() => open() ? close() : void discover()} />
+    <DropdownMenu open={open()} anchor={anchor()} align="end" items={items()} onClose={close}
+      onExitComplete={() => { if (!open()) catalog.set(null); }} />
+  </>;
+}
+
 function AcpSection() {
   enterAcpSettings();
   cleanup(closeAcpJson);
@@ -4069,8 +4215,11 @@ function AcpSection() {
                       testID={`acp-stop-${client().id}`} disabled={Boolean(acpBusy())}
                       onPress={() => void stopAcpClient(client().id)} />
                   </If>
-                  <If when={acpProbes()[client().id]?.cliInstallable && !acpProbes()[client().id]?.tool?.installed}>
-                    <Button label={acpBusy() === client().id ? tr("common.installing") : tr("settings.acp.installCli")}
+                  <If when={acpProbes()[client().id]?.cliInstallable &&
+                    (acpProbes()[client().id]?.updateRequired || !acpProbes()[client().id]?.tool?.installed)}>
+                    <Button label={acpProbes()[client().id]?.updateRequired
+                      ? tr(acpBusy() === client().id ? "common.updating" : "settings.acp.updateCli")
+                      : tr(acpBusy() === client().id ? "common.installing" : "settings.acp.installCli")}
                       variant="outline" size="sm" pill={false}
                       testID={`acp-install-${client().id}`} disabled={Boolean(acpBusy())}
                       onPress={() => void installAcpClient(client().id)} />
@@ -4079,6 +4228,9 @@ function AcpSection() {
                     <Button label={tr("settings.acp.downloadAdapter")} variant="outline" size="sm" pill={false}
                       testID={`acp-download-${client().id}`} disabled={Boolean(acpBusy())}
                       onPress={() => void downloadAcpAdapter(client().id)} />
+                  </If>
+                  <If when={client().supportsModelSelection || client().canClearDefaultModel}>
+                    <AcpDefaultModelPicker client={client()} />
                   </If>
                   <View
                     tooltip={resolveTooltip(tr("settings.acp.permissions"))}
@@ -4402,7 +4554,7 @@ function ActivityCalendar(props: { activity: UsageActivityView }) {
           {day() ? tr("settings.usage.dayTokens", { date: day()!.key, tokens: formatCount(day()!.tokens) }) : span()}
         </Text>
         <UiTheme.Provider value={componentAppearance()}>
-          <CalendarHeatmapLegend compact colors={usageCalendarColors(true)} start={tr("common.less")} end={tr("common.more")} />
+          <CalendarHeatmapLegend compact colors={usageCalendarColors(true)} start={tr("settings.usage.activityLess")} end={tr("settings.usage.activityMore")} />
         </UiTheme.Provider>
       </View>
       <If when={!usageTotals()}>
@@ -4439,6 +4591,15 @@ function UsageSection() {
   const hasUsage = () => (usageTotals()?.requests ?? 0) > 0;
   const hourly = () => usageGranularity() === "hour";
   const details = signal(false);
+  // Keep one calendar month visible at once, with access to every earlier bucket.
+  const pageSize = 31;
+  const bucketPage = signal(0);
+  effect(() => { usageBuckets(); bucketPage.set(0); });
+  const pageBuckets = computed(() => {
+    const all = usageBuckets();
+    const end = Math.max(0, all.length - bucketPage() * pageSize);
+    return all.slice(Math.max(0, end - pageSize), end);
+  });
   const showFilter = () => usageVisibleRows().hidden || Boolean(usageEntryFilter());
   const distributionPeak = (): number =>
     usageVisibleRows().rows.reduce((max, row) => Math.max(max, row.tokens), 0);
@@ -4539,7 +4700,7 @@ function UsageSection() {
                     <View
                       style={{
                         height: 3,
-                        borderRadius: radii.pill,
+                        borderRadius: skinRadius(radii.pill),
                         backgroundColor: palette().segmentedTrackBg,
                         overflow: "hidden",
                       }}
@@ -4548,7 +4709,7 @@ function UsageSection() {
                         style={{
                           height: "100%",
                           width: `${distributionPeak() > 0 ? Math.max(2, Math.round((entry().tokens / distributionPeak()) * 100)) : 0}%`,
-                          borderRadius: radii.pill,
+                          borderRadius: skinRadius(radii.pill),
                           backgroundColor: palette().accent,
                           opacity: 0.82,
                         }}
@@ -4613,7 +4774,8 @@ function UsageSection() {
               <Each of={usageEndpoints()} key="index">
                 {(endpoint, index) => (
                   <SettingsRow first={index() === 0}
-                    label={`${endpoint().name}${endpoint().providerName ? ` · ${endpoint().providerName}` : ""}`}>
+                    label={[endpoint().name === "/unknown" ? tr("settings.usage.unrecordedEndpoint") : endpoint().name,
+                      endpoint().modelName, endpoint().providerName].filter(Boolean).join(" · ")}>
                     <RowValue text={(() => {
                       const metrics = tr("settings.usage.rowMetrics", {
                         requests: formatCount(endpoint().requests),
@@ -4632,7 +4794,17 @@ function UsageSection() {
 
           <If when={usageBuckets().length > 0}>
             <SettingsSection title={hourly() ? tr("settings.usage.byHour") : tr("settings.usage.byDay")} flush>
-              <Each of={usageBuckets().slice(-12)} key={bucket => bucket.bucket}>
+              <If when={usageBuckets().length > pageSize}>
+                <View style={{ flexDirection: "row", justifyContent: "space-between", padding: space.sm }}>
+                  <Button label={tr("settings.usage.older")} size="sm" variant="secondary"
+                    accessibilityLabel="usage-buckets-older" disabled={(bucketPage() + 1) * pageSize >= usageBuckets().length}
+                    onPress={() => bucketPage.set(bucketPage() + 1)} />
+                  <Button label={tr("settings.usage.newer")} size="sm" variant="secondary"
+                    accessibilityLabel="usage-buckets-newer" disabled={bucketPage() === 0}
+                    onPress={() => bucketPage.set(Math.max(0, bucketPage() - 1))} />
+                </View>
+              </If>
+              <Each of={pageBuckets()} key={bucket => bucket.bucket}>
                 {(bucket, index) => (
                   <ConfigRow label={formatBucket(bucket().bucket, hourly())} descriptionTabular
                     topDivider={index() > 0} divider={false}
@@ -4799,12 +4971,12 @@ function ModelRow(props: { providerLabel?: string; lastInProvider?: boolean; mod
               {detail => <Text style={textStyle("caption", { color: palette().textMuted })}>{detail()}</Text>}
             </If>
             <Each of={roles()} key={role => role}>
-              {role => <Badge label={role()} tone="neutral" pill size="xs" />}
+              {role => <Badge label={role()} tone="neutral" size="xs" />}
             </Each>
             <If when={outcome().status === "testing"}>
               <Text style={textStyle("caption", { color: palette().textMuted })}>{tr("common.testing")}</Text>
             </If>
-            <If when={outcome().status === "success"}>
+            <If when={outcome().status === "success" || outcome().status === "partial"}>
               <Text style={textStyle("caption", { color: palette().textSecondary })}>
                 {outcome().message || tr("common.connected")}
               </Text>
@@ -4821,8 +4993,19 @@ function ModelRow(props: { providerLabel?: string; lastInProvider?: boolean; mod
             )}
           </If>
           <If when={unavailable()}>{reason => <Text style={textStyle("caption")}>{reason()}</Text>}</If>
-          <If when={outcome().status === "error" && outcome().errorDetails ? outcome().errorDetails! : ""}>
+          <If when={outcome().errorDetails ?? ""}>
             {detail => <Text style={textStyle("caption", { color: stateColor("failed") })}>{detail()}</Text>}
+          </If>
+          <If when={outcome().status === "partial" && !disabled()}>
+            <View style={{ alignItems: "flex-start", gap: space.xs }}>
+              <If when={!outcome().retryImage}>
+                <Text style={textStyle("caption")}>{tr("settings.models.imageRetryNeedsUpdate")}</Text>
+              </If>
+              <Button label={tr(outcome().retryImage ? "settings.models.retryImage" : "settings.models.retryConnection")}
+                size="sm" variant="secondary"
+                accessibilityLabel={`model-retry-${outcome().retryImage ? "image" : "connection"}-${props.model().id}`}
+                onPress={() => void testSavedModelConnection(props.model(), outcome().retryImage)} />
+            </View>
           </If>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: space.sm }}>
@@ -5299,12 +5482,22 @@ function ModelSection() {
   const providerUI = () => storedProviderGroups() !== null;
   const action = () => modelDraft().action;
   const newConnection = () => action() === "create" && !firstModelStep();
+  const catalogOnly = () => action() === "create" && modelCatalogProvider() !== null &&
+    !modelDraft().apiKey.trim() && !modelDraft().customHeaders.trim();
   const connectionFields = () => !action() || newConnection() || action() === "update";
   const modelFields = () => action() !== "update" && !newConnection();
   const adding = () => action() === "create" || action() === "addModels";
   // Adding picks any number of models in place: discovered, from the catalog, or typed.
   const choosingModels = () => modelFields() && (adding() || (!action() && !modelDraft().editingId));
   const chosenCount = computed(() => chosenModelIds(modelDraft()).length);
+  const testDraft = (imageOnly = false) => testDraftConnection(choosingModels()
+    ? { ...modelDraft(), modelName: chosenModelIds(modelDraft())[0] ?? "" }
+    : modelDraft(), imageOnly);
+  // A successful text probe belongs only to the model and configuration tested.
+  effect(() => {
+    chosenModelIds(modelDraft());
+    draftTestOutcome.set({ status: "idle" });
+  });
   const busy = () => modelEditorSaving() || providerDeleting();
   const canSubmit = () => !busy() && (choosingModels() ? chosenCount() > 0 : (!action() || (
     (!modelFields() || Boolean(modelDraft().modelName.trim())) &&
@@ -5331,7 +5524,7 @@ function ModelSection() {
     if (!modelFormOpen() || !choosingModels() || !action()) return;
     untracked(() => {
       void loadModelCatalog();
-      if (!remoteDiscoveryFetched() && !remoteDiscoveryLoading()) void detectModelsForConfig(modelDraft());
+      if (!catalogOnly() && !remoteDiscoveryFetched() && !remoteDiscoveryLoading()) void detectModelsForConfig(modelDraft());
     });
   });
   const providerModelIds = (): string[] =>
@@ -5604,31 +5797,9 @@ function ModelSection() {
                       <View
                         accessibilityLabel={`provider-model-count-${group().key}`}
                         tooltip={<TooltipBubble text={groupCountText(group())} />}
-                        style={{
-                          flexShrink: 0,
-                          minWidth: 18,
-                          minHeight: 18,
-                          paddingHorizontal: 5,
-                          borderRadius: radii.pill,
-                          alignItems: "center",
-                          justifyContent: "center",
-                          backgroundColor: palette().surfaceSubtle,
-                          borderWidth: 1,
-                          borderColor: palette().borderSubtle,
-                        }}
+                        style={{ flexShrink: 0 }}
                       >
-                        <Text
-                          style={{
-                            color: palette().textMuted,
-                            fontSize: textSize(11),
-                            lineHeight: textLineHeight(11, 1),
-                            fontWeight: uiFontWeight("500"),
-                            fontVariant: ["tabular-nums"],
-                            numberOfLines: 1,
-                          }}
-                        >
-                          {formatCount(group().total ?? group().models.length)}
-                        </Text>
+                        <Badge label={formatCount(group().total ?? group().models.length)} size="xs" bordered />
                       </View>
                       <If when={Boolean(group().host) && (Boolean(group().sourceId) || group().host !== group().label)}>
                         <Text
@@ -5713,9 +5884,7 @@ function ModelSection() {
                     disabled={choosingModels() ? chosenCount() === 0 : Boolean(action()) && !modelDraft().modelName.trim()}
                     loading={testStatus().status === "testing"}
                     accessibilityLabel="model-draft-test"
-                    onPress={() => void testDraftConnection(choosingModels()
-                      ? { ...modelDraft(), modelName: chosenModelIds(modelDraft())[0] ?? "" }
-                      : modelDraft())}
+                    onPress={() => void testDraft()}
                   />
                 </If>
                 <If when={testStatus().status === "success"}>
@@ -5752,6 +5921,16 @@ function ModelSection() {
           }
         >
           <View style={{ gap: space.lg }}>
+            <If when={testStatus().status === "partial"}>
+              <Text style={textStyle("caption")}>{testStatus().message}</Text>
+              <Text style={textStyle("caption", { color: stateColor("failed") })}>{testStatus().errorDetails}</Text>
+              <If when={testStatus().retryImage} else={
+                <Text style={textStyle("caption")}>{tr("settings.models.imageRetryNeedsUpdate")}</Text>
+              }>
+                <Button label={tr("settings.models.retryImage")} size="sm" variant="secondary"
+                  accessibilityLabel="model-draft-retry-image" onPress={() => void testDraft(true)} />
+              </If>
+            </If>
             <If when={testStatus().status === "error" && testStatus().errorDetails ? testStatus().errorDetails! : ""}>
               {err => <FloatingNotice tone="danger" message={err()} />}
             </If>
@@ -5873,6 +6052,9 @@ function ModelSection() {
                     updateDraft({ apiKey: value });
                   }}
                 />
+                <If when={catalogOnly()}>
+                  <Text style={textStyle("caption")}>{tr("settings.models.catalogOnly")}</Text>
+                </If>
               </If>
             </If>
             <If when={modelFields() && !choosingModels()}>
@@ -6160,11 +6342,30 @@ function ModelSection() {
   );
 }
 
+/** Static only. Painting a swatch must never fetch or play a wallpaper. */
+function PanePreview(props: { region: "navigation" | "auxiliary"; skin: PaneSkin; small?: boolean }) {
+  const colors = computed(() => panePalette(props.skin));
+  const sidebar = () => props.region === "navigation";
+  return <View testID={"skin-preview-" + props.region} style={{
+    position: props.small ? "relative" : "absolute", overflow: "hidden",
+    top: 0, bottom: 0, left: sidebar() ? 0 : undefined, right: sidebar() ? undefined : 0,
+    width: props.small ? "20%" : "19%", justifyContent: "center", gap: props.small ? space.xs : space.sm,
+    paddingHorizontal: props.small ? space.hair : space.sm,
+    ...skinSurfaceStyle("pane", { skin: props.skin, palette: colors() }),
+  }}>
+    <SkinBackdrop skin={props.skin} colors={colors()} preview region={props.region} />
+    <View style={{ height: props.small ? space.hair : space.xs, width: "64%", backgroundColor: colors().textMuted }} />
+    <View style={{ height: props.small ? space.sm : space.lg, justifyContent: "center",
+      backgroundColor: colors().panelHover, ...skinSurfaceStyle("navigation", { selected: true, skin: props.skin, palette: colors() }) }}>
+      <View style={{ marginLeft: "15%", width: "58%", height: space.hair, backgroundColor: props.skin.selectionText ?? colors().text }} />
+    </View>
+    <View style={{ height: space.hair, width: "78%", backgroundColor: colors().textMuted, opacity: 0.6 }} />
+  </View>;
+}
+
 function AppearanceSwatchGallery() {
-  const outerR = radii.md;
   const pad = space.sm;
-  const previewR = concentricRadius(outerR, pad);
-  const canvasR = concentricRadius(previewR, space.hair);
+  const previewR = () => concentricRadius(radii.md, pad);
   return (
     <View
       style={{
@@ -6178,7 +6379,7 @@ function AppearanceSwatchGallery() {
           gap: settingsCompact() ? space.sm : space.md,
         }}
       >
-        <Each of={APPEARANCE_PRESETS} key={preset => preset.id}>
+        <Each of={appearancePresets()} key={preset => preset.id}>
           {preset => {
             const active = () => resolvedAppearanceId() === preset().id;
             const sw = () => preset().palette;
@@ -6191,7 +6392,7 @@ function AppearanceSwatchGallery() {
                 style={{
                   gap: space.sm,
                   padding: pad,
-                  borderRadius: outerR,
+                  borderRadius: radii.md,
                   borderCurve: "continuous",
                   borderWidth: 2,
                   borderColor: active() ? palette().accent : palette().borderSubtle,
@@ -6212,7 +6413,7 @@ function AppearanceSwatchGallery() {
                   style={{
                     position: "relative",
                     height: 54,
-                    borderRadius: previewR,
+                    borderRadius: previewR(),
                     borderCurve: "continuous",
                     borderWidth: 1,
                     borderColor: sw().borderStrong,
@@ -6223,65 +6424,73 @@ function AppearanceSwatchGallery() {
                     gap: space.hair,
                   }}
                 >
-                  {/* Sidebar Rail */}
-                  <View
-                    style={{
-                      width: "27%",
-                      paddingHorizontal: space.xs,
-                      paddingVertical: space.xs,
-                      justifyContent: "space-between",
-                    }}
-                  >
-                    <View style={{ gap: space.xs }}>
+                  <BackdropFrame.Provider value={() => previewFrame(preset().skin)}>
+                  <If when={preset().skin?.navigation} else={
+                    <View
+                      style={{
+                        width: "27%",
+                        paddingHorizontal: space.xs,
+                        paddingVertical: space.xs,
+                        justifyContent: "space-between",
+                      }}
+                    >
+                      <View style={{ gap: space.xs }}>
+                        <View
+                          style={{
+                            height: 3,
+                            width: "82%",
+                            borderRadius: radii.pill,
+                            backgroundColor: sw().chromeAccent,
+                          }}
+                        />
+                        <View
+                          style={{
+                            height: 2,
+                            width: "66%",
+                            borderRadius: radii.pill,
+                            backgroundColor: sw().chromeTextMuted,
+                            opacity: 0.55,
+                          }}
+                        />
+                        <View
+                          style={{
+                            height: 2,
+                            width: "54%",
+                            borderRadius: radii.pill,
+                            backgroundColor: sw().chromeTextMuted,
+                            opacity: 0.36,
+                          }}
+                        />
+                      </View>
                       <View
                         style={{
                           height: 3,
-                          width: "82%",
-                          borderRadius: radii.pill,
-                          backgroundColor: sw().chromeAccent,
-                        }}
-                      />
-                      <View
-                        style={{
-                          height: 2,
-                          width: "66%",
+                          width: "46%",
                           borderRadius: radii.pill,
                           backgroundColor: sw().chromeTextMuted,
-                          opacity: 0.55,
-                        }}
-                      />
-                      <View
-                        style={{
-                          height: 2,
-                          width: "54%",
-                          borderRadius: radii.pill,
-                          backgroundColor: sw().chromeTextMuted,
-                          opacity: 0.36,
+                          opacity: 0.42,
                         }}
                       />
                     </View>
-                    <View
-                      style={{
-                        height: 3,
-                        width: "46%",
-                        borderRadius: radii.pill,
-                        backgroundColor: sw().chromeTextMuted,
-                        opacity: 0.42,
-                      }}
-                    />
-                  </View>
+                  }>
+                    {pane => <PanePreview region="navigation" skin={pane()} small />}
+                  </If>
 
                   {/* Inset Scene Canvas */}
                   <View
                     style={{
                       flex: 1,
-                      borderRadius: canvasR,
+                      borderRadius: concentricRadius(previewR(), space.hair),
                       borderCurve: "continuous",
                       backgroundColor: sw().canvas,
+                      overflow: "hidden",
                       padding: space.sm,
                       justifyContent: "space-between",
                     }}
                   >
+                    <If when={preset().skin}>
+                      {skin => <SkinBackdrop skin={skin()} colors={sw()} preview />}
+                    </If>
                     <View style={{ gap: space.xs }}>
                       <View
                         style={{
@@ -6315,22 +6524,30 @@ function AppearanceSwatchGallery() {
                           height: 11,
                           flex: 1,
                           borderRadius: radii.xs,
+                          borderCurve: "continuous",
                           backgroundColor: sw().panelRaised,
                           borderWidth: 1,
                           borderColor: sw().border,
+                          ...skinSurfaceStyle("composer", { skin: preset().skin, palette: sw() }),
                         }}
                       />
                       <View
                         style={{
                           height: 11,
                           width: 22,
-                          borderRadius: radii.pill,
+                          borderRadius: radii.xs,
+                          borderCurve: "continuous",
                           backgroundColor: sw().actionPrimaryBg,
+                          ...skinSurfaceStyle("button", { skin: preset().skin, palette: sw(), primary: true }),
                         }}
                       />
                     </View>
                   </View>
 
+                  <If when={preset().skin?.auxiliary}>
+                    {pane => <PanePreview region="auxiliary" skin={pane()} small />}
+                  </If>
+                  </BackdropFrame.Provider>
                   {/* Check mark on the active preset */}
                   <If when={active()}>
                     <View
@@ -6363,7 +6580,7 @@ function AppearanceSwatchGallery() {
                       textOverflow: "ellipsis",
                     }}
                   >
-                    {tr(APPEARANCE_PRESET_KEYS[preset().id])}
+                    {appearancePresetLabel(preset())}
                   </Text>
                   <If when={!settingsCompact()}>
                     <Text style={{ ...textStyle("caption", { color: palette().textSecondary }), flexShrink: 0 }}>
@@ -6380,6 +6597,92 @@ function AppearanceSwatchGallery() {
       </View>
     </View>
   );
+}
+
+/** Manage saved themes without selecting them first, even while following the system. */
+function CustomThemeList() {
+  const themes = computed(() => customThemes()?.filter(theme => theme.canDelete === true || theme.canSetMedia === true) ?? []);
+  const pending = signal<CustomTheme | null>(null);
+  const mediaTheme = signal<CustomTheme | null>(null);
+  const busy = signal(false);
+  const error = signal("");
+  // A refreshed catalog or entry switch invalidates the original confirmation.
+  const target = computed(() => themes().find(theme => theme === pending()));
+  const active = (theme: CustomTheme) => currentAppearanceSelection() === theme.id;
+  const close = () => { if (!busy()) pending.set(null); };
+  const remove = async () => {
+    const theme = target();
+    if (!theme || busy()) return;
+    busy.set(true);
+    error.set("");
+    try {
+      await deleteCustomTheme(theme);
+      pending.set(null);
+      pushToast(tr("settings.appearance.deleted", { name: theme.label }), "success");
+    } catch (cause) {
+      const message = tr("settings.appearance.deleteFailed", { name: theme.label });
+      if (target()) error.set([message, localizeHostError(errorMessageOf(cause))].join(" ").trim());
+      else pushToast(message, "error");
+    } finally {
+      busy.set(false);
+    }
+  };
+  return <>
+    <If when={themes().length > 0}>
+      <SettingsSection flush title={tr("settings.appearance.customThemes")}>
+        <Each of={themes()} key={theme => theme.id}>
+          {(theme, index) => {
+            const action = () => tr("settings.appearance.deleteTheme", { name: theme().label });
+            const background = () => tr("settings.appearance.mediaTitle", { name: theme().label });
+            return <ConfigRow label={theme().label} wrap={false} topDivider={index() > 0} divider={false}
+              controlStyle={{ gap: compactLayout() ? space.lg : space.sm }}
+              labelLeading={<View style={{ width: space.lg, height: space.lg, borderRadius: radii.pill,
+                borderWidth: space.hair, borderColor: theme().palette.accent ?? palette().borderStrong,
+                backgroundColor: theme().palette.canvas ?? palette().canvas }} />}>
+              <If when={active(theme())}><Badge size="xs" label={tr("common.current")} /></If>
+              <If when={theme().canSetMedia === true}>
+                <IconButton icon="image" size="sm" tooltip={background()} accessibilityLabel={background()}
+                  testID={`appearance-media-${theme().id}`} disabled={busy()} onPress={() => mediaTheme.set(theme())} />
+              </If>
+              <If when={theme().canDelete === true}>
+                <IconButton icon="trash" size="sm" tone="danger" tooltip={action()} accessibilityLabel={action()}
+                  testID={`appearance-delete-${theme().id}`} disabled={busy()} onPress={() => {
+                    error.set("");
+                    pending.set(theme());
+                  }} />
+              </If>
+            </ConfigRow>;
+          }}
+        </Each>
+      </SettingsSection>
+    </If>
+    <If when={themes().find(theme => theme === mediaTheme())}>
+      {theme => <ThemeMediaDialog theme={theme()} onClose={() => mediaTheme.set(null)} />}
+    </If>
+    <ModalDialog open={Boolean(target())} title={tr("settings.appearance.deleteTitle")} size="sm"
+      onClose={close} closeOnBackdropPress={false} hideCloseButton={busy()}
+      footer={<>
+        <Button label={tr("common.cancel")} variant="secondary" testID="appearance-delete-cancel"
+          disabled={busy()} onPress={close} />
+        <Button label={tr("common.delete")} variant="danger" testID="appearance-delete-confirm"
+          disabled={busy() || !target()} loading={busy()} onPress={() => void remove()} />
+      </>}>
+      <If when={target()}>
+        {theme => <View style={{ gap: space.sm }}>
+          <Text style={textStyle("body")}>{tr(
+            themesDeviceLocal() ? "settings.appearance.deleteLocalHint" : "settings.appearance.deleteHint",
+            { name: theme().label, device: fleetDeviceById(entryDeviceId() ?? "")?.name || unnamedHostInline() },
+          )}</Text>
+          <If when={active(theme())}>
+            <Text style={textStyle("body")}>{tr("settings.appearance.deleteActive", {
+              preset: tr(theme().isLight ? "settings.appearance.presetLight" : "settings.appearance.presetDark"),
+            })}</Text>
+          </If>
+          <If when={error()}>{message => <InlineBanner tone="danger" message={message()} />}</If>
+        </View>}
+      </If>
+    </ModalDialog>
+  </>;
 }
 
 function AppearanceSection() {
@@ -6414,21 +6717,41 @@ function AppearanceSection() {
       }>
         <SettingsGroup id="appearance-theme" title={tr("settings.page.appearance")}>
           <UiTheme.Provider value={componentAppearance()}>
-            <AppearancePreviewCard image={rendererAssets()?.defaultAppearancePreview} title={tr("settings.appearance.defaultPackage")}
-              description={tr("settings.appearance.chooseBuiltinTheme")} compact={ConfigFormCompactContext()()}
+            <If when={activeSkin()}>
+              {skin => <View testID="skin-preview" style={{ height: 124, overflow: "hidden", position: "relative",
+                alignItems: "center", justifyContent: "center", gap: space.md, borderRadius: radii.lg }}>
+                <BackdropFrame.Provider value={() => previewFrame(skin())}>
+                <SkinBackdrop skin={skin()} preview />
+                <If when={skin().navigation}>{pane => <PanePreview region="navigation" skin={pane()} />}</If>
+                <If when={skin().auxiliary}>{pane => <PanePreview region="auxiliary" skin={pane()} />}</If>
+                </BackdropFrame.Provider>
+                <Text style={{ ...textStyle("sectionTitle", { color: palette().text }), numberOfLines: 1,
+                  maxWidth: skin().navigation || skin().auxiliary ? "56%" : "75%" }}>
+                  {appearancePresets().find(item => item.id === appearanceId())?.label}
+                </Text>
+                <View style={{ width: "54%", maxWidth: 320, padding: space.sm, flexDirection: "row",
+                  alignItems: "center", justifyContent: "space-between", borderRadius: radii.md,
+                  backgroundColor: palette().panelRaised, ...skinSurfaceStyle("composer") }}>
+                  <View style={{ width: "44%", height: space.xs, marginLeft: space.sm, borderRadius: skinRadius(radii.pill),
+                    backgroundColor: palette().textMuted, opacity: 0.45 }} />
+                  <View style={{ width: space.xl, height: space.xl, alignItems: "center", justifyContent: "center",
+                    borderRadius: radii.md, backgroundColor: palette().actionPrimaryBg,
+                    ...skinSurfaceStyle("button", { primary: true }) }}>
+                    <Icon name="arrow-up" size={14} color={palette().actionPrimaryFg} />
+                  </View>
+                </View>
+              </View>}
+            </If>
+            <AppearancePreviewCard image={activeSkin() ? undefined : rendererAssets()?.defaultAppearancePreview} title={tr("settings.appearance.themeSection")}
+              description={activeSkin() ? tr("settings.appearance.skinHint")
+                : customThemes() ? tr("settings.appearance.chooseThemeHint") : tr("settings.appearance.chooseBuiltinTheme")}
+              compact={ConfigFormCompactContext()()}
               action={
                 <View style={{ width: SETTINGS_FIELD_WIDTH, maxWidth: "100%", flexShrink: 0 }}>
                   <SelectDropdown size="sm" align="end" fullWidth
                     value={currentAppearanceSelection()} testID="appearance-builtin-theme-select"
-                    accessibilityLabel={tr("settings.appearance.builtinTheme")}
-                    options={[
-                      { value: "system", label: tr("settings.appearance.systemTheme"), accessibilityLabel: "appearance-theme-system" },
-                      ...APPEARANCE_PRESETS.map(preset => ({
-                        value: preset.id,
-                        label: tr(APPEARANCE_PRESET_KEYS[preset.id]),
-                        accessibilityLabel: `appearance-theme-${preset.id}`,
-                      })),
-                    ]}
+                    accessibilityLabel={tr("settings.appearance.chooseTheme")}
+                    options={appearanceThemeOptions()}
                     onChange={value => {
                       if (value === "system") applyAppearance(value);
                       else if (isAppearanceId(value)) chooseAppearancePreset(value);
@@ -6438,6 +6761,18 @@ function AppearanceSection() {
           </UiTheme.Provider>
         </SettingsGroup>
       </If>
+      <Each of={["session", "navigation", "auxiliary"] as const} key={region => region}>
+        {region => <If when={externalSkinHost(region())}>
+          {host => <ConfigRow label={tr(region() === "navigation" ? "settings.appearance.showNavigationMedia"
+            : region() === "auxiliary" ? "settings.appearance.showAuxiliaryMedia" : "settings.appearance.showSkinMedia",
+            { host: host() })} description={tr("settings.appearance.skinMediaHint", { host: host() })} divider={false}>
+            <ToggleSwitch value={skinMediaAllowed(region())}
+              accessibilityLabel={region() === "session" ? "skin-external-media" : "skin-external-media-" + region()}
+              onChange={allowed => allowSkinMedia(allowed, region())} />
+          </ConfigRow>}
+        </If>}
+      </Each>
+      <CustomThemeList />
       <FontPreferencesSection />
       <If when={!settingsCompact()}>
         <SidebarNavigationSection />
@@ -6807,7 +7142,7 @@ function PoolRow(props: { pool: () => ModelPool; first: boolean }) {
     <ConfigRow label={pool().name} topDivider={!props.first} divider={false}
       style={{ paddingHorizontal: space.lg }} controlStyle={{ gap: space.xs }}>
       <Badge label={tr("settings.pools.membersSummary", { strategy: poolStrategyLabel(pool().strategy),
-        count: formatCount(pool().memberModelIds.length) })} pill size="xs" />
+        count: formatCount(pool().memberModelIds.length) })} size="xs" />
       <IconButton icon="edit" size="sm" tooltip={tr("settings.pools.editPool")} disabled={busy()}
         accessibilityLabel={"edit-pool-" + pool().id} onPress={() => openPoolDraft(pool())} />
       <IconButton icon="trash" size="sm" tone="danger" tooltip={tr("settings.pools.deletePool")} disabled={busy()}
@@ -7538,7 +7873,8 @@ function AccountSyncSection() {
           )}
         </If>
         <SettingsGroup id="account-sync" title={tr("settings.sync.title")} hideTitle={true}>
-          <SettingsRow label={tr("settings.sync.title")} description={tr("settings.sync.body")} first={true}>
+          <SettingsRow label={tr("settings.sync.title")}
+            description={tr(themesDeviceLocal() ? "settings.sync.bodyLocalThemes" : "settings.sync.body")} first={true}>
             <ToggleSwitch
               value={accountSync()?.enabled !== false}
               disabled={accountSyncBusy()}
@@ -7964,7 +8300,9 @@ function snapshotStorageAvailable(): boolean {
     && (!fleetActive() || !deviceContext() || deviceContext() === entryDeviceId())) {
     return true;
   }
-  if (!fleetActive()) return false;
+  if (!fleetActive()) {
+    return controllerPort() === null && windowShellId() === "browser";
+  }
   const target = deviceContext() || entryDeviceId() || "";
   if (!target) return false;
   return fleetDeviceById(target)?.hostCapabilities?.includes("snapshot_storage_v1") === true;
@@ -9254,7 +9592,7 @@ function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string;
   const { pageId, deviceId } = props;
   // SmoothSwap animates the entire page. A second fade only belongs to a
   // delayed body that replaces the loading message after the page arrives.
-  const loadingAtMount = !untracked(settingsLoaded);
+  const loadingAtMount = !untracked(settingsValuesCurrent);
   if (settingsScrollDevice !== deviceId) {
     settingsScrollDevice = deviceId;
     settingsPageOffsets.clear();
@@ -9276,12 +9614,13 @@ function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string;
   let lastRestoration = 0;
   const page = () => settingsPageEntry(pageId);
   const showBack = () => settingsCompact() && !props.shellBackButton;
-  const showSync = () => settingsScopeOf(pageId) === "preferences" && accountSyncCaptionShown();
+  const showSync = () => settingsScopeOf(pageId) === "preferences" && accountSyncCaptionShown()
+    && (pageId !== "appearance" || themesDeviceLocal());
   const showTarget = () => pageId === "desktop-control" && Boolean(scopeDeviceName() || computerUseStatus()?.platform);
   const stopRestoring = () => { restoring = false; };
   const restore = () => {
     if (activeSettingsAnchor()) stopRestoring();
-    if (!restoring || !settingsLoaded() || !viewport || viewportHeight <= 0) return;
+    if (!restoring || !settingsValuesCurrent() || !viewport || viewportHeight <= 0) return;
     const y = Math.min(saved, Math.max(0, contentHeight - viewportHeight));
     if (y <= 0 || y === lastRestoration) return;
     lastRestoration = y;
@@ -9299,7 +9638,7 @@ function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string;
       onScrollDragStart={stopRestoring}
       onScroll={event => {
         if (activeSettingsAnchor() || Math.abs(event.offset.y - saved) < 1) stopRestoring();
-        if (!restoring && settingsLoaded() && settingsScrollDevice === deviceId) {
+        if (!restoring && settingsValuesCurrent() && settingsScrollDevice === deviceId) {
           settingsPageOffsets.set(pageId, Math.max(0, event.offset.y));
         }
       }}>
@@ -9326,7 +9665,7 @@ function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string;
                 </If>
                 <If when={showSync()}>
                   <Text accessibilityLabel="settings-synced" style={textStyle("caption", { color: palette().textMuted })}>
-                    {tr("settings.synced")}
+                    {tr(pageId === "appearance" ? "settings.appearance.syncScope" : "settings.synced")}
                   </Text>
                 </If>
               </View>
@@ -9343,7 +9682,7 @@ function SettingsPageViewport(props: { pageId: SettingsPageId; deviceId: string;
           {notice => <FloatingNotice tone={settingsNoticeTone(notice())} message={localizeHostError(notice())}
             onDismiss={() => settingsNotice.set("")} />}
         </If>
-        <If when={settingsLoaded()} else={<Text style={textStyle("caption")}>{tr("settings.loading")}</Text>}>
+        <If when={settingsValuesCurrent()} else={<Text style={textStyle("caption")}>{tr("settings.loading")}</Text>}>
           <View style={loadingAtMount ? subtleCrossfadeMotion().style : undefined}>
             <ConfigFormCompactContext.Provider value={compactForm}>
               <SettingsTextSelectionContext.Provider value={true}>
@@ -9438,8 +9777,9 @@ export function SettingsScene(props: { dockedNavigation?: boolean; shellBackButt
   };
   return (
     <View
+      testID="settings-scene"
       onLayout={trackSettingsWidth}
-      style={{ flex: 1, minHeight: 0, flexDirection: "row", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minHeight: 0, flexDirection: "row" }}
     >
       <If when={!settingsCompact() && !props.dockedNavigation}>
         <View
@@ -9457,6 +9797,7 @@ export function SettingsScene(props: { dockedNavigation?: boolean; shellBackButt
               <NavigationItem
                 label={tr("common.back")}
                 testID="settings-exit-back"
+                style={skinSurfaceStyle("navigation")}
                 height={settingsNavigationMetrics.itemHeight}
                 onPress={() => {
                   if (canGoBack()) goBackScene();
@@ -9500,6 +9841,7 @@ export function SettingsDockedNavigation() {
         <NavigationItem
           label={tr("common.back")}
           testID="settings-exit-back"
+          style={skinSurfaceStyle("navigation")}
           height={settingsNavigationMetrics.itemHeight}
           onPress={exitSettings}
           leading={<Icon name="arrow-left" size={14} color={palette().chromeTextMuted} />}
@@ -9523,9 +9865,9 @@ function SettingsNavText(props: { text: string; query?: string; primary: boolean
   });
   return (
     <Text style={{ ...textStyle(props.primary ? "label" : "caption",
-      { color: props.docked
+      { color: paneSelectionText(props.selected) ?? (props.docked
         ? (props.primary ? palette().chromeText : palette().chromeTextMuted)
-        : (props.primary ? palette().text : palette().textMuted) }),
+        : (props.primary ? palette().text : palette().textMuted)) }),
       ...(props.selected && props.primary ? { fontWeight: uiFontWeight(settingsNavigationMetrics.selectedWeight) } : {}),
       numberOfLines: 1, textOverflow: "ellipsis" }}>
       <If when={match()} else={props.text}>
@@ -9556,11 +9898,11 @@ function SettingsNavRow(props: {
   const colors = designControlColors;
   const metrics = settingsNavigationMetrics;
   const hasDescription = () => Boolean(props.secondary);
-  const iconColor = () => props.docked
+  const iconColor = () => paneSelectionText(props.active) ?? (props.docked
     ? (props.active ? palette().chromeText : palette().chromeTextMuted)
-    : (props.active ? palette().text : palette().textSecondary);
+    : (props.active ? palette().text : palette().textSecondary));
   return (
-    <UiTheme.Provider value={props.docked ? componentChromeAppearance() : componentAppearance()}>
+    <UiTheme.Provider value={navigationAppearance(props.active, props.docked ? componentChromeAppearance() : componentAppearance())}>
       <View style={{ position: "relative" }}>
         <If when={props.compact && !props.first}><RowSeparator edge="top" /></If>
         <NavigationItem label={props.accessibilityLabel} selected={props.active} pressRef={props.rowRef}
@@ -9570,6 +9912,7 @@ function SettingsNavRow(props: {
           style={{
             paddingHorizontal: props.compact ? SETTINGS_ROW_INSET : metrics.itemPadding,
             ...(props.compact ? { borderRadius: 0 } : {}),
+            ...skinSurfaceStyle("navigation", { selected: props.active }),
             ...(props.highlighted && !props.active
               ? { backgroundColor: props.docked ? palette().chromeHover : (colors()?.navigationHover ?? palette().surfaceSubtle) } : {}),
           }}
@@ -9734,7 +10077,6 @@ function SettingsNavigationPanel(props: { compact?: boolean; docked?: boolean })
       <View style={{ flexShrink: 0, paddingHorizontal: inset() }}>
         <SearchField value={settingsSearchQuery()} onChange={edit} onSubmit={submit} onClear={clear}
           surface={props.compact ? "filter" : undefined}
-          pill={props.compact ? false : undefined}
           inputRef={node => { input = node; }}
           onFocus={() => focused.set(true)}
           onBlur={() => {
@@ -9781,8 +10123,8 @@ function SettingsNavigationPanel(props: { compact?: boolean; docked?: boolean })
             <View role="listbox" style={props.compact ? insetGroupStyle() : { gap: space.hair }}>
               <Each of={settingsSearchResults()} key={hit => hit.key}>
                 {(hit, index) => <SettingsNavRow
-                  label={hit().anchor ? hit().context + " › " + hit().label : hit().context}
-                  secondary={hit().detail} icon={hit().icon} query={settingsSearchQuery()}
+                  label={hit().label}
+                  secondary={hit().anchor ? hit().context : hit().detail} icon={hit().icon} query={settingsSearchQuery()}
                   compact={props.compact} docked={props.docked} first={index() === 0}
                   active={!props.compact && selectedSettingsPage() === hit().pageId && (hit().anchor ?? null) === activeSettingsAnchor()}
                   dirty={dirtyPages().has(hit().pageId)} highlighted={highlighted() === hit().key}
@@ -9824,6 +10166,7 @@ function KeyCaps(props: { keystroke: string }) {
         paddingHorizontal: space.chip,
         minHeight: space.xxl,
         borderRadius: radii.sm,
+        borderCurve: "continuous",
         borderWidth: 1,
         borderColor: palette().borderSubtle,
         backgroundColor: palette().surfaceTertiary,
@@ -9886,6 +10229,7 @@ function ShortcutRecorder(props: { definition: ShortcutDefinition }) {
           minHeight: compactLayout() ? layout.touchTarget : controlHeight.sm,
           justifyContent: "center",
           borderRadius: radii.md,
+          borderCurve: "continuous",
           borderWidth: 1,
           borderColor: palette().accent,
         }}

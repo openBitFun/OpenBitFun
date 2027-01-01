@@ -8,6 +8,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+const MAX_CATALOG_PAGES: usize = 100;
+
 /// Caches MCP resources and prompts by server id.
 pub struct MCPCatalogCache {
     resources: RwLock<HashMap<String, Vec<MCPResource>>>,
@@ -45,7 +47,7 @@ impl MCPCatalogCache {
         let mut cursor = None::<String>;
         let mut visited = HashSet::new();
 
-        loop {
+        for _ in 0..MAX_CATALOG_PAGES {
             let result = connection.list_resources(cursor.clone()).await?;
             resources.extend(result.resources);
 
@@ -58,6 +60,13 @@ impl MCPCatalogCache {
                 }
                 None => break,
             }
+        }
+        if cursor.is_some() && visited.len() >= MAX_CATALOG_PAGES {
+            log::warn!(
+                "MCP resources pagination reached page limit ({}); truncating catalog for server_id={}",
+                MAX_CATALOG_PAGES,
+                server_id
+            );
         }
 
         let count = resources.len();
@@ -74,7 +83,7 @@ impl MCPCatalogCache {
         let mut cursor = None::<String>;
         let mut visited = HashSet::new();
 
-        loop {
+        for _ in 0..MAX_CATALOG_PAGES {
             let result = connection.list_prompts(cursor.clone()).await?;
             prompts.extend(result.prompts);
 
@@ -87,6 +96,13 @@ impl MCPCatalogCache {
                 }
                 None => break,
             }
+        }
+        if cursor.is_some() && visited.len() >= MAX_CATALOG_PAGES {
+            log::warn!(
+                "MCP prompts pagination reached page limit ({}); truncating catalog for server_id={}",
+                MAX_CATALOG_PAGES,
+                server_id
+            );
         }
 
         let count = prompts.len();

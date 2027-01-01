@@ -916,6 +916,10 @@ pub enum ConnectionTestMessageCode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionTestResult {
     pub success: bool,
+    /// Only present when the image probe ran. Failed image checks after a
+    /// successful text probe must not be reported as connection failures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_input_success: Option<bool>,
     pub response_time_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_response: Option<String>,

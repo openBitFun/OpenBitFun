@@ -27,7 +27,9 @@ import {
   Text,
   View,
   WebView,
+  type InputRef,
   type ViewRef,
+  type WebViewDownload,
   type WebViewNavigation,
   type WebViewRef,
 } from "nsh";
@@ -37,6 +39,7 @@ import { sideQuestionOpen } from "../btwStore";
 // Installs the browser's session hooks (inspector, composer, HTML preview).
 import "../browserSession";
 import {
+  BROWSER_LOCATION_OBSERVER,
   browserAddress,
   browserAvailability,
   browserGoBack,
@@ -110,7 +113,7 @@ import { accountAuthModalOpen } from "../ui/AccountAuthModal";
 import { remoteDisclaimerOpen } from "../remoteDisclaimerStore";
 import { deviceException } from "../ui/fleet";
 import { Spinner } from "../ui/motion";
-import { FloatingNotice, DropdownMenu, pushToast, type DropdownMenuItem } from "../ui/overlays";
+import { FloatingNotice, DropdownMenu, hasOccludingOverlay, pushToast, type DropdownMenuItem } from "../ui/overlays";
 import { Button, EmptyStateCard, IconButton, TextField, splitDragging } from "../ui/primitives";
 
 let layerRef: ViewRef | undefined;
@@ -125,6 +128,7 @@ const openBrowserMenuCount = signal(0);
  */
 const globalOverlayOccludingBrowser = computed(() => {
   if (
+    hasOccludingOverlay() ||
     shellOverlayOccluded() ||
     searchOpen() ||
     aboutOpen() ||
@@ -163,6 +167,12 @@ interface ViewportClaim {
 const viewportClaims: ViewportClaim[] = [];
 const viewportOwner = signal<number | null>(null);
 let nextClaimId = 1;
+
+// Native page inputs take focus outside the NSH tree. A read-only live
+// view has no interactive WebView and leaves keyboard routing unchanged.
+export const browserHasInteractiveView = computed(() =>
+  htmlPreview() !== null || (viewportOwner() !== null && presentedLabel() !== null),
+);
 
 function claimViewport(measure: () => void): number {
   const id = nextClaimId++;
@@ -210,6 +220,23 @@ function pageTitle(page: BrowserPage): string {
   return tr("browser.untitledPage");
 }
 
+function notifyBrowserDownload(download: WebViewDownload): void {
+  const name = download.filename || tr("browser.downloadFallbackName");
+  if (download.state === "started") {
+    pushToast(tr("browser.downloadStarted", { name }), "info");
+  } else if (download.state === "finished") {
+    pushToast(tr("browser.downloadFinished", { name }), "success");
+  } else if (download.state === "failed") {
+    pushToast(
+      tr("browser.downloadFailed", {
+        name,
+        error: download.message || tr("browser.loadFailed"),
+      }),
+      "danger",
+    );
+  }
+}
+
 /** One page's web view, placed over the scene's viewport while presented. */
 function BrowserPageView(props: { page: () => BrowserPage }) {
   // Rows are keyed by label and a page's first URL never changes: later
@@ -227,6 +254,20 @@ function BrowserPageView(props: { page: () => BrowserPage }) {
 
   const presented = () =>
     Boolean(browserViewport()) && presentedLabel() === label && !browserOccluded() && !htmlPreview();
+  // Listening opts a page into saving downloads. Hidden pages start without
+  // a listener, but removing one during a transfer would cancel it in NSH.
+  const transfers = new Set<string>();
+  const downloading = signal(false);
+  const onDownload = (download: WebViewDownload) => {
+    if (download.state === "started") {
+      transfers.add(download.id);
+      events.download(download.url);
+    } else {
+      transfers.delete(download.id);
+    }
+    downloading.set(transfers.size > 0);
+    notifyBrowserDownload(download);
+  };
 
   // Blur an off-screen/occluded WebView so a native WebView2/WKWebView cannot trap keyboard focus.
   effect(() => {
@@ -268,12 +309,16 @@ function BrowserPageView(props: { page: () => BrowserPage }) {
           registerBrowserHandle(label, node ?? null);
         }}
         src={initialUrl}
+        zoomable
         style={{ flex: 1, backgroundColor: palette().canvas, pointerEvents: splitDragging() ? "none" : "auto" }}
         desktop={{ allowsBackForwardNavigationGestures: true }}
+        injectedJavaScriptBeforeContentLoaded={BROWSER_LOCATION_OBSERVER}
+        onMessage={event => events.message(event.data)}
         onLoadStart={event => events.loadStart(facts(event))}
         onLoad={event => events.load(facts(event))}
         onError={event => events.error(event)}
         onNavigationStateChange={event => events.navigationState(facts(event))}
+        onDownload={presented() || downloading() ? onDownload : undefined}
       />
     </View>
   );
@@ -363,6 +408,13 @@ function moreMenuItems(): DropdownMenuItem[] {
 }
 
 function BrowserToolbar() {
+  // A page may update its route while the user is typing another address.
+  let addressInput: InputRef | undefined;
+  const draft = signal<{ label: string | null; text: string } | null>(null);
+  const address = () => {
+    const edit = draft();
+    return edit && edit.label === presentedLabel() ? edit.text : browserAddress();
+  };
   const pagesMenuOpen = signal(false);
   const moreMenuOpen = signal(false);
   const pagesMenuAnchor = signal<ViewRef | null>(null);
@@ -417,9 +469,18 @@ function BrowserToolbar() {
         onPress={() => void (loading() ? stopBrowserLoading() : reloadBrowserPage())}
       />
       <TextField
-        value={browserAddress()}
-        onChange={value => browserAddress.set(value)}
-        onSubmit={text => void loadBrowserUrl(text)}
+        inputRef={node => { addressInput = node; }}
+        value={address()}
+        onChange={text => {
+          // The clear button can start an edit outside the text field.
+          if (!text) addressInput?.focus();
+          draft.set({ label: presentedLabel(), text });
+        }}
+        onBlur={() => draft.set(null)}
+        onSubmit={text => {
+          draft.set(null);
+          void loadBrowserUrl(text);
+        }}
         placeholder={tr("pane.browser.placeholder")}
         leadingIcon="globe"
         clearable

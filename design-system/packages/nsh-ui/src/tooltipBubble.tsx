@@ -1,6 +1,6 @@
 import { Text, View, effect, signal, type Align, type JSX, type Placement, type ViewProps } from "nsh";
 import { Tooltip } from "nsh/base";
-import { sizeToken, token, useAppearance, type UiAppearance } from "./appearance";
+import { sizeToken, SurfaceInk, surfacePaint, token, useAppearance, type UiAppearance } from "./appearance";
 import { createPopupFade, MOTION_DURATION, MOTION_LINEAR } from "./motion";
 import { keyHintTokenGap, splitKeyHintTokens } from "./selection";
 
@@ -71,18 +71,27 @@ export interface TooltipBubbleProps {
  */
 export function TooltipBubble(props: TooltipBubbleProps) {
   const open = signal(false);
+  const dismissedInstantly = signal(false);
   const theme = () => props.theme ?? useAppearance();
+  const paint = () => surfacePaint("tooltip", undefined, theme());
   const space = (step: number) => sizeToken(`space.${step}`, theme());
   const color = (name: string) => token(name, theme());
   const textSize = (size: number) => props.textSize?.(size) ?? theme().scaleText?.(size) ?? size;
   const textLineHeight = (size: number, ratio: number) => props.textLineHeight?.(size, ratio) ?? textSize(size) * ratio;
-  const fade = createPopupFade(open, 60);
+  const fade = createPopupFade(open, 60, () => (dismissedInstantly() ? 0 : MOTION_DURATION.fast));
   let lastEpoch = tooltipDismissEpoch();
+  let reopenBlockedUntil = 0;
   effect(() => {
     const epoch = tooltipDismissEpoch();
     if (epoch === lastEpoch) return;
     lastEpoch = epoch;
-    open.set(false);
+    if (open()) {
+      dismissedInstantly.set(true);
+      // Prevent the already-open tooltip that was just dismissed by a click from
+      // bouncing back open on the same pointer sequence without blocking other tooltips.
+      reopenBlockedUntil = Date.now() + 250;
+      open.set(false);
+    }
   });
   return (
     <Tooltip
@@ -91,16 +100,29 @@ export function TooltipBubble(props: TooltipBubbleProps) {
       align={props.align ?? "center"}
       offset={props.offset ?? 5}
       delay={props.delay !== undefined ? props.delay : tooltipWarm() ? 0 : 420}
-      onOpenChange={event => open.set(event.open)}
+      onOpenChange={event => {
+        if (event.open && Date.now() < reopenBlockedUntil) {
+          open.set(false);
+          return;
+        }
+        if (event.open) dismissedInstantly.set(false);
+        open.set(event.open);
+      }}
       onOpen={markTooltipOpened}
-      onClose={markTooltipClosed}
+      onClose={() => {
+        if (!dismissedInstantly()) markTooltipClosed();
+      }}
       disabled={props.compact}
       endingStyle={{ opacity: 0 }}
-      style={{ transitionProperty: "opacity", transitionDuration: MOTION_DURATION.fast, transitionTimingFunction: MOTION_LINEAR }}
+      style={{
+        transitionProperty: "opacity",
+        transitionDuration: dismissedInstantly() ? 0 : MOTION_DURATION.fast,
+        transitionTimingFunction: MOTION_LINEAR,
+      }}
     >
       <View
         style={{
-          opacity: fade.present() ? fade.opacity : 0,
+          opacity: dismissedInstantly() ? 0 : fade.present() ? fade.opacity : 0,
           flexDirection: "row",
           alignItems: "center",
           gap: space(1),
@@ -121,6 +143,7 @@ export function TooltipBubble(props: TooltipBubbleProps) {
           backgroundColor: props.appearance?.popoverBg ?? color("color.surface.raised"),
           boxShadow: props.appearance?.shadowTooltip ?? color("shadow.overlay"),
           maxWidth: 260,
+          ...paint().style,
         }}
       >
         <If
@@ -131,7 +154,7 @@ export function TooltipBubble(props: TooltipBubbleProps) {
                 style={{
                   flexShrink: 1,
                   minWidth: 0,
-                  color: props.appearance?.text ?? color("color.content.primary"),
+                  color: paint().ink ?? props.appearance?.text ?? color("color.content.primary"),
                   fontSize: textSize(12),
                   fontWeight: "400",
                   lineHeight: textLineHeight(12, 16 / 12),
@@ -157,7 +180,7 @@ export function TooltipBubble(props: TooltipBubbleProps) {
                           <Text
                             style={{
                               flexShrink: 0,
-                              color: props.appearance?.textElevatedMuted ?? color("color.content.muted"),
+                              color: paint().ink ?? props.appearance?.textElevatedMuted ?? color("color.content.muted"),
                               fontFamily: props.monospace ?? theme().monospace,
                               fontSize: textSize(11),
                               fontWeight: "500",
@@ -176,7 +199,7 @@ export function TooltipBubble(props: TooltipBubbleProps) {
             </View>
           }
         >
-          {props.children}
+          <SurfaceInk.Provider value={() => paint().ink}>{props.children}</SurfaceInk.Provider>
         </If>
       </View>
     </Tooltip>

@@ -3805,7 +3805,7 @@ mod tests {
         // Closing it explicitly clears `dispatchTracked` so it leaves the fleet navigator.
         service.close_workspace(&job.id).await.unwrap();
         let closed = service.get_workspace(&job.id).await.unwrap();
-        assert!(closed.metadata.get("dispatchTracked").is_none());
+        assert!(!closed.metadata.contains_key("dispatchTracked"));
     }
 
     #[cfg(feature = "remote-workspace")]

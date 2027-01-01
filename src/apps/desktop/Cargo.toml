@@ -62,6 +62,7 @@ thiserror = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true, features = ["ws"] }
+tower-http = { workspace = true, features = ["fs"] }
 rand = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }

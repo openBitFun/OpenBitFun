@@ -1380,7 +1380,7 @@ Use the remote project skill.
             report
                 .diagnostics
                 .iter()
-                .filter(|notice| PathBuf::from(&notice.path) == skill_dir.join("SKILL.md"))
+                .filter(|notice| std::path::Path::new(&notice.path) == skill_dir.join("SKILL.md"))
                 .count(),
             3
         );

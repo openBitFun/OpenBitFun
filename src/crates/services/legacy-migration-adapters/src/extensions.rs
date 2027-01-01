@@ -104,17 +104,16 @@ impl LegacyDomainAdapter for SkillsAdapter {
         let output = stage_domain_dir(context, "skills").join("output");
         let mut manifest = ImportManifest::default();
         for item in &mut planned {
-            if matches!(item.action, ImportAction::Import | ImportAction::Remap) {
-                if copy_declared_tree(
+            if matches!(item.action, ImportAction::Import | ImportAction::Remap)
+                && copy_declared_tree(
                     &item.source_path,
                     &output.join(&item.target_id),
                     &item.files,
                 )
                 .and_then(|_| require_hash(&output.join(&item.target_id), &item.content_hash))
                 .is_err()
-                {
-                    item.action = ImportAction::Skip;
-                }
+            {
+                item.action = ImportAction::Skip;
             }
             manifest.entries.push(import_entry(item));
             manifest.skipped_paths.extend(item.skipped_paths.clone());
@@ -706,7 +705,7 @@ fn plan_agents(roots: &MigrationRoots) -> LegacyMigrationResult<Vec<PlannedAgent
                 source_id,
                 action: ImportAction::Skip,
                 content_hash: String::new(),
-                source_path: source_path,
+                source_path,
                 staged_content: Vec::new(),
             });
         }
@@ -1398,10 +1397,8 @@ fn rollback_imported_directories(
     let manifest = read_manifest(context, name)?;
     for entry in imported_entries(&manifest) {
         let target = target_root.join(&entry.target_id);
-        if target.exists() {
-            if hash_tree(&target)? == entry.content_hash {
-                fs::remove_dir_all(&target).map_err(|error| io(&target, error))?;
-            }
+        if target.exists() && hash_tree(&target)? == entry.content_hash {
+            fs::remove_dir_all(&target).map_err(|error| io(&target, error))?;
         }
     }
     Ok(())

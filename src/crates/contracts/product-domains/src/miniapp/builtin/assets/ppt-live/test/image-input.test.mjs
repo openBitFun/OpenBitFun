@@ -47,3 +47,26 @@ test('PPT backend passes image pixels outside its internal text protocol and ret
   await app.backend.call('ppt.generate', { instruction: 'Text only' });
   assert.equal(runs[1][1].imageContexts, undefined);
 });
+
+for (const transport of ['submitTurn', 'sendMessage', 'run']) {
+  test(`PPT Live forwards display text, fallback instructions and images through ${transport}`, async () => {
+    const calls = [];
+    const record = async options => {
+      calls.push(options);
+      return { sessionId: 'deck', turnId: 'turn' };
+    };
+    const app = transport === 'run'
+      ? { agent: { run: (_prompt, options) => record(options) } }
+      : { chat: { [transport === 'submitTurn' ? 'bind' : 'open']() {}, [transport]: record } };
+    installOpenBitFunBackendAdapter(app);
+    await app.backend.call('ppt.generate', { instruction: 'Use the reference' }, {
+      displayText: 'My reference', sessionId: 'deck', imageContexts: images,
+    });
+    await app.backend.call('ppt.generate', { instruction: 'Text only' });
+    assert.equal(calls[0].displayText, 'My reference');
+    assert.equal(calls[0].imageContexts, images);
+    assert.equal(calls[1].displayText, 'Text only');
+    assert.equal(calls[1].imageContexts, undefined);
+    if (transport !== 'sendMessage') assert.equal(calls[0].sessionId, 'deck');
+  });
+}

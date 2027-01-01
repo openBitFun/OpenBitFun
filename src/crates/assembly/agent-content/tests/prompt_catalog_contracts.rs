@@ -448,6 +448,100 @@ fn main_desktop_prompts_use_direct_visual_batches_without_mandatory_delegation()
 }
 
 #[test]
+fn claw_routes_theme_creation_and_selection_through_product_control() {
+    let prompt = agent_prompt("claw_mode").expect("Claw prompt");
+    for required in [
+        "`OpenBitFunControl`",
+        "`search`/`get`",
+        "`setting.application.appearance`",
+        "`custom-theme`",
+        "`delete-custom-theme`",
+        "`theme-media`",
+        "`theme-icon`",
+        "`skin.icons`",
+        "24×24 SVG path",
+        "SVG, ICO or PNG",
+        "MP4 or WebM",
+        "explicitly requests deletion",
+        "`configure`",
+        "`value_object`",
+        "`theme` with its `value_string` ID",
+        "leave settings unchanged",
+        "requested option is unavailable",
+        "custom-theme.valueSchema.properties.skin",
+        "currentOptionValues[\"custom-theme\"]",
+        "custom-theme.valueSchema.properties.id",
+        "Omit it on older devices and for a new theme",
+        "On conflict, get again",
+        "Never drop the ID to bypass a conflict",
+        "skin.workspaceMedia",
+        "skin.navigation",
+        "skin.auxiliary",
+        "custom-theme.valueSchema.properties.skin.properties.controls",
+        "skin.controls",
+        "menuItem",
+        "pickerItem",
+        "tabBar",
+        "fillOpacity",
+        "inherit their menu counterparts",
+        "Preserve unrelated slots",
+        "selectedShape",
+        "source_image_reference",
+        "Theme choices, saved themes and assets stay on the executing device",
+        "Verify selection separately from media playback",
+        "capture-preview",
+        "never invoke `ComputerUse` to screenshot or inspect OpenBitFun's own window for theme work",
+    ] {
+        assert!(
+            prompt.contains(required),
+            "missing Claw guidance: {required}"
+        );
+    }
+}
+
+#[test]
+fn claw_keeps_decorations_opt_in_and_independent_of_control_shapes() {
+    let prompt = agent_prompt("claw_mode").expect("Claw prompt");
+    for required in [
+        "Omit `corners` by default",
+        "explicitly asks for those marks or the reference clearly shows them",
+        "avoid repeating them across panes",
+        "`shape: \"cut\"` for clipped controls",
+        "set `corners` to `false` wherever present in `skin`, `skin.navigation` and `skin.auxiliary`",
+        "Preserve every other field",
+        "`stripes`, `glow` and motion off by default",
+    ] {
+        assert!(prompt.contains(required), "missing Claw guidance: {required}");
+    }
+    assert!(!prompt.contains("stripes and corner marks for an industrial look"));
+    assert!(!prompt.contains("use native decoration"));
+}
+
+#[test]
+fn standard_prompt_respects_runtime_permissions_and_available_capabilities() {
+    let prompt = agent_prompt("standard_mode").expect("Standard prompt");
+    for required in [
+        "denials from policy or the user",
+        "Do not retry a denied call verbatim",
+        "When context compression is enabled",
+        "tools available this turn",
+        "deferred tools and Code Mode",
+        "`FindSkill` if exposed or consult the supplied skill list",
+        "Delegate only when available subagents",
+        "acp__list_models",
+        "model_id",
+        "thought_level",
+        "`OpenBitFunControl` when available",
+        "Never silently fall back to this host",
+    ] {
+        assert!(
+            prompt.contains(required),
+            "missing Standard guidance: {required}"
+        );
+    }
+}
+
+#[test]
 fn primary_mode_prompts_reply_briefly_in_plain_text_before_starting_work() {
     for name in [
         "claw_mode",

@@ -7,6 +7,7 @@ pub(crate) fn map_openai_finish_reason(reason: &str) -> ToolCallCompletion {
         "tool_calls" | "function_call" => ToolCallCompletion::NormalToolUse,
         "length" => ToolCallCompletion::OutputLimit,
         "content_filter" => ToolCallCompletion::ContentFiltered,
+        "refusal" => ToolCallCompletion::Failed,
         "stop" => ToolCallCompletion::NormalNoToolUse,
         _ => ToolCallCompletion::Unknown,
     }
@@ -108,6 +109,9 @@ struct Choice {
     /// through.
     #[serde(default)]
     delta: Delta,
+    // Non-streaming final frames can contain the only refusal signal. Do not
+    // replay their message text on top of previously streamed deltas.
+    message: Option<serde_json::Value>,
     finish_reason: Option<String>,
 }
 
@@ -193,6 +197,21 @@ impl OpenAISSEData {
         self.choices.is_empty()
     }
 
+    pub fn first_choice_has_refusal(&self) -> bool {
+        self.choices.first().is_some_and(|choice| {
+            choice
+                .delta
+                .refusal
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+                || choice
+                    .message
+                    .as_ref()
+                    .and_then(|m| m["refusal"].as_str())
+                    .is_some_and(|text| !text.trim().is_empty())
+        })
+    }
+
     pub fn first_choice_tool_call_count(&self) -> usize {
         self.choices
             .first()
@@ -216,6 +235,7 @@ impl OpenAISSEData {
     }
 
     fn into_unified_response_parts(self) -> Vec<UnifiedResponse> {
+        let has_refusal = self.first_choice_has_refusal();
         let mut usage = self.usage.map(|usage| usage.into());
 
         let Some(first_choice) = self.choices.into_iter().next() else {
@@ -312,8 +332,13 @@ impl OpenAISSEData {
         }
 
         if let Some(finish_reason) = finish_reason {
+            let terminal_completion = if has_refusal {
+                ToolCallCompletion::Failed
+            } else {
+                map_openai_finish_reason(&finish_reason)
+            };
             if let Some(last_response) = responses.last_mut() {
-                last_response.tool_call_completion = Some(map_openai_finish_reason(&finish_reason));
+                last_response.tool_call_completion = Some(terminal_completion);
                 last_response.finish_reason = Some(finish_reason);
                 return responses;
             }
@@ -325,7 +350,7 @@ impl OpenAISSEData {
                 thinking_signature: None,
                 tool_call: None,
                 usage,
-                tool_call_completion: Some(map_openai_finish_reason(&finish_reason)),
+                tool_call_completion: Some(terminal_completion),
                 finish_reason: Some(finish_reason),
                 provider_metadata: None,
                 response_model: None,

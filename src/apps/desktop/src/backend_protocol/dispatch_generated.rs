@@ -87,6 +87,7 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("browser_webview_set_bounds", NativeCommandSupport::Adapter),
     ("btw_ask_stream", NativeCommandSupport::Native),
     ("btw_cancel", NativeCommandSupport::Native),
+    ("build_search_tree", NativeCommandSupport::Native),
     ("cancel_acp_dialog_turn", NativeCommandSupport::Native),
     ("cancel_app_update_download", NativeCommandSupport::Native),
     ("cancel_dialog_turn", NativeCommandSupport::Native),
@@ -225,6 +226,7 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("generate_insights", NativeCommandSupport::Native),
     ("generate_session_title", NativeCommandSupport::Native),
     ("get_acp_clients", NativeCommandSupport::Native),
+    ("get_acp_delegation_models", NativeCommandSupport::Native),
     ("get_acp_session_commands", NativeCommandSupport::Native),
     ("get_acp_session_options", NativeCommandSupport::Native),
     ("get_agent_profile_config", NativeCommandSupport::Native),
@@ -248,8 +250,10 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("get_custom_agent_detail", NativeCommandSupport::Native),
     ("get_decision_model_credential_status", NativeCommandSupport::Native),
     ("get_default_review_team_definition", NativeCommandSupport::Native),
+    ("get_directory_chains", NativeCommandSupport::Native),
     ("get_directory_children", NativeCommandSupport::Native),
     ("get_directory_children_paginated", NativeCommandSupport::Native),
+    ("get_document_outline", NativeCommandSupport::Native),
     ("get_external_ecosystem_awareness_command", NativeCommandSupport::Native),
     ("get_external_hook_catalog", NativeCommandSupport::Native),
     ("get_external_hook_import_snapshot", NativeCommandSupport::Native),
@@ -340,10 +344,12 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("git_cherry_pick_continue", NativeCommandSupport::Native),
     ("git_commit", NativeCommandSupport::Native),
     ("git_commit_and_checkout", NativeCommandSupport::Native),
+    ("git_commit_and_push", NativeCommandSupport::Native),
     ("git_create_branch", NativeCommandSupport::Native),
     ("git_delete_branch", NativeCommandSupport::Native),
     ("git_discard_files", NativeCommandSupport::Native),
     ("git_get_branches", NativeCommandSupport::Native),
+    ("git_get_change_overview", NativeCommandSupport::Native),
     ("git_get_changed_files", NativeCommandSupport::Native),
     ("git_get_commits", NativeCommandSupport::Native),
     ("git_get_diff", NativeCommandSupport::Native),
@@ -353,9 +359,11 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("git_get_repository", NativeCommandSupport::Native),
     ("git_get_repository_basic", NativeCommandSupport::Native),
     ("git_get_repository_trust", NativeCommandSupport::Native),
+    ("git_get_stash_files", NativeCommandSupport::Native),
     ("git_get_status", NativeCommandSupport::Native),
     ("git_get_tracked_change_count", NativeCommandSupport::Native),
     ("git_is_repository", NativeCommandSupport::Native),
+    ("git_list_stashes", NativeCommandSupport::Native),
     ("git_list_workspace_repositories", NativeCommandSupport::Native),
     ("git_list_worktrees", NativeCommandSupport::Native),
     ("git_pull", NativeCommandSupport::Native),
@@ -364,6 +372,10 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("git_reset_files", NativeCommandSupport::Native),
     ("git_reset_to_commit", NativeCommandSupport::Native),
     ("git_resolve_revision", NativeCommandSupport::Native),
+    ("git_stage_lines", NativeCommandSupport::Native),
+    ("git_stash_apply", NativeCommandSupport::Native),
+    ("git_stash_drop", NativeCommandSupport::Native),
+    ("git_stash_push", NativeCommandSupport::Native),
     ("git_trust_repository", NativeCommandSupport::Native),
     ("git_unwatch_status", NativeCommandSupport::Native),
     ("git_watch_status", NativeCommandSupport::Native),
@@ -643,6 +655,7 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("send_background_command_input", NativeCommandSupport::Native),
     ("send_mcp_app_message", NativeCommandSupport::Native),
     ("send_system_notification", NativeCommandSupport::Adapter),
+    ("set_acp_client_default_model", NativeCommandSupport::Native),
     ("set_acp_client_permission_mode", NativeCommandSupport::Native),
     ("set_acp_session_config_option", NativeCommandSupport::Native),
     ("set_acp_session_model", NativeCommandSupport::Native),
@@ -744,6 +757,8 @@ pub const NATIVE_COMMANDS: &[(&str, NativeCommandSupport)] = &[
     ("test_ai_config_connection", NativeCommandSupport::Native),
     ("test_ai_connection", NativeCommandSupport::Native),
     ("test_image_generation_service", NativeCommandSupport::Native),
+    ("theme_media_local", NativeCommandSupport::Native),
+    ("theme_media_transfer", NativeCommandSupport::Native),
     ("toggle_main_window_fullscreen", NativeCommandSupport::Adapter),
     ("touch_session_activity", NativeCommandSupport::Native),
     ("ui_bundle_manifest", NativeCommandSupport::Native),
@@ -856,6 +871,7 @@ pub(super) fn dispatch<'a>(
         "browser_webview_set_bounds" => super::native_commands::browser_webview_set_bounds(host, args),
         "btw_ask_stream" => command_btw_ask_stream(host, args),
         "btw_cancel" => command_btw_cancel(host, args),
+        "build_search_tree" => command_build_search_tree(host, args),
         "cancel_acp_dialog_turn" => command_cancel_acp_dialog_turn(host, args),
         "cancel_app_update_download" => command_cancel_app_update_download(host, args),
         "cancel_dialog_turn" => command_cancel_dialog_turn(host, args),
@@ -994,6 +1010,7 @@ pub(super) fn dispatch<'a>(
         "generate_insights" => command_generate_insights(host, args),
         "generate_session_title" => command_generate_session_title(host, args),
         "get_acp_clients" => command_get_acp_clients(host, args),
+        "get_acp_delegation_models" => command_get_acp_delegation_models(host, args),
         "get_acp_session_commands" => command_get_acp_session_commands(host, args),
         "get_acp_session_options" => command_get_acp_session_options(host, args),
         "get_agent_profile_config" => command_get_agent_profile_config(host, args),
@@ -1017,8 +1034,10 @@ pub(super) fn dispatch<'a>(
         "get_custom_agent_detail" => command_get_custom_agent_detail(host, args),
         "get_decision_model_credential_status" => command_get_decision_model_credential_status(host, args),
         "get_default_review_team_definition" => command_get_default_review_team_definition(host, args),
+        "get_directory_chains" => command_get_directory_chains(host, args),
         "get_directory_children" => command_get_directory_children(host, args),
         "get_directory_children_paginated" => command_get_directory_children_paginated(host, args),
+        "get_document_outline" => command_get_document_outline(host, args),
         "get_external_ecosystem_awareness_command" => command_get_external_ecosystem_awareness_command(host, args),
         "get_external_hook_catalog" => command_get_external_hook_catalog(host, args),
         "get_external_hook_import_snapshot" => command_get_external_hook_import_snapshot(host, args),
@@ -1109,10 +1128,12 @@ pub(super) fn dispatch<'a>(
         "git_cherry_pick_continue" => command_git_cherry_pick_continue(host, args),
         "git_commit" => command_git_commit(host, args),
         "git_commit_and_checkout" => command_git_commit_and_checkout(host, args),
+        "git_commit_and_push" => command_git_commit_and_push(host, args),
         "git_create_branch" => command_git_create_branch(host, args),
         "git_delete_branch" => command_git_delete_branch(host, args),
         "git_discard_files" => command_git_discard_files(host, args),
         "git_get_branches" => command_git_get_branches(host, args),
+        "git_get_change_overview" => command_git_get_change_overview(host, args),
         "git_get_changed_files" => command_git_get_changed_files(host, args),
         "git_get_commits" => command_git_get_commits(host, args),
         "git_get_diff" => command_git_get_diff(host, args),
@@ -1122,9 +1143,11 @@ pub(super) fn dispatch<'a>(
         "git_get_repository" => command_git_get_repository(host, args),
         "git_get_repository_basic" => command_git_get_repository_basic(host, args),
         "git_get_repository_trust" => command_git_get_repository_trust(host, args),
+        "git_get_stash_files" => command_git_get_stash_files(host, args),
         "git_get_status" => command_git_get_status(host, args),
         "git_get_tracked_change_count" => command_git_get_tracked_change_count(host, args),
         "git_is_repository" => command_git_is_repository(host, args),
+        "git_list_stashes" => command_git_list_stashes(host, args),
         "git_list_workspace_repositories" => command_git_list_workspace_repositories(host, args),
         "git_list_worktrees" => command_git_list_worktrees(host, args),
         "git_pull" => command_git_pull(host, args),
@@ -1133,6 +1156,10 @@ pub(super) fn dispatch<'a>(
         "git_reset_files" => command_git_reset_files(host, args),
         "git_reset_to_commit" => command_git_reset_to_commit(host, args),
         "git_resolve_revision" => command_git_resolve_revision(host, args),
+        "git_stage_lines" => command_git_stage_lines(host, args),
+        "git_stash_apply" => command_git_stash_apply(host, args),
+        "git_stash_drop" => command_git_stash_drop(host, args),
+        "git_stash_push" => command_git_stash_push(host, args),
         "git_trust_repository" => command_git_trust_repository(host, args),
         "git_unwatch_status" => command_git_unwatch_status(host, args),
         "git_watch_status" => command_git_watch_status(host, args),
@@ -1412,6 +1439,7 @@ pub(super) fn dispatch<'a>(
         "send_background_command_input" => command_send_background_command_input(host, args),
         "send_mcp_app_message" => command_send_mcp_app_message(host, args),
         "send_system_notification" => super::native_commands::send_system_notification(host, args),
+        "set_acp_client_default_model" => command_set_acp_client_default_model(host, args),
         "set_acp_client_permission_mode" => command_set_acp_client_permission_mode(host, args),
         "set_acp_session_config_option" => command_set_acp_session_config_option(host, args),
         "set_acp_session_model" => command_set_acp_session_model(host, args),
@@ -1513,6 +1541,8 @@ pub(super) fn dispatch<'a>(
         "test_ai_config_connection" => command_test_ai_config_connection(host, args),
         "test_ai_connection" => command_test_ai_connection(host, args),
         "test_image_generation_service" => command_test_image_generation_service(host, args),
+        "theme_media_local" => command_theme_media_local(host, args),
+        "theme_media_transfer" => command_theme_media_transfer(host, args),
         "toggle_main_window_fullscreen" => super::native_commands::toggle_main_window_fullscreen(host, args),
         "touch_session_activity" => command_touch_session_activity(host, args),
         "ui_bundle_manifest" => command_ui_bundle_manifest(host, args),
@@ -1772,7 +1802,6 @@ fn command_add_acp_client_preset(host: &Arc<NativeHost>, args: Value) -> Dispatc
 fn command_add_skill(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
     Box::pin(async move {
         let result = crate::add_skill(
-            host.command_state("add_skill")?,
             arg(&args, "sourcePath", "add_skill")?,
             arg(&args, "level", "add_skill")?,
             arg(&args, "workspaceId", "add_skill")?,
@@ -2101,6 +2130,16 @@ fn command_btw_cancel(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_>
             host.command_state("btw_cancel")?,
             host.command_state("btw_cancel")?,
             arg(&args, "request", "btw_cancel")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_build_search_tree(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::build_search_tree(
+            arg(&args, "request", "build_search_tree")?,
         ).await;
         CommandResponse(result).finish()
     })
@@ -3570,6 +3609,18 @@ fn command_get_acp_clients(host: &Arc<NativeHost>, args: Value) -> DispatchFutur
     Box::pin(async move {
         let result = crate::get_acp_clients(
             host.command_state("get_acp_clients")?,
+            arg(&args, "request", "get_acp_clients")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_get_acp_delegation_models(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::get_acp_delegation_models(
+            host.command_state("get_acp_delegation_models")?,
+            arg(&args, "request", "get_acp_delegation_models")?,
         ).await;
         CommandResponse(result).finish()
     })
@@ -3796,6 +3847,17 @@ fn command_get_default_review_team_definition(host: &Arc<NativeHost>, args: Valu
 }
 
 #[inline(never)]
+fn command_get_directory_chains(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::get_directory_chains(
+            host.command_state("get_directory_chains")?,
+            arg(&args, "request", "get_directory_chains")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
 fn command_get_directory_children(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
     Box::pin(async move {
         let result = crate::get_directory_children(
@@ -3812,6 +3874,16 @@ fn command_get_directory_children_paginated(host: &Arc<NativeHost>, args: Value)
         let result = crate::get_directory_children_paginated(
             host.command_state("get_directory_children_paginated")?,
             arg(&args, "request", "get_directory_children_paginated")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_get_document_outline(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::get_document_outline(
+            arg(&args, "request", "get_document_outline")?,
         ).await;
         CommandResponse(result).finish()
     })
@@ -4761,6 +4833,17 @@ fn command_git_commit_and_checkout(host: &Arc<NativeHost>, args: Value) -> Dispa
 }
 
 #[inline(never)]
+fn command_git_commit_and_push(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::git_commit_and_push(
+            host.command_state("git_commit_and_push")?,
+            arg(&args, "request", "git_commit_and_push")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
 fn command_git_create_branch(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
     Box::pin(async move {
         let result = crate::git_create_branch(
@@ -4799,6 +4882,17 @@ fn command_git_get_branches(host: &Arc<NativeHost>, args: Value) -> DispatchFutu
         let result = crate::git_get_branches(
             host.command_state("git_get_branches")?,
             arg(&args, "request", "git_get_branches")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_git_get_change_overview(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::git_get_change_overview(
+            host.command_state("git_get_change_overview")?,
+            arg(&args, "request", "git_get_change_overview")?,
         ).await;
         CommandResponse(result).finish()
     })
@@ -4909,6 +5003,17 @@ fn command_git_get_repository_trust(host: &Arc<NativeHost>, args: Value) -> Disp
 }
 
 #[inline(never)]
+fn command_git_get_stash_files(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::git_get_stash_files(
+            host.command_state("git_get_stash_files")?,
+            arg(&args, "request", "git_get_stash_files")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
 fn command_git_get_status(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
     Box::pin(async move {
         let result = crate::git_get_status(
@@ -4937,6 +5042,17 @@ fn command_git_is_repository(host: &Arc<NativeHost>, args: Value) -> DispatchFut
             host.command_state("git_is_repository")?,
             host.command_state("git_is_repository")?,
             arg(&args, "request", "git_is_repository")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_git_list_stashes(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::git_list_stashes(
+            host.command_state("git_list_stashes")?,
+            arg(&args, "request", "git_list_stashes")?,
         ).await;
         CommandResponse(result).finish()
     })
@@ -5025,6 +5141,50 @@ fn command_git_resolve_revision(host: &Arc<NativeHost>, args: Value) -> Dispatch
         let result = crate::git_resolve_revision(
             host.command_state("git_resolve_revision")?,
             arg(&args, "request", "git_resolve_revision")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_git_stage_lines(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::git_stage_lines(
+            host.command_state("git_stage_lines")?,
+            arg(&args, "request", "git_stage_lines")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_git_stash_apply(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::git_stash_apply(
+            host.command_state("git_stash_apply")?,
+            arg(&args, "request", "git_stash_apply")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_git_stash_drop(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::git_stash_drop(
+            host.command_state("git_stash_drop")?,
+            arg(&args, "request", "git_stash_drop")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_git_stash_push(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::git_stash_push(
+            host.command_state("git_stash_push")?,
+            arg(&args, "request", "git_stash_push")?,
         ).await;
         CommandResponse(result).finish()
     })
@@ -7925,6 +8085,17 @@ fn command_send_mcp_app_message(host: &Arc<NativeHost>, args: Value) -> Dispatch
 }
 
 #[inline(never)]
+fn command_set_acp_client_default_model(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::set_acp_client_default_model(
+            host.command_state("set_acp_client_default_model")?,
+            arg(&args, "request", "set_acp_client_default_model")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
 fn command_set_acp_client_permission_mode(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
     Box::pin(async move {
         let result = crate::set_acp_client_permission_mode(
@@ -9006,6 +9177,28 @@ fn command_test_image_generation_service(host: &Arc<NativeHost>, args: Value) ->
     Box::pin(async move {
         let result = crate::test_image_generation_service(
             arg(&args, "request", "test_image_generation_service")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_theme_media_local(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::theme_media_local(
+            host.command_state("theme_media_local")?,
+            arg(&args, "request", "theme_media_local")?,
+        ).await;
+        CommandResponse(result).finish()
+    })
+}
+
+#[inline(never)]
+fn command_theme_media_transfer(host: &Arc<NativeHost>, args: Value) -> DispatchFuture<'_> {
+    Box::pin(async move {
+        let result = crate::theme_media_transfer(
+            host.command_state("theme_media_transfer")?,
+            arg(&args, "request", "theme_media_transfer")?,
         ).await;
         CommandResponse(result).finish()
     })

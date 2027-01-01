@@ -24,6 +24,7 @@ import {
   fontSans,
   palette,
   radii,
+  skinRadius,
   space,
   textLineHeight,
   textSize,
@@ -188,7 +189,7 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
       color: p.textSecondary,
     },
     alert: {
-      borderRadius: 10,
+      borderRadius: skinRadius(10),
       borderCurve: "continuous",
       borderWidth: 1,
       borderColor: p.borderSubtle,
@@ -252,7 +253,7 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
     },
     taskMarker: {
       borderColor: p.borderStrong,
-      borderRadius: 4,
+      borderRadius: skinRadius(4),
     },
     taskMarkerChecked: {
       backgroundColor: p.accent,
@@ -260,7 +261,7 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
       color: p.actionSolidFg,
     },
     codeBlock: {
-      borderRadius: 12,
+      borderRadius: skinRadius(12),
       borderCurve: "continuous",
       borderWidth: 1,
       borderColor: p.borderSubtle,
@@ -300,7 +301,7 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
       backgroundColor: p.surfaceTertiary,
       borderWidth: 1,
       borderColor: p.border,
-      borderRadius: 5,
+      borderRadius: skinRadius(5),
       paddingHorizontal: 5,
       paddingVertical: 1,
     },
@@ -317,14 +318,14 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
     highlight: {
       backgroundColor: p.warningSoft,
       color: p.text,
-      borderRadius: 3,
+      borderRadius: skinRadius(3),
       paddingHorizontal: 3,
     },
     link: {
       color: p.accent,
     },
     image: {
-      borderRadius: 10,
+      borderRadius: skinRadius(10),
       maxWidth: "100%",
       cursor: "pointer",
     },
@@ -333,7 +334,7 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
     },
     mathBlock: {
       color: p.text,
-      borderRadius: 10,
+      borderRadius: skinRadius(10),
       borderCurve: "continuous",
       borderWidth: 1,
       borderColor: p.borderSubtle,
@@ -373,7 +374,7 @@ function buildMarkdownStyles(p: Palette, compact: boolean, base: number): TextVi
       marginBottom: compact ? 6 : 8,
     },
     details: {
-      borderRadius: 10,
+      borderRadius: skinRadius(10),
       borderCurve: "continuous",
       borderWidth: 1,
       borderColor: p.borderSubtle,
@@ -513,11 +514,11 @@ function buildDiffViewStyles(p: Palette): DiffViewStyles {
     },
     wordAdded: {
       backgroundColor: p.diffAddWordBg,
-      borderRadius: 3,
+      borderRadius: skinRadius(3),
     },
     wordDeleted: {
       backgroundColor: p.diffDelWordBg,
-      borderRadius: 3,
+      borderRadius: skinRadius(3),
     },
     indicatorAdded: {
       backgroundColor: p.diffAddRail,
@@ -639,7 +640,7 @@ function buildEditorStyles(p: Palette): EditorStyles {
       backgroundColor: p.popoverBg,
       borderWidth: 1,
       borderColor: p.borderStrong,
-      borderRadius: 10,
+      borderRadius: skinRadius(10),
       boxShadow: p.shadowOverlay,
     },
     completionItem: {

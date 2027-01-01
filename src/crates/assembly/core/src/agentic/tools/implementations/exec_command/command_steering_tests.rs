@@ -23,7 +23,7 @@ impl TerminalPort for ExecProbe {
         &self,
         request: TerminalExecCommandRequest,
     ) -> PortResult<TerminalExecCommandResponse> {
-        assert_eq!(self.streaming, false);
+        assert!(!self.streaming);
         assert!(request.tty);
         assert_eq!(request.yield_time_ms, Some(600_000));
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -47,7 +47,7 @@ impl TerminalPort for ExecProbe {
         request: TerminalExecCommandRequest,
         sink: TerminalExecStreamingOutputSink,
     ) -> PortResult<TerminalExecCommandResponse> {
-        assert_eq!(self.streaming, true);
+        assert!(self.streaming);
         assert!(request.tty);
         assert_eq!(request.yield_time_ms, Some(600_000));
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -117,7 +117,7 @@ impl RemoteExecPort for ExecProbe {
                 "no environment snapshot",
             ));
         }
-        assert_eq!(self.streaming, false);
+        assert!(!self.streaming);
         assert!(request.tty);
         assert_eq!(request.yield_time_ms, Some(600_000));
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -141,7 +141,7 @@ impl RemoteExecPort for ExecProbe {
         request: RemoteExecCommandRequest,
         sink: RemoteExecStreamingOutputSink,
     ) -> PortResult<RemoteExecCommandResponse> {
-        assert_eq!(self.streaming, true);
+        assert!(self.streaming);
         assert!(request.tty);
         assert_eq!(request.yield_time_ms, Some(600_000));
         self.calls.fetch_add(1, Ordering::SeqCst);

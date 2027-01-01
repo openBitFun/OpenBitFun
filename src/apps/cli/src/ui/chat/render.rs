@@ -353,8 +353,7 @@ impl ChatView {
             let mut messages: Vec<ListItem<'static>> = Vec::new();
             let mut visible_plain_lines: Vec<String> = Vec::new();
             let mut y_cursor: u16 = 0;
-            for msg_idx in start_msg_idx..end_msg_idx {
-                let msg = &chat_state.messages[msg_idx];
+            for msg in &chat_state.messages[start_msg_idx..end_msg_idx] {
                 if let Some(entry) = self.render_cache.get(&msg.id) {
                     messages.extend(entry.items.clone());
                     visible_plain_lines.extend(entry.plain_lines.clone());
@@ -1282,8 +1281,10 @@ mod shortcut_contract_tests {
     #[test]
     fn timestamps_render_inside_user_messages_only_when_enabled() {
         let mut view = ChatView::new(Theme::dark(), Vec::new());
-        let mut config = crate::config::UiConfig::default();
-        config.timestamps = true;
+        let mut config = crate::config::UiConfig {
+            timestamps: true,
+            ..Default::default()
+        };
         view.apply_presentation_config(&config);
         let timestamp = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
         let message = ChatMessage {

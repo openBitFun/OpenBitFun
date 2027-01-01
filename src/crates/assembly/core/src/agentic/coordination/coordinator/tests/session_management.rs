@@ -614,15 +614,17 @@ async fn workspace_blank_session_binds_tool_presentation_at_first_submission() {
             let mut vars = std::collections::HashMap::new();
             tool_context_runtime::set_tool_presentation_context(&mut vars, mode);
             let context = tool_context_runtime::build_tool_description_context(
-                "Standard",
-                None,
-                None,
-                Some(id),
-                None,
-                None,
-                None,
-                &vars,
-                &Default::default(),
+                tool_context_runtime::BuildToolDescriptionContextParams {
+                    agent_type: "Standard",
+                    workspace: None,
+                    workspace_services: None,
+                    session_id: Some(id),
+                    terminal_port: None,
+                    remote_exec_port: None,
+                    primary_model_facts: None,
+                    context_vars: &vars,
+                    runtime_tool_restrictions: &Default::default(),
+                },
             );
             let manifest = product_runtime::resolve_product_resolved_tool_manifest(
                 &["Read".into()],
@@ -891,4 +893,157 @@ async fn agent_submission_create_session_rejects_invalid_requested_session_id() 
         openbitfun_runtime_ports::PortErrorKind::InvalidRequest
     );
     assert!(error.message.starts_with("Validation error:"));
+}
+
+#[tokio::test]
+async fn external_session_title_only_for_first_turn_and_emits_once() {
+    use crate::agentic::session::session_manager::TEST_MODEL_RESOLUTION_AI_CONFIG;
+    use crate::service::config::types::{AIConfig, TaskModelSelection};
+    use crate::service::session::{DialogTurnData, UserMessageData};
+
+    let (coordinator, sessions) = test_persistent_coordinator();
+    let root = tempfile::tempdir().unwrap();
+    let workspace =
+        crate::service::workspace::legacy_compat::register_local_fixture_blocking(root.path());
+    let storage = coordinator
+        .session_storage_for_reference(Some(&workspace.id), "", None, None)
+        .await
+        .unwrap();
+    let store = sessions.persistence_manager();
+    for (agent, loaded) in [("acp:grok", true), ("acp:fleet:laptop/grok", false)] {
+        let session = sessions
+            .create_session(
+                "新会话".into(),
+                "Standard".into(),
+                SessionConfig {
+                    workspace_id: Some(workspace.id.clone()),
+                    workspace_path: Some(root.path().to_string_lossy().into_owned()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let id = &session.session_id;
+        if !loaded {
+            sessions.evict_loaded_session_for_test(id);
+        }
+        store.update_session_metadata(&storage, id, |m| {
+            m.agent_type = agent.to_string();
+            m.custom_metadata = Some(serde_json::json!({
+                "acpRemoteSessionId":"remote-1", "titleSource":"i18n", "titleKey":"flow-chat:session.new",
+                "titleParams":{"defaultTitleText":"新会话"}
+            }));
+        }).await.unwrap();
+        for (i, text) in ["查询 Windows 设备信息", "second question"]
+            .iter()
+            .enumerate()
+        {
+            let mut turn = DialogTurnData::new(
+                format!("turn-{i}"),
+                i,
+                id.clone(),
+                UserMessageData {
+                    id: format!("message-{i}"),
+                    content: text.to_string(),
+                    timestamp: 100,
+                    metadata: Some(serde_json::json!({"acpPromptText":"private injected context"})),
+                },
+            );
+            turn.agent_type = Some(agent.to_string());
+            store.save_dialog_turn(&storage, &turn).await.unwrap();
+        }
+        // Submitting a later turn to an older, still untitled conversation must leave it alone.
+        assert!(sessions
+            .title_external_session(&storage, id, "turn-1", false)
+            .await
+            .unwrap()
+            .is_none());
+        let mut ai = AIConfig::default();
+        ai.task_models.session_title = TaskModelSelection::Inherit;
+        TEST_MODEL_RESOLUTION_AI_CONFIG
+            .scope(ai, async {
+                coordinator
+                    .title_external_session(&storage, id, "turn-0")
+                    .await
+                    .unwrap();
+                coordinator
+                    .title_external_session(&storage, id, "turn-0")
+                    .await
+                    .unwrap();
+            })
+            .await;
+        let saved = store
+            .load_session_metadata(&storage, id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.session_name, "查询 Windows 设备信息");
+        assert_eq!(saved.agent_type, agent);
+        let custom = saved.custom_metadata.unwrap();
+        assert_eq!(custom["acpRemoteSessionId"], "remote-1");
+        assert_eq!(custom["titleSource"], "text");
+        assert!(custom.get("titleUserEdited").is_none());
+        assert!(custom.get("titleKey").is_none());
+        assert_eq!(
+            sessions.get_session(id).map(|s| s.session_name),
+            loaded.then(|| saved.session_name.clone())
+        );
+        let events = coordinator.event_queue.dequeue_batch(20).await;
+        assert_eq!(events.iter().filter(|envelope|matches!(&envelope.event,AgenticEvent::SessionTitleGenerated {session_id,title,method} if session_id==id && title==&saved.session_name && method=="fallback")).count(),1);
+    }
+}
+
+#[tokio::test]
+async fn external_session_title_uses_local_text_with_ai_disabled_and_keeps_manual_names() {
+    use crate::service::session::{DialogTurnData, SessionMetadata, UserMessageData};
+    let (_, sessions) = test_persistent_coordinator();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let store = sessions.persistence_manager();
+    let id = "acp_grok_test";
+    let mut record = SessionMetadata::new(
+        id.into(),
+        "grok ACP".into(),
+        "acp:grok".into(),
+        "primary".into(),
+    );
+    record.custom_metadata = Some(serde_json::json!({"acpClientId":"grok"}));
+    store.save_session_metadata(path, &record).await.unwrap();
+    let turn = DialogTurnData::new(
+        "first".into(),
+        0,
+        id.into(),
+        UserMessageData {
+            id: "input".into(),
+            content: "Read the report".into(),
+            timestamp: 100,
+            metadata: None,
+        },
+    );
+    store.save_dialog_turn(path, &turn).await.unwrap();
+    let generated = sessions
+        .title_external_session(path, id, "first", false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(generated.title, "Read the report");
+    assert_eq!(generated.method.as_str(), "fallback");
+    for manual in ["My chosen title", "新会话", "grok ACP"] {
+        sessions
+            .update_session_title_in_storage(Some(path), id, manual)
+            .await
+            .unwrap();
+        assert!(sessions
+            .title_external_session(path, id, "first", false)
+            .await
+            .unwrap()
+            .is_none());
+        let saved = store
+            .load_session_metadata(path, id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.session_name, manual);
+        assert_eq!(saved.custom_metadata.unwrap()["titleUserEdited"], true);
+    }
 }

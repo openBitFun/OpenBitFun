@@ -268,6 +268,8 @@ pub(crate) fn terminate_worker(pid: u32, job_id: &str) -> Result<bool> {
 #[cfg(unix)]
 fn configure_detached_process(command: &mut Command) {
     use std::os::unix::process::CommandExt;
+    // SAFETY: the child only calls `setsid` and reads `errno` between fork and exec; both are
+    // async-signal-safe and allocate nothing.
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() == -1 {
@@ -373,7 +375,7 @@ pub(crate) fn process_alive(pid: u32) -> bool {
         if !output.status.success() {
             return false;
         }
-        return macos_process_state_allows_escalation(&String::from_utf8_lossy(&output.stdout));
+        macos_process_state_allows_escalation(&String::from_utf8_lossy(&output.stdout))
     }
 
     #[cfg(not(target_os = "macos"))]

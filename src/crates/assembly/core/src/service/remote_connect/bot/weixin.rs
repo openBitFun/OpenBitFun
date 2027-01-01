@@ -2460,7 +2460,7 @@ mod tests {
         texts
             .iter()
             .enumerate()
-            .map(|(index, text)| pending(*text, 1_000 + index as i64))
+            .map(|(index, text)| pending(text, 1_000 + index as i64))
             .collect()
     }
 

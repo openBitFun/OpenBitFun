@@ -37473,7 +37473,8 @@ function emitEvent(event) {
 }
 function installAgentBackend(app) {
   let agentEventsHooked = false;
-  const usesNormalSessionChat = () => typeof app.chat?.open === "function" && typeof app.chat?.sendMessage === "function";
+  const usesV2NormalChat = () => typeof app.chat?.submitTurn === "function" && typeof app.chat?.bind === "function";
+  const usesLegacyNormalChat = () => !usesV2NormalChat() && typeof app.chat?.open === "function" && typeof app.chat?.sendMessage === "function";
   const ensureAgentEvents = () => {
     if (agentEventsHooked) return;
     agentEventsHooked = true;
@@ -37485,8 +37486,24 @@ function installAgentBackend(app) {
   app.backend = {
     protocol: "files",
     async ensureSession(options = {}) {
-      if (usesNormalSessionChat()) {
+      if (usesV2NormalChat()) {
+        const sanitizedId = options.sessionId && options.sessionId !== "normal-session" ? options.sessionId : void 0;
+        const resolved = await app.chat.resolveSession({
+          ...sanitizedId ? { sessionId: sanitizedId } : {},
+          ...options.scopeId ? { scopeId: options.scopeId } : {}
+        });
         return {
+          status: resolved?.status || "unbound",
+          sessionId: resolved?.sessionId || null,
+          workspaceId: resolved?.workspaceId || null,
+          workspacePath: resolved?.workspacePath || options.deckDir || "",
+          isRemoteWorkspace: Boolean(resolved?.isRemoteWorkspace),
+          sessionName: resolved?.sessionName || ""
+        };
+      }
+      if (usesLegacyNormalChat()) {
+        return {
+          status: "unbound",
           sessionId: options.sessionId || "normal-session",
           workspacePath: options.deckDir || ""
         };
@@ -37505,26 +37522,48 @@ function installAgentBackend(app) {
         throw new Error(`Unsupported PPT Live action: ${action}`);
       }
       ensureAgentEvents();
-      const promptInput = usesNormalSessionChat() && options.deckDir ? { ...input, deckDir: options.deckDir } : input;
-      const result = usesNormalSessionChat() ? await app.chat.sendMessage({
-        text: buildAgentPrompt(promptInput),
-        displayText: options.displayText || input.instruction,
-        imageContexts: options.imageContexts
-      }) : await app.agent.run(buildAgentPrompt(promptInput), {
-        runId: options.idempotencyKey,
-        sessionName: "PPT Live",
-        displayText: options.displayText || input.instruction,
-        sessionId: options.sessionId,
-        appDataWorkspace: options.appDataWorkspace,
-        imageContexts: options.imageContexts
-      });
+      const usesNormalChat = usesV2NormalChat() || usesLegacyNormalChat();
+      const promptInput = usesNormalChat && options.deckDir ? { ...input, deckDir: options.deckDir } : input;
+      const prompt = buildAgentPrompt(promptInput);
+      const displayText = options.displayText || input.instruction;
+      let result;
+      if (usesV2NormalChat()) {
+        const sanitizedId = options.sessionId && options.sessionId !== "normal-session" ? options.sessionId : void 0;
+        result = await app.chat.submitTurn({
+          prompt,
+          displayText,
+          ...sanitizedId ? { sessionId: sanitizedId } : {},
+          ...options.scopeId ? { scopeId: options.scopeId } : {},
+          ...options.appDataWorkspace ? { workspaceSubdir: options.appDataWorkspace } : {},
+          ...options.title ? { title: options.title } : {},
+          ...options.idempotencyKey ? { turnId: options.idempotencyKey } : {},
+          ...options.imageContexts ? { imageContexts: options.imageContexts } : {}
+        });
+      } else if (usesLegacyNormalChat()) {
+        result = await app.chat.sendMessage({
+          text: prompt,
+          displayText,
+          imageContexts: options.imageContexts
+        });
+      } else {
+        result = await app.agent.run(prompt, {
+          runId: options.idempotencyKey,
+          sessionName: "PPT Live",
+          displayText,
+          sessionId: options.sessionId,
+          appDataWorkspace: options.appDataWorkspace,
+          imageContexts: options.imageContexts
+        });
+      }
       if (!result?.sessionId || !result?.turnId) {
         throw new Error("PPT Live agent backend did not return sessionId/turnId");
       }
       return {
         sessionId: result.sessionId,
         turnId: result.turnId,
-        actionRunId: result.actionRunId || result.turnId
+        actionRunId: result.actionRunId || result.turnId,
+        createdSession: Boolean(result.createdSession),
+        workspaceId: result.workspaceId || null
       };
     },
     onEvent(listener) {
@@ -37534,23 +37573,35 @@ function installAgentBackend(app) {
       EVENT_LISTENERS.delete(listener);
     },
     async cancel(sessionId, turnId) {
-      if (usesNormalSessionChat()) return;
+      if (usesV2NormalChat()) {
+        if (sessionId) await app.chat.cancelTurn(sessionId, turnId);
+        return;
+      }
+      if (usesLegacyNormalChat()) return;
       await app.agent?.cancel?.(sessionId, turnId);
     },
     async turnText(sessionId, turnId) {
-      if (usesNormalSessionChat()) return { text: "" };
+      if (usesV2NormalChat()) {
+        if (!sessionId || !turnId) return { text: "", terminalStatus: null };
+        const result2 = await app.chat.getTurnText(sessionId, turnId);
+        return {
+          text: result2?.text || "",
+          terminalStatus: result2?.terminalStatus ?? null
+        };
+      }
+      if (usesLegacyNormalChat()) return { text: "" };
       const result = await app.agent?.turnText?.(sessionId, turnId);
       return { text: result?.text || "" };
     },
     async cancelStaleRuns() {
-      if (usesNormalSessionChat()) return;
+      if (usesV2NormalChat() || usesLegacyNormalChat()) return;
       await app.agent?.cancelStaleRuns?.();
     }
   };
 }
 function installOpenBitFunBackendAdapter(app = window.app) {
   if (!app || app.backend?.call) return;
-  if (app.agent?.run || typeof app.chat?.open === "function" && typeof app.chat?.sendMessage === "function") {
+  if (app.agent?.run || typeof app.chat?.submitTurn === "function" && typeof app.chat?.bind === "function" || typeof app.chat?.open === "function" && typeof app.chat?.sendMessage === "function") {
     installAgentBackend(app);
   }
 }
@@ -38348,6 +38399,7 @@ async function restoreHistory(id) {
     state = ensureState(clone(item.state));
     state.generation.active = false;
     resetGeneration();
+    setBusy(false);
     rerender();
     syncStylePanelFromState(state);
     setStatus(translate("historyRestored"));
@@ -38498,7 +38550,7 @@ function isStarterDeck2() {
 function hasUsableDeckForRevision() {
   return Array.isArray(state.slides) && state.slides.length > 0 && !isDefaultDraft() && !isStarterDeck2() && !isRecoverableWorkingOnlyState(state);
 }
-async function submitInstruction(rawInstruction, rawDisplayText = rawInstruction, imageContexts) {
+async function submitInstruction(rawInstruction, rawDisplayText = rawInstruction, imageContexts, options = {}) {
   if (topicChangeInFlight || promptSubmitGuard || backendRunInFlight) {
     setStatus(translate("bubbleBusy"));
     throw new Error(translate("bubbleBusy"));
@@ -38520,7 +38572,8 @@ async function submitInstruction(rawInstruction, rawDisplayText = rawInstruction
       includeTopic: !reviseExistingDeck,
       persistBeforeRun: true,
       displayText,
-      imageContexts
+      imageContexts,
+      sessionId: options.sessionId
     });
     return;
   } catch (error2) {
@@ -38802,11 +38855,53 @@ async function ensureDeckAgentSession() {
     if (deckSessionInitialization === pending) deckSessionInitialization = null;
   }
 }
+function buildChatBindPayload(project, persistedSessionId = "") {
+  const sanitizedId = persistedSessionId && persistedSessionId !== "normal-session" ? persistedSessionId : "";
+  const hasDeckTitle = typeof isEphemeralDeckTitle === "function" ? Boolean(state?.title && !isEphemeralDeckTitle(state.title)) : Boolean(state?.title);
+  return {
+    scopeId: String(state?.sessionId || ""),
+    ...sanitizedId ? { sessionId: sanitizedId } : {},
+    ...project?.workspaceSubdir ? { workspaceSubdir: project.workspaceSubdir } : {},
+    title: hasDeckTitle ? String(state.title) : translate("title"),
+    composer: {
+      placeholder: translate("bubblePlaceholder")
+    },
+    welcome: {
+      title: translate("bubbleWelcomeTitle"),
+      description: translate("bubbleWelcomeBody"),
+      workspaceLabel: translate("bubbleWorkspaceLabel"),
+      suggestionsLabel: translate("bubbleSuggestionsLabel"),
+      suggestions: [
+        { label: translate("welcomeTip1"), prompt: translate("welcomeTip1") },
+        { label: translate("welcomeTip2"), prompt: translate("welcomeTip2") },
+        { label: translate("welcomeTip3"), prompt: translate("welcomeTip3") }
+      ]
+    }
+  };
+}
 async function initializeDeckAgentSession(topicEpoch, topicId) {
   const host = runtime();
+  if (typeof host.chat?.bind === "function") {
+    const project2 = currentDeckProject() || newDeckProject();
+    const rawPersistedId = String(state.agentSession?.id || "").trim();
+    const persistedSessionId2 = rawPersistedId === "normal-session" ? "" : rawPersistedId;
+    const resolved = await host.chat.bind(buildChatBindPayload(project2, persistedSessionId2));
+    if (deckEpoch !== topicEpoch || String(state.sessionId || "") !== topicId) {
+      return null;
+    }
+    const status = String(resolved?.status || "unbound");
+    const resolvedSessionId = status === "found" && resolved?.sessionId ? String(resolved.sessionId) : "";
+    state.agentSession = {
+      id: resolvedSessionId,
+      workspaceSubdir: project2.workspaceSubdir,
+      runId: project2.runId,
+      skillKey: PPT_DESIGN_SKILL_KEY
+    };
+    return resolvedSessionId || null;
+  }
   if (typeof host.backend?.ensureSession !== "function" || !host.appDataDir) {
     const existingSessionId = String(state.agentSession?.id || "");
-    if (existingSessionId) {
+    if (existingSessionId && existingSessionId !== "normal-session") {
       void host.chat?.focusSession?.(existingSessionId)?.catch?.(() => {
       });
     }
@@ -39022,7 +39117,8 @@ async function runPptLiveBackend(operation, instruction, options = {}) {
     }
     await runCoworkDeckGeneration(operation, instruction, {
       displayText: options.displayText,
-      imageContexts: options.imageContexts
+      imageContexts: options.imageContexts,
+      sessionId: options.sessionId
     });
   } finally {
     backendRunInFlight = false;
@@ -39049,6 +39145,8 @@ async function executeBackendTurn(requestInput, hooks = {}, options = {}) {
       entityId: "deck",
       idempotencyKey: `ppt-live-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       sessionId: options.sessionId || void 0,
+      scopeId: options.scopeId || void 0,
+      title: options.title || void 0,
       appDataWorkspace: options.appDataWorkspace || void 0,
       deckDir: options.deckDir || void 0,
       displayText: options.displayText || requestInput.instruction,
@@ -39057,12 +39155,18 @@ async function executeBackendTurn(requestInput, hooks = {}, options = {}) {
     sessionId = result?.sessionId || null;
     turnId = result?.turnId || result?.actionRunId || null;
     if (!sessionId || !turnId) throw new Error("PPT Live backend did not return sessionId/turnId");
-    trackBackendRun(sessionId, turnId);
-    void host.chat?.focusSession?.(sessionId)?.catch?.(() => {
-    });
+    if (typeof host.chat?.bind !== "function") {
+      void host.chat?.focusSession?.(sessionId)?.catch?.(() => {
+      });
+    }
     if (isDeckEpochStale(runEpoch)) throw new Error("Generation stopped");
     const waitForResult = new Promise((resolve, reject) => {
+      trackBackendRun(sessionId, turnId, () => {
+        settled = true;
+        reject(new Error("Generation stopped"));
+      });
       const listener = (event) => {
+        if (settled || isDeckEpochStale(runEpoch)) return;
         const eventSessionId = event.sessionId;
         const isParentTurn = eventSessionId === sessionId;
         const sourceEvent = String(event.sourceEvent || "");
@@ -39212,7 +39316,7 @@ async function executeBackendTurn(requestInput, hooks = {}, options = {}) {
             partialRecoveryReason: event.partialRecoveryReason || event.partial_recovery_reason || ""
           };
           resolve({ answer: textBuffer, thinking: thinkingBuffer });
-        } else if (sourceEvent.endsWith("dialog-turn-failed") || sourceEvent.endsWith("dialog-turn-cancelled")) {
+        } else if (sourceEvent.endsWith("dialog-turn-failed") || sourceEvent.endsWith("dialog-turn-cancelled") || sourceEvent.endsWith("dialog-turn-interrupted")) {
           if (!isParentTurn) {
             progressTracker.note(translate("eventSubagentFailed"), "", "error");
             pushAgentStreamEntry({ kind: "system", isSubagent: true, text: "[subagent failed]" });
@@ -39221,22 +39325,23 @@ async function executeBackendTurn(requestInput, hooks = {}, options = {}) {
           settled = true;
           if (textBuffer) hooks.onTextProgress?.(textBuffer);
           const eventError = compactText(event.error || event.message || "");
+          const isStopped = sourceEvent.endsWith("dialog-turn-cancelled") || sourceEvent.endsWith("dialog-turn-interrupted");
           pushAgentStreamEntry({
             kind: "system",
-            text: sourceEvent.endsWith("dialog-turn-cancelled") ? "[turn cancelled]" : "[turn failed]"
+            text: isStopped ? "[turn cancelled]" : "[turn failed]"
           });
           addGenerationEvent({
-            title: sourceEvent.endsWith("dialog-turn-cancelled") ? translate("eventTurnCancelled") : translate("eventTurnFailed"),
+            title: isStopped ? translate("eventTurnCancelled") : translate("eventTurnFailed"),
             detail: eventError,
             kind: "error"
           });
-          reject(new Error(eventError || sourceEvent));
+          reject(new Error(isStopped ? sourceEvent : eventError || sourceEvent));
         }
       };
       host.backend.onEvent(listener);
       cleanup.push(() => host.backend.offEvent?.(listener));
       const heartbeat = setInterval(() => {
-        if (settled) return;
+        if (settled || isDeckEpochStale(runEpoch)) return;
         const now = Date.now();
         if (now - progressTracker.lastProgressLogAt < 3e3) return;
         const drafted = Number(state.generation?.draftedCount) || 0;
@@ -39281,7 +39386,7 @@ async function executeBackendTurn(requestInput, hooks = {}, options = {}) {
       error2.pptLiveSessionId = sessionId;
       error2.pptLiveToolTrace = toolTrace;
     }
-    if (!settled && sessionId && turnId && host.backend?.cancel) {
+    if (!settled && sessionId && turnId && host.backend?.cancel && (!isStoppedBackendError(error2) || isDeckEpochStale(runEpoch))) {
       try {
         await host.backend.cancel(sessionId, turnId);
       } catch (cancelError) {
@@ -39331,8 +39436,10 @@ async function runCoworkDeckGeneration(operation, instruction, options = {}) {
       });
     }
   }
+  const explicitTargetSessionId = options.sessionId && options.sessionId !== "normal-session" ? String(options.sessionId).trim() : "";
+  const storedSessionId = state.agentSession?.id && state.agentSession.id !== "normal-session" ? String(state.agentSession.id).trim() : "";
   const retrySession = {
-    id: state.agentSession?.id || null,
+    id: explicitTargetSessionId || storedSessionId || null,
     project
   };
   const lastStreamPhase = { value: "" };
@@ -39345,18 +39452,20 @@ async function runCoworkDeckGeneration(operation, instruction, options = {}) {
   let progressivePollTimer = null;
   const announcedSlideReady = /* @__PURE__ */ new Set();
   const applyProgressivePlan = (plan) => {
-    if (!plan) return null;
+    if (!plan || completed || isDeckEpochStale(runEpoch)) return null;
     progressivePlan = plan;
     const titles = planOutlineTitles(plan);
     const total = titles.length || (Array.isArray(plan.outline) ? plan.outline.length : 0) || (Array.isArray(plan.slide_order) ? plan.slide_order.length : 0);
     if (total > 0) state.generation.slideTarget = total;
-    const planTitle = resolveDeckTitle({ plan, state, instruction });
-    if (!isEphemeralDeckTitle(planTitle)) state.title = planTitle;
+    if (plan.title || titles.length) {
+      const planTitle = resolveDeckTitle({ plan, state, instruction });
+      if (!isEphemeralDeckTitle(planTitle)) state.title = planTitle;
+    }
     if (titles.length) state.outline = titles;
     return { titles, total };
   };
   const publishProgressiveDeck = (focusSlideNumber = 0) => {
-    if (!progressiveSlides.size) return;
+    if (!progressiveSlides.size || completed || isDeckEpochStale(runEpoch)) return;
     const plan = progressivePlan || {};
     const total = Number(state.generation.slideTarget) || (Array.isArray(plan.outline) ? plan.outline.length : 0) || progressiveSlides.size;
     const knownSlides = [...progressiveSlides.entries()].sort((a, b) => a[0] - b[0]).map(([number, slideHtml2]) => ({
@@ -39441,6 +39550,7 @@ async function runCoworkDeckGeneration(operation, instruction, options = {}) {
       const html = await tryReadDeckSlideFile(project, slideNumber, {
         requireComplete: Boolean(existing)
       });
+      if (isDeckEpochStale(runEpoch)) return;
       if (!html) continue;
       if (ingestProgressiveSlide(slideNumber, html)) {
         changed = true;
@@ -39469,6 +39579,7 @@ async function runCoworkDeckGeneration(operation, instruction, options = {}) {
           setStatus(translate("generationRetrying", { attempt, max: maxAttempts }));
           await new Promise((resolve) => setTimeout(resolve, retryDelayMs(lastError, attempt)));
         }
+        if (isDeckEpochStale(runEpoch)) throw new Error("Generation stopped");
         const requestInput = buildDeckRunRequestInput(
           buildBackendRequestBase(operation, instruction),
           {
@@ -39530,6 +39641,8 @@ async function runCoworkDeckGeneration(operation, instruction, options = {}) {
           } : void 0
         }, {
           sessionId: retrySession?.id || void 0,
+          scopeId: state.sessionId || void 0,
+          title: state.title && !isEphemeralDeckTitle(state.title) ? state.title : translate("title"),
           appDataWorkspace: retrySession?.project?.workspaceSubdir,
           deckDir: retrySession?.project?.dir || project?.dir || void 0,
           resultKind: project ? "text" : void 0,
@@ -39539,8 +39652,9 @@ async function runCoworkDeckGeneration(operation, instruction, options = {}) {
           displayText: attempt === 1 ? options.displayText || instruction : translate("generationRetryDisplayText", { attempt, max: maxAttempts })
         });
         retrySession.id = sessionId || retrySession.id;
+        const preserveDedicatedTopicSession = chatHostMode === "sidebar" && Boolean(storedSessionId) && Boolean(retrySession.id) && retrySession.id !== storedSessionId;
         state.agentSession = {
-          id: retrySession.id || "",
+          id: preserveDedicatedTopicSession ? storedSessionId : retrySession.id || "",
           workspaceSubdir: retrySession?.project?.workspaceSubdir || "",
           runId: retrySession?.project?.runId || "",
           skillKey: PPT_DESIGN_SKILL_KEY
@@ -39550,9 +39664,11 @@ async function runCoworkDeckGeneration(operation, instruction, options = {}) {
         await progressivePublishChain.catch(() => {
         });
         const payload = project ? await readDeckFromProjectFiles(project) : null;
+        if (isDeckEpochStale(runEpoch)) throw new Error("Generation stopped");
         if (!payload) throw new Error("PPT Live agent did not produce a readable deck");
         applyDeckPayload(payload, { instruction });
         await saveHistorySnapshot(`agent:${operation}`);
+        if (isDeckEpochStale(runEpoch)) throw new Error("Generation stopped");
         addGenerationEvent({ title: translate("processEventDone"), detail: "", kind: "done" });
         setGenerationStep("verify", "done", translate("generationCompiled"));
         finishGenerationUi(translate("deckReady"));
@@ -39561,6 +39677,11 @@ async function runCoworkDeckGeneration(operation, instruction, options = {}) {
         await persist(true);
         break;
       } catch (error2) {
+        if (isDeckEpochStale(runEpoch)) throw new Error("Generation stopped");
+        if (isStoppedBackendError(error2)) {
+          await stopAllBackendRuns();
+          throw error2;
+        }
         lastError = error2;
         if (error2?.diagnostic) projectContractDiagnostic = error2.diagnostic;
         if (isUnknownSessionBackendError(error2)) retrySession.id = null;
@@ -39814,10 +39935,10 @@ function compactText(value, limit = 180) {
   if (!text2) return "";
   return text2.length > limit ? `${text2.slice(0, limit - 1)}...` : text2;
 }
-function trackBackendRun(sessionId, turnId) {
+function trackBackendRun(sessionId, turnId, stopWaiting) {
   if (!sessionId || !turnId) return;
   const exists = backendRuns.some((run) => run.sessionId === sessionId && run.turnId === turnId);
-  if (!exists) backendRuns.push({ sessionId, turnId });
+  if (!exists) backendRuns.push({ sessionId, turnId, stopWaiting });
 }
 function untrackBackendRun(sessionId, turnId) {
   backendRuns = backendRuns.filter((run) => !(run.sessionId === sessionId && run.turnId === turnId));
@@ -39828,6 +39949,7 @@ function isDeckEpochStale(epoch) {
 async function cancelTrackedBackendRuns() {
   const runs = [...backendRuns];
   backendRuns = [];
+  for (const run of runs) run.stopWaiting();
   if (!runs.length || !runtime().backend?.cancel) return;
   await Promise.all(runs.map(async (run) => {
     try {
@@ -39841,20 +39963,22 @@ async function cancelTrackedBackendRuns() {
     }
   }));
 }
-async function stopAllBackendRuns(fromTimeout = false, options = {}) {
-  const hadRuns = backendRuns.length > 0;
-  deckEpoch += 1;
+async function stopAllBackendRuns(fromTimeout = false) {
+  const stopEpoch = ++deckEpoch;
   await cancelTrackedBackendRuns();
+  if (isDeckEpochStale(stopEpoch)) return;
   state.generation.active = false;
-  state.generation.steps = state.generation.steps.map((step) => step.status === "running" ? { ...step, status: "error" } : step);
-  if (!options.silent && hadRuns) {
-    setStatus(fromTimeout ? translate("generationTimedOut") : translate("generationStopped"));
-    addGenerationEvent(fromTimeout ? translate("generationTimedOut") : translate("generationStopped"));
+  state.generation.current = "idle";
+  state.generation.steps = state.generation.steps.map((step) => ({ ...step, status: "pending" }));
+  if (!state.slides.length && state.title === translate("agentWorkingTitle")) {
+    state.title = state.outline[0] || translate("blankDeckTitle");
   }
+  const message = fromTimeout ? translate("generationTimedOut") : translate("generationStopped");
+  setStatus(message);
+  addGenerationEvent(message);
   setBusy(false);
-  renderGeneration(state);
-  renderGenerationOverlay(state);
-  if (!options.silent) await persist(true);
+  rerender();
+  await persist(true);
 }
 async function stopBackendRun(fromTimeout = false) {
   await stopAllBackendRuns(fromTimeout);
@@ -40089,7 +40213,18 @@ async function waitForBackendResultOrPersistedText(waitForResult, sessionId, tur
         try {
           const result = await host.backend.turnText(sessionId, turnId);
           const text2 = String(result?.text || "").trim();
-          if (text2) {
+          const hasTerminalStatusField = Boolean(result && typeof result === "object" && "terminalStatus" in result);
+          const terminalStatus = hasTerminalStatusField ? result.terminalStatus : void 0;
+          if (terminalStatus === "cancelled" || terminalStatus === "interrupted") {
+            reject(new Error(`dialog-turn-${terminalStatus}`));
+            return;
+          }
+          if (terminalStatus === "failed") {
+            reject(new Error("dialog-turn-failed"));
+            return;
+          }
+          if (hasTerminalStatusField && terminalStatus !== "completed") {
+          } else if (text2 || terminalStatus === "completed") {
             if (!expectJson) {
               resolve({ answer: text2, thinking: "" });
               return;
@@ -40178,7 +40313,7 @@ function isTimeoutBackendError(error2) {
 }
 function isStoppedBackendError(error2) {
   const message = String(error2 || "");
-  return message.includes("dialog-turn-cancelled") || message.includes("Generation stopped");
+  return message.includes("dialog-turn-cancelled") || message.includes("dialog-turn-interrupted") || message.includes("Generation stopped");
 }
 async function applyAiAction(action, options = {}) {
   const reviseExistingDeck = hasUsableDeckForRevision();
@@ -41202,7 +41337,7 @@ function renderStylePresetOptions() {
 }
 function isNormalSessionChatHost() {
   const chat = runtime().chat;
-  return typeof chat?.open === "function" && typeof chat?.sendMessage === "function";
+  return typeof chat?.bind === "function" && typeof chat?.submitTurn === "function" || typeof chat?.open === "function" && typeof chat?.sendMessage === "function";
 }
 var chatHostMode = "standalone";
 function syncChatHostModeUi(nextMode) {
@@ -41253,7 +41388,17 @@ function syncLocale() {
   rerender();
 }
 function syncComposerClaim() {
-  void runtime().chat?.claimComposer?.({
+  const host = runtime();
+  if (typeof host.chat?.bind === "function") {
+    if (deckSessionInitialization) return;
+    const project = currentDeckProject();
+    const persistedId = String(state.agentSession?.id || "").trim();
+    void host.chat.bind(buildChatBindPayload(project, persistedId))?.catch?.((error2) => {
+      runtime().log?.warn?.("PPT Live could not refresh the chat binding", { error: String(error2) });
+    });
+    return;
+  }
+  void host.chat?.claimComposer?.({
     composer: {
       placeholder: translate("bubblePlaceholder")
     },
@@ -41293,14 +41438,40 @@ bindEvents();
 observeThumbPreviews();
 runtime().onLocaleChange?.(() => syncLocale());
 runtime().chat?.onHostModeChange?.((mode) => syncChatHostModeUi(mode));
+runtime().chat?.onSessionBound?.((payload) => {
+  const boundSessionId = String(payload?.sessionId || "").trim();
+  if (!boundSessionId || boundSessionId === "normal-session") return;
+  const boundScopeId = String(payload?.scopeId || "").trim();
+  if (boundScopeId && boundScopeId !== String(state.sessionId || "")) return;
+  if (state.agentSession?.id === boundSessionId) return;
+  const project = currentDeckProject() || newDeckProject();
+  state.agentSession = {
+    id: boundSessionId,
+    workspaceSubdir: project.workspaceSubdir,
+    runId: project.runId,
+    skillKey: PPT_DESIGN_SKILL_KEY
+  };
+  void persist(true);
+});
+runtime().chat?.onOpenScope?.((payload) => {
+  const targetScopeId = String(payload?.scopeId || "").trim();
+  if (!targetScopeId || targetScopeId === String(state.sessionId || "")) return;
+  if (historyItems.some((entry) => entry.id === targetScopeId)) {
+    void restoreHistory(targetScopeId);
+  }
+});
 runtime().chat?.onUserMessage?.((payload) => {
   const text2 = String(payload?.text || "").trim();
   if (!text2) return;
   const displayText = String(payload?.displayText || "").trim() || text2;
-  const isV2Chat = typeof runtime().chat?.open === "function" && typeof runtime().chat?.sendMessage === "function";
+  const chat = runtime().chat;
+  const isV2Chat = typeof chat?.bind === "function" && typeof chat?.submitTurn === "function" || typeof chat?.open === "function" && typeof chat?.sendMessage === "function";
   if (topicChangeInFlight || !isV2Chat && payload?.sessionId && payload.sessionId !== state.agentSession?.id) {
     throw new Error(translate("topicSessionChanged"));
   }
-  return submitInstruction(text2, displayText, payload?.imageContexts);
+  const targetSessionId = typeof payload?.sessionId === "string" && payload.sessionId !== "normal-session" ? payload.sessionId.trim() : "";
+  return submitInstruction(text2, displayText, payload?.imageContexts, {
+    sessionId: targetSessionId || void 0
+  });
 });
 init();

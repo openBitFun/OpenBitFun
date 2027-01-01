@@ -141,13 +141,18 @@ impl GlobalConfig {
         use serde_json::to_value;
 
         let mut value = to_value(self)?;
+        // Readers must see an empty catalog after the last local theme is
+        // deleted, even though the on-disk default omits it.
+        if self.appearance.generated_themes.is_empty() {
+            value["appearance"]["generated_themes"] = serde_json::json!([]);
+        }
         let flow_chat = &mut value["app"]["flow_chat"];
         flow_chat["show_permission_mode_control"] =
             self.app.flow_chat.show_permission_mode_control.into();
         flow_chat["send_during_turn"] = to_value(self.app.flow_chat.send_during_turn)?;
         flow_chat["file_link_open_behavior"] =
             to_value(self.app.flow_chat.file_link_open_behavior)?;
-        flow_chat["turn_footer"] = to_value(&self.app.flow_chat.turn_footer)?;
+        flow_chat["turn_footer"] = to_value(self.app.flow_chat.turn_footer)?;
         let ai = &mut value["ai"];
         ai["enable_context_compression_prefetch"] =
             self.ai.enable_context_compression_prefetch.into();
@@ -940,12 +945,16 @@ pub struct NotificationConfig {
     pub enable_startup_tips: bool,
 }
 
-/// Web UI appearance configuration. Rust stores only the selected package id.
+/// Shared appearance preferences. Generated themes store only their source parameters.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceConfig {
     /// Selected appearance/theme ID or `system`.
     pub selection: String,
+    /// Preserve unreadable or newer entries across unrelated settings writes.
+    /// Only validated themes are projected to clients.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generated_themes: Vec<serde_json::Value>,
     /// How wide the conversation column grows, in px (`None`: the UI's
     /// default). Absent from documents that never set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -961,9 +970,150 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             selection: "system".to_string(),
+            generated_themes: Vec::new(),
             content_width: None,
             sidebar_pinned_items: None,
         }
+    }
+}
+
+impl AppearanceConfig {
+    pub fn custom_themes(&self) -> impl Iterator<Item = crate::custom_theme::CustomTheme> + '_ {
+        self.generated_themes
+            .iter()
+            .filter_map(|seed| crate::custom_theme::CustomTheme::generate(seed).ok())
+    }
+
+    pub fn save_custom_theme(&mut self, seed: &serde_json::Value) -> Result<(), String> {
+        let theme = crate::custom_theme::CustomTheme::generate(seed)?;
+        // A refinement replaces only the named theme. Invalid/future records
+        // are never candidates for replacement.
+        if let Some(existing) = self.generated_themes.iter_mut().find(|entry| {
+            crate::custom_theme::CustomTheme::generate(entry)
+                .is_ok_and(|saved| saved.label == theme.label)
+        }) {
+            *existing = seed.clone();
+        } else {
+            self.generated_themes.push(seed.clone());
+        }
+        self.selection = theme.id;
+        Ok(())
+    }
+
+    /// Edit one region without rebuilding the other paint instructions or
+    /// selecting an inactive theme. The content-derived ID changes on edit.
+    pub fn set_theme_media(
+        &mut self,
+        id: &str,
+        region: &str,
+        media: Option<serde_json::Value>,
+    ) -> Result<String, String> {
+        if region == "workspace" {
+            self.set_theme_asset(id, "session", "workspaceMedia", None, media)
+        } else {
+            self.set_theme_asset(id, region, "media", None, media)
+        }
+    }
+
+    pub fn set_theme_icon(
+        &mut self,
+        id: &str,
+        region: &str,
+        name: &str,
+        icon: Option<serde_json::Value>,
+    ) -> Result<String, String> {
+        if !crate::custom_theme::SKIN_ICON_NAMES.contains(&name) {
+            return Err("Unknown skin icon name".into());
+        }
+        self.set_theme_asset(id, region, "icons", Some(name), icon)
+    }
+
+    fn set_theme_asset(
+        &mut self,
+        id: &str,
+        region: &str,
+        field: &str,
+        name: Option<&str>,
+        asset: Option<serde_json::Value>,
+    ) -> Result<String, String> {
+        use crate::custom_theme::CustomTheme;
+        let saved = self
+            .generated_themes
+            .iter_mut()
+            .find(|entry| CustomTheme::generate(entry).is_ok_and(|theme| theme.id == id))
+            .ok_or("Unknown custom theme ID")?;
+        let mut seed = saved.clone();
+        let pane = match region {
+            "session" => &mut seed["skin"],
+            "navigation" | "auxiliary" => &mut seed["skin"][region],
+            _ => return Err("Unknown skin region".into()),
+        };
+        if let Some(asset) = asset {
+            if let Some(name) = name {
+                pane[field][name] = asset;
+            } else {
+                pane[field] = asset;
+            }
+        } else {
+            // A clear on an absent slot must not create an empty pane or
+            // change the ID. Collapse containers emptied by the edit.
+            let Some(pane) = pane.as_object_mut() else {
+                return Ok(id.to_string());
+            };
+            if let Some(name) = name {
+                let Some(entries) = pane
+                    .get_mut(field)
+                    .and_then(serde_json::Value::as_object_mut)
+                else {
+                    return Ok(id.to_string());
+                };
+                if entries.remove(name).is_none() {
+                    return Ok(id.to_string());
+                }
+                if entries.is_empty() {
+                    pane.remove(field);
+                }
+            } else if pane.remove(field).is_none() {
+                return Ok(id.to_string());
+            }
+            if pane.is_empty() && region != "session" {
+                seed["skin"].as_object_mut().unwrap().remove(region);
+            }
+            if seed["skin"].as_object().is_some_and(|skin| skin.is_empty()) {
+                seed.as_object_mut().unwrap().remove("skin");
+            }
+        }
+        let updated = CustomTheme::generate(&seed)?;
+        *saved = seed;
+        if self.selection == id {
+            self.selection = updated.id.clone();
+        }
+        Ok(updated.id)
+    }
+
+    /// Delete only a validated theme whose current ID matches the request.
+    /// A refinement changes the ID, so a stale request cannot remove it.
+    pub fn delete_custom_theme(&mut self, id: &str) -> Result<(), String> {
+        let mut fallback = None;
+        self.generated_themes.retain(|seed| {
+            let Ok(theme) = crate::custom_theme::CustomTheme::generate(seed) else {
+                return true;
+            };
+            if theme.id != id {
+                return true;
+            }
+            fallback = Some(if theme.is_light {
+                "openbitfun-light"
+            } else {
+                "openbitfun-dark"
+            });
+            false
+        });
+        let fallback = fallback.ok_or("Unknown custom theme ID")?;
+        if self.selection == id {
+            self.selection = fallback.into();
+        }
+        Ok(())
     }
 }
 
@@ -1137,12 +1287,12 @@ impl DefaultModelsConfig {
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Option<String> {
         match model_ref {
-            "primary" => self.primary.as_deref().and_then(|value| resolve(value)),
+            "primary" => self.primary.as_deref().and_then(&resolve),
             "fast" => self
                 .fast
                 .as_deref()
-                .and_then(|value| resolve(value))
-                .or_else(|| self.primary.as_deref().and_then(|value| resolve(value))),
+                .and_then(&resolve)
+                .or_else(|| self.primary.as_deref().and_then(&resolve)),
             _ => resolve(model_ref),
         }
     }
@@ -3536,8 +3686,10 @@ mod tests {
         let legacy_payload = serde_json::json!({"type":"subscription","provider":"codex"});
         let legacy: AuthConfig = serde_json::from_value(legacy_payload.clone()).unwrap();
         assert_eq!(serde_json::to_value(&legacy).unwrap(), legacy_payload);
-        let mut model = AIModelConfig::default();
-        model.auth = legacy;
+        let mut model = AIModelConfig {
+            auth: legacy,
+            ..AIModelConfig::default()
+        };
         let before = super::model_runtime_binding_fingerprint(&model);
         let legacy_model_payload = serde_json::to_value(&model).unwrap();
         assert!(legacy_model_payload["auth"].get("account_id").is_none());

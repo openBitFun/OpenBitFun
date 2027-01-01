@@ -50,11 +50,34 @@ import {
 } from "../shared/workspaceUtils";
 import { canUseLocalFileActions, openFileExternally, revealFileInManager } from "../fileOpenAction";
 import {
+  closeExplorerRows,
+  compactFolders,
+  compactFoldersUnsupported,
+  explorerRowOf,
+  explorerTreeItems,
+  foldersOfRow,
+  loadExplorerPreferences,
+  openExplorerRow,
+  refreshExplorer,
+  searchFileCount,
+  searchRows,
+  searchTreeNote,
+  searchView,
+  setCompactFolders,
+  setSearchView,
+  toggleSearchRow,
+  watchDirectoryChains,
+  watchSearchTree,
+  type SearchRow,
+} from "../explorerStore";
+import { FileOutline } from "./FileOutline";
+import { createFoldingTools } from "../ui/foldingTools";
+import { createStickyTreeRows } from "../ui/stickyTreeRows";
+import {
   activeFileEditorOptions,
   activeFileEditorConfig,
   beginEditFile,
   cancelCloseTab,
-  cancelDelete,
   cancelEdit,
   cancelEditFile,
   cancelEncodingSave,
@@ -66,7 +89,6 @@ import {
   closeTab,
   commitEdit,
   confirmingCloseTab,
-  confirmingDelete,
   confirmingEncodingSave,
   dirChildren,
   dirnameOf,
@@ -87,6 +109,7 @@ import {
   previewKindOf,
   joinPath,
   keepDraftOverDisk,
+  knownDirectoryPaths,
   loadRoot,
   openDiffReview,
   openFile,
@@ -108,7 +131,6 @@ import {
   reopenWithEncoding,
   removeSelected,
   requestCloseTab,
-  requestDelete,
   retryFileWatch,
   revealPath,
   downloadWorkspaceFile,
@@ -130,13 +152,13 @@ import {
   saveOpenPdfReviews,
   searchMode,
   searchFoundNothing,
+  fileSearchError,
   searchQuery,
   searchResults,
   selectedPath,
   setActiveFileEditorOptions,
   type FileEditorOptions,
   setEditingContent,
-  setExpanded,
   startCreate,
   startRename,
 } from "../fileStore";
@@ -172,6 +194,7 @@ import {
   compactLayout,
   componentAppearance,
   componentWorkbenchAppearance,
+  controlHeight,
   elevationShadow,
   fontMono,
   layout,
@@ -182,6 +205,7 @@ import {
   textSize,
   textStyle,
   touchSlop,
+  uiFontScale,
   uiFontWeight,
 } from "../theme";
 import { deviceException, stateColor } from "../ui/fleet";
@@ -231,7 +255,6 @@ import {
   EmptyStateCard,
   focusRingStyle,
   IconButton,
-  InlineConfirmBar,
   InputBox,
   SegmentedTabs,
   SplitHandle,
@@ -248,6 +271,7 @@ import {
   StackBackButton,
   WORKBENCH_TOUCH_MIN,
 } from "../ui/workbenchLayout";
+import { paneSelectionFill, paneSelectionText, toolRowStyle } from "../ui/skinStyle";
 import { createContextMenuTrigger, touchAwareHoverStyle } from "../ui/touchInteraction";
 
 /** A directory that has not been read yet needs one row so that it can expand. */
@@ -648,37 +672,18 @@ function hasChangedDescendant(dirPath: string): boolean {
   return changedAncestors().has(dirPath) || changedAncestors().has(normalized);
 }
 
-const treeItems = computed<TreeItem[]>(() => {
-  const children = dirChildren();
-  const build = (directory: string): TreeItem[] =>
-    (children[directory] ?? []).map(entry => {
-      const item: TreeItem = { id: entry.path, label: basename(entry.path) || entry.path };
-      if (entry.isDirectory) {
-        const loaded = children[entry.path];
-        item.expandable = true;
-        item.children = loaded
-          ? build(entry.path)
-          : [{ id: `${entry.path}${PLACEHOLDER_SUFFIX}`, label: tr("common.loading"), disabled: true }];
-      }
-      return item;
-    });
-  return build(activeWorkspaceRoot());
+const treeItems = computed<TreeItem[]>(() => explorerTreeItems(directory => (
+  { id: `${directory}${PLACEHOLDER_SUFFIX}`, label: tr("common.loading"), disabled: true }
+)));
+
+/** The row the selection is on: a folder may share its row with others. */
+const selectedRow = computed(() => {
+  const path = selectedPath();
+  return path === null ? null : explorerRowOf(path);
 });
 
 /** The expanded directories as a set: tree rows ask once each, per render. */
 const expandedDirSet = computed(() => new Set(expandedDirs()));
-
-/** Every directory the tree knows about, so selecting one never reads it as a file. */
-const knownDirectoryPaths = computed(() => {
-  const directories = new Set<string>();
-  const visit = (entries: ReadonlyArray<{ path: string; isDirectory: boolean }>) => {
-    for (const entry of entries) {
-      if (entry.isDirectory) directories.add(entry.path);
-    }
-  };
-  for (const entries of Object.values(dirChildren())) visit(entries);
-  return directories;
-});
 
 async function copyText(text: string): Promise<void> {
   try {
@@ -913,12 +918,64 @@ function fileMenuItems(target: string | null = selectedPath()): DropdownMenuItem
       disabled: !hasSelection,
       accessibilityLabel: "Delete",
       onSelect: () => {
-        if (target) selectedPath.set(target);
-        void removeSelected(target ?? selectedPath() ?? undefined);
+        if (!target) return;
+        selectedPath.set(target);
+        void removeSelected(target);
       },
     },
   );
   return items;
+}
+
+interface ExplorerTool {
+  id: string;
+  icon: IconName;
+  label: string;
+  testLabel: string;
+  disabled?: boolean;
+  /** The menu has it anyway. */
+  inMenu?: boolean;
+  run: () => void;
+}
+
+/** The explorer's toolbar. The last ones are the first to go into its menu. */
+function explorerTools(): ExplorerTool[] {
+  return [
+    { id: "new-file", icon: "plus", label: tr("files.newFile"), testLabel: "file-quick-new", inMenu: true, run: () => startCreate("file") },
+    { id: "new-folder", icon: "folder-plus", label: tr("files.newFolder"), testLabel: "folder-quick-new", inMenu: true, run: () => startCreate("directory") },
+    { id: "refresh", icon: "refresh", label: tr("files.refreshExplorer"), testLabel: "Refresh", run: () => void refreshExplorer() },
+    {
+      id: "collapse", icon: "chevron-up", label: tr("files.collapseFolders"), testLabel: "explorer-collapse-all",
+      disabled: expandedDirs().length === 0, run: () => expandedDirs.set([]),
+    },
+    {
+      id: "locate", icon: "target", label: tr("files.locateInTree"), testLabel: "explorer-locate",
+      disabled: !openFile(), run: () => { const file = openFile(); if (file) void locateInFileTree(file.path); },
+    },
+  ];
+}
+
+/** The explorer's own menu: the tools without room in the toolbar, the actions on the selection, then how the tree is drawn. */
+function explorerMenuItems(tools: readonly ExplorerTool[]): DropdownMenuItem[] {
+  const unsupported = compactFoldersUnsupported();
+  return [
+    ...tools.map(tool => ({
+      id: `tool-${tool.id}`, label: tool.label, icon: tool.icon, disabled: tool.disabled,
+      accessibilityLabel: `folded-${tool.testLabel}`, onSelect: tool.run,
+    })),
+    ...(tools.length > 0 ? [{ id: "sep-tools", label: "", separator: true }] : []),
+    ...fileMenuItems(),
+    { id: "sep-view", label: "", separator: true },
+    {
+      id: "compact-folders",
+      label: tr(unsupported ? "files.compactFoldersHostOutdated"
+        : compactFolders() ? "files.expandFolderChains" : "files.compactFolders"),
+      icon: "folder",
+      disabled: unsupported,
+      accessibilityLabel: "toggle-compact-folders",
+      onSelect: () => setCompactFolders(!compactFolders()),
+    },
+  ];
 }
 
 function relativeDisplayPath(filePath: string, rootPath: string): string {
@@ -1032,6 +1089,9 @@ function PendingEditBar() {
               if (event.key === "Escape") cancelEdit();
             }}
           />
+          <If when={edit().error && edit().value === editValue()}>
+            <Text style={textStyle("caption", { color: palette().danger })}>{edit().error}</Text>
+          </If>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
             <Button
               label={tr("common.save")}
@@ -1224,43 +1284,18 @@ function ChangedFileRow(props: { path: string }) {
   );
 }
 
-interface SearchRow {
-  key: string;
-  hit: SearchHit;
-  /** A file header opens its first match. Only content searches show a count. */
-  header: boolean;
-  count?: number;
-}
-
-/** One native cell per header or match, even if all hits are in one file. */
-const searchRows = computed(() => {
-  const groups = new Map<string, SearchHit[]>();
-  for (const hit of searchResults()) {
-    const list = groups.get(hit.path);
-    if (list) list.push(hit);
-    else groups.set(hit.path, [hit]);
-  }
-  const rows: SearchRow[] = [];
-  for (const [path, hits] of groups) {
-    const header: SearchRow = { key: `file:${path}`, hit: hits[0]!, header: true };
-    rows.push(header);
-    const firstMatch = rows.length;
-    for (const hit of hits) {
-      if (hit.line !== undefined) rows.push({ key: `line:${hit.line}:${path}`, hit, header: false });
-    }
-    if (rows.length > firstMatch) header.count = hits.length;
-  }
-  return { rows, fileCount: groups.size };
-});
+/** Past a few levels the indent stops growing, so previews keep their room. */
+const searchIndent = (depth: number) => space.sm + Math.min(depth, MAX_GUIDE_DEPTH) * space.md;
 
 /** One match line: the text before it, the match highlighted, the text after it. */
-function SearchMatchRow(props: { hit: SearchHit; onOpen: () => void }) {
+function SearchMatchRow(props: { hit: SearchHit; depth: number; onOpen: () => void }) {
   const style = () => ({
     ...textStyle("mono"),
   });
   return (
     <DesignSystemProvider appearance={componentWorkbenchAppearance()}>
       <ActionItem layout="indented-row" touch={compactLayout()}
+        style={{ paddingLeft: searchIndent(props.depth) }}
         label={`search-hit-${props.hit.name}:${props.hit.line ?? 0}`} onPress={props.onOpen}>
         <Text
           style={{
@@ -1291,7 +1326,84 @@ function SearchMatchRow(props: { hit: SearchHit; onOpen: () => void }) {
   );
 }
 
-function SearchResults(props: { compact?: boolean; onOpenDetail: () => void }) {
+/** A folder, which folds, or a file, which opens at its first match and folds by its chevron. */
+function SearchGroupRow(props: { row: SearchRow; onPress: () => void }) {
+  const directory = () => props.row.kind === "directory";
+  return (
+    <View
+      role="button"
+      accessibilityLabel={`search-${props.row.kind}-${props.row.label}`}
+      accessibilityState={props.row.folder ? { expanded: !props.row.folded } : undefined}
+      tooltip={<TooltipBubble text={relativeDisplayPath(props.row.path, activeWorkspaceRoot())} />}
+      onPress={() => props.onPress()}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: space.xs,
+        minHeight: compactLayout() ? WORKBENCH_TOUCH_MIN : 28,
+        paddingLeft: searchIndent(props.row.depth) - space.xs,
+        paddingRight: space.sm,
+        borderRadius: radii.md,
+        borderCurve: "continuous",
+        cursor: "pointer",
+        userSelect: "none",
+        ...paintTransition(MOTION_DURATION.fast),
+      }}
+      hoverStyle={{ backgroundColor: palette().panelHover }}
+      focusVisibleStyle={focusRingStyle()}
+    >
+      <View style={{ width: 14, alignItems: "center", flexShrink: 0 }}>
+        <If when={props.row.folder}>
+          <View
+            role="button"
+            accessibilityLabel={`search-fold-${props.row.label}`}
+            hitSlop={space.xs}
+            onPress={() => toggleSearchRow(props.row.key)}
+            style={rotatingChevronStyle(!props.row.folded)}
+          >
+            <Icon name="chevron-right" size={12} color={palette().textMuted} />
+          </View>
+        </If>
+      </View>
+      <Icon
+        name={fileIconForPath(props.row.path, directory(), !props.row.folded)}
+        size={14}
+        color={fileIconColor(props.row.path, directory(), false)}
+      />
+      <Text
+        style={{
+          ...textStyle("label", { color: directory() ? palette().textSecondary : palette().text }),
+          fontWeight: uiFontWeight("500"),
+          flexShrink: 1,
+          minWidth: 0,
+          numberOfLines: 1,
+          textOverflow: "ellipsis-middle",
+        }}
+      >
+        {props.row.label}
+      </Text>
+      <Text
+        style={{
+          flex: 1,
+          minWidth: 0,
+          ...textStyle("caption", { color: palette().textMuted }),
+          numberOfLines: 1,
+          textOverflow: "ellipsis-start",
+        }}
+      >
+        {(searchView() === "list" || searchTreeNote()) && !directory() ? parentHintOf(props.row.path, activeWorkspaceRoot()) : ""}
+      </Text>
+      <If when={props.row.count !== undefined}>
+        <Text style={{ ...textStyle("caption", { color: palette().textMuted, tabular: true }), flexShrink: 0 }}>
+          {formatCount(props.row.count ?? 0)}
+        </Text>
+      </If>
+    </View>
+  );
+}
+
+function SearchResults(props: { compact?: boolean; short?: boolean; onOpenDetail: () => void }) {
+  watchSearchTree();
   async function openHit(hit: SearchHit): Promise<void> {
     pendingRevealLine.set(null);
     const scope = editorSelectionKey("");
@@ -1304,6 +1416,7 @@ function SearchResults(props: { compact?: boolean; onOpenDetail: () => void }) {
   return (
     <View
       style={{
+        flex: props.short ? 1 : undefined, minHeight: 0,
         borderBottomWidth: 1,
         borderColor: palette().borderSubtle,
       }}
@@ -1333,13 +1446,21 @@ function SearchResults(props: { compact?: boolean; onOpenDetail: () => void }) {
             : searchMode() === "content"
               ? tr("files.searchSummary", {
                   matches: formatPlural(searchResults().length, "format.matchOne", "format.matchOther"),
-                  files: formatCount(searchRows().fileCount),
+                  files: formatCount(searchFileCount()),
                 })
               : formatPlural(searchResults().length, "format.matchOne", "format.matchOther")}
         </Text>
         <If when={searchRunning()}>
           <Spinner size={12} />
         </If>
+        <IconButton
+          icon={searchView() === "tree" ? "list" : "folder"}
+          size={compactLayout() ? "md" : "xs"}
+          iconSize={compactLayout() ? undefined : 12}
+          tooltip={searchTreeNote() || tr(searchView() === "tree" ? "files.searchAsList" : "files.searchAsTree")}
+          accessibilityLabel={searchView() === "tree" ? "search-view-list" : "search-view-tree"}
+          onPress={() => setSearchView(searchView() === "tree" ? "list" : "tree")}
+        />
         <IconButton
           icon="close"
           size="xs"
@@ -1349,70 +1470,21 @@ function SearchResults(props: { compact?: boolean; onOpenDetail: () => void }) {
           onPress={clearFileSearchResults}
         />
       </View>
-      <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ maxHeight: props.compact ? 160 : 280, minHeight: 0 }}>
+      <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel
+        style={{ flex: props.short ? 1 : undefined, maxHeight: props.short ? undefined : props.compact ? 160 : 280, minHeight: 0 }}>
         <View style={{ paddingHorizontal: space.xs, paddingBottom: space.xs, paddingTop: 2, gap: 2 }}>
-          <List<SearchRow> viewport="parent" each={searchRows().rows} keyExtractor={row => row.key}
+          <List<SearchRow> viewport="parent" testID="file-search-results" each={searchRows()} keyExtractor={row => row.key}
             estimatedItemSize={compactLayout() ? WORKBENCH_TOUCH_MIN : layout.navItemHeight}
             contentStyle={{ gap: space.hair }}>
             {row => (
-              <If when={row().header} else={<SearchMatchRow hit={row().hit} onOpen={() => void openHit(row().hit)} />}>
-                <View
-                  role="button"
-                  tooltip={<TooltipBubble text={relativeDisplayPath(row().hit.path, activeWorkspaceRoot())} />}
-                  onPress={() => void openHit(row().hit)}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: space.xs,
-                    minHeight: compactLayout() ? WORKBENCH_TOUCH_MIN : 28,
-                    paddingHorizontal: space.sm,
-                    borderRadius: radii.xs,
-                    cursor: "pointer",
-                    userSelect: "none",
-                    ...paintTransition(MOTION_DURATION.fast),
-                  }}
-                  hoverStyle={{ backgroundColor: palette().panelHover }}
-                  focusVisibleStyle={focusRingStyle()}
-                >
-                  <Icon
-                    name={fileIconForPath(row().hit.path, false, false)}
-                    size={14}
-                    color={fileIconColor(row().hit.path, false, false)}
-                  />
-                  <Text
-                    style={{
-                      ...textStyle("label", { color: palette().text }),
-                      fontWeight: uiFontWeight("500"),
-                      flexShrink: 0,
-                      maxWidth: "60%",
-                      numberOfLines: 1,
-                      textOverflow: "ellipsis-middle",
-                    }}
-                  >
-                    {basename(row().hit.path)}
-                  </Text>
-                  <Text
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      ...textStyle("caption", { color: palette().textMuted }),
-                      numberOfLines: 1,
-                      textOverflow: "ellipsis-start",
-                    }}
-                  >
-                    {parentHintOf(row().hit.path, activeWorkspaceRoot())}
-                  </Text>
-                  <If when={row().count !== undefined}>
-                    <Text
-                      style={{
-                        ...textStyle("caption", { color: palette().textMuted, tabular: true }),
-                        flexShrink: 0,
-                      }}
-                    >
-                      {formatCount(row().count ?? 0)}
-                    </Text>
-                  </If>
-                </View>
+              <If when={row().kind === "match" ? row().hit : undefined} else={
+                <SearchGroupRow row={row()} onPress={() => {
+                  const { hit, key } = row();
+                  if (hit) void openHit(hit);
+                  else toggleSearchRow(key);
+                }} />
+              }>
+                {hit => <SearchMatchRow hit={hit()} depth={row().depth} onOpen={() => void openHit(hit())} />}
               </If>
             )}
           </List>
@@ -1434,11 +1506,15 @@ function explorerDropTarget(directory: () => string, hovered: Signal<string | nu
   };
 }
 
+const explorerRowHeight = () => compactLayout() ? WORKBENCH_TOUCH_MIN : layout.navItemHeight;
+
 function renderExplorerRow(
   entry: TreeEntry,
   touch: boolean,
   hovered: Signal<string | null>,
   onContext: (path: string, pos: Point) => void,
+  /** A copy of the row pinned to the top of the tree. */
+  pinned = false,
 ) {
   const placeholder = entry.disabled && entry.id.endsWith(PLACEHOLDER_SUFFIX);
   const directory = () => fileImportDirectory(placeholder ? entry.id.slice(0, -PLACEHOLDER_SUFFIX.length) : entry.id);
@@ -1450,7 +1526,8 @@ function renderExplorerRow(
         onFileDragLeave={drop.leave}
         onFileDrop={canImportNativeFiles() ? drop.receive : undefined}
         style={{
-          minHeight: 24,
+          // As high as any row: the pinned folders are found by row height.
+          minHeight: explorerRowHeight(),
           flexDirection: "row",
           alignItems: "center",
           gap: space.xs,
@@ -1469,10 +1546,17 @@ function renderExplorerRow(
 
   const guideLevels = guideLevelsFor(entry.depth);
   const contextTrigger = createContextMenuTrigger(pos => onContext(entry.id, pos));
+  const selected = () => selectedRow() === entry.id && hovered() !== entry.id;
+  const ink = () => paneSelectionText(selected());
+  const changeLetter = () => {
+    const changes = gitChanges();
+    for (const path of foldersOfRow(entry.id)) if (changes[path]) return changes[path].letter;
+    return "";
+  };
 
   return (
     <View
-      accessibilityLabel={`explorer-row-${entry.label}`}
+      accessibilityLabel={`${pinned ? "pinned-row" : "explorer-row"}-${entry.label}`}
       onFileDragEnter={drop.enter}
       onFileDragLeave={drop.leave}
       onFileDrop={canImportNativeFiles() ? drop.receive : undefined}
@@ -1480,7 +1564,7 @@ function renderExplorerRow(
       onLongPress={contextTrigger.onLongPress}
       style={{
         position: "relative",
-        minHeight: touch ? WORKBENCH_TOUCH_MIN : layout.navItemHeight,
+        minHeight: explorerRowHeight(),
         flexDirection: "row",
         alignItems: "center",
         gap: space.xs,
@@ -1490,16 +1574,17 @@ function renderExplorerRow(
         borderRadius: radii.md,
         borderCurve: "continuous",
         backgroundColor: hovered() === entry.id ? palette().accentSoft
-          : selectedPath() === entry.id ? palette().panelHover : "transparent",
+          : selectedRow() === entry.id ? palette().panelHover : "transparent",
+        ...toolRowStyle(selected()),
         cursor: entry.disabled ? "default" : "pointer",
         userSelect: "none",
         ...paintTransition(MOTION_DURATION.fast),
       }}
       hoverStyle={touchAwareHoverStyle({
-        backgroundColor: hovered() === entry.id ? palette().accentSoft
-          : selectedPath() === entry.id ? palette().panelHover : palette().surfaceSubtle,
+        backgroundColor: paneSelectionFill(selected()) ?? (hovered() === entry.id ? palette().accentSoft
+          : selectedRow() === entry.id ? palette().panelHover : palette().surfaceSubtle),
       })}
-      activeStyle={{ backgroundColor: palette().panelHover }}
+      activeStyle={{ backgroundColor: paneSelectionFill(selected()) ?? palette().panelHover }}
     >
       <If when={guideLevels.length > 0}>
         <Each of={guideLevels} key={level => level}>
@@ -1532,7 +1617,7 @@ function renderExplorerRow(
             <Icon
               name="chevron-right"
               size={12}
-              color={selectedPath() === entry.id ? palette().accent : palette().textMuted}
+              color={ink() ?? (selectedRow() === entry.id ? palette().accent : palette().textMuted)}
             />
           </View>
         </If>
@@ -1544,10 +1629,10 @@ function renderExplorerRow(
           expandedDirSet().has(entry.id),
         )}
         size={14}
-        color={fileIconColor(
+        color={ink() ?? fileIconColor(
           entry.id,
           entry.folder || knownDirectoryPaths().has(entry.id),
-          selectedPath() === entry.id,
+          selectedRow() === entry.id,
         )}
       />
       <Text
@@ -1556,8 +1641,8 @@ function renderExplorerRow(
           minWidth: 0,
           ...textStyle("label", {
             color:
-              selectedPath() === entry.id
-                ? palette().text
+              selectedRow() === entry.id
+                ? ink() ?? palette().text
                 : entry.disabled
                   ? palette().textMuted
                   : entry.folder || knownDirectoryPaths().has(entry.id)
@@ -1565,7 +1650,7 @@ function renderExplorerRow(
                     : palette().textSecondary,
           }),
           fontWeight:
-            uiFontWeight(selectedPath() === entry.id
+            uiFontWeight(selectedRow() === entry.id
               ? "600"
               : entry.folder || knownDirectoryPaths().has(entry.id)
                 ? "500"
@@ -1576,7 +1661,7 @@ function renderExplorerRow(
       >
         {entry.label}
       </Text>
-      <If when={gitChanges()[entry.id]?.letter ?? ""}>
+      <If when={changeLetter()}>
         {letter => (
           <View
             style={{
@@ -1588,7 +1673,7 @@ function renderExplorerRow(
           >
             <Text
               style={{
-                ...textStyle("mono", { color: decorationColor(letter()) }),
+                ...textStyle("mono", { color: ink() ?? decorationColor(letter()) }),
                 fontWeight: "600",
               }}
             >
@@ -1600,7 +1685,7 @@ function renderExplorerRow(
       <If
         when={
           (entry.folder || knownDirectoryPaths().has(entry.id)) &&
-          !gitChanges()[entry.id] &&
+          !changeLetter() &&
           hasChangedDescendant(entry.id)
         }
       >
@@ -1609,7 +1694,7 @@ function renderExplorerRow(
             width: 4,
             height: 4,
             borderRadius: radii.pill,
-            backgroundColor: palette().textMuted,
+            backgroundColor: ink() ?? palette().textMuted,
             flexShrink: 0,
           }}
         />
@@ -1621,6 +1706,7 @@ function renderExplorerRow(
           boxSize={28}
           iconSize={14}
           accessibilityLabel={`explorer-row-more-${entry.label}`}
+          iconColor={ink()}
           onPress={() => onContext(entry.id, { x: 0, y: 0 })}
         />
       </If>
@@ -1628,8 +1714,14 @@ function renderExplorerRow(
   );
 }
 
+/** Room the explorer's title and count keep in its toolbar, at the default text size. */
+const EXPLORER_TITLE_ROOM = 104;
+const EXPLORER_NOTE_ROOM = 64;
+
 function FileTree(props: {
   compact?: boolean;
+  short?: boolean;
+  inlineTools?: boolean;
   width: number;
   stacked?: boolean;
   onOpenDetail: () => void;
@@ -1674,6 +1766,43 @@ function FileTree(props: {
     treeContextOpen.set(true);
   });
 
+  void loadExplorerPreferences();
+  watchDirectoryChains();
+  const explorerHeight = signal(0);
+  const toolbarWidth = signal(0);
+  const folding = createFoldingTools({
+    ids: () => explorerTools().map(tool => tool.id),
+    gap: () => space.hair,
+    // The name of the panel and its count stay readable.
+    room: () => toolbarWidth() > 0
+      ? Math.max(1, toolbarWidth() - Math.round(EXPLORER_TITLE_ROOM * uiFontScale())
+        - (fileWatchState().kind === "unsupported" ? EXPLORER_NOTE_ROOM : 0)) : 0,
+    moreWidth: () => compactLayout() ? controlHeight.md : controlHeight.xs,
+    moreAlways: true,
+    align: "end",
+  });
+  const openRowMenu = (path: string, pos: Point) => {
+    rowContextHandled = true;
+    treeContextTarget.set(path);
+    treeContextPos.set(pos);
+    treeContextOpen.set(true);
+  };
+  const sticky = createStickyTreeRows({
+    items: treeItems,
+    expanded: expandedDirSet,
+    rowHeight: explorerRowHeight,
+    inset: () => space.sm,
+    background: () => palette().canvas,
+    renderRow: entry => renderExplorerRow(entry, compactLayout(), hoveredDirectory, openRowMenu, true),
+  });
+  // The keys may move the selection to a row the pinned folders cover.
+  effect(() => {
+    const row = selectedRow();
+    if (!row) return;
+    const frame = requestAnimationFrame(() => sticky.uncover(row));
+    cleanup(() => cancelAnimationFrame(frame));
+  });
+
   // "Locate in file tree": scroll to the row once the tree is mounted and shows it.
   effect(() => {
     const target = treeLocateRequest();
@@ -1683,7 +1812,9 @@ function FileTree(props: {
       if (treeLocateRequest() !== target || !treeRef) return;
       treeLocateRequest.set(null);
       try {
-        treeRef.revealItem(target);
+        const row = explorerRowOf(target);
+        treeRef.revealItem(row);
+        requestAnimationFrame(() => sticky.uncover(row));
       } catch {
         // The row may have gone with a workspace switch.
       }
@@ -1702,6 +1833,7 @@ function FileTree(props: {
   };
   return (
     <View
+      onLayout={event => explorerHeight.set(event.bounds.size.height)}
       style={{
         width: props.stacked ? "100%" : props.width,
         minWidth: 0,
@@ -1710,96 +1842,98 @@ function FileTree(props: {
         flexShrink: props.stacked ? 1 : 0,
         overflow: "hidden",
         flexDirection: "column",
-        backgroundColor: palette().canvas,
       }}
     >
       <View style={{ paddingHorizontal: space.md, paddingBottom: compactLayout() ? space.xs : space.sm, gap: compactLayout() ? 0 : space.xs }}>
-        <View style={{ ...toolBarStyle(), paddingHorizontal: 0 }}>
-          <Text
-            style={{
-              ...textStyle("label"),
-              fontWeight: uiFontWeight("600"), flexShrink: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis",
-            }}
-          >
-            {tr("files.explorer")}
-          </Text>
-          <Text
-            style={{
-              ...textStyle("caption", { color: palette().textMuted, tabular: true }),
-              flexShrink: 0,
-            }}
-          >
-            {formatCount(treeItems().length)}
-          </Text>
-          <View style={{ flex: 1, minWidth: 0 }} />
-          <If when={fileWatchState().kind === "unsupported"}>
-            <View
-              accessibilityLabel="file-watch-unsupported"
-              tooltip={<TooltipBubble text={tr("files.watchUnsupportedHint")} />}
-              style={{ flexShrink: 1, minWidth: 0 }}
+        <View style={{ flexDirection: props.inlineTools ? "row" : "column", gap: props.inlineTools ? space.md : 0 }}>
+          <View style={{ ...toolBarStyle(), paddingHorizontal: 0, minWidth: 0, flexShrink: 1 }}
+            onLayout={event => toolbarWidth.set(event.bounds.size.width)}>
+            <Text
+              style={{
+                ...textStyle("label"),
+                fontWeight: uiFontWeight("600"), flexShrink: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis",
+              }}
             >
-              <Text
-                style={{
-                  ...textStyle("caption", { color: palette().warning }),
-                  numberOfLines: 1,
-                  textOverflow: "ellipsis",
-                }}
+              {tr("files.explorer")}
+            </Text>
+            <Text
+              style={{
+                ...textStyle("caption", { color: palette().textMuted, tabular: true }),
+                flexShrink: 0,
+              }}
+            >
+              {formatCount(treeItems().length)}
+            </Text>
+            <View style={{ flex: 1, minWidth: 0 }} />
+            <If when={fileWatchState().kind === "unsupported"}>
+              <View
+                accessibilityLabel="file-watch-unsupported"
+                tooltip={<TooltipBubble text={tr("files.watchUnsupportedHint")} />}
+                style={{ flexShrink: 1, minWidth: 0 }}
               >
-                {tr("files.watchUnsupported")}
-              </Text>
-            </View>
-          </If>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
-            <IconButton
-              icon="plus"
-              size={compactLayout() ? "md" : "xs"}
-              iconSize={compactLayout() ? undefined : 12}
-              tooltip={tr("files.newFile")}
-              accessibilityLabel="file-quick-new"
-              onPress={() => startCreate("file")}
-            />
-            <IconButton
-              icon="refresh"
-              size={compactLayout() ? "md" : "xs"}
-              iconSize={compactLayout() ? undefined : 12}
-              tooltip={tr("files.refreshExplorer")}
-              accessibilityLabel="Refresh"
-              onPress={() => void refreshDirectory(activeWorkspaceRoot())}
-            />
-            <View ref={el => fileActionsAnchor.set(el)} style={{ flexShrink: 0 }}>
-              <IconButton
-                icon="more"
-                size={compactLayout() ? "md" : "xs"}
-                iconSize={compactLayout() ? undefined : 12}
-                active={fileActionsMenuOpen()}
-                tooltip={tr("files.fileActions")}
-                accessibilityLabel="file-actions-menu"
-                onPress={() => fileActionsMenuOpen.set(!fileActionsMenuOpen())}
-              />
+                <Text
+                  style={{
+                    ...textStyle("caption", { color: palette().warning }),
+                    numberOfLines: 1,
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {tr("files.watchUnsupported")}
+                </Text>
+              </View>
+            </If>
+            <View style={{ position: "relative", flexDirection: "row", alignItems: "center", gap: space.hair, flexShrink: 0 }}>
+              <Each of={explorerTools()} key={tool => tool.id}>
+                {tool => (
+                  <View style={folding.itemStyle(tool().id)}
+                    onLayout={event => folding.measure(tool().id, event.bounds.size.width)}>
+                    <IconButton
+                      icon={tool().icon}
+                      size={compactLayout() ? "md" : "xs"}
+                      iconSize={compactLayout() ? undefined : 12}
+                      tooltip={tool().label}
+                      accessibilityLabel={tool().testLabel}
+                      disabled={tool().disabled}
+                      onPress={() => tool().run()}
+                    />
+                  </View>
+                )}
+              </Each>
+              <View ref={el => fileActionsAnchor.set(el)} style={{ flexShrink: 0 }}>
+                <IconButton
+                  icon="more"
+                  size={compactLayout() ? "md" : "xs"}
+                  iconSize={compactLayout() ? undefined : 12}
+                  active={fileActionsMenuOpen()}
+                  tooltip={tr("files.fileActions")}
+                  accessibilityLabel="file-actions-menu"
+                  onPress={() => fileActionsMenuOpen.set(!fileActionsMenuOpen())}
+                />
+              </View>
             </View>
           </View>
-        </View>
 
-        <View style={{ flexDirection: props.stacked ? "row" : "column", flexWrap: props.stacked ? "wrap" : "nowrap",
-          alignItems: props.stacked ? "center" : "stretch", gap: space.sm }}>
-          <InputBox
-            size="sm"
-            leadingIcon="search"
-            clearable={true}
-            clearLabel={tr("common.clearSearch")}
-            value={searchQuery()}
-            placeholder={
-              searchMode() === "content"
-                ? tr("files.searchContentPlaceholder")
-                : tr("files.searchPlaceholder")
-            }
-            accessibilityLabel="file-search"
-            surface="filter"
-            style={{ flex: props.stacked ? 1 : undefined, minWidth: 120 }}
-            onChange={setFileSearchQuery}
-            onSubmit={() => void runFileSearch()}
-          />
-          <InlineSearchModeToggle />
+          <View style={{ flex: props.inlineTools ? 1 : undefined, flexDirection: props.stacked ? "row" : "column", flexWrap: props.stacked ? "wrap" : "nowrap",
+            alignItems: props.stacked ? "center" : "stretch", gap: space.sm }}>
+            <InputBox
+              size="sm"
+              leadingIcon="search"
+              clearable={true}
+              clearLabel={tr("common.clearSearch")}
+              value={searchQuery()}
+              placeholder={
+                searchMode() === "content"
+                  ? tr("files.searchContentPlaceholder")
+                  : tr("files.searchPlaceholder")
+              }
+              accessibilityLabel="file-search"
+              surface="filter"
+              style={{ flex: props.stacked ? 1 : undefined, minWidth: 120 }}
+              onChange={setFileSearchQuery}
+              onSubmit={() => void runFileSearch()}
+            />
+            <InlineSearchModeToggle />
+          </View>
         </View>
         <WorkspaceIndexStatus workspace={activeWorkspace()} deviceId={deviceContext()} />
 
@@ -1846,37 +1980,24 @@ function FileTree(props: {
             action={<Button label={tr("files.watchRetry")} accessibilityLabel="file-watch-retry"
               variant="secondary" size="xs" onPress={() => void retryFileWatch()} />} />
         </If>
-
-        <If when={confirmingDelete()}>
-          {target => (
-            <InlineConfirmBar
-              message={tr("files.deleteConfirm", { name: basename(target()) })}
-              confirmLabel={tr("common.confirmDelete")}
-              cancelLabel={tr("common.cancel")}
-              danger={true}
-              onConfirm={() => void removeSelected()}
-              onCancel={cancelDelete}
-            />
-          )}
-        </If>
       </View>
 
       <DropdownMenu
         open={fileActionsMenuOpen()}
         anchor={fileActionsAnchor()}
         align="end"
-        items={fileMenuItems()}
+        items={explorerMenuItems(explorerTools().filter(tool => !tool.inMenu && folding.folded().includes(tool.id)))}
         onClose={() => fileActionsMenuOpen.set(false)}
       />
 
       <PendingEditBar />
-      <If when={changedPaths().length > 0}>
+      <If when={changedPaths().length > 0 && !(props.short && searchQuery().trim())}>
         <ChangedFiles compact={props.compact} />
       </If>
       <If when={searchResults().length > 0}>
-        <SearchResults compact={props.compact} onOpenDetail={props.onOpenDetail} />
+        <SearchResults compact={props.compact} short={props.short} onOpenDetail={props.onOpenDetail} />
       </If>
-      <If when={searchFoundNothing()}>
+      <If when={searchFoundNothing() || searchRunning() || !!fileSearchError()}>
         <View
           style={{
             flexDirection: "row",
@@ -1889,11 +2010,18 @@ function FileTree(props: {
             borderColor: palette().borderSubtle,
           }}
         >
-          <Text style={{ flex: 1, minWidth: 0, ...textStyle("caption", { color: palette().textMuted }) }}>
-            {tr("files.findNoResults")}
+          <Text style={{ flex: 1, minWidth: 0, ...textStyle("caption", {
+            color: fileSearchError() ? palette().danger : palette().textMuted,
+          }) }}>
+            {fileSearchError() || (searchRunning()
+              ? tr("files.searchPending", { query: searchQuery() }) : tr("files.findNoResults"))}
           </Text>
+          <If when={fileSearchError()}>
+            <Button label={tr("common.retry")} size="xs" variant="ghost"
+              accessibilityLabel="file-search-retry" onPress={() => void runFileSearch()} />
+          </If>
           <Button
-            label={tr("common.clearSearch")}
+            label={searchRunning() ? tr("common.cancel") : tr("common.clearSearch")}
             size="xs"
             variant="ghost"
             accessibilityLabel="clear-empty-file-search"
@@ -1908,6 +2036,7 @@ function FileTree(props: {
         onFileDrop={activeWorkspaceRoot() && canImportNativeFiles() ? rootDrop.receive : undefined}
         style={{
           flex: 1, minHeight: 0, overflow: "hidden",
+          display: props.short && searchResults().length ? "none" : "flex",
           backgroundColor: hoveredDirectory() === activeWorkspaceRoot() ? palette().accentSoft : "transparent",
         }}
         onContextMenu={rootContextTrigger.onContextMenu}
@@ -1945,62 +2074,56 @@ function FileTree(props: {
               </View>
             }
           >
-            <Tree
-              ref={ref => {
-                treeRef = ref;
-              }}
-              onFocusIn={() => treeFocused.set(true)}
-              onFocusOut={() => treeFocused.set(false)}
-              items={treeItems()}
-              expanded={expandedDirs()}
-              selected={selectedPath()}
-              reveal={false}
-              renderItem={entry =>
-                renderExplorerRow(entry, compactLayout(), hoveredDirectory, (path, pos) => {
-                  rowContextHandled = true;
-                  treeContextTarget.set(path);
-                  treeContextPos.set(pos);
-                  treeContextOpen.set(true);
-                })
-              }
-              itemClass="group rounded-md focus-visible:outline-2 focus-visible:outline-ring"
-              itemStyle={{
-                color: palette().text,
-                fontSize: textSize(13),
-                paddingVertical: 0,
-                paddingHorizontal: 0,
-                minHeight: 0,
-              }}
-              listStyle={{ padding: space.sm, gap: layout.navItemGap }}
-              style={{ flex: 1, minHeight: 0 }}
-              onExpandedChange={event => {
-                const next = new Set(event.expanded);
-                for (const directory of expandedDirs()) {
-                  if (!next.has(directory)) void setExpanded(directory, false);
-                }
-                const current = expandedDirSet();
-                for (const directory of next) {
-                  if (!current.has(directory)) void setExpanded(directory, true, { refresh: true });
-                }
-              }}
-              onExpand={event => {
-                if (event.id.endsWith(PLACEHOLDER_SUFFIX) || expandedDirs().includes(event.id)) return;
-                void setExpanded(event.id, true, { refresh: true });
-              }}
-              onSelectedChange={event => {
-                selectedPath.set(event.selected);
-                if (!knownDirectoryPaths().has(event.selected)) {
-                  props.onOpenDetail();
-                  void openFileAt(event.selected);
-                }
-              }}
-              onAction={event => {
-                if (!knownDirectoryPaths().has(event.id)) {
-                  props.onOpenDetail();
-                  void openFileAt(event.id);
-                }
-              }}
-            />
+            <View style={{ flex: 1, minHeight: 0 }} onLayout={sticky.onLayout}>
+              <Tree
+                ref={ref => {
+                  treeRef = ref;
+                }}
+                onFocusIn={() => treeFocused.set(true)}
+                onFocusOut={() => treeFocused.set(false)}
+                items={treeItems()}
+                expanded={expandedDirs()}
+                selected={selectedRow()}
+                reveal={false}
+                header={sticky.header}
+                renderItem={entry => renderExplorerRow(entry, compactLayout(), hoveredDirectory, openRowMenu)}
+                itemClass="group rounded-md focus-visible:outline-2 focus-visible:outline-ring"
+                itemStyle={{
+                  color: palette().text,
+                  fontSize: textSize(13),
+                  paddingVertical: 0,
+                  paddingHorizontal: 0,
+                  minHeight: 0,
+                }}
+                listStyle={{ padding: space.sm, gap: layout.navItemGap }}
+                style={{ flex: 1, minHeight: 0 }}
+                onExpandedChange={event => {
+                  // A row stands for every folder that shares it, so they open and close together.
+                  const next = new Set(event.expanded);
+                  const before = expandedDirSet();
+                  closeExplorerRows([...before].filter(directory => !next.has(directory)));
+                  for (const directory of next) if (!before.has(directory)) openExplorerRow(directory);
+                }}
+                onExpand={event => {
+                  if (event.id.endsWith(PLACEHOLDER_SUFFIX) || expandedDirs().includes(event.id)) return;
+                  openExplorerRow(event.id);
+                }}
+                onSelectedChange={event => {
+                  selectedPath.set(event.selected);
+                  if (!knownDirectoryPaths().has(event.selected)) {
+                    props.onOpenDetail();
+                    void openFileAt(event.selected);
+                  }
+                }}
+                onAction={event => {
+                  if (!knownDirectoryPaths().has(event.id)) {
+                    props.onOpenDetail();
+                    void openFileAt(event.id);
+                  }
+                }}
+              />
+              {sticky.overlay()}
+            </View>
           </If>
         </If>
       </View>
@@ -2010,6 +2133,20 @@ function FileTree(props: {
         items={fileMenuItems(treeContextTarget())}
         onClose={() => treeContextOpen.set(false)}
       />
+      {/* A short viewport keeps its few rows for the tree. */}
+      <If when={!props.short && Boolean(activeWorkspace())}>
+        <FileOutline
+          caretLine={editorCursor()?.line ?? null}
+          room={explorerHeight()}
+          onOpenLine={line => {
+            const path = openFile()?.path;
+            if (!path) return;
+            selectedPath.set(path);
+            props.onOpenDetail();
+            pendingRevealLine.set({ key: editorSelectionKey(path), line });
+          }}
+        />
+      </If>
     </View>
   );
 }
@@ -2155,10 +2292,11 @@ function OpenFileTabChip(props: {
   onContext: (path: string, pos: Point) => void;
 }) {
   const hovered = signal(false);
+  const focusWithin = signal(false);
   const chipRef = signal<ViewRef | null>(null);
   const active = () => openFile()?.path === props.path;
   const dirty = () => isDirtyPath(props.path);
-  const showClose = () => compactLayout() || Boolean(props.compact) || hovered() || active();
+  const showClose = () => compactLayout() || Boolean(props.compact) || hovered() || focusWithin() || active();
   const tabContextTrigger = createContextMenuTrigger(pos => props.onContext(props.path, pos));
 
   effect(() => {
@@ -2175,6 +2313,8 @@ function OpenFileTabChip(props: {
   return (
     <View
       ref={el => chipRef.set(el)}
+      onFocusIn={() => focusWithin.set(true)}
+      onFocusOut={() => focusWithin.set(false)}
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
       onMouseUp={onMiddleClick(() => requestCloseTab(props.path))}
@@ -2186,7 +2326,7 @@ function OpenFileTabChip(props: {
         ...pressTransition(MOTION_DURATION.fast),
       }}
       hoverStyle={touchAwareHoverStyle({
-        backgroundColor: active() ? palette().panelHover : palette().surfaceSubtle,
+        backgroundColor: paneSelectionFill(active()) ?? (active() ? palette().panelHover : palette().surfaceSubtle),
       })}
     >
       <DocumentTabSurface active={active()} testID="file-tab-surface" />
@@ -2219,14 +2359,14 @@ function OpenFileTabChip(props: {
         <Icon
           name={fileIconForPath(props.path, false, false)}
           size={13}
-          color={fileIconColor(props.path, false, active())}
+          color={paneSelectionText(active()) ?? fileIconColor(props.path, false, active())}
         />
         <Text
           style={{
             flexShrink: 1,
             minWidth: 0,
             ...textStyle("caption", {
-              color: active() ? palette().text : palette().textSecondary,
+              color: paneSelectionText(active()) ?? (active() ? palette().text : palette().textSecondary),
             }),
             fontWeight: uiFontWeight(active() ? "600" : "500"),
             textDecorationLine: changedOnDisk()[props.path] === "deleted" ? "line-through" : "none",
@@ -2243,7 +2383,7 @@ function OpenFileTabChip(props: {
               width: 6,
               height: 6,
               borderRadius: radii.pill,
-              backgroundColor: palette().accent,
+              backgroundColor: paneSelectionText(active()) ?? palette().accent,
               flexShrink: 0,
             }}
           />
@@ -2266,9 +2406,9 @@ function OpenFileTabChip(props: {
           size="xs"
           boxSize={compactLayout() ? layout.touchTarget : 20}
           iconSize={11}
-          shape="circle"
           tooltip={compactLayout() ? undefined : tr("files.closeTab")}
           accessibilityLabel={`close-file-tab-${basename(props.path)}`}
+          iconColor={paneSelectionText(active())}
           onPress={() => requestCloseTab(props.path)}
         />
       </View>
@@ -2450,20 +2590,21 @@ function FindToggle(props: { label: string; a11y: string; active: boolean; toolt
         borderWidth: 1,
         borderColor: props.active ? palette().accentBorder : "transparent",
         backgroundColor: props.active ? palette().accentSoft : "transparent",
+        ...toolRowStyle(props.active),
         alignItems: "center",
         justifyContent: "center",
         cursor: "pointer",
         userSelect: "none",
         ...pressTransition(MOTION_DURATION.fast),
       }}
-      hoverStyle={{ backgroundColor: props.active ? palette().accentSoft : palette().panelHover }}
+      hoverStyle={{ backgroundColor: paneSelectionFill(props.active) ?? (props.active ? palette().accentSoft : palette().panelHover) }}
       activeStyle={tactileActiveStyle(0.96)}
       focusVisibleStyle={focusRingStyle()}
     >
       <Text
         style={{
           ...textStyle("mono", {
-            color: props.active ? palette().accent : palette().textSecondary,
+            color: paneSelectionText(props.active) ?? (props.active ? palette().accent : palette().textSecondary),
           }),
           fontWeight: "600",
         }}
@@ -2483,7 +2624,7 @@ function EditorFindBar() {
     composing.set(false);
     findInputRef.set(null);
   });
-  cleanup(registerEscapeDismiss(closeFind));
+  cleanup(registerEscapeDismiss(closeFind, { occludesNativeSurface: false }));
   effect(() => {
     if (!focused() || composing()) return;
     try {
@@ -3779,7 +3920,7 @@ function Preview(props: { compact?: boolean; stacked?: boolean; onBack?: () => v
         minHeight: 0,
         overflow: "hidden",
         flexDirection: "column",
-        backgroundColor: palette().canvas,
+        backgroundColor: openFile() ? palette().canvas : undefined,
       }}
     >
       <View
@@ -4081,6 +4222,8 @@ export function FilesScene(props: { compact?: boolean } = {}) {
   const sceneWidth = createSceneWidth();
   /** Stacked (narrow) layout: the preview is pushed over the explorer. */
   const filesStackDetail = signal(false);
+  const stacked = computed(() => sceneWidth.stacked() || sceneWidth.short());
+  const showPreview = computed(() => !stacked() || (filesStackDetail() && Boolean(openFile())));
   const backToExplorer = () => {
     // The stacked tree remounts on Back. Reveal an existing row without
     // fetching directories or disturbing a search in progress.
@@ -4133,6 +4276,11 @@ export function FilesScene(props: { compact?: boolean } = {}) {
   // Stacked layout: "Locate in file tree" goes back from the preview to the tree.
   effect(() => {
     if (treeLocateRequest()) untracked(() => filesStackDetail.set(false));
+  });
+  // After Back, widening alone keeps the tree as the next narrow view. Returning
+  // to the editor in the wide layout makes the same file active again.
+  effect(() => {
+    if (editorFocused() && !stacked()) filesStackDetail.set(true);
   });
   effect(() => {
     deviceContext();
@@ -4235,7 +4383,7 @@ export function FilesScene(props: { compact?: boolean } = {}) {
   return (
     <View
       onLayout={sceneWidth.onLayout}
-      style={{ flex: 1, minHeight: 0, minWidth: 0, flexDirection: "column", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minHeight: 0, minWidth: 0, flexDirection: "column" }}
     >
       <If when={!props.compact}>
         <ToolPaneHeader />
@@ -4247,61 +4395,34 @@ export function FilesScene(props: { compact?: boolean } = {}) {
           message={tr("pane.terminal.offline", { device: deviceLabel() })}
         />
       </If>
-      {/* Width-driven: narrow (< 600px) stacks list -> detail; wide (>= 600px, incl. bottom dock) renders side-by-side. */}
-      <If
-        when={sceneWidth.stacked()}
-        else={
-          <View
-            style={{
-              flex: 1,
-              minHeight: 0,
-              minWidth: 0,
-              flexDirection: "row",
-              backgroundColor: palette().canvas,
-            }}
-          >
-            <If when={explorerOpen()}>
-              <FileTree
-                compact={props.compact}
-                width={props.compact ? Math.min(explorerWidth(), 240) : explorerWidth()}
-                onOpenDetail={() => filesStackDetail.set(true)}
-              />
-            </If>
-            <If when={explorerOpen()}>
-              <SplitHandle
-                accessibilityLabel="Resize explorer pane"
-                onReset={() => explorerWidth.set(props.compact ? 236 : 260)}
-                onDelta={dx =>
-                  explorerWidth.update(w =>
-                    Math.max(EXPLORER_MIN_WIDTH, Math.min(EXPLORER_MAX_WIDTH, w + dx)),
-                  )
-                }
-              />
-            </If>
-            <Preview compact={props.compact} />
-          </View>
-        }
-      >
-        <View style={{ flex: 1, minHeight: 0, minWidth: 0, backgroundColor: palette().canvas }}>
-          <If
-            when={filesStackDetail() && Boolean(openFile())}
-            else={
-              <FileTree
-                compact={props.compact}
-                width={explorerWidth()}
-                stacked={true}
-                onOpenDetail={() => filesStackDetail.set(true)}
-              />
+      {/* Keep one preview mounted through resize: the editor owns its focus,
+          selection and undo stack. Only the explorer moves out of the way. */}
+      <View style={{ flex: 1, minHeight: 0, minWidth: 0, flexDirection: "row" }}>
+        <If when={stacked() ? !showPreview() : explorerOpen()}>
+          <FileTree
+            compact={props.compact}
+            width={props.compact && !stacked() ? Math.min(explorerWidth(), 240) : explorerWidth()}
+            stacked={stacked()}
+            short={sceneWidth.short()}
+            inlineTools={sceneWidth.short() && !sceneWidth.stacked()}
+            onOpenDetail={() => filesStackDetail.set(true)}
+          />
+        </If>
+        <If when={!stacked() && explorerOpen()}>
+          <SplitHandle
+            accessibilityLabel="Resize explorer pane"
+            onReset={() => explorerWidth.set(props.compact ? 236 : 260)}
+            onDelta={dx =>
+              explorerWidth.update(w =>
+                Math.max(EXPLORER_MIN_WIDTH, Math.min(EXPLORER_MAX_WIDTH, w + dx)),
+              )
             }
-          >
-            <Preview
-              compact={props.compact}
-              stacked={true}
-              onBack={backToExplorer}
-            />
-          </If>
-        </View>
-      </If>
+          />
+        </If>
+        <If when={showPreview()}>
+          <Preview compact={props.compact} stacked={stacked()} onBack={backToExplorer} />
+        </If>
+      </View>
       <If when={fileTransfers().length > 0}>
         <FileTransfersStrip />
       </If>

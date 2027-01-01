@@ -1,13 +1,14 @@
 // Spaces (MiniApps) hub state and host IPC operations.
 
-import { computed, signal } from "nsh";
-import { backendConnection, fleetActive, invokeCommand, invokeRawCommand, listenEvent, windowShellId, type EventMeta } from "./bridge";
+import { computed, effect, signal, untracked } from "nsh";
+import { backendConnection, connectionState, fleetActive, invokeCommand, invokeRawCommand, listenEvent, windowShellId, type EventMeta } from "./bridge";
 import { currentLocale, localizeHostError, tr } from "./i18n";
 import localeContract from "../../shared/i18n/contract/locales.json";
 import { isDesktopLocalShell, isRemotePeerContext } from "./shared/deviceScope";
 import { isRemoteWorkspace } from "./shared/workspaceUtils";
 import { activeWorkspace, deviceContext, startQuickPromptInSession } from "./state";
 import { pushToast } from "./ui/overlays";
+import type { SpaceFrameSession } from "./spaceFrame";
 
 export interface SpaceMeta {
   id: string;
@@ -56,6 +57,7 @@ export const spaceSourceTab = signal<SpaceSourceTab>("html");
 export const spacePrompt = signal("");
 export const spacesBusy = signal(false);
 export const spaceInspectorBusy = signal(false);
+export const spaceInspectorError = signal("");
 export const spacesError = signal("");
 export const confirmingDeleteSpaceId = signal<string | null>(null);
 /** True until the first catalogue read of this scope has answered. */
@@ -205,6 +207,52 @@ export function spaceInCurrentCatalog(appId: string | null | undefined): SpaceMe
   return spaces().find(space => space.id === appId);
 }
 
+async function readInstalledSpaces(deviceId: string): Promise<SpaceMeta[]> {
+  const list = await invokeRawCommand<Array<Record<string, unknown>>>(
+    "list_miniapps", {}, deviceId ? { target: deviceId, requireFleet: true } : undefined,
+  );
+  return (Array.isArray(list) ? list : [])
+    .map(item => normalizeSpaceMeta(item ?? {}))
+    .filter(item => Boolean(item.id));
+}
+
+/** The restored tool pane can mount before the handshake, or inspect a split
+ * session on another device without replacing the Library's catalog. */
+export function createAuxSpaceCatalog(owner: () => string) {
+  const revision = signal(0);
+  const scope = computed(() => {
+    revision();
+    if (connectionState() !== "connected") return null;
+    const deviceId = owner();
+    return { deviceId, connection: backendConnection(), shared: deviceId === deviceContext() };
+  });
+  const peer = signal<{ scope: ReturnType<typeof scope>; items: SpaceMeta[]; error: string } | null>(null);
+  effect(() => {
+    const target = scope();
+    if (!target) return;
+    if (target.shared) {
+      untracked(() => { void loadSpaces(); });
+      return;
+    }
+    void readInstalledSpaces(target.deviceId).then(items => {
+      if (scope() === target) peer.set({ scope: target, items, error: "" });
+    }, error => {
+      if (scope() === target) peer.set({ scope: target, items: [], error: error instanceof Error ? error.message : String(error) });
+    });
+  });
+  const result = computed(() => {
+    const target = scope();
+    if (target?.shared) {
+      return { items: hasCurrentSpaceCatalog() ? spaces() : [], error: spacesError(), busy: spacesBusy() };
+    }
+    const other = peer();
+    return other && other.scope === target
+      ? { items: other.items, error: other.error, busy: false }
+      : { items: [], error: "", busy: true };
+  });
+  return { result, retry: () => revision.update(value => value + 1) };
+}
+
 export function loadSpaces(refresh = false): Promise<void> {
   const deviceId = deviceContext();
   const connection = backendConnection();
@@ -230,14 +278,11 @@ async function readSpaces(deviceId: string, connection: CatalogConnection, ticke
   spacesBusy.set(true);
   spacesError.set("");
   try {
-    const [rawList, rawWorkers] = await Promise.all([
-      invokeRawCommand<Array<Record<string, unknown>>>("list_miniapps", {}, options),
+    const [normalized, rawWorkers] = await Promise.all([
+      readInstalledSpaces(deviceId),
       invokeRawCommand<string[]>("miniapp_worker_list_running", {}, options).catch(() => [] as string[]),
     ]);
     if (!isCurrent()) return;
-    const normalized = (Array.isArray(rawList) ? rawList : [])
-      .map(item => normalizeSpaceMeta(item ?? {}))
-      .filter(item => Boolean(item.id));
     spaces.set(normalized);
     catalogConnection = connection;
     spacesCatalogDevice.set(deviceId);
@@ -245,17 +290,13 @@ async function readSpaces(deviceId: string, connection: CatalogConnection, ticke
 
     const currentId = selectedSpaceId();
     if (currentId && !normalized.some(s => s.id === currentId)) {
-      selectedSpaceId.set(null);
-      selectedSpaceDetail.set(null);
-      selectedSpaceVersions.set([]);
+      closeSpaceInspector();
     }
   } catch (error) {
     if (isCurrent()) spacesError.set(error instanceof Error ? error.message : String(error));
   } finally {
-    if (isCurrent()) {
-      spacesBusy.set(false);
-      spacesInitialLoad.set(false);
-    }
+    if (ticket === spacesTicket) spacesBusy.set(false);
+    if (isCurrent()) spacesInitialLoad.set(false);
   }
 }
 
@@ -350,7 +391,7 @@ export async function inspectSpace(appId: string): Promise<void> {
   }
   selectedSpaceId.set(appId);
   spaceInspectorBusy.set(true);
-  spacesError.set("");
+  spaceInspectorError.set("");
   confirmingDeleteSpaceId.set(null);
   try {
     const [detailRaw, versionsRaw] = await Promise.all([
@@ -364,7 +405,7 @@ export async function inspectSpace(appId: string): Promise<void> {
     selectedSpaceVersions.set(normalizeVersions(versionsRaw));
   } catch (error) {
     if (isCurrent()) {
-      spacesError.set(error instanceof Error ? error.message : String(error));
+      spaceInspectorError.set((error instanceof Error ? error.message : String(error)) || tr("common.failed"));
     }
   } finally {
     if (isCurrent()) {
@@ -380,6 +421,7 @@ export function closeSpaceInspector(): void {
   selectedSpaceVersions.set([]);
   confirmingDeleteSpaceId.set(null);
   spaceInspectorBusy.set(false);
+  spaceInspectorError.set("");
 }
 
 function spaceCatalogOperation() {
@@ -495,16 +537,17 @@ export const spaceOpening = signal<string | null>(null);
  * offered only by a desktop shell over its own backend: never while driving
  * another device or from a browser tab.
  */
-export function spaceWindowBlockedReason(): string {
+export function spaceWindowBlockedReason(deviceId?: string): string {
   if (!isDesktopLocalShell()) return tr("spaces.openWindowBrowser");
-  if (isRemotePeerContext()) return tr("spaces.openWindowRemote");
+  if (isRemotePeerContext(deviceId)) return tr("spaces.openWindowRemote");
   return "";
 }
 
 /** Opens a Space in its own window (`miniapp_presentation` `open`, kind `window`). */
-export async function openSpaceWindow(appId: string): Promise<void> {
+export async function openSpaceWindow(appId: string, source?: { deviceId: string; session: SpaceFrameSession }): Promise<void> {
   if (!appId || spaceOpening()) return;
-  const blocked = spaceWindowBlockedReason();
+  const deviceId = source?.deviceId ?? deviceContext();
+  const blocked = spaceWindowBlockedReason(deviceId);
   if (blocked) {
     pushToast(blocked, "error");
     return;
@@ -512,13 +555,15 @@ export async function openSpaceWindow(appId: string): Promise<void> {
   spaceOpening.set(appId);
   try {
     const workspace = activeWorkspace();
-    const localWorkspacePath = workspace && !isRemoteWorkspace(workspace) ? workspace.rootPath || null : null;
+    const localWorkspacePath = source ? source.session.workspacePath
+      : workspace && !isRemoteWorkspace(workspace) ? workspace.rootPath || null : null;
+    if (source) await source.session.prepareTransfer();
     await invokeCommand<unknown>("miniapp_presentation", {
       operation: "open",
       appId,
       kind: "window",
       workspacePath: localWorkspacePath,
-    });
+    }, deviceId ? { target: deviceId, requireTarget: true } : undefined);
     void refreshRunningWorkersSoon();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

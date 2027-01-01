@@ -43,9 +43,7 @@ use ratatui::{
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::account::{
-    account_login_status_message, account_snapshot_projection, redact_login_error,
-};
+use crate::account::{account_login_status_message, account_snapshot_projection};
 use crate::agent::runtime_client::{CliAgentMode as TuiAgentMode, CliAgentRuntimeClient};
 use crate::model_selection::{
     model_catalog_projection, model_edit_projection, model_from_mutation, model_list_projection,
@@ -313,12 +311,6 @@ impl StartupPage {
     /// Get the currently selected agent type
     pub(crate) fn agent_type(&self) -> &str {
         &self.agent_type
-    }
-
-    pub(crate) fn selected_agent_route_key(&self) -> Option<String> {
-        self.selected_agent_mode()
-            .map(|mode| mode.route_key)
-            .filter(|route_key| !route_key.is_empty())
     }
 
     /// Set a model ID override (from `--model` flag) for display and session
@@ -901,9 +893,9 @@ impl StartupPage {
             match action {
                 ModelFormAction::Save(result) => {
                     if result.editing_model_id.is_some() {
-                        self.update_existing_model(result);
+                        self.update_existing_model(*result);
                     } else {
-                        self.save_new_model(result);
+                        self.save_new_model(*result);
                     }
                 }
                 ModelFormAction::Cancel => {
@@ -1771,16 +1763,6 @@ impl StartupPage {
             self.selected_model_id = Some(selected_id);
             self.model_display_name = selected_display_name.clone();
             self.status = Some(format!("Model switched to: {}", selected_display_name));
-            if persist_shared_default {
-                let _ = tokio::task::block_in_place(|| {
-                    tokio::runtime::Handle::current().block_on(async {
-                        let Some(account) = self.account_runtime.as_ref() else {
-                            return Ok(());
-                        };
-                        Ok::<_, anyhow::Error>(())
-                    })
-                });
-            }
         } else {
             self.status = Some("Failed to switch model".to_string());
         }
@@ -1836,12 +1818,6 @@ impl StartupPage {
             self.model_display_name = result_model_display;
             self.status = Some(format!("Model added: {}", result_name));
             tracing::info!("Added new AI model: {}", model_id);
-            let _ = tokio::task::block_in_place(|| {
-                tokio::runtime::Handle::current().block_on(async {
-                    if let Some(account) = self.account_runtime.as_ref() {}
-                    Ok::<_, anyhow::Error>(())
-                })
-            });
             // Reload model name display
             self.load_current_model_name();
         } else {
@@ -1930,12 +1906,6 @@ impl StartupPage {
             self.model_display_name = result_model_display;
             self.status = Some(format!("Model updated: {}", result_name));
             tracing::info!("Updated AI model: {}", model_id);
-            let _ = tokio::task::block_in_place(|| {
-                tokio::runtime::Handle::current().block_on(async {
-                    if let Some(account) = self.account_runtime.as_ref() {}
-                    Ok::<_, anyhow::Error>(())
-                })
-            });
             self.load_current_model_name();
         } else {
             self.status = Some("Failed to update model".to_string());

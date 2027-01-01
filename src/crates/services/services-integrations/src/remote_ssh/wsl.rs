@@ -92,8 +92,10 @@ fn decode_cli_output(bytes: &[u8]) -> String {
         let bytes = bytes.strip_prefix(&[0xff, 0xfe]).unwrap_or(bytes);
         String::from_utf16_lossy(
             &bytes
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|unit| u16::from_le_bytes(*unit))
                 .collect::<Vec<_>>(),
         )
     } else {
@@ -155,8 +157,10 @@ pub(super) fn stderr_diagnostics(mut bytes: &[u8]) -> StderrDiagnostics {
             || prefix.iter().skip(1).step_by(2).any(|byte| *byte == 0);
         let newline = if utf16 {
             bytes
-                .chunks_exact(2)
-                .position(|pair| pair == [b'\n', 0])
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .position(|pair| *pair == [b'\n', 0])
                 .map(|index| (index * 2, 2))
         } else {
             bytes
@@ -237,8 +241,10 @@ impl StreamedStderr {
             || prefix.iter().skip(1).step_by(2).any(|byte| *byte == 0);
         let delimiter = if utf16 {
             self.pending
-                .chunks_exact(2)
-                .position(|pair| pair == [b'\n', 0])
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .position(|pair| *pair == [b'\n', 0])
                 .map(|index| (index * 2, 2))
         } else {
             self.pending

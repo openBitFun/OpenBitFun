@@ -180,6 +180,7 @@ pub(crate) fn ensure_cli_acp_service(
         }
     };
 
+    service.set_fleet_peers(Arc::new(crate::fleet_host::CliAcpPeers));
     if ACP_CLIENT_SERVICE.set(service.clone()).is_err() {
         return get_acp_client_service();
     }
@@ -1286,7 +1287,6 @@ async fn shutdown_mcp_servers() {
 async fn run_interactive(
     config: CliConfig,
     default_agent: String,
-    _workspace_str: String,
     shared: bool,
     agent_override: Option<String>,
     model_id: Option<String>,
@@ -1612,7 +1612,6 @@ async fn run_cli() -> Result<()> {
             run_interactive(
                 config,
                 agent,
-                ".".to_string(),
                 use_shared_runtime,
                 cli.agent.clone(),
                 cli.model.clone(),
@@ -1936,8 +1935,6 @@ async fn run_cli() -> Result<()> {
 
         None => {
             // Default: interactive TUI with startup page
-            let workspace_str = ".".to_string();
-
             let default_agent = config.behavior.default_agent.clone();
 
             // Resolve --continue / --session into a session override spec.
@@ -1950,7 +1947,6 @@ async fn run_cli() -> Result<()> {
             run_interactive(
                 config,
                 default_agent,
-                workspace_str,
                 use_shared_runtime,
                 cli.agent.clone(),
                 cli.model.clone(),
@@ -2121,6 +2117,18 @@ async fn run_interactive_with_session(
 mod computer_use;
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref()
+        == Some(std::ffi::OsStr::new(
+            openbitfun_acp::WORKSPACE_STDIO_COMMAND,
+        ))
+    {
+        if args.next().is_some() || openbitfun_acp::serve_workspace_stdio().is_err() {
+            eprintln!("Workspace MCP helper failed.");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(result) =
         self_update::run_install_lock_helper(&std::env::args_os().skip(1).collect::<Vec<_>>())
     {
@@ -2153,6 +2161,7 @@ fn main() {
         }
         return;
     }
+    openbitfun_acp::enable_workspace_stdio();
     // Install the workspace-owned ring CryptoProvider before any TLS-capable
     // work (OBP and Link TLS, reqwest rustls paths, Feishu wss) so every client uses
     // the same explicit process-level provider.

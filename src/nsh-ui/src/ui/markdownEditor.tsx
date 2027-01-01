@@ -70,6 +70,7 @@ import {
   fontSans,
   layout,
   palette,
+  skinPaint,
   radii,
   resolvedAppearanceId,
   resolvedScheme,
@@ -104,7 +105,7 @@ import {
 import { MOTION_DURATION, paintTransition, createPopupFade, pressTransition, rotatingChevronStyle, Spinner, tactileActiveStyle, desktopWheelLineHeight } from "./motion";
 import { menuSurfaceStyle, ModalDialog, pushToast, registerEscapeDismiss } from "./overlays";
 import { Button, focusRingStyle, IconButton, InputBox, SegmentedTabs, type SegmentedTabOption } from "./primitives";
-import { Toolbar } from "./Toolbar";
+import { Toolbar, toolbarTextStyle } from "./Toolbar";
 import { rendererAssets } from "../documentRenderers";
 import { readRendererAsset, resolveBrowserAsset } from "./documentRendererAssets";
 import { MarkdownDocumentImage, type MarkdownImageWorkspace } from "./markdownDocumentImage";
@@ -312,10 +313,12 @@ function markdownExtensions(
   renderImage?: (image: TextViewImage) => JSX.Element,
   imageView?: (props: RichNodeViewProps) => JSX.Element,
 ): Array<RichExtension | RichExtensionClass> {
+  // Keep images inline (NSH 0.12 #7509 defaults to block images) so Markdown
+  // paragraphs with inline images and linked badges round-trip without splitting.
   if (!renderImage && !imageView) {
-    return [StarterKit, RichTable, RichTableRow, RichTableHeader, RichTableCell];
+    return [StarterKit.configure({ image: { inline: true } }), RichTable, RichTableRow, RichTableHeader, RichTableCell];
   }
-  const WorkspaceImage = RichImage.extend({
+  const WorkspaceImage = RichImage.configure({ inline: true }).extend({
     addNodeView: () => imageView ?? (nodeProps => renderImage!(imageAttributes(nodeProps))),
   });
   return [
@@ -936,7 +939,7 @@ function MermaidMarkdownBlock(props: { source: string }) {
     <View style={{ alignSelf: "stretch", overflow: "hidden", borderRadius: radii.md,
       borderWidth: 1, borderColor: palette().borderSubtle }}>
       <Toolbar size="sm"
-        leading={<Text style={textStyle("caption", { color: palette().textSecondary })}>{tr("doc.mermaidDiagram")}</Text>}
+        leading={<Text style={toolbarTextStyle("caption", { color: palette().textSecondary })}>{tr("doc.mermaidDiagram")}</Text>}
         trailing={<>
           <If when={documentWebViewsAvailable() !== false && Boolean(rendererAssets())}>
             <IconButton icon="code" size="sm" active={sourceVisible()}
@@ -1416,6 +1419,7 @@ function BubbleFormatButton(props: {
         alignItems: "center",
         justifyContent: "center",
         backgroundColor: props.active ? palette().accentSoft : "transparent",
+        ...skinPaint("badge", { selected: props.active }).style,
         cursor: "pointer",
         userSelect: "none",
         ...pressTransition(MOTION_DURATION.fast),
@@ -1425,7 +1429,7 @@ function BubbleFormatButton(props: {
       focusVisibleStyle={focusRingStyle()}
     >
       <Glyph paths={formatGlyphs[props.mark]} size={space.lg}
-        width={props.mark === "bold" ? 3 : 2} color={props.active ? palette().accent : palette().text} />
+        width={props.mark === "bold" ? 3 : 2} color={skinPaint("badge", { selected: props.active }).ink ?? skinPaint("toolbar").ink ?? (props.active ? palette().accent : palette().text)} />
     </View>
   );
 }
@@ -2005,6 +2009,7 @@ function VisualEditorBody(props: { owner: MarkdownDocumentEditorProps }) {
                 borderColor: palette().borderSubtle,
                 backgroundColor: palette().surfaceElevated,
                 boxShadow: palette().shadowOverlay,
+                ...skinPaint("toolbar").style,
               }}
             >
               <If when={bubbleContent().selection}>

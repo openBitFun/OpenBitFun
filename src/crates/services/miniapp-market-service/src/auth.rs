@@ -181,14 +181,14 @@ impl AuthService {
         let Some((user, csrf_hash, expires_at)) = self.db.web_session_user(&token).await? else {
             return Ok(None);
         };
-        return Ok(Some(RequestAuth {
+        Ok(Some(RequestAuth {
             user,
             kind: RequestAuthKind::Web {
                 session_token: token,
                 csrf_hash,
                 expires_at,
             },
-        }));
+        }))
     }
 
     async fn verify_remote_bearer_token(

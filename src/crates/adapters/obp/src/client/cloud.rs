@@ -81,10 +81,9 @@ pub fn cloud_node_url(relay_url: &str) -> Option<String> {
     let trimmed = relay_url.trim();
     let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
         ("wss", rest)
-    } else if let Some(rest) = trimmed.strip_prefix("http://") {
-        ("ws", rest)
     } else {
-        return None;
+        let rest = trimmed.strip_prefix("http://")?;
+        ("ws", rest)
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty() {

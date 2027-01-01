@@ -32,7 +32,7 @@ import { repositoryRoot } from "../gitRepositories";
 import { FloatingNotice, pushToast } from "../ui/overlays";
 import { Button, EmptyStateCard, IconButton, InputBox } from "../ui/primitives";
 import { TabGroup } from "../ui/TabGroup";
-import { Toolbar } from "../ui/Toolbar";
+import { Toolbar, toolbarTextStyle } from "../ui/Toolbar";
 import { ReviewPlatformAuthDialog, type ReviewPlatformAuthTarget } from "./ReviewPlatformAuthDialog";
 
 const SNAPSHOT = "review_platform_get_workspace_snapshot";
@@ -603,7 +603,7 @@ export function ReviewPlatformView(props: { compact: boolean }) {
         <View style={{ flex: props.compact ? 1 : undefined, width: props.compact ? "100%" : "36%",
           maxWidth: props.compact ? undefined : 360, minWidth: 0, minHeight: 0,
           borderRightWidth: props.compact ? 0 : 1, borderColor: palette().borderSubtle }}>
-          <Toolbar size="sm" leading={<Text style={textStyle("sectionTitle")}>{tr("pullRequests.title")}</Text>}
+          <Toolbar size="sm" leading={<Text style={toolbarTextStyle("sectionTitle")}>{tr("pullRequests.title")}</Text>}
             trailing={<>
               <AuthButton label="pr-auth-open" />
               <IconButton icon="refresh" size="sm" tooltip={tr("common.refresh")} accessibilityLabel="pr-refresh"
@@ -686,7 +686,7 @@ export function ReviewPlatformView(props: { compact: boolean }) {
             <If when={props.compact}>
               <IconButton icon="arrow-left" size="sm" tooltip={tr("common.back")} accessibilityLabel="pr-back" onPress={clearDetail} />
             </If>
-            <Text style={{ ...textStyle("sectionTitle"), flex: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis" }}>
+            <Text style={{ ...toolbarTextStyle("sectionTitle"), flex: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis" }}>
               {detail() ? title(detail()!) : tr("pullRequests.title")}
             </Text>
           </>} trailing={<>

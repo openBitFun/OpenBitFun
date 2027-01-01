@@ -220,6 +220,11 @@ test('native layouts verify the Windows service and staged openbitfun-rustdesk n
     writeFileSync(join(rdDir, 'NOTICES.txt'), 'bobleer/rustdesk');
     verify(true);
 
+    const extra = join(resources, 'remote-desktop', 'other-component');
+    mkdirSync(extra);
+    assert.throws(() => verify(), /Unexpected Remote Desktop package entry.*other-component/);
+    rmSync(extra, { recursive: true });
+
     if (platform === 'macos') {
       const helperAppExe = join(helpers, 'openbitfun-rd.app', 'Contents', 'MacOS', 'openbitfun-rd');
       mkdirSync(join(helpers, 'openbitfun-rd.app', 'Contents', 'MacOS'), { recursive: true });
@@ -431,7 +436,7 @@ test('copyResources prunes .gz and redundant raw files from nsh-web and docs fro
   assert.equal(existsSync(join(dest, 'resources/agent-companion-pets/girl/README.md')), false);
 });
 
-test('remoteDesktopResource validates openbitfun-rustdesk sidecar, enforces strict mode, and copyResources preserves symlinks', (t) => {
+test('remoteDesktopResource enforces strict mode and selects only the RustDesk directory on every target', (t) => {
   const work = mkdtempSync(join(tmpdir(), 'openbitfun-rd-pkg-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
 
@@ -447,29 +452,36 @@ test('remoteDesktopResource validates openbitfun-rustdesk sidecar, enforces stri
     /Remote desktop sidecar missing/,
   );
 
-  const rdSrc = join(work, 'rd-src');
-  const rdDir = join(rdSrc, 'rustdesk');
-  mkdirSync(rdDir, { recursive: true });
-  writeFileSync(join(rdDir, 'openbitfun-rustdesk'), 'fake-rustdesk');
-  writeFileSync(join(rdDir, 'LICENCE'), 'AGPL-3.0');
-  writeFileSync(join(rdDir, 'NOTICES.txt'), 'bobleer/rustdesk');
-  symlinkSync('openbitfun-rustdesk', join(rdDir, 'current-link'));
+  for (const target of ['aarch64-apple-darwin', 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu']) {
+    const source = join(work, target, 'cache');
+    const rdDir = join(source, 'rustdesk');
+    const binary = target.includes('windows') ? 'openbitfun-rustdesk.exe' : 'openbitfun-rustdesk';
+    mkdirSync(join(source, 'other-component'), { recursive: true });
+    writeFileSync(join(source, 'other-component', 'server'), 'unrelated executable');
+    writeFileSync(join(source, 'cache.log'), 'unrelated file');
+    mkdirSync(join(rdDir, 'client'), { recursive: true });
+    writeFileSync(join(rdDir, binary), 'fake-rustdesk');
+    writeFileSync(join(rdDir, 'client', 'viewer'), 'viewer');
+    writeFileSync(join(rdDir, 'LICENCE'), 'AGPL-3.0');
+    writeFileSync(join(rdDir, 'NOTICES.txt'), 'bobleer/rustdesk');
 
-  const resource = remoteDesktopResource({
-    target: 'aarch64-apple-darwin',
-    source: rdSrc,
-    env: { OPENBITFUN_REQUIRE_REMOTE_DESKTOP_INSTALL: '1' },
-  });
-  assert.deepEqual(resource, [rdSrc, 'remote-desktop']);
-
-  const pairs = backendResources({ webSite: '/web', remoteDesktop: resource });
-  assert.ok(pairs.some(([, dest]) => dest === 'remote-desktop'));
-
-  const out = join(work, 'out');
-  copyResources([resource], out);
-  const copiedLink = join(out, 'remote-desktop', 'rustdesk', 'current-link');
-  assert.equal(lstatSync(copiedLink).isSymbolicLink(), true);
-  assert.equal(readlinkSync(copiedLink), 'openbitfun-rustdesk');
+    const resource = remoteDesktopResource({
+      target, source, env: { OPENBITFUN_REQUIRE_REMOTE_DESKTOP_INSTALL: '1' },
+    });
+    assert.deepEqual(resource, [rdDir, 'remote-desktop/rustdesk']);
+    // macOS splits this resource between Helpers and Resources.
+    if (target.includes('apple')) continue;
+    const pairs = backendResources({ webSite: '/web', remoteDesktop: resource });
+    assert.ok(pairs.includes(resource));
+    const out = join(work, target, 'out');
+    symlinkSync(binary, join(rdDir, 'current-link'));
+    copyResources([resource], out);
+    assert.deepEqual(readdirSync(join(out, 'remote-desktop')), ['rustdesk']);
+    assert.equal(readFileSync(join(out, 'remote-desktop/rustdesk/client/viewer'), 'utf8'), 'viewer');
+    const copiedLink = join(out, 'remote-desktop', 'rustdesk', 'current-link');
+    assert.equal(lstatSync(copiedLink).isSymbolicLink(), true);
+    assert.equal(readlinkSync(copiedLink), binary);
+  }
 
   // Verify Rust runtime searches bundled app resources before user dev cache.
   const binariesRs = readFileSync(join(root, 'src/crates/services/remote-desktop/src/binaries.rs'), 'utf8');

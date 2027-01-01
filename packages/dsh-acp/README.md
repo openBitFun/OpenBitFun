@@ -28,10 +28,42 @@ the harness's own `dsh-settings-file`, `dsh-credentials-local`, and
 `dsh-agent-default-model` services, so switching models in dsh switches them in
 OpenBitFun too. OpenBitFun writes no DeepSeek credentials of its own.
 
+The bundled profile enables thinking and leaves reasoning effort to dsh.
+With dsh 0.1.0-rc.6 the default is `high`. The `llm-deepseek` section of
+`$DSH_HOME/settings.yaml` can override it. Use `reasoningEffort: max` only
+on endpoints that accept it. If you disable thinking, remove any explicit
+`high` or `max` setting.
+
 A session also opens with a model picker of its own: the bridge publishes every
 model your dsh providers advertise as the `model` session config option,
 grouped by provider, starting on the default above. Picking one applies from
 the next message and lasts that session — it does not rewrite your dsh default.
+
+When the selected model offers reasoning levels, the bridge publishes them as
+the ACP `thought_level` option. Choosing a level affects only that session.
+Switching models refreshes the choices and uses the new model's default.
+Opening the picker leaves your dsh settings unchanged.
+
+## Using DeepSeek Harness on another device
+
+Select the DeepSeek Harness entry for another online device on your OpenBitFun
+account. That device runs dsh with its own model and credentials. The project
+stays on the device hosting the session, which also executes tools and requests
+approvals. File contents and command output returned by the tools are available
+to the selected agent and its model.
+
+For these sessions the bridge exposes only the tools offered by the session
+host. A read-only session gets `LS`, `Glob`, `Grep` and `Read`. A writable
+session can also use `Write`, `Edit`, `ExecCommand`, `WriteStdin` and
+`ExecControl`. Dsh's local presets, filesystem tools, shell and subagents stay
+disabled for that session. The model picker remains available.
+
+The bridge advertises `_meta.openbitfunWorkspaceV1` during ACP initialization.
+It accepts one authenticated `openbitfun_workspace` HTTP endpoint on IPv4
+loopback, supplied by OpenBitFun for `session/new` or `session/load`. It rejects
+other MCP servers and redirects. The endpoint and its credential stay in
+memory. Reopening a saved workspace session requires a fresh connection, and a
+failed connection never switches the session to local tools.
 
 ## How OpenBitFun launches it
 
@@ -136,6 +168,7 @@ tree alone.
 | --- | --- |
 | `src/app.ts` | the cordis plugin: config schema and ACP stdio transport |
 | `src/bridge.ts` | session lifecycle, prompts, tool calls, permissions |
+| `src/workspace.ts` | scoped tool registration and transport for the session device |
 | `src/codec.ts` | harness events ⇄ ACP notifications |
 | `src/tool-view.ts` | how a tool call is titled and rendered |
 | `cordis.yml` | the composition; the profile patch is generated from it |

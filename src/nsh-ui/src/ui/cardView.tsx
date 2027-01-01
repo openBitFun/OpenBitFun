@@ -39,7 +39,7 @@ import { ChoiceIndicator } from "./ChoiceIndicator";
 import { DesktopCardChart } from "./DesktopCardChart";
 import { documentWebViewsAvailable } from "./markdownEditor";
 import { pressTransition, Spinner, tactileActiveStyle, desktopWheelLineHeight } from "./motion";
-import { Button, focusRingStyle, IconButton, InlineConfirmBar, LoadingSpinner } from "./primitives";
+import { Button, focusRingStyle, IconButton, InlineDeleteConfirm, LoadingSpinner } from "./primitives";
 import { ProgressBar } from "./ProgressBar";
 import { GalleryGrid, galleryCardStyle, MoreMenu, StudioEmpty, StudioSection } from "./studio";
 import { FloatingNotice, type DropdownMenuItem } from "./overlays";
@@ -500,17 +500,16 @@ function toNativeMenuItems(items: ReadonlyArray<DropdownMenuItem>): MenuItem[] {
 }
 
 export function CardView(props: CardViewProps) {
-  const confirmDelete = signal(false);
   const refreshing = signal(false);
   const nativeMenuOpen = signal(false);
   const line = () => dataLine(props.card);
   const fleetDevice = () => fleetDeviceById(props.deviceId);
   const canRefresh = () => typeof props.card.dataSource?.kind === "string";
   const useNativeWindowMenu = () => props.placement === "window" && desktopMenusAvailable;
-  const menuItems = () =>
+  const menuItems = (onRequestDelete?: () => void) =>
     cardMenuItems(props.deviceId, props.card, {
       onOpenConversation: props.onOpenConversation,
-      ...(useNativeWindowMenu() ? { onRequestDelete: () => confirmDelete.set(true) } : {}),
+      onRequestDelete,
     });
   const handleRefresh = () => {
     if (refreshing() || isCardBusy(props.deviceId, props.card.id)) return;
@@ -584,16 +583,25 @@ export function CardView(props: CardViewProps) {
             />
           }
         >
-          <IconButton
-            icon="more"
+          <InlineDeleteConfirm
             size="xs"
-            active={nativeMenuOpen()}
-            accessibilityLabel={`card-menu-${props.card.id}`}
-            tooltip={tr("cards.actions")}
-            onPress={() => {
-              nativeMenuOpen.set(true);
-              void Menu.popup(toNativeMenuItems(menuItems())).finally(() => nativeMenuOpen.set(false));
-            }}
+            confirmLabel={tr("common.delete")}
+            confirmAccessibilityLabel={`card-delete-confirm-${props.card.id}`}
+            cancelAccessibilityLabel={`card-delete-cancel-${props.card.id}`}
+            onConfirm={() => void deleteCard(props.deviceId, props.card.id)}
+            trigger={startConfirm => (
+              <IconButton
+                icon="more"
+                size="xs"
+                active={nativeMenuOpen()}
+                accessibilityLabel={`card-menu-${props.card.id}`}
+                tooltip={tr("cards.actions")}
+                onPress={() => {
+                  nativeMenuOpen.set(true);
+                  void Menu.popup(toNativeMenuItems(menuItems(startConfirm))).finally(() => nativeMenuOpen.set(false));
+                }}
+              />
+            )}
           />
         </If>
         <If when={props.onClose}>
@@ -617,19 +625,6 @@ export function CardView(props: CardViewProps) {
             onDismiss={() => cardActionError.set("")}
           />
         )}
-      </If>
-      <If when={confirmDelete()}>
-        <InlineConfirmBar
-          danger
-          message={props.card.title}
-          confirmLabel={tr("cards.delete")}
-          cancelLabel={tr("common.cancel")}
-          onConfirm={() => {
-            confirmDelete.set(false);
-            void deleteCard(props.deviceId, props.card.id);
-          }}
-          onCancel={() => confirmDelete.set(false)}
-        />
       </If>
       <CardBody deviceId={props.deviceId} card={props.card} placement={props.placement} />
       <If when={line() || (props.deviceName ? { text: "", failed: false } : null)}>

@@ -5,7 +5,9 @@ import { hasEscapeDismiss } from "./overlays";
 /** Only the active pane in this window supplies a default typing destination. */
 export const SessionTypingTarget = context<Signal<ComposerInputHandle | undefined> | null>(null);
 
-export function SessionKeyboardRoot(props: Pick<ViewProps, "testID" | "accessibilityLabel" | "style" | "children">) {
+export function SessionKeyboardRoot(props: Pick<ViewProps, "testID" | "accessibilityLabel" | "style" | "children"> & {
+  suspendTyping?: boolean;
+}) {
   const target = signal<ComposerInputHandle>();
   const focused = signal(false);
 
@@ -13,6 +15,9 @@ export function SessionKeyboardRoot(props: Pick<ViewProps, "testID" | "accessibi
   // only when focus has left the entire window's control tree. Never summon
   // a phone's software keyboard just because the conversation is visible.
   effect(() => {
+    // A terminal or embedded document can own keyboard focus outside
+    // the NSH focus tree. Hand off once, allowing an explicit chat click.
+    if (props.suspendTyping) return target()?.blur();
     if (platform.desktop && !focused() && !hasEscapeDismiss()) target()?.focus();
   });
 
@@ -22,7 +27,7 @@ export function SessionKeyboardRoot(props: Pick<ViewProps, "testID" | "accessibi
   cleanup(() => pending.forEach(timer => clearTimeout(timer)));
   const resumeTyping = ({ key, modifiers, defaultPrevented, isComposing }: KeyEvent) => {
     const input = target();
-    if (!input || hasEscapeDismiss()) return;
+    if (!input || props.suspendTyping || hasEscapeDismiss()) return;
     if (defaultPrevented || isComposing || !key.trim() || Array.from(key).length !== 1) return;
     if (modifiers.platform || (!modifiers.altGraph && (modifiers.control || modifiers.alt))) return;
     if (platform.os !== "web") return input.insertText(key);
@@ -30,7 +35,7 @@ export function SessionKeyboardRoot(props: Pick<ViewProps, "testID" | "accessibi
     // focused during keydown. Finish that event before changing focus.
     const timer = setTimeout(() => {
       pending.delete(timer);
-      if (target() === input && !hasEscapeDismiss()) input.insertText(key);
+      if (target() === input && !props.suspendTyping && !hasEscapeDismiss()) input.insertText(key);
     }, 0);
     pending.add(timer);
   };
@@ -43,7 +48,7 @@ export function SessionKeyboardRoot(props: Pick<ViewProps, "testID" | "accessibi
         style={props.style}
         onFocusIn={() => focused.set(true)}
         onFocusOut={() => focused.set(false)}
-        onKeyDown={target() ? resumeTyping : undefined}
+        onKeyDown={!props.suspendTyping && target() ? resumeTyping : undefined}
       >
         {props.children}
       </View>

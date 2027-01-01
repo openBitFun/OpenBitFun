@@ -6,8 +6,9 @@
 //! Reasoning and thinking settings are rendered into the provider prompt prefix
 //! (for example DeepSeek encodes them at position 0, and Anthropic invalidates
 //! the message cache when thinking parameters change), so overriding them would
-//! turn the turn's cached prefix into a full miss. A failed attempt retries once
-//! with the same request. Both attempts share the timeout and cancellation scope.
+//! turn the turn's cached prefix into a full miss. A provider refusal ends the
+//! suggestion silently. Other failures retry once with the same request, sharing
+//! the timeout and cancellation scope.
 
 use super::execution_engine::{ExecutionEngine, ImageHistory};
 use super::model_exchange_trace::{
@@ -15,6 +16,7 @@ use super::model_exchange_trace::{
 };
 use crate::agentic::core::Message;
 use crate::agentic::events::{AgenticEvent, EventQueue};
+use crate::agentic::execution::BuildAiMessagePrefixForSendParams;
 use crate::agentic::session::SessionManager;
 use crate::agentic::workspace::WorkspaceServices;
 use crate::agentic::WorkspaceBinding;
@@ -27,6 +29,7 @@ use openbitfun_agent_runtime::prompt_suggestion::{
     prompt_suggestion_instruction, prompt_suggestion_text, PromptSuggestionRuntime,
 };
 use openbitfun_ai_adapters::ModelExchangeTraceConfig;
+use openbitfun_core_types::errors::{AiProviderError, ErrorCategory};
 use openbitfun_core_types::ModelRequestContext;
 use std::future::Future;
 use std::sync::Arc;
@@ -85,20 +88,21 @@ pub(super) async fn build_prompt_suggestion_messages(
         request.workspace_services.clone(),
     );
     image_context.session_id = Some(request.session_id.clone());
-    let (mut ai_messages, _) = ExecutionEngine::build_ai_message_prefix_for_send(
-        &request.messages,
-        &request.ai_client.config.format,
-        image_context,
-        &request.turn_id,
-        ImageHistory::for_turn(&request.messages, request.omit_replayed_uploads),
-        request.attach_images,
-        // Match the completed main round's `view_image_unavailable` rendering so
-        // historical image omission notes remain byte-identical and reuse the
-        // main turn's KV cache instead of splitting into a separate cache branch.
-        request.view_image_unavailable,
-        &reminders,
-    )
-    .await?;
+    let (mut ai_messages, _) =
+        ExecutionEngine::build_ai_message_prefix_for_send(BuildAiMessagePrefixForSendParams {
+            messages: &request.messages,
+            provider: &request.ai_client.config.format,
+            image_context,
+            current_turn_id: &request.turn_id,
+            history: ImageHistory::for_turn(&request.messages, request.omit_replayed_uploads),
+            attach_images: request.attach_images,
+            // Match the completed main round's `view_image_unavailable` rendering so
+            // historical image omission notes remain byte-identical and reuse the
+            // main turn's KV cache instead of splitting into a separate cache branch.
+            view_image_unavailable: request.view_image_unavailable,
+            prepended_reminders: &reminders,
+        })
+        .await?;
     ai_messages.push(AIMessage::user(prompt_suggestion_instruction().to_string()));
     Ok(ai_messages)
 }
@@ -178,32 +182,40 @@ async fn request_prompt_suggestion_response(
     trace: Option<ModelExchangeTraceConfig>,
 ) -> anyhow::Result<Option<String>> {
     let context = suggestion_request_context(&request.model_request_context);
-    let response = request
-        .ai_client
-        .send_message_once_with_trace_and_request_context(
-            ai_messages.clone(),
-            request.tool_definitions.clone(),
-            Some(context.clone()),
-            trace.clone(),
-        )
-        .await;
-    let response = match response {
+    let send = |messages, context, trace| async move {
+        let result = request
+            .ai_client
+            .send_message_once_with_trace_and_request_context(
+                messages,
+                request.tool_definitions.clone(),
+                Some(context),
+                trace,
+            )
+            .await;
+        // Both HTTP errors and SSE error events can carry a policy refusal.
+        match result {
+            Err(error)
+                if error
+                    .downcast_ref::<AiProviderError>()
+                    .is_some_and(|provider| provider.category == ErrorCategory::ContentPolicy) =>
+            {
+                Ok(None)
+            }
+            other => other.map(Some),
+        }
+    };
+    let response = match send(ai_messages.clone(), context.clone(), trace.clone()).await {
         Ok(response) => response,
         Err(error) => {
             debug!(
                 "Prompt suggestion retrying once with the turn's model settings: session_id={}, turn_id={}, error={:#}",
                 request.session_id, request.turn_id, error
             );
-            request
-                .ai_client
-                .send_message_once_with_trace_and_request_context(
-                    ai_messages,
-                    request.tool_definitions.clone(),
-                    Some(context),
-                    trace,
-                )
-                .await?
+            send(ai_messages, context, trace).await?
         }
+    };
+    let Some(response) = response else {
+        return Ok(None);
     };
 
     if let Some(usage) = response.usage.as_ref() {
@@ -241,7 +253,8 @@ async fn request_prompt_suggestion_response(
             }
         }
     }
-    if response.tool_calls.is_some() || response.finish_reason.as_deref() == Some("content_filter")
+    if super::model_requests::text_response_issue(&request.ai_client.config.format, &response)
+        .is_some()
     {
         debug!(
             "Prompt suggestion discarded: session_id={}, turn_id={}, tool_call={}, finish_reason={:?}",
@@ -378,6 +391,7 @@ mod tests {
     use super::*;
     use crate::agentic::events::EventQueueConfig;
     use crate::agentic::execution::round_executor::tests::RetryTestServer;
+    use crate::agentic::execution::BuildAiMessagePrefixForSendParams;
     use crate::infrastructure::ai::reasoning_catalog::project_model_reasoning_catalog_without_gateway;
     use crate::service::config::types::AIModelConfig;
 
@@ -740,12 +754,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn policy_errors_stay_silent_without_retrying_http_or_stream_refusals() {
+        let error = serde_json::json!({
+            "error": {"code": "content_filter", "message": "Request declined"}
+        });
+        for reply in [
+            (400, error.to_string()),
+            (200, format!("data: {error}\n\n")),
+        ] {
+            let server = RetryTestServer::new(vec![reply, suggestion_response("Unexpected retry")]);
+            let result = run_test_suggestion(test_suggestion_request(server.client())).await;
+            assert_eq!(result.unwrap(), None);
+            assert_eq!(server.requests.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
     async fn empty_null_tool_calls_and_content_filter_stay_silent_without_retry() {
         for reply in [
             suggestion_response(""),
             suggestion_response("  "),
             suggestion_response("null"),
             suggestion_delta(serde_json::json!({"content": ""}), "content_filter"),
+            suggestion_delta(serde_json::json!({"content": "partial"}), "refusal"),
+            suggestion_delta(serde_json::json!({"content": "partial"}), "length"),
             suggestion_delta(
                 serde_json::json!({"tool_calls": [{
                     "index": 0, "id": "read-1", "type": "function",
@@ -777,7 +809,6 @@ mod tests {
             output_schema: Some(
                 serde_json::json!({"type": "object", "properties": {"report": {"type": "string"}}}),
             ),
-            ..Default::default()
         };
         let suggestion = suggestion_request_context(&context);
         assert_eq!(
@@ -907,18 +938,19 @@ mod tests {
             Message::assistant("Done.".into()).with_turn_id("turn-1".into()),
         ];
 
-        let (round_messages, _) = ExecutionEngine::build_ai_message_prefix_for_send(
-            &messages,
-            &ai_client.config.format,
-            crate::agentic::tools::ToolUseContext::for_tool_listing(None, None),
-            "turn-1",
-            super::super::execution_engine::ImageHistory::for_turn(&messages, false),
-            true,
-            false,
-            &[],
-        )
-        .await
-        .expect("round messages");
+        let (round_messages, _) =
+            ExecutionEngine::build_ai_message_prefix_for_send(BuildAiMessagePrefixForSendParams {
+                messages: &messages,
+                provider: &ai_client.config.format,
+                image_context: crate::agentic::tools::ToolUseContext::for_tool_listing(None, None),
+                current_turn_id: "turn-1",
+                history: super::super::execution_engine::ImageHistory::for_turn(&messages, false),
+                attach_images: true,
+                view_image_unavailable: false,
+                prepended_reminders: &[],
+            })
+            .await
+            .expect("round messages");
 
         let request = PromptSuggestionRequest {
             session_id: "session-1".to_string(),

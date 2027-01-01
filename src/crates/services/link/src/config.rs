@@ -118,22 +118,25 @@ impl DeviceNodeConfig {
         } else {
             format!("{first}-{last}")
         };
-        let sunshine_ports = format!(
+        let remote_desktop_ports = format!(
             "{}-{}",
-            crate::MESH_SUNSHINE_PORT_FIRST,
-            crate::MESH_SUNSHINE_PORT_LAST
+            crate::MESH_REMOTE_DESKTOP_PORT_FIRST,
+            crate::MESH_REMOTE_DESKTOP_PORT_LAST
         );
-        // Inbound virtual TCP for the OBP listener (plus Sunshine Remote Desktop tunnels on devices).
-        // Inbound virtual UDP only on the dedicated Sunshine media port range.
+        // Devices serve OBP and the RustDesk Web Viewer over TCP. Both roles
+        // need UDP for native RustDesk sessions, including controller replies.
         if role.is_controller() {
             root.insert("tcp_whitelist".into(), strings([ports.as_str()]));
         } else {
             root.insert(
                 "tcp_whitelist".into(),
-                strings([ports.as_str(), sunshine_ports.as_str()]),
+                strings([ports.as_str(), remote_desktop_ports.as_str()]),
             );
         }
-        root.insert("udp_whitelist".into(), strings([sunshine_ports.as_str()]));
+        root.insert(
+            "udp_whitelist".into(),
+            strings([remote_desktop_ports.as_str()]),
+        );
         root.insert("stun_servers".into(), strings(STUN_SERVERS.iter().copied()));
         root.insert(
             "stun_servers_v6".into(),
@@ -314,9 +317,10 @@ mod tests {
         );
         assert!(parsed.get("socks5_proxy").is_none());
         assert_eq!(
-            parsed["tcp_whitelist"].as_array().unwrap()[0].as_str(),
-            Some("47612-47619")
+            parsed["tcp_whitelist"],
+            strings(["47612-47619", "47984-48175"])
         );
+        assert_eq!(parsed["udp_whitelist"], strings(["47984-48175"]));
         let listeners = parsed["listeners"].as_array().unwrap();
         assert_eq!(listeners[0].as_str(), Some("tcp://0.0.0.0:19731"));
         assert_eq!(listeners[1].as_str(), Some("udp://0.0.0.0:19731"));
@@ -342,10 +346,8 @@ mod tests {
         assert!(device["flags"].get("disable_relay_data").is_none());
         let text = config().render_as(NodeRole::Controller).unwrap();
         let parsed: Table = toml::from_str(&text).unwrap();
-        assert_eq!(
-            parsed["tcp_whitelist"].as_array().unwrap()[0].as_str(),
-            Some("9")
-        );
+        assert_eq!(parsed["tcp_whitelist"], strings(["9"]));
+        assert_eq!(parsed["udp_whitelist"], strings(["47984-48175"]));
         assert_eq!(parsed["flags"]["disable_relay_data"].as_bool(), Some(true));
         // Still P2P first: listeners and hole punching stay on.
         assert!(parsed["flags"].get("disable_p2p").is_none());

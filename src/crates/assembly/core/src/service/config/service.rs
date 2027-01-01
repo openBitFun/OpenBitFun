@@ -17,11 +17,22 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::sync::{watch, RwLock};
 
+#[cfg(feature = "agent-runtime")]
+mod skin_icon;
+#[cfg(feature = "agent-runtime")]
+mod skin_image;
+#[cfg(feature = "agent-runtime")]
+mod skin_media;
+#[cfg(feature = "agent-runtime")]
+pub use skin_media::SkinMediaTransferRequest;
+
 /// Configuration service.
 pub struct ConfigService {
     manager: Arc<RwLock<ConfigManager>>,
     runtime_ai_models: Arc<RwLock<BTreeMap<String, AIModelConfig>>>,
     local_changes: watch::Sender<()>,
+    #[cfg(feature = "agent-runtime")]
+    skin_media: skin_media::Transfers,
 }
 
 /// Configuration import/export format.
@@ -173,6 +184,8 @@ impl ConfigService {
             manager: Arc::new(RwLock::new(manager)),
             runtime_ai_models: Arc::new(RwLock::new(BTreeMap::new())),
             local_changes: watch::channel(()).0,
+            #[cfg(feature = "agent-runtime")]
+            skin_media: Default::default(),
         })
     }
 
@@ -186,6 +199,36 @@ impl ConfigService {
     where
         T: serde::de::DeserializeOwned,
     {
+        if let Some(digest) = path.and_then(|path| path.strip_prefix("appearance.skin_icon.")) {
+            #[cfg(feature = "agent-runtime")]
+            {
+                let src = self.selected_skin_icon(digest).await?;
+                return serde_json::from_value(serde_json::Value::String(src))
+                    .map_err(|_| OpenBitFunError::config("Skin icons must be read as strings"));
+            }
+            #[cfg(not(feature = "agent-runtime"))]
+            {
+                let _ = digest;
+                return Err(OpenBitFunError::config(
+                    "Skin icons are unavailable on this host",
+                ));
+            }
+        }
+        if let Some(digest) = path.and_then(|path| path.strip_prefix("appearance.skin_image.")) {
+            #[cfg(feature = "agent-runtime")]
+            {
+                let src = self.selected_skin_image(digest).await?;
+                return serde_json::from_value(serde_json::Value::String(src))
+                    .map_err(|_| OpenBitFunError::config("Skin images must be read as strings"));
+            }
+            #[cfg(not(feature = "agent-runtime"))]
+            {
+                let _ = digest;
+                return Err(OpenBitFunError::config(
+                    "Skin images are unavailable on this host",
+                ));
+            }
+        }
         self.manager.read().await.get(path.unwrap_or_default())
     }
 
@@ -221,7 +264,9 @@ impl ConfigService {
         if changed {
             self.after_config_change(SOURCES_PATH).await;
         }
-        Ok(SkillMarketSaveResult::Saved { settings })
+        Ok(SkillMarketSaveResult::Saved {
+            settings: Box::new(settings),
+        })
     }
 
     /// Project the permissions page from one committed device configuration.
@@ -1145,7 +1190,7 @@ mod tests {
         }
     }
 
-    async fn test_service(name: &str) -> (ConfigService, tempfile::TempDir) {
+    pub(super) async fn test_service(name: &str) -> (ConfigService, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
         let user_root = dir.path().join(name);
         let path_manager = Arc::new(PathManager::with_user_root_for_tests(user_root));
@@ -2012,11 +2057,15 @@ mod tests {
             let backup = service.create_backup().await.unwrap();
             let raw_backup: serde_json::Value =
                 serde_json::from_slice(&tokio::fs::read(backup).await.unwrap()).unwrap();
-            let mut local = GlobalConfig::default();
-            local.mcp_servers =
-                Some(serde_json::json!({"mcpServers": {"fixture": {"command": "fixture"}}}));
-            local.acp_clients =
-                Some(serde_json::json!({"acpClients": {"fixture": {"command": "fixture"}}}));
+            let mut local = GlobalConfig {
+                mcp_servers: Some(
+                    serde_json::json!({"mcpServers": {"fixture": {"command": "fixture"}}}),
+                ),
+                acp_clients: Some(
+                    serde_json::json!({"acpClients": {"fixture": {"command": "fixture"}}}),
+                ),
+                ..GlobalConfig::default()
+            };
             local.app.keybindings = Some(serde_json::json!({"version": 1, "overrides": {}}));
             local.plugin = vec![PluginDeclarationConfig::Spec("fixture-plugin".to_string())];
             local

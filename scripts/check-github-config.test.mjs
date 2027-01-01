@@ -726,6 +726,13 @@ test('keeps Rust CI independent, restore-only on PRs, and target-focused', () =>
     'file-watch contracts must exercise FSEvents on macOS',
   );
   assert.equal(
+    commandByStep.get('Test readable web content extraction'),
+    'node scripts/ci/require-rust-tests.mjs --locked -p tool-runtime --no-default-features --features web-readable --lib web_readable::tests::',
+  );
+  const readable = rustJob.steps.find((step) => step.name === 'Test readable web content extraction');
+  assert.equal(readable.if, "runner.os == 'Linux'");
+  assert.equal(readable['continue-on-error'], undefined);
+  assert.equal(
     commandByStep.get('Run search tool tests'),
     'cargo test --locked -p tool-runtime --lib search::',
   );
@@ -908,6 +915,7 @@ test('gates fast checks and PR packaging behind one fail-closed build decision',
     ['node scripts/generate-desktop-native-dispatch.mjs --check', undefined],
     ['nsh check', 'src/nsh-ui'],
     ['nsh test .', 'src/nsh-ui'],
+    ['nsh test tests/e2e/native/copy-focus', undefined],
   ]);
   assert.ok(nshUiJob.steps.every((step) => step['continue-on-error'] === undefined && step.if === undefined),
     'the native desktop UI gate must stay blocking');
@@ -1642,7 +1650,7 @@ test('Desktop packaging keeps beta identity explicit and stable-safe', () => {
   assert.ok(patchIndex >= 0 && patchIndex < verifyIndex);
   assert.equal(
     packageJob.steps[patchIndex].if,
-    "needs.prepare.outputs.release_channel == 'beta' || needs.prepare.outputs.version == '2.0.0-preview.2'",
+    "needs.prepare.outputs.release_channel == 'beta' || needs.prepare.outputs.preview == 'true'",
   );
 
   const uploadSteps = workflow.jobs['upload-release-assets'].steps;
@@ -1651,7 +1659,7 @@ test('Desktop packaging keeps beta identity explicit and stable-safe', () => {
   const release = uploadSteps.find((step) => step.name === 'Upload to release');
   assert.equal(
     release.env.RELEASE_PRERELEASE,
-    "${{ needs.prepare.outputs.release_channel == 'beta' || needs.prepare.outputs.version == '2.0.0-preview.2' }}",
+    "${{ needs.prepare.outputs.release_channel == 'beta' || needs.prepare.outputs.preview == 'true' }}",
   );
   const verifyIndexPublished = uploadSteps.findIndex(
     (step) => step.name === 'Verify published updater manifest',
@@ -1711,7 +1719,7 @@ test('stable and beta publication require every producer, while artifact-only ru
       for (const target of ['all', 'macos-arm64', 'macos-x64']) {
         for (const android of results) for (const desktop of results) for (const linux of results) for (const cli of results) {
           const needs = {
-            prepare: { result: 'success', outputs: { release_channel: channel, upload_to_release: upload, target_platform: target } },
+            prepare: { result: 'success', outputs: { release_channel: channel, upload_to_release: upload, target_platform: target, preview: 'false' } },
             android: { result: android }, package: { result: desktop },
             'linux-binaries': { result: linux },
             'cli-binaries': { result: cli },
@@ -1745,10 +1753,10 @@ test('stable and beta publication require every producer, while artifact-only ru
     assert.ok(step('Stage release assets').run.includes(`cli-release-assets/${file}`), file);
   }
   assert.equal(step('Notify homebrew-tap (post-publication)').if,
-    "needs.prepare.outputs.release_channel == 'stable' && needs.prepare.outputs.version != '2.0.0-preview.2'");
+    "needs.prepare.outputs.release_channel == 'stable' && needs.prepare.outputs.preview == 'false'");
   const success = { result: 'success' };
   assert.equal(condition(jobs['upload-release-assets'], {
-    prepare: { ...success, outputs: { upload_to_release: 'true', target_platform: 'all', version: '2.0.0-preview.2' } },
+    prepare: { ...success, outputs: { upload_to_release: 'true', target_platform: 'all', preview: 'true' } },
     android: success, package: success, 'linux-binaries': success, 'cli-binaries': success, 'preview-compat': success,
   }), false, 'Preview requires verified artifact finalization');
 });
@@ -1758,6 +1766,7 @@ test('desktop publication uses a signed Android APK built from the same release 
   const desktop = workflow('desktop-package.yml');
   const { build, sign } = workflow('android-package.yml');
   assert.equal(desktop.android.uses, './.github/workflows/android-package.yml');
+  assert.equal(desktop.android.secrets, 'inherit');
   assert.deepEqual(desktop.android.with, {
     checkout_ref: '${{ needs.prepare.outputs.checkout_ref }}',
     tag_name: '${{ needs.prepare.outputs.release_tag }}',
@@ -1900,7 +1909,7 @@ test('Desktop releases publish a verified Inno Setup installer without the old W
 
   const release = jobs['upload-release-assets'].steps;
   const portable = steps.filter(step => step.run?.includes('Compress-Archive'));
-  assert.deepEqual(portable.map(step => step.if), ["runner.os == 'Windows' && needs.prepare.outputs.version == '2.0.0-preview.2'"]);
+  assert.deepEqual(portable.map(step => step.if), ["runner.os == 'Windows' && needs.prepare.outputs.preview == 'true'"]);
   assert.match(recovery.steps[2].run, /scripts\/release-assets\.mjs .* x86_64-pc-windows-msvc installer/);
   assert.doesNotMatch(JSON.stringify([...steps, ...release]), /OpenBitFun-nsh_/);
 });
@@ -2148,7 +2157,7 @@ test('release finalization requires the complete unique successful producer set'
   }
   const workflow = yaml.parse(readFileSync(path.join(repoRoot, '.github/workflows/desktop-package.yml'), 'utf8'));
   for (const prepare of ['success', 'failure', 'skipped']) {
-    const needs = { android: { result: 'success' }, prepare: { result: prepare, outputs: { upload_to_release: 'true', target_platform: 'all' } },
+    const needs = { android: { result: 'success' }, prepare: { result: prepare, outputs: { upload_to_release: 'true', target_platform: 'all', preview: 'false' } },
       package: { result: 'skipped' }, 'linux-binaries': { result: 'skipped' }, 'cli-binaries': { result: 'skipped' } };
     const inputs = { artifact_run_ids: '123,456' };
     const evaluate = (job) => Function('needs', 'inputs', 'always', `return Boolean(${job.if.replace(/^\$\{\{(.*)\}\}$/, '$1').replace(/needs\.([\w-]+)/g, 'needs["$1"]')});`)(needs, inputs, () => true);
@@ -2166,11 +2175,16 @@ test('Desktop packaging resolves the release tag instead of the newer workflow c
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const tagSha = 'a'.repeat(40);
   const headSha = 'b'.repeat(40);
-  for (const [checkoutRef, protectedHistory, failure] of [
-    ['', 'yes', null], ['newer-branch', 'yes', /not requested commit/],
-    ['', 'no', /not part of the protected main history/],
+  assert.equal(jobs.prepare.outputs.preview, '${{ steps.meta.outputs.preview }}');
+  for (const [tag, checkoutRef, protectedHistory, failure] of [
+    ['v1.0.0', '', 'yes', null],
+    ['v2.0.0-preview.2', '', 'yes', null],
+    ['v2.0.0-preview.3', '', 'yes', null],
+    ['v2.0.0-preview.4', '', 'yes', /invalid for the stable channel/],
+    ['v1.0.0', 'newer-branch', 'yes', /not requested commit/],
+    ['v1.0.0', '', 'no', /not part of the protected main history/],
   ]) {
-    const output = path.join(root, `output-${checkoutRef || 'tag'}-${protectedHistory}`);
+    const output = path.join(root, `output-${tag}-${checkoutRef || 'tag'}-${protectedHistory}`);
     const result = spawnSync('bash', ['-c', `
       git() {
         case "$1" in
@@ -2178,7 +2192,7 @@ test('Desktop packaging resolves the release tag instead of the newer workflow c
           merge-base) [[ "$PROTECTED_HISTORY" == yes ]] ;;
           rev-parse)
             case "\${!#}" in
-              'v1.0.0^{commit}') echo "$TAG_SHA" ;;
+              "$INPUT_TAG_NAME^{commit}") echo "$TAG_SHA" ;;
               *) echo "$GITHUB_SHA" ;;
             esac ;;
         esac
@@ -2190,7 +2204,7 @@ test('Desktop packaging resolves the release tag instead of the newer workflow c
         ...process.env,
         GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_SHA: headSha,
         GITHUB_REPOSITORY: 'openBitFun/OpenBitFun', GITHUB_REPOSITORY_ID: '1147866277', GITHUB_OUTPUT: output,
-        INPUT_TAG_NAME: 'v1.0.0', INPUT_CHECKOUT_REF: checkoutRef,
+        INPUT_TAG_NAME: tag, INPUT_CHECKOUT_REF: checkoutRef,
         INPUT_RELEASE_CHANNEL: 'stable', INPUT_UPLOAD_TO_RELEASE: 'true',
         TAG_SHA: tagSha, PROTECTED_HISTORY: protectedHistory,
       },
@@ -2200,7 +2214,9 @@ test('Desktop packaging resolves the release tag instead of the newer workflow c
       assert.match(result.stderr, failure);
     } else {
       assert.equal(result.status, 0, result.stderr);
-      assert.match(readFileSync(output, 'utf8'), new RegExp(`checkout_ref=${tagSha}`));
+      const meta = readFileSync(output, 'utf8');
+      assert.match(meta, new RegExp(`checkout_ref=${tagSha}`));
+      assert.match(meta, new RegExp(`^preview=${tag.includes('-preview.')}$`, 'm'));
     }
   }
 });
@@ -2211,9 +2227,9 @@ test('Desktop finalization publishes the native bridge and the Windows Installer
   // `darwin-<arch>-nsh` is the native updater; `darwin-<arch>` carries the same
   // archive to installed Tauri builds. Inno Setup uses its native-only key.
   assert.equal(job.env.REQUIRED_UPDATER_PLATFORMS, 'darwin-aarch64-nsh,darwin-x86_64-nsh,darwin-aarch64,darwin-x86_64,windows-x86_64-nsh' +
-    "${{ needs.prepare.outputs.version == '2.0.0-preview.2' && ',linux-x86_64-nsh,linux-aarch64-nsh' || '' }}");
+    "${{ needs.prepare.outputs.preview == 'true' && ',linux-x86_64-nsh,linux-aarch64-nsh' || '' }}");
   assert.equal(job.env.BRIDGE_UPDATER_PLATFORMS, 'darwin-aarch64,darwin-x86_64');
-  assert.equal(job.env.FORBIDDEN_UPDATER_PLATFORM_PREFIXES, "${{ needs.prepare.outputs.version != '2.0.0-preview.2' && 'linux-' || '' }}");
+  assert.equal(job.env.FORBIDDEN_UPDATER_PLATFORM_PREFIXES, "${{ needs.prepare.outputs.preview == 'false' && 'linux-' || '' }}");
   assert.equal(job.env.REQUIRED_MANUAL_PLATFORMS, 'darwin-aarch64,darwin-x86_64,windows-x86_64,linux-x86_64,linux-aarch64');
   const step = (name) => job.steps.find((entry) => entry.name === name);
   assert.match(step('Collect updater assets').run, /--required-platforms darwin-aarch64-nsh,darwin-x86_64-nsh/);
@@ -2422,20 +2438,32 @@ test('Preview requires every migration job and verifies the Beta.6 feed before c
   const publish = jobs['upload-release-assets'];
   assert.deepEqual(jobs['preview-compat'].strategy.matrix.include.map(row => row.platform).sort(),
     ['linux-arm64', 'linux-x64', 'windows-x64']);
+  assert.equal(jobs['preview-compat'].env.RELEASE_VERSION, '${{ needs.prepare.outputs.version }}');
+  const sign = publish.steps.find(step => step.name === 'Sign installer packages');
+  assert.equal(sign.env.RELEASE_VERSION, '${{ needs.prepare.outputs.version }}');
+  assert.equal(sign.env.PREVIEW, '${{ needs.prepare.outputs.preview }}');
   const needs = { android: { result: 'success' }, prepare: { result: 'success', outputs: {
-    version: '2.0.0-preview.2', upload_to_release: 'true', target_platform: 'all',
+    preview: 'true', upload_to_release: 'true', target_platform: 'all',
   } } };
+  const evaluate = (job, ids) => {
+    const condition = job.if.replace(/needs\.([\w-]+)/g, 'needs["$1"]');
+    return Function('needs', 'inputs', 'always', `return Boolean(${condition});`)(needs, { artifact_run_ids: ids }, () => true);
+  };
+  for (const job of [jobs.android, jobs['preview-compat']]) {
+    assert.equal(evaluate(job, ''), false);
+    assert.equal(evaluate(job, '123'), true);
+  }
   for (const result of ['failure', 'cancelled', 'skipped', 'success']) {
     needs['preview-compat'] = { result };
-    const condition = publish.if.replace(/needs\.([\w-]+)/g, 'needs["$1"]');
-    const allowed = Function('needs', 'inputs', 'always', `return Boolean(${condition});`)(needs, { artifact_run_ids: '123' }, () => true);
-    assert.equal(allowed, result === 'success');
+    assert.equal(evaluate(publish, '123'), result === 'success');
   }
+  needs.android.result = 'failure';
+  assert.equal(evaluate(publish, '123'), false);
   const step = name => publish.steps.find(item => item.name === name);
   const promote = step('Promote verified Preview to Latest and confirm both migration paths');
   assert.ok(publish.steps.indexOf(promote) > publish.steps.indexOf(step('Verify published CLI manifests and downloads')));
-  assert.equal(step('Resolve beta channel promotion').if, "needs.prepare.outputs.version != '2.0.0-preview.2'");
-  assert.equal(promote.if, "needs.prepare.outputs.version == '2.0.0-preview.2'");
+  assert.equal(step('Resolve beta channel promotion').if, "needs.prepare.outputs.preview == 'false'");
+  assert.equal(promote.if, "needs.prepare.outputs.preview == 'true'");
 });
 
 test('Preview promotion leaves both Beta bridges pinned and waits for Latest', (t) => {
@@ -2445,21 +2473,25 @@ test('Preview promotion leaves both Beta bridges pinned and waits for Latest', (
   mkdirSync(path.join(dir, 'release-updater-assets'));
   writeFileSync(path.join(dir, 'release-assets/minisign.pub'), 'key');
   for (const file of ['latest.published.json', 'release-updater-assets/latest-v1.json']) {
-    writeFileSync(path.join(dir, file), '{"version":"2.0.0-preview.2"}');
+    writeFileSync(path.join(dir, file), '{"version":"2.0.0-preview.3"}');
   }
-  for (const scenario of ['wrong-beta', 'wrong-preview', 'newer', 'stale', 'success']) {
+  for (const scenario of ['wrong-beta', 'wrong-preview', 'wrong-key', 'older', 'modified', 'newer', 'stale', 'success']) {
     const result = spawnSync('bash', ['-c', `
       curl() {
         case "\${!#}" in
+          */v2.0.0-preview.2/minisign.pub) [[ "$CASE" != wrong-key ]] && printf key ;;
           */minisign.pub) printf key ;;
           */v2.0.0-beta.6/*) printf '{"version":"2.0.0-beta.6"}' ;;
           */channel-v2-beta/*) [[ "$CASE" != wrong-beta ]] && printf '{"version":"2.0.0-beta.6"}' ;;
           */v2.0.0-preview/*) printf '{"version":"2.0.0-preview"}' ;;
           */channel-v2-preview/*) [[ "$CASE" != wrong-preview ]] && printf '{"version":"2.0.0-preview"}' ;;
+          */v2.0.0-preview.2/latest-v1.json) printf '{"version":"2.0.0-preview.2"}' ;;
           */latest/download/*)
             if [[ "$CASE" == newer ]]; then printf '{"version":"2.0.0"}'
-            elif [[ ! -f promoted ]]; then printf '{"version":"2.0.0-preview"}'
-            elif [[ "$CASE" == stale ]]; then printf '{"version":"2.0.0-preview.2","stale":true}'
+            elif [[ "$CASE" == older ]]; then printf '{"version":"2.0.0-preview"}'
+            elif [[ "$CASE" == modified ]]; then printf '{"version":"2.0.0-preview.2","stale":true}'
+            elif [[ ! -f promoted ]]; then printf '{"version":"2.0.0-preview.2"}'
+            elif [[ "$CASE" == stale ]]; then printf '{"version":"2.0.0-preview.3","stale":true}'
             else cat latest.published.json; fi ;;
           *) exit 1 ;;
         esac
@@ -2471,13 +2503,13 @@ test('Preview promotion leaves both Beta bridges pinned and waits for Latest', (
       cwd: dir, encoding: 'utf8', windowsHide: true,
       env: { ...process.env, CASE: scenario, SCRIPT: path.join(repoRoot, 'scripts/ci/preview/promote.sh'),
         GITHUB_SERVER_URL: 'https://example.invalid', GITHUB_REPOSITORY: 'example/repo',
-        RELEASE_TAG: 'v2.0.0-preview.2' },
+        RELEASE_TAG: 'v2.0.0-preview.3' },
     });
     const allowed = ['stale', 'success'].includes(scenario);
     assert.equal(result.status === 0, allowed, scenario + result.stderr);
     assert.equal(existsSync(path.join(dir, 'promoted')), allowed);
     if (allowed) {
-      assert.equal(result.stdout.trim(), 'release edit v2.0.0-preview.2 --repo example/repo --prerelease=false --latest=true' +
+      assert.equal(result.stdout.trim(), 'release edit v2.0.0-preview.3 --repo example/repo --prerelease=false --latest=true' +
         (scenario === 'stale' ? '\nretry' : ''));
       rmSync(path.join(dir, 'promoted'));
     }
@@ -2488,8 +2520,8 @@ test('public beta launch uses Latest while legacy updater feeds stay on the pinn
   const workflow = yaml.parse(readFileSync(path.join(repoRoot, '.github/workflows/desktop-package.yml'), 'utf8'));
   const steps = workflow.jobs['upload-release-assets'].steps;
   const upload = steps.find((step) => step.name === 'Upload to release');
-  assert.equal(upload.env.RELEASE_LATEST, "${{ needs.prepare.outputs.release_channel == 'stable' && needs.prepare.outputs.version != '2.0.0-preview.2' }}");
-  assert.equal(upload.env.RELEASE_PRERELEASE, "${{ needs.prepare.outputs.release_channel == 'beta' || needs.prepare.outputs.version == '2.0.0-preview.2' }}");
+  assert.equal(upload.env.RELEASE_LATEST, "${{ needs.prepare.outputs.release_channel == 'stable' && needs.prepare.outputs.preview == 'false' }}");
+  assert.equal(upload.env.RELEASE_PRERELEASE, "${{ needs.prepare.outputs.release_channel == 'beta' || needs.prepare.outputs.preview == 'true' }}");
   const preserve = steps.find((step) => step.name === 'Preserve legacy update feeds');
   assert.equal(preserve.if, "needs.prepare.outputs.release_channel == 'stable'");
   assert.ok(steps.indexOf(preserve) < steps.indexOf(upload));
@@ -2906,10 +2938,11 @@ test('Trigger Release requires explicit manual dispatch, enforces preflight gate
   }
 
   const preview = setupFixtureDir('preview', { pkgVersion: '2.0.0' });
-  const previewEnv = { INPUT_VERSION: '2.0.0-preview.2' };
-  assert.notEqual(runPreflight(preview, previewEnv).status, 0);
+  const previewEnv = { INPUT_VERSION: '2.0.0-preview.3' };
   writeFileSync(path.join(preview, 'scripts/release-notes/2.0.0-preview.2.md'), 'Preview 2');
-  assert.match(runPreflight(preview, previewEnv).output, /tag_name=v2[.]0[.]0-preview[.]2/);
+  assert.match(runPreflight(preview, previewEnv).stderr, /requires non-empty release notes/);
+  writeFileSync(path.join(preview, 'scripts/release-notes/2.0.0-preview.3.md'), 'Preview 3');
+  assert.match(runPreflight(preview, previewEnv).output, /tag_name=v2[.]0[.]0-preview[.]3/);
 
   const leadingV = runPreflight(setupFixtureDir('leading-v'), { INPUT_VERSION: 'v2.0.1' });
   assert.notEqual(leadingV.status, 0);
@@ -2984,7 +3017,7 @@ test('Desktop Package fails fast before compiling when a full stable release lac
   assert.equal(shouldRun({ ...baseMeta, upload_to_release: 'false' }, {}), false);
   assert.equal(shouldRun(baseMeta, { target_platform: 'windows-x64' }), false);
   assert.equal(shouldRun(baseMeta, { artifact_run_ids: '12345' }), false);
-  assert.equal(shouldRun({ ...baseMeta, version: '2.0.0-preview.2' }, { artifact_run_ids: '12345' }), true);
+  assert.equal(shouldRun({ ...baseMeta, preview: 'true' }, { artifact_run_ids: '12345' }), true);
   assert.equal(shouldRun(baseMeta, { verification_recovery_run_id: '12345' }), false);
 
   for (const [mode, expectedStatus] of [['missing', 1], ['blank', 1], ['present', 0]]) {

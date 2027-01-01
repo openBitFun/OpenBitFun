@@ -876,16 +876,16 @@ async fn materialize_reference(
             document.candidate.fallback_title.as_deref(),
         );
     }
-    let mut bundle = convert_document(
-        &metadata.session_id,
-        &workspace,
-        &project,
-        &metadata.agent_type,
-        &metadata.session_name,
-        &document,
-        true,
-        true,
-    )
+    let mut bundle = convert_document(ConvertDocumentParams {
+        session_id: &metadata.session_id,
+        workspace: &workspace,
+        project: &project,
+        agent_id: &metadata.agent_type,
+        session_name: &metadata.session_name,
+        document: &document,
+        include_tool_history: true,
+        include_thinking: true,
+    })
     .map_err(|error| index_error(error.detail))?;
     if let Some(before) = &before {
         if !can_repair_history(before, &bundle) {
@@ -959,16 +959,16 @@ mod tests {
         let mut original = document(candidate("codex", id, &workspace.root_path));
         original.turns[0].items.clear();
         original.turns[0].user_text.push('\n');
-        let mut bundle = convert_document(
-            id,
+        let mut bundle = convert_document(ConvertDocumentParams {
+            session_id: id,
             workspace,
-            workspace,
-            "primary",
-            "My saved name",
-            &original,
-            true,
-            true,
-        )
+            project: workspace,
+            agent_id: "primary",
+            session_name: "My saved name",
+            document: &original,
+            include_tool_history: true,
+            include_thinking: true,
+        })
         .unwrap();
         bundle.metadata.custom_metadata.as_mut().unwrap()["sourceRevision"] =
             json!("codex-rollout-jsonl-v1");
@@ -1158,16 +1158,16 @@ mod tests {
         let before = legacy_answerless_bundle("recover", &workspace);
         let mut source = document(candidate("codex", "recover", &workspace.root_path));
         source.turns.push(source.turns[0].clone());
-        let after = convert_document(
-            "recover",
-            &workspace,
-            &workspace,
-            "primary",
-            "My saved name",
-            &source,
-            true,
-            true,
-        )
+        let after = convert_document(ConvertDocumentParams {
+            session_id: "recover",
+            workspace: &workspace,
+            project: &workspace,
+            agent_id: "primary",
+            session_name: "My saved name",
+            document: &source,
+            include_tool_history: true,
+            include_thinking: true,
+        })
         .unwrap();
         let store = OfflineSessionImportStore::new(&root);
         store.write_bundle_atomic(&before).await.unwrap();
@@ -1358,16 +1358,16 @@ mod tests {
             let mut source = candidate("codex", id, &workspace.root_path);
             source.title = Some("Prompt preview".into());
             source.fallback_title = source.title.clone();
-            let mut bundle = convert_document(
-                id,
-                &workspace,
-                &workspace,
-                "primary",
-                title,
-                &document(source.clone()),
-                true,
-                true,
-            )
+            let mut bundle = convert_document(ConvertDocumentParams {
+                session_id: id,
+                workspace: &workspace,
+                project: &workspace,
+                agent_id: "primary",
+                session_name: title,
+                document: &document(source.clone()),
+                include_tool_history: true,
+                include_thinking: true,
+            })
             .unwrap();
             bundle
                 .metadata
@@ -1530,7 +1530,7 @@ mod tests {
         let id = &page.sessions[0].session_id;
         assert_eq!(
             manager
-                .session_metadata_by_ids(&root, &[id.clone()])
+                .session_metadata_by_ids(&root, std::slice::from_ref(id))
                 .await
                 .unwrap()
                 .len(),
@@ -1891,16 +1891,16 @@ mod tests {
     async fn existing_native_copy_and_continuation_win_over_discovery() {
         let (_temp, workspace, root, manager) = fixture();
         let source = candidate("zcode", "one", &workspace.root_path);
-        let mut bundle = convert_document(
-            "legacy-import",
-            &workspace,
-            &workspace,
-            "primary",
-            "Renamed",
-            &document(source.clone()),
-            true,
-            true,
-        )
+        let mut bundle = convert_document(ConvertDocumentParams {
+            session_id: "legacy-import",
+            workspace: &workspace,
+            project: &workspace,
+            agent_id: "primary",
+            session_name: "Renamed",
+            document: &document(source.clone()),
+            include_tool_history: true,
+            include_thinking: true,
+        })
         .unwrap();
         bundle.metadata.status = SessionStatus::Archived;
         bundle.turns[0].user_message.content = "Local continuation".into();
@@ -2045,16 +2045,16 @@ mod tests {
     #[tokio::test]
     async fn a_broken_optional_index_keeps_native_history_visible_with_a_warning() {
         let (_temp, workspace, root, manager) = fixture();
-        let bundle = convert_document(
-            "native",
-            &workspace,
-            &workspace,
-            "primary",
-            "Native history",
-            &document(candidate("codex", "one", &workspace.root_path)),
-            true,
-            true,
-        )
+        let bundle = convert_document(ConvertDocumentParams {
+            session_id: "native",
+            workspace: &workspace,
+            project: &workspace,
+            agent_id: "primary",
+            session_name: "Native history",
+            document: &document(candidate("codex", "one", &workspace.root_path)),
+            include_tool_history: true,
+            include_thinking: true,
+        })
         .unwrap();
         OfflineSessionImportStore::new(&root)
             .write_bundle_atomic(&bundle)

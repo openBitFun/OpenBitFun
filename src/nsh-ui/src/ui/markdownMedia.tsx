@@ -14,7 +14,7 @@
 //   flows.
 // - NSH `access.allows_media` refuses `file://` and local filesystem paths, so
 //   workspace files (local, SSH/Docker remote, and CLI peer hosts) are read
-//   through `read_file_content(..., "base64")` into `data:` URLs.
+//   through the bounded workspace preview reader into `data:` URLs.
 // - NSH `TextView`'s HTML parser drops `<video>` and `<audio>` tags; a
 //   fence-aware preprocessor turns them into `openbitfun-media` custom blocks
 //   so embedded videos and audio render natively with `<Video>` and degrade
@@ -22,11 +22,10 @@
 
 import { effect, Image, openUrl, signal, Text, untracked, Video, View, type ViewRef } from "nsh";
 import type { TextViewImage } from "nsh/base";
-import { readFileContent } from "../api";
+import { PreviewTooLarge, readWorkspaceBinaryPreview } from "../workspaceBinaryFile";
 import { BoundedLruCache } from "../boundedCache";
-import { invokeCommand } from "../bridge";
 import type { WorkspaceKey } from "../fleetTypes";
-import { mediaMimeOf, MEDIA_PREVIEW_LIMIT_BYTES } from "../mediaFormats";
+import { mediaMimeOf } from "../mediaFormats";
 import { formatBytes } from "../format";
 import { tr } from "../i18n";
 import {
@@ -525,16 +524,7 @@ async function readWorkspaceMediaCandidate(
 ): Promise<WorkspaceMediaEntry | null> {
   const route = deviceId ? { target: deviceId } : undefined;
   try {
-    const meta = await invokeCommand<Record<string, unknown> | null>("get_file_metadata", { workspaceId, path }, route);
-    const size = Number(meta?.size ?? Number.NaN);
-    if (Number.isFinite(size) && size > MEDIA_PREVIEW_LIMIT_BYTES) {
-      return { status: "too_large", sizeBytes: size, resolvedPath: path };
-    }
-  } catch {
-    // Metadata check is best-effort; proceed to read_file_content.
-  }
-  try {
-    const encoded = await readFileContent(workspaceId, path, "base64", route);
+    const encoded = await readWorkspaceBinaryPreview({ workspaceId, filePath: path }, route);
     if (!encoded) return null;
     const defaultMime = kind === "video" ? "video/mp4" : kind === "audio" ? "audio/mpeg" : "image/png";
     const mime = mediaMimeOf(path, defaultMime);
@@ -545,8 +535,8 @@ async function readWorkspaceMediaCandidate(
       resolvedPath: path,
       natural,
     };
-  } catch {
-    return null;
+  } catch (error) {
+    return error instanceof PreviewTooLarge ? { status: "too_large", sizeBytes: error.size, resolvedPath: path } : null;
   }
 }
 

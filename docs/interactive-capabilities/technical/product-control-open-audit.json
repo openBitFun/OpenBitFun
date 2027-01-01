@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generatedFrom": "src/shared/interactive-capabilities/catalog.json",
-  "catalogDigest": "c7d3e5d18ee4f23d89a76c5d65d71d5909c3402dda00bd6966f100c43477255a",
+  "catalogDigest": "fd78bf068ce3adff9e38e7a1d453cc590de54b2959dde2e5e49a2db9b653b27b",
   "count": 152,
   "reasonCounts": {
     "externalAuth": 3,
@@ -2525,19 +2525,20 @@
     {
       "capabilityId": "setting.tools.acp",
       "itemId": "remote-detection",
-      "titleZh": "在“SSH”页签探测远程工作区服务器上的可用 ACP 智能体并查看不支持原因",
-      "titleEn": "Detect available ACP agents on SSH remote hosts on the SSH tab with explicit unsupported reasons",
+      "titleZh": "在会话里选择 SSH 工作区的 ACP 智能体",
+      "titleEn": "Choose an ACP agent for an SSH workspace",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“在“SSH”页签探测远程工作区服务器上的可用 ACP 智能体并查看不支持原因”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Detect available ACP agents on SSH remote hosts on the SSH tab with explicit unsupported reasons” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
+      "reasonZh": "在会话里选择 SSH 工作区的 ACP 智能体时，需要你在输入框的智能体菜单中核对主机名和安装状态。",
+      "reasonEn": "Choose an ACP agent for an SSH workspace after checking the host name and installation status in the composer’s agent menu.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "tools.acp",
         "viewId": "ssh"
       },
       "evidence": [
-        "source:src/nsh-ui/src/acpStore.ts#remote",
-        "source:src/nsh-ui/src/locales/zh-CN.ts#\"settings.acp.probing\""
+        "command:probe_acp_client_requirements",
+        "command:get_acp_clients",
+        "source:src/nsh-ui/src/acpStore.ts#probeSshAcpClients"
       ]
     },
     {
@@ -2561,17 +2562,19 @@
     {
       "capabilityId": "setting.tools.acp",
       "itemId": "session-model-options",
-      "titleZh": "在 ACP 会话中选择外部智能体暴露的模型与客户端配置项",
-      "titleEn": "Choose models and client-declared configuration options inside ACP sessions",
+      "titleZh": "选择 ACP 会话模型和配置项，设置委派任务使用的模型",
+      "titleEn": "Choose ACP session options and models for delegated tasks",
       "reasonCode": "unstructuredInteraction",
-      "reasonZh": "“在 ACP 会话中选择外部智能体暴露的模型与客户端配置项”涉及多项联动表单、实时状态检查或用户确认，无法由单一结构化命令静默替代；智能体会直接打开对应设置位置，方便你在界面中确认调整。",
-      "reasonEn": "“Choose models and client-declared configuration options inside ACP sessions” involves linked form fields, live state checks, or explicit confirmation that no single structured command should silently bypass; the Agent opens the exact settings section so you can review and adjust visibly.",
+      "reasonZh": "“选择 ACP 会话模型和配置项，设置委派任务使用的模型”需要先读取目标设备上智能体当前提供的选项。打开设置后，可以查看模型列表并确认该智能体的默认委派模型。",
+      "reasonEn": "“Choose ACP session options and models for delegated tasks” requires the current options from the agent on the selected device. Open Settings to review the list and confirm that agent’s default model for delegation.",
       "presentationTarget": {
         "kind": "settings",
         "pageId": "tools.acp"
       },
       "evidence": [
         "command:get_acp_session_options",
+        "command:get_acp_delegation_models",
+        "command:set_acp_client_default_model",
         "command:set_acp_session_model",
         "command:set_acp_session_config_option"
       ]

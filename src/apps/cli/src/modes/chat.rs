@@ -13,6 +13,7 @@ use arboard::Clipboard;
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
+use openbitfun_core::external_sources::ExpandExternalPromptCommandParams;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{
     mpsc::{self, Receiver, TryRecvError as MpscTryRecvError},
@@ -385,7 +386,7 @@ enum PendingLineageOperation {
         handle: tokio::task::JoinHandle<anyhow::Result<Option<AgentSessionLineageSnapshot>>>,
     },
     Inspect {
-        entry: AgentSessionLineageEntry,
+        entry: Box<AgentSessionLineageEntry>,
         refresh: bool,
         event_generation: u64,
         handle: tokio::task::JoinHandle<

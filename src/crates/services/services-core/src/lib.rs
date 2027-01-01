@@ -55,6 +55,8 @@ pub mod dispatch_contract;
 pub mod dispatch_workspace;
 #[cfg(feature = "local-storage")]
 pub use obf_agent_runtime::host::storage::exclusive_file_lease;
+#[cfg(feature = "filesystem")]
+pub mod document_outline;
 #[cfg(all(
     not(feature = "local-storage"),
     any(feature = "runtime-ownership", feature = "resource-capacity")
@@ -95,6 +97,7 @@ pub mod offline_renderer;
 pub use obf_agent_runtime::host::storage::permission_store;
 #[cfg(feature = "local-storage")]
 pub use obf_agent_runtime::host::storage::persistence;
+pub mod path_tree;
 #[cfg(feature = "pet-packages")]
 pub mod pet_packages;
 #[cfg(feature = "process-runtime")]
@@ -109,6 +112,8 @@ pub mod routing_state;
 pub mod session_projection_format;
 #[cfg(feature = "local-storage")]
 pub use obf_agent_runtime::host::storage::storage_error;
+#[cfg(feature = "skin-icons")]
+pub mod skin_icon_assets;
 #[cfg(not(feature = "local-storage"))]
 #[path = "../../../../../third_party/agent-sdk/src/crates/runtime/src/local/storage_error.rs"]
 pub mod storage_error;

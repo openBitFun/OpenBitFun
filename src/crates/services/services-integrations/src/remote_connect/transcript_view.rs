@@ -569,7 +569,7 @@ pub enum TranscriptItemView {
     #[serde(rename_all = "camelCase")]
     Tool {
         round_index: usize,
-        tool: TranscriptToolView,
+        tool: Box<TranscriptToolView>,
     },
 }
 
@@ -881,7 +881,7 @@ fn turn_timing(rounds: &[RemoteChatHistoryRound]) -> Option<TranscriptTurnTiming
             model_time_ms = Some(total);
         }
     }
-    (ttft_ms.is_some() || model_time_ms.is_some()).then(|| TranscriptTurnTiming {
+    (ttft_ms.is_some() || model_time_ms.is_some()).then_some(TranscriptTurnTiming {
         ttft_ms,
         model_time_ms,
     })
@@ -1002,7 +1002,7 @@ fn transcript_turn_view(turn: RemoteChatHistoryTurn) -> TranscriptTurnView {
                 is_subagent: item.is_subagent,
                 item: TranscriptItemView::Tool {
                     round_index: round_idx,
-                    tool: TranscriptToolView {
+                    tool: Box::new(TranscriptToolView {
                         id: item.id,
                         name: item.name,
                         input_preview: make_slim_tool_params(&item.call.input),
@@ -1023,7 +1023,7 @@ fn transcript_turn_view(turn: RemoteChatHistoryTurn) -> TranscriptTurnView {
                         subagent_model_id: item.subagent_model_id,
                         subagent_model_display_name: item.subagent_model_display_name,
                         subagent_items: Vec::new(),
-                    },
+                    }),
                 },
             });
             sequence += 1;
@@ -1603,7 +1603,7 @@ mod tests {
             assert!(wire["result"].get("__ptc_tool_counts").is_none());
             assert_eq!(
                 serde_json::from_value::<TranscriptToolView>(wire).unwrap(),
-                *tool
+                **tool
             );
         }
     }
@@ -1907,7 +1907,7 @@ mod tests {
             .items
             .iter()
             .filter_map(|item| match item {
-                TranscriptItemView::Tool { tool, .. } => Some(tool),
+                TranscriptItemView::Tool { tool, .. } => Some(tool.as_ref()),
                 _ => None,
             })
             .collect();
@@ -1990,7 +1990,7 @@ mod tests {
             .items
             .iter()
             .filter_map(|item| match item {
-                TranscriptItemView::Tool { tool, .. } => Some(tool),
+                TranscriptItemView::Tool { tool, .. } => Some(tool.as_ref()),
                 _ => None,
             })
             .collect();
@@ -2112,7 +2112,7 @@ mod tests {
             .into_iter()
             .map(|tool| TranscriptItemView::Tool {
                 round_index: 0,
-                tool,
+                tool: Box::new(tool),
             })
             .collect(),
             ..build_transcript_view(vec![RemoteChatHistoryTurn::default()]).remove(0)
@@ -2140,7 +2140,7 @@ mod tests {
             .items
             .iter()
             .filter_map(|item| match item {
-                TranscriptItemView::Tool { tool, .. } => Some(tool),
+                TranscriptItemView::Tool { tool, .. } => Some(tool.as_ref()),
                 _ => None,
             })
             .collect();

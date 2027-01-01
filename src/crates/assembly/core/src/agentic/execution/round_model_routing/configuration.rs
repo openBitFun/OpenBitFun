@@ -250,8 +250,8 @@ fn service_config(config: &AIConfig) -> OpenBitFunResult<HttpRoundModelRouterCon
 async fn cached_router(
     router_config: HttpRoundModelRouterConfig,
 ) -> OpenBitFunResult<Arc<HttpRoundModelRouter>> {
-    static CACHE: OnceLock<tokio::sync::Mutex<Option<(String, Arc<HttpRoundModelRouter>)>>> =
-        OnceLock::new();
+    type CachedRouter = Option<(String, Arc<HttpRoundModelRouter>)>;
+    static CACHE: OnceLock<tokio::sync::Mutex<CachedRouter>> = OnceLock::new();
     // This private in-memory identity includes credential/proxy revisions. Never log it.
     let key = format!("{router_config:?}");
     let cache = CACHE.get_or_init(|| tokio::sync::Mutex::new(None));

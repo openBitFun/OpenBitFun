@@ -38,6 +38,17 @@ pub struct FileTreeNode {
     pub git_status: Option<String>,
 }
 
+/// Directories followed at most when a chain of only children is read.
+pub const MAX_DIRECTORY_CHAIN_LENGTH: usize = 32;
+
+/// The directories below `path` that each are the only entry of the one before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryChain {
+    pub path: String,
+    /// Full paths, outermost first; empty when `path` does not start a chain.
+    pub directories: Vec<String>,
+}
+
 impl FileTreeNode {
     pub fn new(id: String, name: String, path: String, is_directory: bool) -> Self {
         Self {
@@ -933,6 +944,55 @@ impl FileTreeService {
         }
 
         Ok(nodes)
+    }
+
+    /// The chain of only-child directories below each of `paths`, judged by the
+    /// same rules as a listing: names the explorer hides do not count, and a
+    /// symlink is not a directory. An unreadable directory has no chain.
+    pub async fn get_directory_chains(
+        &self,
+        paths: Vec<String>,
+    ) -> Result<Vec<DirectoryChain>, String> {
+        let service = Self::new(self.options.clone());
+        tokio::task::spawn_blocking(move || {
+            paths
+                .into_iter()
+                .map(|path| DirectoryChain {
+                    directories: service.directory_chain(Path::new(&path)),
+                    path,
+                })
+                .collect()
+        })
+        .await
+        .map_err(|error| format!("Failed to read directory chains: {error}"))
+    }
+
+    fn directory_chain(&self, directory: &Path) -> Vec<String> {
+        let mut chain = Vec::new();
+        let mut current = directory.to_path_buf();
+        while chain.len() < MAX_DIRECTORY_CHAIN_LENGTH {
+            let Some(only) = self.only_child_directory(&current) else {
+                break;
+            };
+            chain.push(only.to_string_lossy().to_string());
+            current = only;
+        }
+        chain
+    }
+
+    fn only_child_directory(&self, directory: &Path) -> Option<PathBuf> {
+        let mut only = None;
+        for entry in std::fs::read_dir(directory).ok()? {
+            let entry = entry.ok()?;
+            if self.should_skip_file(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
+            if only.is_some() || !entry.file_type().ok()?.is_dir() {
+                return None;
+            }
+            only = Some(entry.path());
+        }
+        only
     }
 
     fn detect_mime_type(&self, path: &Path) -> Option<String> {

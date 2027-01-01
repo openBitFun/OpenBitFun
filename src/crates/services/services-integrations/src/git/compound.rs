@@ -18,12 +18,19 @@ use std::time::{Duration, Instant};
 
 use super::error::GitError;
 use super::types::{GitCommandOutput, GitDiffParams, GitOperationResult};
-use super::utils::execute_git_command_raw;
+use super::utils::{execute_git_command_raw, execute_git_command_raw_with_input};
 
 /// Runs one Git invocation in a repository and returns its raw output.
 #[async_trait]
 pub trait GitCommandRunner: Send + Sync {
     async fn run(&self, args: &[String]) -> Result<GitCommandOutput, GitError>;
+
+    /// Like [`Self::run`], with `input` as the whole standard input.
+    async fn run_with_input(
+        &self,
+        args: &[String],
+        input: &[u8],
+    ) -> Result<GitCommandOutput, GitError>;
 }
 
 /// Runs Git in a local repository directory.
@@ -45,9 +52,18 @@ impl GitCommandRunner for LocalGitRunner {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         execute_git_command_raw(&self.repository_path, &refs).await
     }
+
+    async fn run_with_input(
+        &self,
+        args: &[String],
+        input: &[u8],
+    ) -> Result<GitCommandOutput, GitError> {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        execute_git_command_raw_with_input(&self.repository_path, &refs, input).await
+    }
 }
 
-fn failure_text(output: &GitCommandOutput) -> String {
+pub(super) fn failure_text(output: &GitCommandOutput) -> String {
     let text = if output.stderr.trim().is_empty() {
         output.stdout.trim()
     } else {
@@ -60,7 +76,10 @@ fn failure_text(output: &GitCommandOutput) -> String {
     }
 }
 
-async fn run_ok(runner: &dyn GitCommandRunner, args: Vec<String>) -> Result<String, GitError> {
+pub(super) async fn run_ok(
+    runner: &dyn GitCommandRunner,
+    args: Vec<String>,
+) -> Result<String, GitError> {
     let output = runner.run(&args).await?;
     if output.exit_code == 0 {
         Ok(output.stdout)
@@ -69,7 +88,7 @@ async fn run_ok(runner: &dyn GitCommandRunner, args: Vec<String>) -> Result<Stri
     }
 }
 
-fn args<const N: usize>(items: [&str; N]) -> Vec<String> {
+pub(super) fn args<const N: usize>(items: [&str; N]) -> Vec<String> {
     items.iter().map(|item| item.to_string()).collect()
 }
 
@@ -90,18 +109,23 @@ pub fn literal_pathspec(path: &str) -> String {
     }
 }
 
-fn clean_paths(files: &[String]) -> Vec<String> {
+pub(super) fn clean_paths(files: &[String]) -> Vec<String> {
+    // Paths come from Git. Whitespace at either end can distinguish two files.
     let mut seen = std::collections::BTreeSet::new();
     files
         .iter()
-        .map(|file| file.trim())
+        .map(String::as_str)
         .filter(|file| !file.is_empty())
-        .filter(|file| seen.insert(file.to_string()))
+        .filter(|file| seen.insert(*file))
         .map(str::to_string)
         .collect()
 }
 
-fn result(data: serde_json::Value, output: String, started: Instant) -> GitOperationResult {
+pub(super) fn result(
+    data: serde_json::Value,
+    output: String,
+    started: Instant,
+) -> GitOperationResult {
     GitOperationResult {
         success: true,
         data: Some(data),
@@ -571,6 +595,79 @@ pub async fn commit_and_checkout(
     ))
 }
 
+// ── Commit and push ─────────────────────────────────────────────────
+
+/// Commit what is staged, then push the branch.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommitAndPushParams {
+    pub message: String,
+    #[serde(default)]
+    pub amend: bool,
+    #[serde(default)]
+    pub no_verify: bool,
+}
+
+/// Commits the staged changes, then pushes, publishing a branch that has no
+/// upstream. The two results are reported apart: a push that fails returns
+/// `success: false` with `data.committed = true`, so the caller never offers
+/// to make the commit a second time.
+pub async fn commit_and_push(
+    runner: &dyn GitCommandRunner,
+    params: GitCommitAndPushParams,
+    push_timeout: Option<Duration>,
+) -> Result<GitOperationResult, GitError> {
+    let started = Instant::now();
+    let message = params.message.trim();
+    if message.is_empty() {
+        return Err(GitError::CommandFailed(
+            "A commit message is required".to_string(),
+        ));
+    }
+    let mut command = args(["commit", "-m", message]);
+    if params.amend {
+        command.push("--amend".to_string());
+    }
+    if params.no_verify {
+        command.push("--no-verify".to_string());
+    }
+    let mut output = run_ok(runner, command).await?;
+    let commit = run_ok(runner, args(["rev-parse", "HEAD"]))
+        .await
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default();
+    let pushed = push(
+        runner,
+        GitPushPlan {
+            publish_if_no_upstream: true,
+            timeout: push_timeout,
+            ..Default::default()
+        },
+    )
+    .await;
+    match pushed {
+        Ok(pushed) => {
+            output.push_str(pushed.output.as_deref().unwrap_or_default());
+            let mut data = pushed.data.unwrap_or_default();
+            data["committed"] = true.into();
+            data["pushed"] = true.into();
+            data["commit"] = commit.into();
+            Ok(result(data, output, started))
+        }
+        Err(error) => Ok(GitOperationResult {
+            success: false,
+            data: Some(serde_json::json!({
+                "committed": true,
+                "pushed": false,
+                "commit": commit,
+            })),
+            error: Some(error.to_string()),
+            output: Some(output),
+            duration: Some(started.elapsed().as_millis() as u64),
+        }),
+    }
+}
+
 // ── Untracked diff ──────────────────────────────────────────────────
 
 /// An untracked file larger than this is not drawn as additions.
@@ -660,7 +757,7 @@ pub async fn append_untracked_patches(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::sync::Mutex;
 
@@ -735,6 +832,14 @@ mod tests {
         async fn run(&self, args: &[String]) -> Result<GitCommandOutput, GitError> {
             self.calls.lock().unwrap().push(args.to_vec());
             Ok((self.answer)(args))
+        }
+
+        async fn run_with_input(
+            &self,
+            args: &[String],
+            _input: &[u8],
+        ) -> Result<GitCommandOutput, GitError> {
+            self.run(args).await
         }
     }
 
@@ -812,9 +917,57 @@ mod tests {
         assert_eq!(runner.calls.lock().unwrap().len(), 1, "nothing committed");
     }
 
-    async fn git(runner: &LocalGitRunner, items: &[&str]) -> String {
+    pub(crate) async fn git(runner: &LocalGitRunner, items: &[&str]) -> String {
         let command: Vec<String> = items.iter().map(|item| item.to_string()).collect();
         run_ok(runner, command).await.expect("git fixture command")
+    }
+
+    /// An empty repository on `main` whose identity and line endings do not
+    /// depend on the machine's Git configuration.
+    pub(crate) async fn init_repository() -> (tempfile::TempDir, LocalGitRunner) {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = LocalGitRunner::new(dir.path().to_string_lossy());
+        git(&runner, &["init", "-q", "-b", "main"]).await;
+        for (key, value) in [
+            ("user.email", "t@example.com"),
+            ("user.name", "t"),
+            ("core.autocrlf", "false"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(&runner, &["config", key, value]).await;
+        }
+        (dir, runner)
+    }
+
+    #[tokio::test]
+    async fn commit_and_push_reports_the_two_steps_apart() {
+        let (dir, runner) = init_repository().await;
+        let commit = |message: &str| GitCommitAndPushParams {
+            message: message.into(),
+            ..Default::default()
+        };
+        std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        git(&runner, &["add", "."]).await;
+        // No remote: the commit stands and the push says why it failed.
+        let outcome = commit_and_push(&runner, commit("one"), None).await.unwrap();
+        assert!(!outcome.success);
+        assert_eq!(outcome.data.as_ref().unwrap()["committed"], true);
+        assert_eq!(outcome.data.as_ref().unwrap()["pushed"], false);
+        assert!(outcome.error.unwrap().contains("no remote"));
+        // Nothing staged: neither step ran.
+        assert!(commit_and_push(&runner, commit("two"), None).await.is_err());
+
+        let remote = tempfile::tempdir().unwrap();
+        let bare = remote.path().to_string_lossy().into_owned();
+        git(&runner, &["init", "-q", "--bare", &bare]).await;
+        git(&runner, &["remote", "add", "origin", &bare]).await;
+        std::fs::write(dir.path().join("a.txt"), "b\n").unwrap();
+        git(&runner, &["add", "."]).await;
+        let outcome = commit_and_push(&runner, commit("two"), None).await.unwrap();
+        assert!(outcome.success, "{outcome:?}");
+        assert_eq!(outcome.data.unwrap()["published"], true);
+        let pushed = git(&runner, &["log", "-1", "--format=%s", "origin/main"]).await;
+        assert_eq!(pushed.trim(), "two");
     }
 
     #[tokio::test]

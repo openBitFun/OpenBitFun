@@ -4,6 +4,7 @@ use crate::types::{GeminiResponse, GeminiUsage, ToolCall};
 use anyhow::Result;
 use futures::StreamExt;
 use log::{debug, warn};
+use obf_agent_core::stream::ToolCallCompletion;
 
 use super::StreamResponse;
 
@@ -31,6 +32,7 @@ async fn aggregate_stream_response_inner(
     let mut full_text = String::new();
     let mut full_reasoning = String::new();
     let mut finish_reason = None;
+    let mut tool_call_completion: Option<ToolCallCompletion> = None;
     let mut usage: Option<UnifiedTokenUsage> = None;
     let mut provider_metadata: Option<serde_json::Value> = None;
 
@@ -47,7 +49,7 @@ async fn aggregate_stream_response_inner(
                     thinking_signature: _,
                     tool_call,
                     usage: chunk_usage,
-                    tool_call_completion: _,
+                    tool_call_completion: chunk_tool_call_completion,
                     finish_reason: chunk_finish_reason,
                     provider_metadata: chunk_provider_metadata,
                     model_response_replay: _,
@@ -106,6 +108,10 @@ async fn aggregate_stream_response_inner(
                     }
                 }
 
+                if let Some(completion) = chunk_tool_call_completion {
+                    completion.observe(&mut tool_call_completion);
+                }
+
                 if let Some(finish_reason_) = chunk_finish_reason {
                     for finalized in pending_tool_calls.finalize_all(ToolCallBoundary::FinishReason)
                     {
@@ -145,6 +151,8 @@ async fn aggregate_stream_response_inner(
                     }
                 }
             }
+            // An error after a refusal must not turn it into a retryable transport failure.
+            Err(_) if tool_call_completion.is_some_and(ToolCallCompletion::is_rejected) => break,
             Err(e) => return Err(e),
         }
     }
@@ -175,6 +183,7 @@ async fn aggregate_stream_response_inner(
             .then_some(tool_calls),
         usage: usage.map(unified_usage_to_gemini_usage),
         finish_reason,
+        tool_call_completion,
         provider_metadata,
     })
 }
@@ -193,6 +202,47 @@ pub(crate) fn unified_usage_to_gemini_usage(usage: UnifiedTokenUsage) -> GeminiU
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn aggregate_preserves_non_normal_terminal_completion() {
+        let chunk = |completion| {
+            Ok(UnifiedResponse {
+                tool_call_completion: completion,
+                ..Default::default()
+            })
+        };
+        let aggregated = aggregate_stream_response(StreamResponse {
+            stream: Box::pin(futures::stream::iter(vec![
+                chunk(Some(ToolCallCompletion::Unknown)),
+                chunk(Some(ToolCallCompletion::OutputLimit)),
+                chunk(Some(ToolCallCompletion::Failed)),
+                chunk(Some(ToolCallCompletion::NormalNoToolUse)),
+                Err(anyhow::anyhow!("connection closed after refusal")),
+            ])),
+            raw_sse_rx: None,
+            trace_handle: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            aggregated.tool_call_completion,
+            Some(ToolCallCompletion::Failed)
+        );
+
+        let aggregated = aggregate_stream_response(StreamResponse {
+            stream: Box::pin(futures::stream::iter(vec![chunk(Some(
+                ToolCallCompletion::NormalToolUse,
+            ))])),
+            raw_sse_rx: None,
+            trace_handle: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            aggregated.tool_call_completion,
+            Some(ToolCallCompletion::NormalToolUse)
+        );
+    }
 
     #[tokio::test]
     async fn aggregate_usage_with_missing_or_partial_totals() {

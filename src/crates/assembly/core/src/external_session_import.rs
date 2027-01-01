@@ -229,16 +229,31 @@ fn normalized_path(path: &Path) -> String {
     }
 }
 
-fn convert_document(
-    session_id: &str,
-    workspace: &crate::service::workspace::WorkspaceInfo,
-    project: &crate::service::workspace::WorkspaceInfo,
-    agent_id: &str,
-    session_name: &str,
-    document: &ExternalSessionDocument,
+/// Arguments of [`convert_document`].
+struct ConvertDocumentParams<'a> {
+    session_id: &'a str,
+    workspace: &'a crate::service::workspace::WorkspaceInfo,
+    project: &'a crate::service::workspace::WorkspaceInfo,
+    agent_id: &'a str,
+    session_name: &'a str,
+    document: &'a ExternalSessionDocument,
     include_tool_history: bool,
     include_thinking: bool,
+}
+
+fn convert_document(
+    params: ConvertDocumentParams<'_>,
 ) -> ExternalSourceOperationResult<OfflineSessionBundle> {
+    let ConvertDocumentParams {
+        session_id,
+        workspace,
+        project,
+        agent_id,
+        session_name,
+        document,
+        include_tool_history,
+        include_thinking,
+    } = params;
     let mut metadata = document_metadata(
         session_id,
         workspace,
@@ -357,8 +372,7 @@ fn convert_document_turns(
             token_details: None,
             status: "completed".to_string(),
         };
-        let mut order = 0usize;
-        for item in &source.items {
+        for (order, item) in source.items.iter().enumerate() {
             match item {
                 openbitfun_product_domains::session_import::ExternalSessionItem::Text { text } => {
                     round.text_items.push(TextItemData {
@@ -452,7 +466,6 @@ fn convert_document_turns(
                     ..
                 } => {}
             }
-            order += 1;
         }
         turn.model_rounds.push(round);
         turn.end_time = Some(timestamp);
@@ -573,16 +586,16 @@ mod tests {
             }],
             warnings: Vec::new(),
         };
-        let bundle = convert_document(
-            "zcode-import-fixture",
-            &workspace,
-            &workspace,
-            "primary",
-            "Imported task",
-            &document,
-            true,
-            false,
-        )
+        let bundle = convert_document(ConvertDocumentParams {
+            session_id: "zcode-import-fixture",
+            workspace: &workspace,
+            project: &workspace,
+            agent_id: "primary",
+            session_name: "Imported task",
+            document: &document,
+            include_tool_history: true,
+            include_thinking: false,
+        })
         .unwrap();
         let store = OfflineSessionImportStore::new(root.path().join("native-sessions"));
         store.write_bundle_atomic(&bundle).await.unwrap();
@@ -610,13 +623,12 @@ mod tests {
                 .as_deref(),
             Some("glm-source")
         );
-        assert_eq!(
-            saved.turns[0].model_rounds[0].tool_items[0]
+        assert!(
+            !saved.turns[0].model_rounds[0].tool_items[0]
                 .tool_result
                 .as_ref()
                 .unwrap()
-                .success,
-            false
+                .success
         );
         assert_eq!(
             saved.turns[0].model_rounds[0].tool_items[1]
@@ -643,16 +655,16 @@ mod tests {
                 .unwrap();
             let workspace = workspace("fixture-workspace", root.path(), WorkspaceKind::Normal);
             let id = format!("zcode-import-{}", Uuid::new_v4());
-            let bundle = convert_document(
-                &id,
-                &workspace,
-                &workspace,
-                "primary",
-                "Zcode verification",
-                &document,
-                true,
-                false,
-            )
+            let bundle = convert_document(ConvertDocumentParams {
+                session_id: &id,
+                workspace: &workspace,
+                project: &workspace,
+                agent_id: "primary",
+                session_name: "Zcode verification",
+                document: &document,
+                include_tool_history: true,
+                include_thinking: false,
+            })
             .unwrap();
             store.write_bundle_atomic(&bundle).await.unwrap();
             let saved = store.load_bundle(&id).await.unwrap().unwrap();
@@ -756,9 +768,16 @@ mod tests {
             warnings: Vec::new(),
         };
 
-        let bundle = convert_document(
-            "imported", &execution, &project, "primary", "Imported", &document, true, false,
-        )
+        let bundle = convert_document(ConvertDocumentParams {
+            session_id: "imported",
+            workspace: &execution,
+            project: &project,
+            agent_id: "primary",
+            session_name: "Imported",
+            document: &document,
+            include_tool_history: true,
+            include_thinking: false,
+        })
         .unwrap();
 
         assert_eq!(bundle.metadata.workspace_id.as_deref(), Some("worktree"));

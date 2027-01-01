@@ -1280,6 +1280,7 @@ export const externalSourceCorePublicApiEntries = [
     'external_source_read_only_snapshot',
     'ensure_external_source_workspace_snapshot',
     'set_external_source_enabled',
+    'ExpandExternalPromptCommandParams',
     'expand_external_prompt_command',
     'sanitize_external_source_operation_error',
     'subscribe_external_source_updates',

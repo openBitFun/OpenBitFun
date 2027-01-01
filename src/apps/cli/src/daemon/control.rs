@@ -293,6 +293,8 @@ pub(crate) async fn invoke(
                 #[cfg(unix)]
                 {
                     use std::os::unix::process::CommandExt;
+                    // SAFETY: the child only calls `setsid` and reads `errno` between fork and exec; both are
+                    // async-signal-safe and allocate nothing.
                     unsafe {
                         process.pre_exec(|| {
                             if libc::setsid() == -1 {

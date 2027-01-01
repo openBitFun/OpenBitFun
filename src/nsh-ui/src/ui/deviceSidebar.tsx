@@ -15,6 +15,7 @@
 import { cleanup, computed, effect, platform, signal, Text, untracked, View, type JSX, type Point, type ViewRef } from "nsh";
 import { TextLabel, UiTheme, textRecipe } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import { NavigationHeading, NavigationItem, NavigationLabel } from "../../../../design-system/packages/nsh-ui/src/navigation";
+import { navigationAppearance, paneSelectionText, skinSurfaceStyle } from "./skinStyle";
 import { backendConnection, fleetActive, invokeCommand, invokeRawCommand, listenEvent } from "../bridge";
 import { assistantAvatarWritten } from "../assistantStore";
 import { agentLabel, isAcpAgentType } from "../agentModeStore";
@@ -23,6 +24,7 @@ import { EXTERNAL_SESSION_NAMES, externalSessionPreferencesChanged } from "../ex
 import { isAssistantWorkspace, isRemoteWorkspace } from "../shared/workspaceUtils";
 import { tr } from "../i18n";
 import {
+  activeScene,
   activeSessionDevice,
   activeSessionId,
   activeWorkspaceId,
@@ -209,25 +211,28 @@ function TreeRow(props: {
   const contextTrigger = createContextMenuTrigger(pos => setContextAt(pos));
   return (
     <>
-      <NavigationItem
-        label={props.accessibilityLabel}
-        testID={props.testID}
-        height={compactLayout() ? layout.touchTarget : undefined}
-        surfaceHeight={compactLayout() ? layout.phoneFieldHeight : undefined}
-        indent={props.indent}
-        selected={props.active}
-        expanded={props.expanded}
-        disabledReason={props.disabledReason}
-        tooltip={props.disabledReason && !compactLayout() ? <TooltipBubble text={props.disabledReason} /> : undefined}
-        onPress={props.onPress}
-        onHover={props.onHover}
-        onContextMenu={props.contextMenuItems ? contextTrigger.onContextMenu : undefined}
-        onLongPress={props.contextMenuItems ? contextTrigger.onLongPress : undefined}
-        leading={props.leading}
-        actions={props.trailing}
-      >
-        {props.children}
-      </NavigationItem>
+      <UiTheme.Provider value={navigationAppearance(props.active, componentChromeAppearance())}>
+        <NavigationItem
+          label={props.accessibilityLabel}
+          testID={props.testID}
+          height={compactLayout() ? layout.touchTarget : undefined}
+          surfaceHeight={compactLayout() ? layout.phoneFieldHeight : undefined}
+          indent={props.indent}
+          selected={props.active}
+          style={skinSurfaceStyle("navigation", { selected: props.active })}
+          expanded={props.expanded}
+          disabledReason={props.disabledReason}
+          tooltip={props.disabledReason && !compactLayout() ? <TooltipBubble text={props.disabledReason} /> : undefined}
+          onPress={props.onPress}
+          onHover={props.onHover}
+          onContextMenu={props.contextMenuItems ? contextTrigger.onContextMenu : undefined}
+          onLongPress={props.contextMenuItems ? contextTrigger.onLongPress : undefined}
+          leading={props.leading}
+          actions={props.trailing}
+        >
+          {props.children}
+        </NavigationItem>
+      </UiTheme.Provider>
       <If when={Boolean(props.contextMenuItems) && contextMounted()}>
         <ContextMenuOverlay
           open={Boolean(props.contextMenuItems && contextAt())}
@@ -258,6 +263,7 @@ function HoverActions(props: { visible: boolean; children: JSX.Element }) {
 /** A row's ⋯ menu on the chrome surface. */
 function RowMenuButton(props: {
   items: () => ReadonlyArray<DropdownMenuItem>;
+  ink?: string;
   accessibilityLabel: string;
   tooltip: string;
   label?: string;
@@ -274,7 +280,7 @@ function RowMenuButton(props: {
   return (
     <View ref={el => anchor.set(el)} style={{ flexShrink: 0 }}>
       <If when={props.label} else={
-        <IconButton icon="more" size={compactLayout() ? "sm" : "xs"} surface="chrome" active={open()}
+        <IconButton icon="more" iconColor={props.ink} size={compactLayout() ? "sm" : "xs"} surface="chrome" active={open()}
           tooltip={props.tooltip} accessibilityLabel={props.accessibilityLabel} onPress={() => setOpen(!open())} />
       }>
         {label => <Button label={label()} size="xs" variant="ghost" surface="chrome" trailingIcon="chevron-down"
@@ -302,13 +308,24 @@ function RowLabel(props: { text: string; weight?: "400" | "500" | "600"; muted?:
 }
 
 /** A quiet row under a workspace ("Show more", "{n} more", "New session"). */
-function QuietRow(props: { indent: number; icon?: IconName; label: string; accessibilityLabel: string; onPress: () => void }) {
+function QuietRow(props: {
+  indent: number;
+  icon?: IconName;
+  mark?: MarkState | null;
+  label: string;
+  accessibilityLabel: string;
+  onPress: () => void;
+}) {
   return (
     <TreeRow
       indent={props.indent}
       accessibilityLabel={props.accessibilityLabel}
       onPress={props.onPress}
-      leading={props.icon ? <Icon name={props.icon} size={12} color={palette().chromeTextMuted} /> : <View />}
+      leading={
+        <If when={props.mark} else={props.icon ? <Icon name={props.icon} size={12} color={palette().chromeTextMuted} /> : <View />}>
+          {mark => <StateMark state={mark()} />}
+        </If>
+      }
     >
       <Text style={{ ...textStyle("caption", { color: palette().chromeTextMuted }), flex: 1, minWidth: 0, numberOfLines: 1 }}>
         {props.label}
@@ -329,16 +346,31 @@ function isLiveActiveMark(mark: MarkState): boolean {
   return mark === "needs_you" || mark === "working" || mark === "queued";
 }
 
+/** Keep one mark on the control that reveals hidden rows, without extending the preview for unread results. */
+function hiddenSessionMark(sessions: readonly TreeSession[], start = 0): MarkState | null {
+  let mark: MarkState | null = null;
+  for (let index = start; index < sessions.length; index++) {
+    const state = sessions[index]!.mark;
+    if (state === "needs_you") return state;
+    if (state === "working") mark = state;
+    else if (state === "queued" && mark !== "working") mark = state;
+    else if (state === "done" && !mark) mark = state;
+  }
+  return mark;
+}
+
 function SessionRow(props: { node: DeviceTreeNode; workspaceId: string; row: TreeSession; indent: number; onNavigate?: () => void }) {
   const hovered = signal(false);
   const menuOpen = signal(false);
   const agent = () => sessionAgentTypes()[sessionKey(props.row.sessionId, fleetActive() ? props.node.deviceId : "")]
     ?? props.row.agentType;
   const active = () =>
-    (activeSessionId() === props.row.sessionId && (!fleetActive() || activeSessionDevice() === props.node.deviceId)) ||
-    (splitPaneOpen() &&
-      secondarySessionId() === props.row.sessionId &&
-      (!fleetActive() || secondarySessionDevice() === props.node.deviceId));
+    activeScene() === "sessions" && (
+      (activeSessionId() === props.row.sessionId && (!fleetActive() || activeSessionDevice() === props.node.deviceId)) ||
+      (splitPaneOpen() &&
+        secondarySessionId() === props.row.sessionId &&
+        (!fleetActive() || secondarySessionDevice() === props.node.deviceId))
+    );
   return (
     <TreeRow
       indent={props.indent}
@@ -350,7 +382,7 @@ function SessionRow(props: { node: DeviceTreeNode; workspaceId: string; row: Tre
         openSessionRow(props.row.sessionId, props.node.deviceId, props.workspaceId);
         props.onNavigate?.();
       }}
-      leading={<If when={shownMark(props.row.mark)}>{mark => <StateMark state={mark()} />}</If>}
+      leading={<If when={shownMark(props.row.mark)}>{mark => <StateMark state={mark()} ink={paneSelectionText(active())} />}</If>}
       contextMenuItems={() => sessionMenuItems(sessionTarget(props.row, props.node.deviceId, props.workspaceId))}
       onContextMenuOpenChange={open => menuOpen.set(open)}
       trailing={
@@ -364,7 +396,7 @@ function SessionRow(props: { node: DeviceTreeNode; workspaceId: string; row: Tre
                   tone="muted"
                   style={{
                     ...textRecipe("type.meta"),
-                    color: tintedInk(palette().textMuted, 0.72),
+                    color: paneSelectionText(active()) ?? tintedInk(palette().textMuted, 0.72),
                     fontVariant: ["tabular-nums"],
                     flexShrink: 0,
                     paddingLeft: space.xs,
@@ -380,6 +412,7 @@ function SessionRow(props: { node: DeviceTreeNode; workspaceId: string; row: Tre
           <HoverActions visible={true}>
             <RowMenuButton
               items={() => sessionMenuItems(sessionTarget(props.row, props.node.deviceId, props.workspaceId))}
+              ink={paneSelectionText(active())}
               accessibilityLabel={`sidebar-session-actions-${props.row.sessionId}`}
               tooltip={tr("session.actions")}
               onOpenChange={open => menuOpen.set(open)}
@@ -393,6 +426,7 @@ function SessionRow(props: { node: DeviceTreeNode; workspaceId: string; row: Tre
         <If when={Boolean(props.row.importedSource || props.row.source)}>
           <Badge
             label={externalSessionSourceLabel(props.row.importedSource || props.row.source || "")}
+            ink={paneSelectionText(active())}
             size="xs"
             surface="chrome"
             accessibilityLabel={tr("session.importedSource", { source: externalSessionSourceLabel(props.row.importedSource || props.row.source || "") })}
@@ -401,6 +435,7 @@ function SessionRow(props: { node: DeviceTreeNode; workspaceId: string; row: Tre
         <If when={!props.row.importedSource && !props.row.source && isAcpAgentType(agent())}>
           <Badge
             label={agentLabel(agent()!)}
+            ink={paneSelectionText(active())}
             size="xs"
             surface="chrome"
             accessibilityLabel={`acp-session-badge-${props.row.sessionId}`}
@@ -440,10 +475,6 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
     let count = 0;
     while (count < list.length && isLiveActiveMark(list[count]!.mark)) count += 1;
     return count;
-  };
-  const collapsedActiveMark = (): MarkState | null => {
-    const first = props.workspace.sessions[0]?.mark;
-    return first && isLiveActiveMark(first) ? first : null;
   };
   const effectiveLimit = () => Math.max(visibleLimit(), leadingActiveCount());
   const rows = () => catalogRows().slice(0, effectiveLimit());
@@ -602,6 +633,7 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
                 <If when={hasMore() || canShowLess()}>
                   <QuietRow
                     indent={childIndent()}
+                    mark={hiddenSessionMark(catalogRows(), effectiveLimit())}
                     label={
                       loadingMore()
                         ? tr("common.loading")
@@ -697,10 +729,8 @@ function WorkspaceBranch(props: { node: DeviceTreeNode; workspace: TreeWorkspace
                 }))}
               />
             </If>
-            <If when={!open() && !unavailable() && !(hovered() || menuOpen() || alwaysShowRowActions())}>
-              <If when={collapsedActiveMark()}>
-                {mark => <StateMark testID={`sidebar-workspace-active-mark-${props.workspace.workspaceId}`} state={mark()} />}
-              </If>
+            <If when={open() || unavailable() ? null : hiddenSessionMark(props.workspace.sessions)}>
+              {mark => <StateMark testID={`sidebar-workspace-active-mark-${props.workspace.workspaceId}`} state={mark()} />}
             </If>
             <HoverActions visible={unavailable() || hovered() || menuOpen() || alwaysShowRowActions()}>
               <If when={!unavailable()}>

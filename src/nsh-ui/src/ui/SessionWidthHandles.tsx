@@ -12,10 +12,21 @@ export const SessionColumnWidth = context<() => number>(contentWidth);
 /** How far the conversation is from its place while its pane changes size (`createPaneTravel`). */
 export const PaneBodyOffset = context<AnimatedNode | number>(0);
 
-export function createSessionColumn(padX: () => number) {
+const HANDLE_WIDTH = space.md;
+const HANDLE_GAP = space.xs;
+const HANDLE_OFFSET = HANDLE_GAP + HANDLE_WIDTH / 2;
+
+export function createSessionColumn(padX: () => number, edgeInset: () => number) {
   const pane = signal(0);
   const draft = signal<number | null>(null);
-  const max = computed(() => Math.max(0, Math.floor(pane() - 2 * padX())));
+  const max = computed(() => {
+    const padding = padX();
+    const available = Math.max(0, Math.floor(pane() - 2 * padding));
+    // Keep the column centred and give the space back when the handles disappear.
+    if (available <= MIN_CONTENT_WIDTH) return available;
+    const gutter = Math.max(padding, edgeInset() + HANDLE_WIDTH + HANDLE_GAP);
+    return Math.max(MIN_CONTENT_WIDTH, Math.floor(pane() - 2 * gutter));
+  });
   const width = computed(() => compactLayout() || !max() ? contentWidth() : Math.min(draft() ?? contentWidth(), max()));
   return { pane, draft, width, max };
 }
@@ -57,7 +68,7 @@ export function SessionWidthHandles(props: {
     windowFocused();
     return () => finish();
   });
-  effect(() => dragging() ? registerEscapeDismiss(() => finish()) : undefined);
+  effect(() => dragging() ? registerEscapeDismiss(() => finish(), { occludesNativeSurface: false }) : undefined);
   cleanup(() => finish());
 
   function handle(side: Side) {
@@ -118,8 +129,8 @@ export function SessionWidthHandles(props: {
         focusVisibleStyle={{ opacity: 1 }}
         style={{
           position: "absolute", top: space.x5l, bottom: space.x5l,
-          left: (props.column.pane() + direction * width() - space.md) / 2,
-          width: space.md, alignItems: "center", justifyContent: "center",
+          left: (props.column.pane() - HANDLE_WIDTH) / 2 + direction * (width() / 2 + HANDLE_OFFSET),
+          width: HANDLE_WIDTH, alignItems: "center", justifyContent: "center",
           cursor: "ew-resize", userSelect: "none", backgroundColor: "transparent",
           opacity: dragging() ? 1 : 0,
           transitionProperty: "opacity", transitionDuration: motionReduced() ? 0 : MOTION_DURATION.fast,

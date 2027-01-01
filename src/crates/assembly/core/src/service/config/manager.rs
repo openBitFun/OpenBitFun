@@ -743,6 +743,16 @@ impl ConfigManager {
         })?;
 
         reject_protected_metadata_path(path)?;
+        if path == "appearance.custom_themes"
+            || path == "appearance.skin_image"
+            || path.starts_with("appearance.skin_image.")
+            || path == "appearance.skin_icon"
+            || path.starts_with("appearance.skin_icon.")
+        {
+            return Err(OpenBitFunError::validation(
+                "The theme projection is read-only",
+            ));
+        }
         if path == "ai.agent_model_defaults" || path.starts_with("ai.agent_model_defaults.") {
             return Err(OpenBitFunError::validation(
                 "Legacy Agent model defaults are read-only; use ai.agent_model_selections",
@@ -813,6 +823,17 @@ impl ConfigManager {
         }
         let mut candidate = self.config_with_value(path, json_value)?;
         let config = &mut candidate.config;
+        if matches!(path, "appearance" | "appearance.selection")
+            && config.appearance.selection.starts_with("custom-")
+            && !config
+                .appearance
+                .custom_themes()
+                .any(|theme| theme.id == config.appearance.selection)
+        {
+            return Err(OpenBitFunError::validation(
+                "Unknown custom theme on this device. Inspect Appearance for saved theme IDs.",
+            ));
+        }
         if path == "ai.btw" || path.starts_with("ai.btw.") {
             openbitfun_config_contracts::btw::validate_model_selection(&config.ai)
                 .map_err(OpenBitFunError::validation)?;
@@ -1070,6 +1091,13 @@ impl ConfigManager {
         config: &GlobalConfig,
         path: &str,
     ) -> OpenBitFunResult<serde_json::Value> {
+        // Compute the render projection only on demand. Persist and sync the
+        // compact inputs, never raw UI styles or a copy of the derived palette.
+        if path == "appearance.custom_themes" {
+            return Ok(serde_json::to_value(
+                config.appearance.custom_themes().collect::<Vec<_>>(),
+            )?);
+        }
         let config_value = config
             .settings_value()
             .map_err(|e| OpenBitFunError::config(format!("Failed to serialize config: {}", e)))?;
@@ -1226,6 +1254,68 @@ pub struct ConfigStatistics {
     pub last_modified: chrono::DateTime<chrono::Utc>,
 }
 
+fn validate_agent_model_selections(
+    ai: &super::types::AIConfig,
+    selections: &openbitfun_config_contracts::model_pool::AgentModelSelections,
+    previous: Option<&openbitfun_config_contracts::model_pool::AgentModelSelections>,
+) -> OpenBitFunResult<()> {
+    use openbitfun_config_contracts::model_pool::AgentModelSelection;
+    use openbitfun_core_types::model_pool::ModelSelection;
+    let validate = |selection: &AgentModelSelection| -> OpenBitFunResult<()> {
+        match selection {
+            AgentModelSelection::Model { model_ref } => {
+                let resolved = ai.resolve_model_selection(model_ref);
+                if !resolved.as_ref().is_some_and(|id| {
+                    ai.models.iter().any(|model| {
+                        &model.id == id
+                            && model.enabled
+                            && model.supports_capability(super::types::ModelCapability::TextChat)
+                    })
+                }) {
+                    return Err(OpenBitFunError::validation(format!(
+                        "Unavailable text-chat model: {model_ref}"
+                    )));
+                }
+            }
+            AgentModelSelection::Pool { pool_id } => {
+                let pool = ai
+                    .model_pools
+                    .get(pool_id)
+                    .map_err(OpenBitFunError::validation)?;
+                if pool.member_model_ids.is_empty() {
+                    return Err(OpenBitFunError::validation(
+                        "Cannot select an empty model pool",
+                    ));
+                }
+            }
+            AgentModelSelection::Inherit => {}
+        }
+        Ok(())
+    };
+    if previous.is_none_or(|old| old.mode != selections.mode) {
+        validate(&match &selections.mode {
+            ModelSelection::Model { model_ref } => AgentModelSelection::Model {
+                model_ref: model_ref.clone(),
+            },
+            ModelSelection::Pool { pool_id } => AgentModelSelection::Pool {
+                pool_id: pool_id.clone(),
+            },
+        })?;
+    }
+    if previous.is_none_or(|old| old.subagents.default != selections.subagents.default) {
+        validate(&selections.subagents.default)?;
+    }
+    if previous.is_none_or(|old| old.subagents.fork != selections.subagents.fork) {
+        validate(&selections.subagents.fork)?;
+    }
+    for (id, value) in &selections.subagents.builtin {
+        if previous.is_none_or(|old| old.subagents.builtin.get(id) != Some(value)) {
+            validate(value)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1263,7 +1353,6 @@ mod tests {
                 skip_ssl_verify: false,
                 custom_request_body: None,
             }),
-            ..InstallerConfigHandoff::default()
         }
     }
 
@@ -1799,66 +1888,4 @@ mod tests {
             serde_json::from_value(value).expect("sparse config should deserialize");
         assert_eq!(restored.ai.web_search, config.ai.web_search);
     }
-}
-
-fn validate_agent_model_selections(
-    ai: &super::types::AIConfig,
-    selections: &openbitfun_config_contracts::model_pool::AgentModelSelections,
-    previous: Option<&openbitfun_config_contracts::model_pool::AgentModelSelections>,
-) -> OpenBitFunResult<()> {
-    use openbitfun_config_contracts::model_pool::AgentModelSelection;
-    use openbitfun_core_types::model_pool::ModelSelection;
-    let validate = |selection: &AgentModelSelection| -> OpenBitFunResult<()> {
-        match selection {
-            AgentModelSelection::Model { model_ref } => {
-                let resolved = ai.resolve_model_selection(model_ref);
-                if !resolved.as_ref().is_some_and(|id| {
-                    ai.models.iter().any(|model| {
-                        &model.id == id
-                            && model.enabled
-                            && model.supports_capability(super::types::ModelCapability::TextChat)
-                    })
-                }) {
-                    return Err(OpenBitFunError::validation(format!(
-                        "Unavailable text-chat model: {model_ref}"
-                    )));
-                }
-            }
-            AgentModelSelection::Pool { pool_id } => {
-                let pool = ai
-                    .model_pools
-                    .get(pool_id)
-                    .map_err(OpenBitFunError::validation)?;
-                if pool.member_model_ids.is_empty() {
-                    return Err(OpenBitFunError::validation(
-                        "Cannot select an empty model pool",
-                    ));
-                }
-            }
-            AgentModelSelection::Inherit => {}
-        }
-        Ok(())
-    };
-    if previous.is_none_or(|old| old.mode != selections.mode) {
-        validate(&match &selections.mode {
-            ModelSelection::Model { model_ref } => AgentModelSelection::Model {
-                model_ref: model_ref.clone(),
-            },
-            ModelSelection::Pool { pool_id } => AgentModelSelection::Pool {
-                pool_id: pool_id.clone(),
-            },
-        })?;
-    }
-    if previous.is_none_or(|old| old.subagents.default != selections.subagents.default) {
-        validate(&selections.subagents.default)?;
-    }
-    if previous.is_none_or(|old| old.subagents.fork != selections.subagents.fork) {
-        validate(&selections.subagents.fork)?;
-    }
-    for (id, value) in &selections.subagents.builtin {
-        if previous.is_none_or(|old| old.subagents.builtin.get(id) != Some(value)) {
-            validate(value)?;
-        }
-    }
-    Ok(())
 }

@@ -1,66 +1,73 @@
 **English** | [中文](README.zh-CN.md)
 
-# OpenBitFun E2E Tests
+# OpenBitFun desktop tests
 
-End-to-end checks for the native NSH desktop app.
+Run commands from the repository root. Choose the suite that exercises the boundary you changed.
 
-| Layer | Where | Runs |
+| Suite | Prerequisites and entry point | Evidence |
 |---|---|---|
-| UI | `src/nsh-ui/test` | `pnpm run e2e:ui` (`cd src/nsh-ui && nsh test .`) |
-| Native smoke | `tests/e2e/native/smoke.mjs` | `pnpm run e2e:smoke` |
+| Headless UI | Install workspace dependencies and put the pinned `nsh` CLI on `PATH`. Run `pnpm run e2e:ui`. | Runs the shared TSX app against simulated hosts. Checks interactions, rendered state and command shapes. |
+| Native smoke | Node 22+, a desktop session and a matching runner, backend library and UI bundle. Run `pnpm run e2e:smoke:debug` after `pnpm run desktop-nsh:build`. | Launches the actual desktop runner. A local OBP owner client checks backend responses and NSH shell calls over loopback. |
+| Packaged smoke | Node 22+, Git, a desktop session and the platform package. Run `pnpm run e2e:smoke:packaged`. | Runs the local smoke checks with the packaged resources and exercises bundled search. |
 
-The UI layer renders the real app headlessly against a simulated host. The native
-smoke test runs the real runner and backend library and talks to the backend the way
-a browser or phone client does, over the loopback OBP owner connection.
+The UI suite includes `src/nsh-ui/App.test.tsx` and the suites in `src/nsh-ui/test`.
+`simulated-host-contracts.test.tsx` uses backend fixtures and the web player's `host.js`.
+`native-host.test.tsx` drives the native connection and shell against a simulated wire.
+CI also runs `nsh test tests/e2e/native/copy-focus` separately for mouse selection and keyboard
+modality after copying. It simulates macOS, Windows and Linux input. The assertions
+inspect selection state and input modality only, leaving native focus ring rendering
+and the system clipboard to device checks.
 
-## Prerequisites
+## Native smoke commands
 
-- Node >= 22. No `pnpm install` is needed for this directory.
-- A native build:
-  - profile build: `pnpm run desktop-nsh:build` (debug), or the runner and backend
-    library built with `--profile release-fast`, plus an NSH bundle in
-    `target/desktop-nsh/nsh` (`pnpm run desktop-nsh:bundle`) or `nsh-release`;
-  - packaged build: `pnpm run desktop-nsh:package:mac` (or `:windows` / `:linux`).
-- For `e2e:ui`: the `nsh` CLI on `PATH` (`export PATH="$HOME/.nsh/bin:$PATH"`).
-
-## Running
+`native/smoke.mjs` uses built-in Node modules. Profile builds need the runner and library
+in `target/<profile>` and a UI bundle in `target/desktop-nsh/nsh` or `nsh-release`.
+For a packaged build, run `pnpm run desktop-nsh:package:mac`, `:windows` or `:linux`
+for the target platform.
 
 ```bash
-pnpm run e2e:smoke                    # target/release-fast/openbitfun-nsh
-pnpm run e2e:smoke:debug              # target/debug/openbitfun-nsh
-pnpm run e2e:smoke:packaged           # target/desktop-nsh/OpenBitFun.app
+pnpm run e2e:smoke                    # release-fast by default
+pnpm run e2e:smoke:debug              # debug
+pnpm run e2e:smoke:packaged           # platform package under target/desktop-nsh
 node tests/e2e/native/smoke.mjs --app /path/to/OpenBitFun.app --keep-profile
-pnpm run e2e:ui
+node tests/e2e/native/smoke.mjs --help
 ```
 
-Options: `--profile <debug|release-fast|release>`, `--packaged`, `--app <path>`,
-`--nsh-app-dir <dir>`, `--keep-profile`, `--timeout <ms>` (see `--help`). A missing
-build fails with the command that builds it.
+`--app` accepts a packaged executable or a macOS app bundle. For a profile build,
+use `--profile debug|desktop-dev|release-fast|release` and optionally `--nsh-app-dir`.
+`--timeout` sets the startup deadline in milliseconds.
 
 ## What the smoke test checks
 
-1. The app starts in a fresh temporary profile (`OPENBITFUN_E2E_STORAGE_GUARD=1`, E2E
-   user root, product home, log dir, isolated `HOME`, free `OPENBITFUN_OBP_PORT`).
-2. The owner token appears at `<tmp>/user/data/obp/owner-token`.
-3. `hello` returns protocol 1, scope `owner`, the backend version and a data dir inside
-   the temporary profile.
-4. `get_app_version`, `get_system_info`, `get_config`, `open_workspace`,
-   `get_opened_workspaces`, `get_recent_workspaces` and `list_sessions` return the
-   expected shapes.
-   Packaged runs (`--packaged`, `--app`) also make the workspace a one-commit Git
-   worktree, enable workspace search, and require `search_file_contents` to be served
-   by the bundled Flashgrep daemon, first unindexed and then from its index after
-   `search_build_index` (a package without `flashgrep/` fails here).
-5. `initialize_tray_after_startup` and `set_tray_unread_count` resolve through the NSH
-   shell (`host://shell-request` and back).
-6. `quit_app` ends the process with exit code 0 and removes the owner token.
+1. The app starts in an isolated temporary profile. The owner token and backend data directory
+   must resolve inside it. The OBP `hello` handshake checks protocol 1, owner scope, backend
+   version, instance ID and the capabilities array.
+2. The backend reports its app version, platform and architecture. The remote desktop probe
+   checks capabilities and device policy without starting a capture session. Closing an
+   unknown viewer must report `closed: false`. `--packaged` requires a working RustDesk
+   sidecar. With `--app` or a profile build, the probe may report a reason for missing support.
+3. The composer permission control starts visible. After saving both `false` and `true`,
+   the configuration and permissions view must agree.
+4. The temporary workspace opens at the expected path and appears in the open list.
+   Recent paths stay inside the profile. A newly created session disappears from the
+   session list after deletion. Shell discovery returns entries and the terminal
+   integration script resolves inside the profile.
+5. Packaged runs (`--packaged` or `--app`) also create a one-commit Git worktree and
+   enable workspace search. The first search must return metadata and a hit. Its index
+   state is unrestricted. After `search_build_index` the test requires a hit with an
+   `indexed*` backend.
+6. Tray initialization waits for the NSH shell. The backend sets the unread count to
+   two and clears it. `quit_app` must end the process with exit code 0 and remove the token.
 
-On failure the app is killed, the tails of `app.log` and the runner output are printed
-and the exit code is non-zero. The temporary profile is removed unless
-`--keep-profile` is given.
+By default, failures stop the app and print the tails of `app.log` and the runner output.
+Use `--keep-profile` to inspect the temporary files.
 
 ## Coverage limits
 
-Local only. Remote workspaces, remote control (mobile web, IM bots), Peer Device
-Mode, Detached Dispatch, the LAN and mesh listeners, and live model providers are not
-covered. See [E2E-TESTING-GUIDE.md](E2E-TESTING-GUIDE.md) for extending the smoke test.
+The default loopback smoke test exercises local commands. It does not click the UI, verify pixels, start a
+remote desktop session or contact a model provider. A simulated phone or peer cannot establish
+real device connectivity. To verify remote workspaces, browser, phone or IM control, fleet
+routing or Detached Dispatch, run the relevant clients and hosts with the target transport
+and record the devices, versions and observed result separately.
+
+See the [testing guide](E2E-TESTING-GUIDE.md) to extend the smoke test.

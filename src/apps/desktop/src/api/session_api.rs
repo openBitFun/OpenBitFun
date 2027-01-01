@@ -458,7 +458,7 @@ pub async fn search_referenceable_sessions(
         }
     }
 
-    candidates.sort_by(|left, right| right.last_activity_at.cmp(&left.last_activity_at));
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.last_activity_at));
     candidates.truncate(limit);
     Ok(candidates)
 }

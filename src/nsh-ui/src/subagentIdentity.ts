@@ -62,6 +62,7 @@ const ACP_SUBAGENT_BRANDS = new Map([
   ["claude-code", "Claude Code"],
   ["opencode", "OpenCode"],
   ["antigravity", "Antigravity"],
+  ["grok", "Grok Build"],
 ]);
 
 /** Only explicit child types identify a product. Agent aliases are user-defined. */

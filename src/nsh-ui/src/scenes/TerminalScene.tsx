@@ -8,7 +8,7 @@ import { fleetDeviceById } from "../fleetStore";
 import { unnamedHostLabel } from "../shared/deviceScope";
 import { formatCount } from "../format";
 import { localizeHostError, tr } from "../i18n";
-import { terminalFocused } from "../shortcutsStore";
+import { bindShortcutById, terminalFocused } from "../shortcutsStore";
 import {
   toolDeviceId as deviceContext,
   toolWorkspace as activeWorkspace,
@@ -20,10 +20,12 @@ import { isRemoteWorkspace } from "../shared/workspaceUtils";
 import {
   activeTerminalTab,
   applyTerminalTitle,
-  attachTerminalWriter,
+  catchUpTerminal,
   chooseShell,
   clearTerminalView,
   closeTerminalTab,
+  cycleTerminalPane,
+  detachTerminalPane,
   ensureTerminal,
   findConfiguredTerminalShell,
   getTerminalScrollback,
@@ -34,10 +36,18 @@ import {
   loadTerminalShells,
   openProfile,
   openTerminal,
+  prepareTerminalClose,
   selectedShellId,
   selectTerminal,
   sendTerminalInput,
+  placeTerminalTab,
+  registerTerminalRenderer,
   registerTerminalViewport,
+  restartTerminal,
+  setTerminalGroupShares,
+  setTerminalPaneShares,
+  splitTerminalPane,
+  terminalLayout,
   shellChoices,
   shellTypeOf,
   terminalId,
@@ -45,6 +55,22 @@ import {
   terminalPreferences,
   terminalStatus,
 } from "../terminalStore";
+import {
+  evenShares,
+  flatLayout,
+  groupMin,
+  layoutFits,
+  movedShares,
+  moveTerminalTab,
+  shownStack,
+  splitTerminal,
+  TERMINAL_GROUP_MIN,
+  TERMINAL_PANE_MIN,
+  terminalDropOver,
+  type TerminalDrop,
+  type TerminalGroup,
+  type TerminalStack,
+} from "../terminalLayout";
 import {
   closeProfileDraft,
   deleteProfile,
@@ -100,32 +126,18 @@ import {
   focusRingStyle,
   IconButton,
   InputBox,
+  SplitHandle,
   TooltipBubble,
   type InlineBannerTone,
 } from "../ui/primitives";
 import { RemoteWorkspaceStatusBanner } from "../ui/RemoteWorkspaceStatusBanner";
 import { createSceneWidth, DocumentTabSurface, documentTabStyle, toolBarStyle, WORKBENCH_TOUCH_MIN } from "../ui/workbenchLayout";
+import { paneSelectionFill, paneSelectionText } from "../ui/skinStyle";
 import { ToolbarSeparator } from "../ui/Toolbar";
 import { createTerminalColorOutput, encodeTerminalPaste } from "../ui/terminalColors";
 
-/**
- * Mounted `<Terminal>` widget refs across full-screen and compact AuxPane
- * instances. Fan-out writing + replay-on-mount prevents a remounted or AuxPane
- * terminal from appearing blank when a shell session is already active.
- */
-const mountedTerminals = new Set<{ write(data: string): void; reset(): void }>();
-
-function writeToMountedTerminals(data: string): void {
-  for (const ref of mountedTerminals) {
-    ref.write(data);
-  }
-}
-
-function resetMountedTerminals(): void {
-  for (const ref of mountedTerminals) {
-    ref.reset();
-  }
-}
+/** Terminal views on screen, in every place that shows them. */
+let mountedViews = 0;
 
 const profileModalOpen = signal(false);
 
@@ -170,6 +182,15 @@ function profileSpecLabel(profile: {
  */
 function TabChip(props: {
   tabId: string;
+  /** Terminals the tab shows. */
+  panes: number;
+  /** In a group other than the one in use. */
+  quiet?: boolean;
+  menu: () => DropdownMenuItem[];
+  onClose: () => void;
+  /** Another tab can be dropped before or after this one. */
+  draggable: boolean;
+  dropAt: (id: string, side: "before" | "after") => TerminalDrop | null;
   index: number;
   title: string;
   status: string;
@@ -180,8 +201,9 @@ function TabChip(props: {
 }) {
   const hovered = signal(false);
   const menuPosition = signal<Point | null>(null);
+  const dropSide = signal<"before" | "after" | null>(null);
   const chipRef = signal<ViewRef | null>(null);
-  const innerRadius = concentricRadius(radii.sm, space.hair);
+  const innerRadius = () => concentricRadius(radii.sm, space.hair);
   effect(() => {
     if (!props.active) return;
     const node = chipRef();
@@ -210,17 +232,45 @@ function TabChip(props: {
       onMouseLeave={() => hovered.set(false)}
       onMouseUp={onMiddleClick(() => {
         if (renamingTerminal() === props.tabId) renamingTerminal.set(null);
-        void closeTerminalTab(props.tabId);
+        props.onClose();
       })}
+      dragValue={props.draggable ? { [DRAGGED_TAB]: props.tabId } : undefined}
+      dragPreview={<View style={{
+        maxWidth: props.maxWidth, paddingHorizontal: space.md, paddingVertical: space.xs,
+        borderRadius: radii.md, borderCurve: "continuous", borderWidth: 1, borderColor: palette().borderSubtle,
+        backgroundColor: palette().panelRaised,
+      }}>
+        <Text style={{ ...textStyle("caption", { color: palette().text }), numberOfLines: 1, textOverflow: "ellipsis" }}>{displayTitle()}</Text>
+      </View>}
+      canDrop={value => props.draggable && draggedTab(value) !== null}
+      onDragOver={event => {
+        const side = event.x < event.width / 2 ? "before" : "after";
+        dropSide.set(props.dropAt(draggedTab(event.value)!, side) ? side : null);
+      }}
+      onDragLeave={() => dropSide.set(null)}
+      onDrop={event => {
+        const id = draggedTab(event.value)!;
+        const drop = props.dropAt(id, event.x < event.width / 2 ? "before" : "after");
+        dropSide.set(null);
+        if (drop) placeTerminalTab(id, drop);
+      }}
       style={{
         boxSizing: "border-box",
         ...documentTabStyle(props.active),
         maxWidth: props.maxWidth,
         ...paintTransition(MOTION_DURATION.fast),
       }}
-      hoverStyle={touchAwareHoverStyle({ backgroundColor: props.active ? palette().panelHover : palette().surfaceSubtle })}
+      hoverStyle={touchAwareHoverStyle({ backgroundColor: paneSelectionFill(props.active)
+        ?? (props.active ? palette().panelHover : palette().surfaceSubtle) })}
     >
       <DocumentTabSurface active={props.active} testID="terminal-tab-surface" />
+      <If when={dropSide()}>
+        {side => <View testID="terminal-tab-drop" style={{
+          position: "absolute", top: space.xs, bottom: space.xs, width: space.hair, zIndex: 1, pointerEvents: "none",
+          borderRadius: radii.pill, backgroundColor: palette().accent,
+          ...(side() === "before" ? { left: -space.hair } : { right: -space.hair }),
+        }} />}
+      </If>
       <UiTheme.Provider value={componentAppearance()}><DocumentTabTrigger
         tooltip={
           !compactLayout() ? (
@@ -248,7 +298,7 @@ function TabChip(props: {
           paddingVertical: space.hair,
           paddingLeft: compactLayout() ? space.md : space.hair,
           paddingRight: space.hair,
-          borderRadius: innerRadius,
+          borderRadius: innerRadius(),
           borderCurve: "continuous",
           cursor: "pointer",
           userSelect: "none",
@@ -264,7 +314,7 @@ function TabChip(props: {
               style={{ maxWidth: props.compact ? 112 : 168 }}
               textStyle={{
                 userSelect: "none",
-                color: props.active ? palette().text : palette().textSecondary,
+                color: paneSelectionText(props.active) ?? (props.active && !props.quiet ? palette().text : palette().textSecondary),
                 fontSize: textSize(12),
                 lineHeight: textLineHeight(12, 16 / 12),
                 fontWeight: uiFontWeight(props.active ? "600" : "500"),
@@ -289,6 +339,15 @@ function TabChip(props: {
             />
           </View>
         </If>
+        <If when={props.panes > 1}>
+          <View testID={`terminal-tab-panes-${props.panes}`} style={{ flexDirection: "row", alignItems: "center", gap: space.hair, flexShrink: 0 }}>
+            <Icon name="columns" size={12} color={paneSelectionText(props.active) ?? palette().textMuted} />
+            <Text style={{
+              userSelect: "none", color: paneSelectionText(props.active) ?? palette().textMuted, fontSize: textSize(11),
+              lineHeight: textLineHeight(11, 14 / 11), fontVariant: ["tabular-nums"],
+            }}>{formatCount(props.panes)}</Text>
+          </View>
+        </If>
         <If when={props.agent}>
           <View
             tooltip={compactLayout() ? undefined : <TooltipBubble text={tr("terminal.agentCreatedHint")} />}
@@ -297,7 +356,7 @@ function TabChip(props: {
             <Text
               style={{
                 userSelect: "none",
-                color: palette().textMuted,
+                color: paneSelectionText(props.active) ?? palette().textMuted,
                 fontSize: textSize(11),
                 lineHeight: textLineHeight(11, 14 / 11),
               }}
@@ -310,7 +369,7 @@ function TabChip(props: {
           <Text
             style={{
               userSelect: "none",
-              color: stateColor(terminalMarkState(props.status)),
+              color: paneSelectionText(props.active) ?? stateColor(terminalMarkState(props.status)),
               fontSize: textSize(11),
               lineHeight: textLineHeight(11, 14 / 11),
               fontVariant: ["tabular-nums"],
@@ -323,16 +382,17 @@ function TabChip(props: {
       </DocumentTabTrigger></UiTheme.Provider>
       <IconButton
         icon="close"
+        iconColor={paneSelectionText(props.active)}
         size="xs"
         boxSize={compactLayout() ? layout.touchTarget : undefined}
         iconSize={12}
-        tooltip={tr("terminal.closeShell")}
+        tooltip={tr(props.panes > 1 ? "terminal.closeTab" : "terminal.closeShell")}
         accessibilityLabel={"\u00d7"}
         style={{
-          borderRadius: innerRadius,
+          borderRadius: innerRadius(),
           opacity: compactLayout() || props.active || hovered() ? 0.86 : 0.34,
         }}
-        onPress={() => void closeTerminalTab(props.tabId)}
+        onPress={() => props.onClose()}
       />
       <ContextMenuOverlay
         open={menuPosition() !== null}
@@ -352,6 +412,7 @@ function TabChip(props: {
             accessibilityLabel: "terminal-clear",
             onSelect: () => void clearTerminalView(props.tabId),
           },
+          ...props.menu(),
         ]}
         onClose={() => menuPosition.set(null)}
       />
@@ -360,6 +421,14 @@ function TabChip(props: {
 }
 
 const renameDraft = signal("");
+
+const DRAGGED_TAB = "terminalTab";
+
+/** The terminal whose tab is dragged, or null for anything else. */
+function draggedTab(value: unknown): string | null {
+  const id = value !== null && typeof value === "object" ? (value as Record<string, unknown>)[DRAGGED_TAB] : undefined;
+  return typeof id === "string" && visibleTerminalTabs().some(tab => tab.id === id) ? id : null;
+}
 
 function shellOptions(): SelectDropdownOption<string>[] {
   const remote = isRemoteWorkspace(activeWorkspace());
@@ -399,7 +468,7 @@ function NewTerminalButton(props: { disabled: boolean; onCreate: (shellId?: stri
   return (
     <View
       ref={el => anchor.set(el)}
-      style={{ flexDirection: "row", alignItems: "center", borderRadius: radii.md, backgroundColor: palette().panelHover }}
+      style={{ flexDirection: "row", alignItems: "center", borderRadius: radii.md, borderCurve: "continuous", backgroundColor: palette().panelHover }}
     >
       <IconButton
         icon="plus"
@@ -408,7 +477,10 @@ function NewTerminalButton(props: { disabled: boolean; onCreate: (shellId?: stri
         disabled={props.disabled}
         tooltip={tr("pane.terminal.new")}
         accessibilityLabel={tr("terminal.newShell")}
-        onPress={() => props.onCreate()}
+        onPress={() => {
+          open.set(false);
+          props.onCreate();
+        }}
       />
       <IconButton
         icon="chevron-down"
@@ -416,6 +488,7 @@ function NewTerminalButton(props: { disabled: boolean; onCreate: (shellId?: stri
         iconSize={13}
         style={{ width: controlHeight.xs }}
         active={open()}
+        expanded={open() && !props.disabled}
         disabled={props.disabled}
         tooltip={tr("terminal.newWithShell")}
         accessibilityLabel={tr("terminal.newWithShell")}
@@ -480,6 +553,8 @@ export function resolveTerminalGrid(options: {
 }
 
 interface TerminalViewportProps extends TerminalGrid {
+  /** The terminal shown; it may change while the view stays. */
+  terminal: () => string | null;
   canPaste: () => boolean;
   onPasteAction?: (paste: (() => Promise<void>) | null, owner?: () => Promise<void>) => void;
 }
@@ -487,7 +562,8 @@ interface TerminalViewportProps extends TerminalGrid {
 function TerminalViewport(props: TerminalViewportProps) {
   const cursorStyle = () => {
     const accent = palette().accent;
-    const common = { backgroundColor: accent, opacity: 0.72 };
+    // Beside others, only the terminal with the keyboard has a full cursor.
+    const common = { backgroundColor: accent, opacity: props.terminal() === terminalId() ? 0.72 : 0.28 };
     switch (terminalPreferences()?.cursor) {
       case "bar": return { ...common, width: space.hair };
       case "underline": return { opacity: common.opacity, borderBottomWidth: space.hair, borderBottomColor: accent };
@@ -500,6 +576,10 @@ function TerminalViewport(props: TerminalViewportProps) {
   let attachFrame: number | undefined;
   let light = isLightAppearance();
   let bracketedPaste = false;
+  let alternateScreen = false;
+  let columns = 0;
+  let clippedWidth = 0;
+  let drawnChars = 0;
   let skipNextCloseFocus = false;
   const selectedText = signal("");
   const menuPosition = signal<Point | null>(null);
@@ -509,21 +589,32 @@ function TerminalViewport(props: TerminalViewportProps) {
     onBracketedPasteChange: enabled => {
       bracketedPaste = enabled;
     },
+    onAlternateScreenChange: enabled => {
+      alternateScreen = enabled;
+    },
   });
   let projectOutput = newProjection();
-  const viewport = registerTerminalViewport();
+  let attached = false;
+  const viewport = registerTerminalViewport(props.terminal);
+  mountedViews += 1;
   terminalFocused.set(true);
   const renderer = {
-    write(data: string) {
-      const output = projectOutput(data);
+    id: props.terminal,
+    write(data: string, repaint = false) {
+      drawnChars += data.length;
+      const output = projectOutput(data, repaint);
       if (output) bound?.write(output);
     },
     reset() {
       bracketedPaste = false;
+      alternateScreen = false;
+      clippedWidth = 0;
+      drawnChars = 0;
       projectOutput = newProjection();
       bound?.reset();
     },
   };
+  let unregister: (() => void) | undefined;
   const appleKeys = () => platform.os === "macos" || platform.os === "ios" || keymap.label("mod+v").includes("⌘");
   const copyShortcut = () => keymap.label(appleKeys() ? "mod+c" : "ctrl+shift+c");
   const pasteShortcut = () => keymap.label(appleKeys() ? "mod+v" : "ctrl+shift+v");
@@ -541,15 +632,15 @@ function TerminalViewport(props: TerminalViewportProps) {
 
   async function pasteIntoTerminal(): Promise<void> {
     if (!mounted || !props.canPaste()) return;
-    const targetId = terminalId();
+    const targetId = props.terminal();
     const targetDevice = deviceContext();
     try {
       const text = await Clipboard.readText();
-      if (!mounted || !props.canPaste() || terminalId() !== targetId || deviceContext() !== targetDevice) return;
+      if (!mounted || !props.canPaste() || props.terminal() !== targetId || deviceContext() !== targetDevice) return;
       const encoded = encodeTerminalPaste(text, bracketedPaste);
       if (encoded) {
         viewport.input();
-        sendTerminalInput(encoded);
+        sendTerminalInput(encoded, targetId);
         bound?.focus();
         return;
       }
@@ -599,10 +690,10 @@ function TerminalViewport(props: TerminalViewportProps) {
         label: tr("terminal.clear"),
         icon: "trash",
         separator: true,
-        disabled: !terminalId(),
+        disabled: !props.terminal(),
         accessibilityLabel: "terminal-context-clear",
         onSelect: () => {
-          const id = terminalId();
+          const id = props.terminal();
           if (id) void clearTerminalView(id);
         },
       },
@@ -610,15 +701,58 @@ function TerminalViewport(props: TerminalViewportProps) {
   };
 
   function replayScrollback() {
-    const active = visibleTerminalTabs().find(tab => tab.id === terminalId());
+    const active = visibleTerminalTabs().find(tab => tab.id === props.terminal());
     if (active) renderer.write(getTerminalScrollback(active.id, active.deviceId));
   }
+  function resizeGrid(cols: number, rows: number) {
+    if (!mounted || cols <= 0 || rows <= 0) return;
+    viewport.resize(cols, rows);
+    const previous = columns;
+    columns = cols;
+    if (!attached || !drawnChars || cols === previous) return;
+    // NSH 0.12 settles the grid before onResize, but narrowing discards
+    // the right side of screen rows. Recover it only as the grid widens.
+    if (cols < previous) {
+      clippedWidth = Math.max(clippedWidth, previous);
+      return;
+    }
+    const id = props.terminal();
+    if (!id || !clippedWidth || alternateScreen) return;
+    const data = getTerminalScrollback(id);
+    // Resetting from an evicted prefix would erase older rows still in NSH.
+    if (data.length < drawnChars) return;
+    const originalWidth = clippedWidth;
+    renderer.reset();
+    renderer.write(data, true);
+    if (cols < originalWidth) clippedWidth = originalWidth;
+  }
   effect(() => {
-    terminalId();
+    const id = props.terminal();
     deviceContext();
     selectedText.set("");
     menuSelection.set("");
     menuPosition.set(null);
+    untracked(() => {
+      if (attached) {
+        renderer.reset();
+        replayScrollback();
+        viewport.retarget();
+      }
+      if (id) catchUpTerminal(id);
+    });
+  });
+  effect(() => {
+    const id = props.terminal();
+    deviceContext();
+    // Of the terminals on screen, the one in use has the keyboard.
+    if (id !== terminalId()) return;
+    // A new tab may reuse the viewport, so ref attachment alone is not
+    // enough. Focus after layout without opening a phone's soft keyboard.
+    if (!id || compactLayout()) return;
+    const frame = requestAnimationFrame(() => {
+      if (mounted && !renamingTerminal() && !profileDraft()) bound?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
   });
   effect(() => {
     if (!viewportFocused() || appleKeys() || menuPosition() !== null) return;
@@ -634,7 +768,7 @@ function TerminalViewport(props: TerminalViewportProps) {
     if (nextLight === light) return;
     light = nextLight;
     // Recolor existing history from the original bytes without restarting the shell.
-    if (mountedTerminals.has(renderer)) untracked(() => {
+    if (attached) untracked(() => {
       renderer.reset();
       replayScrollback();
     });
@@ -644,8 +778,9 @@ function TerminalViewport(props: TerminalViewportProps) {
     props.onPasteAction?.(null, pasteIntoTerminal);
     if (attachFrame !== undefined) cancelAnimationFrame(attachFrame);
     viewport.dispose();
-    mountedTerminals.delete(renderer);
-    terminalFocused.set(mountedTerminals.size > 0);
+    unregister?.();
+    mountedViews -= 1;
+    terminalFocused.set(mountedViews > 0);
   });
 
   const viewportMenuTrigger = createContextMenuTrigger(pos => {
@@ -663,10 +798,17 @@ function TerminalViewport(props: TerminalViewportProps) {
         onSelectionChange={event => selectedText.set(event.text)}
         onContextMenu={viewportMenuTrigger.onContextMenu}
         onLongPress={viewportMenuTrigger.onLongPress}
-        style={{ flex: 1, minHeight: 0, minWidth: 0 }}
+        style={{
+          flex: 1, minHeight: 0, minWidth: 0,
+          // Keep measuring the grid while attaching, without exposing the
+          // previous workspace's scrollback behind a transparent empty state.
+          visibility: visibleTerminalTabs().some(tab => tab.id === props.terminal()) ? "visible" : "hidden",
+        }}
         onFocusIn={() => {
           viewportFocused.set(true);
           viewport.focus();
+          const id = props.terminal();
+          if (id && id !== terminalId()) selectTerminal(id, false);
         }}
         onFocusOut={() => viewportFocused.set(false)}
       >
@@ -674,16 +816,18 @@ function TerminalViewport(props: TerminalViewportProps) {
           ref={ref => {
             if (!ref || bound === ref) return;
             if (attachFrame !== undefined) cancelAnimationFrame(attachFrame);
-            mountedTerminals.delete(renderer);
+            unregister?.();
+            attached = false;
+            columns = 0;
             bound = ref;
             // Refs can arrive before the native component has been mounted. Replay
             // the current buffer once the renderer exists, then receive live output.
             attachFrame = requestAnimationFrame(() => {
               attachFrame = undefined;
-              bracketedPaste = false;
-              projectOutput = newProjection();
+              renderer.reset();
               replayScrollback();
-              mountedTerminals.add(renderer);
+              attached = true;
+              unregister = registerTerminalRenderer(renderer);
             });
           }}
           style={{ flex: 1, minHeight: 0, minWidth: 0 }}
@@ -695,11 +839,11 @@ function TerminalViewport(props: TerminalViewportProps) {
           scrollback={props.scrollback}
           onData={event => {
             viewport.input();
-            sendTerminalInput(event.data);
+            sendTerminalInput(event.data, props.terminal());
           }}
-          onResize={event => viewport.resize(event.cols, event.rows)}
+          onResize={event => resizeGrid(event.cols, event.rows)}
           onTitleChange={event => {
-            const id = terminalId();
+            const id = props.terminal();
             if (id) applyTerminalTitle(id, event.title);
           }}
         />
@@ -718,8 +862,15 @@ function TerminalViewport(props: TerminalViewportProps) {
   );
 }
 
+const NO_GROUP: TerminalGroup = { stacks: [], active: "", share: 1 };
+/** Stands for the terminal a split would open. */
+const NEW_TERMINAL = "\0new";
+type TerminalLayoutValue = ReturnType<typeof terminalLayout>;
+
+/** Positions to show, one at least: a view measures the grid before there is a shell. */
+const places = (count: number) => Array.from({ length: Math.max(1, count) }, (_, index) => index);
+
 export function TerminalScene(props: { compact?: boolean } = {}) {
-  attachTerminalWriter(writeToMountedTerminals, resetMountedTerminals);
   const grid = computed<TerminalGrid>(() => {
     const prefs = terminalPreferences();
     return resolveTerminalGrid({
@@ -731,12 +882,26 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
     });
   });
   const sceneWidth = createSceneWidth();
-  const tabStrip = createSceneWidth();
-  const compactMenuOpen = signal(false);
-  const compactMenuAnchor = signal<ViewRef | null>(null);
-  const runProfileOpen = signal(false);
-  const runProfileAnchor = signal<ViewRef | null>(null);
-  let activeViewportPaste: (() => Promise<void>) | null = null;
+  /** The area groups share. */
+  const area = createSceneWidth();
+  /** Terminals and groups follow the longer side of the pane. */
+  const column = () => area.height() > area.width();
+  const areaLength = () => column() ? area.height() : area.width();
+  const roomFor = (next: TerminalLayoutValue) => !compactLayout() && layoutFits(next, areaLength());
+  const arranged = computed(() => roomFor(terminalLayout()));
+  // A phone, or a pane too small for all of them, shows one terminal and lists
+  // the rest as tabs. The arrangement stays for when there is room.
+  const shown = computed(() => arranged() ? terminalLayout() : flatLayout(terminalLayout(), terminalId()));
+  /** Terminals of the tab that is about to close. */
+  const closing = signal<ReturnType<typeof prepareTerminalClose> | null>(null);
+  effect(() => {
+    const pending = closing();
+    if (pending && !pending.isCurrent()) closing.set(null);
+  });
+  const pasters = new Map<() => Promise<void>, () => string | null>();
+  const pasteIntoActive = () => {
+    for (const [paste, id] of pasters) if (id() === terminalId()) return void paste();
+  };
 
   const scopeDevice = () => fleetDeviceById(deviceContext());
   const deviceOffline = () => deviceException(scopeDevice()?.state) === "offline";
@@ -769,10 +934,26 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
     if (profileModalOpen() !== next) profileModalOpen.set(next);
   });
 
-  const startNewShell = (shellId?: string) => {
+  const startNewShell = (shellId?: string, group?: string) => {
     if (deviceOffline()) return;
-    void openTerminal(activeWorkspaceId(), { shellId });
+    void openTerminal(activeWorkspaceId(), { shellId, group });
   };
+  const canSplit = (id: string) => !deviceOffline() && arranged() && roomFor(splitTerminal(terminalLayout(), id, NEW_TERMINAL));
+  const split = (id: string | null) => {
+    if (id && canSplit(id)) void splitTerminalPane(id);
+  };
+  const closeStack = (stack: TerminalStack) => {
+    if (stack.panes.length > 1) closing.set(prepareTerminalClose(stack.panes.map(pane => pane.id)));
+    else void closeTerminalTab(stack.active);
+  };
+  const closeAll = () => {
+    const pending = closing();
+    closing.set(null);
+    void pending?.close();
+  };
+  bindShortcutById("terminal.split", () => split(terminalId()), { active: () => terminalId() !== null, overFocused: true });
+  bindShortcutById("terminal.nextPane", () => cycleTerminalPane(1), { active: () => terminalId() !== null, overFocused: true });
+  bindShortcutById("terminal.previousPane", () => cycleTerminalPane(-1), { active: () => terminalId() !== null, overFocused: true });
   const toggleProfileModal = () =>
     profileDraft()
       ? closeProfileDraft()
@@ -786,9 +967,11 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
     if (!active) return false;
     return active.status.toLowerCase().startsWith("exited");
   };
-  const canPasteTerminal = () => Boolean(terminalId()) && !deviceOffline() && !activeExited();
-  const activeExitedText = () => {
-    const active = activeTerminalTab();
+  const tabOf = (id: string | null) => visibleTerminalTabs().find(tab => tab.id === id) ?? null;
+  const exited = (id: string | null) => tabOf(id)?.status.toLowerCase().startsWith("exited") ?? false;
+  const canPasteInto = (id: string | null) => Boolean(id) && !deviceOffline() && !exited(id);
+  const exitedText = (id: string | null) => {
+    const active = tabOf(id);
     if (!active) return "";
     if (typeof active.exitCode === "number") {
       return tr("pane.terminal.exited", { code: active.exitCode });
@@ -812,9 +995,9 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
           id: "paste",
           label: tr("common.paste"),
           icon: "clipboard-paste",
-          disabled: !canPasteTerminal(),
+          disabled: !canPasteInto(terminalId()),
           accessibilityLabel: "terminal-compact-paste",
-          onSelect: () => void activeViewportPaste?.(),
+          onSelect: pasteIntoActive,
         },
         { id: "sep-shells", label: "", separator: true },
       );
@@ -863,74 +1046,155 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
       onSelect: () => openQuickProfile(option.value),
     }));
 
-  // Width-driven: wide panes (>= 680 pt, including bottom-docked AuxPane) show the full toolbar;
-  // narrow panes (< 680 pt or phone) collapse extras into the compact `+` / `⋯` menu.
-  const narrow = () =>
-    compactLayout() ||
-    sceneWidth.stacked() ||
-    (sceneWidth.width() > 0 && sceneWidth.width() < 680);
+  const groupAt = (index: number): TerminalGroup => shown().groups[index] ?? NO_GROUP;
+  const groupShares = () => shown().groups.map(group => group.share);
+  const part = (share: number, shares: readonly number[]) => share / (shares.reduce((sum, item) => sum + item, 0) || 1);
 
-  // Share the space the toolbar actually leaves. With many shells, keep
-  // each title readable and let the strip scroll to the selected tab.
-  const tabMaxWidth = computed(() => {
-    const cap = narrow() ? 176 : 240;
-    const count = visibleTerminalTabs().length;
-    if (!count || !tabStrip.width()) return cap;
-    const share = (tabStrip.width() - (count - 1) * space.hair) / count;
-    return Math.min(cap, Math.max(128, Math.floor(share)));
-  });
+  /** The menu of a tab, below renaming and clearing. */
+  const stackMenu = (index: number, stack: TerminalStack): DropdownMenuItem[] => {
+    const id = stack.active;
+    const several = stack.panes.length > 1;
+    const close: DropdownMenuItem = {
+      id: "close", label: tr(several ? "terminal.closeTab" : "terminal.closeShell"), icon: "close", separator: true,
+      accessibilityLabel: "terminal-close-tab", onSelect: () => closeStack(stack),
+    };
+    if (compactLayout()) return [close];
+    const alone: TerminalDrop = { kind: "new", beside: id, side: "after" };
+    const regrouped = moveTerminalTab(terminalLayout(), id, alone);
+    const splittable = canSplit(id);
+    return [
+      {
+        id: "split", label: tr("terminal.split"), icon: "columns", separator: true, disabled: !splittable,
+        hint: splittable || deviceOffline() ? undefined : tr("terminal.splitNoRoom"),
+        accessibilityLabel: "terminal-split-tab", onSelect: () => split(id),
+      },
+      ...(several && arranged() ? [{
+        id: "detach", label: tr("terminal.detachPane"), icon: "external-link" as const,
+        accessibilityLabel: "terminal-detach-pane", onSelect: () => detachTerminalPane(id),
+      }] : []),
+      ...(groupAt(index).stacks.length > 1 ? [{
+        id: "new-group", label: tr("terminal.moveToNewGroup"), icon: "panel-right" as const,
+        disabled: !arranged() || !roomFor(regrouped), accessibilityLabel: "terminal-move-new-group",
+        onSelect: () => placeTerminalTab(id, alone),
+      }] : []),
+      ...shown().groups.flatMap((group, other) => other === index ? [] : [{
+        id: `group-${other}`, label: tr("terminal.moveToGroup", { n: formatCount(other + 1) }), icon: "arrow-right" as const,
+        accessibilityLabel: `terminal-move-group-${other + 1}`,
+        onSelect: () => placeTerminalTab(id, { kind: "into", group: group.active }),
+      }]),
+      close,
+    ];
+  };
 
-  return (
-    <View
-      onLayout={sceneWidth.onLayout}
-      style={{
-        flex: 1,
-        minHeight: 0,
-        minWidth: 0,
-        flexDirection: "column",
-        backgroundColor: palette().canvas,
-      }}
-    >
-      <If when={!props.compact}>
-        <ToolPaneHeader />
-      </If>
-      <RemoteWorkspaceStatusBanner compact={props.compact} />
-      {/* Full workbench toolbar: tabs, profile controls, and the new terminal split button. */}
-      <If when={!narrow()}>
-        <View style={{ ...toolBarStyle(), flexWrap: "wrap" }}>
-          <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel horizontal scrollbar={false} onLayout={tabStrip.onLayout} style={{ flex: 1, minWidth: 140, overflow: "hidden" }}>
+  function GroupView(view: { index: number }) {
+    const group = () => groupAt(view.index);
+    const stack = () => shownStack(group());
+    const panes = () => stack()?.panes ?? [];
+    const size = createSceneWidth();
+    const body = createSceneWidth();
+    const tabStrip = createSceneWidth();
+    const compactMenuOpen = signal(false);
+    const compactMenuAnchor = signal<ViewRef | null>(null);
+    const runProfileOpen = signal(false);
+    const runProfileAnchor = signal<ViewRef | null>(null);
+    /** Where a dragged tab would go: a side of the group, or all of it. */
+    const dropMark = signal<"before" | "after" | "into" | null>(null);
+    const appendMark = signal(false);
+    const paneShares = () => panes().map(pane => pane.share);
+    const paneLength = () => column() ? body.height() : body.width();
+    const several = () => shown().groups.length > 1;
+    const inUse = () => !several() || group().stacks.some(item => item.panes.some(pane => pane.id === terminalId()));
+    // The actions of the whole panel are where its corner is.
+    const main = () => view.index === (column() ? 0 : Math.max(0, shown().groups.length - 1));
+
+    // Width-driven: wide groups (>= 680 pt, including bottom-docked AuxPane) show the full toolbar;
+    // narrow ones (< 680 pt or phone) collapse extras into the compact `+` / `⋯` menu.
+    const narrow = () => compactLayout() || size.stacked() || (size.width() > 0 && size.width() < 680);
+
+    // Share the space the toolbar actually leaves. With many shells, keep
+    // each title readable and let the strip scroll to the selected tab.
+    const tabMaxWidth = computed(() => {
+      const cap = narrow() ? 176 : 240;
+      const count = group().stacks.length;
+      if (!count || !tabStrip.width()) return cap;
+      const share = (tabStrip.width() - (count - 1) * space.hair) / count;
+      return Math.min(cap, Math.max(128, Math.floor(share)));
+    });
+
+    /** A drop that changes something and leaves every terminal its room. */
+    const allowed = (id: string, drop: TerminalDrop | null): TerminalDrop | null => {
+      const current = terminalLayout();
+      const next = drop && moveTerminalTab(current, id, drop);
+      return next && next !== current && roomFor(next) ? drop : null;
+    };
+    const appendDrop = (id: string) => allowed(id, { kind: "into", group: group().active });
+    const bodyDrop = (event: { value: unknown; x: number; y: number; width: number; height: number }) => {
+      const id = draggedTab(event.value)!;
+      const at = column() ? event.y / Math.max(1, event.height) : event.x / Math.max(1, event.width);
+      return allowed(id, terminalDropOver(terminalLayout(), id, group().active, at));
+    };
+    const takesTabs = (value: unknown) => arranged() && group().stacks.length > 0 && draggedTab(value) !== null;
+
+    return (
+      <View
+        testID={`terminal-group-${view.index + 1}`}
+        onLayout={size.onLayout}
+        style={{
+          position: "relative", flexDirection: "column",
+          minWidth: column() ? 0 : groupMin(group(), shown().groups.length),
+          minHeight: column() ? groupMin(group(), shown().groups.length) : 0,
+          flexGrow: part(group().share, groupShares()), flexShrink: 1, flexBasis: 0,
+        }}
+      >
+        <View style={toolBarStyle()}>
+          <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel horizontal scrollbar={false} onLayout={tabStrip.onLayout}
+            canDrop={takesTabs}
+            onDragOver={event => appendMark.set(appendDrop(draggedTab(event.value)!) !== null)}
+            onDragLeave={() => appendMark.set(false)}
+            onDrop={event => {
+              const id = draggedTab(event.value)!;
+              const drop = appendDrop(id);
+              appendMark.set(false);
+              if (drop) placeTerminalTab(id, drop);
+            }}
+            style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space.hair }}>
-              <Each of={visibleTerminalTabs()} key={tab => tab.id}>
-                {(tab, index) => (
+              <Each of={group().stacks} key={item => item.panes[0]!.id}>
+                {(item, at) => (
                   <TabChip
-                    tabId={tab().id}
-                    index={index()}
-                    title={tab().title}
-                    status={tab().status}
-                    active={tab().id === terminalId()}
+                    tabId={item().active}
+                    panes={item().panes.length}
+                    index={visibleTerminalTabs().findIndex(tab => tab.id === item().active)}
+                    title={tabOf(item().active)?.title ?? ""}
+                    status={tabOf(item().active)?.status ?? ""}
+                    active={item() === stack()}
+                    quiet={!inUse()}
                     maxWidth={tabMaxWidth()}
-                    compact={tabMaxWidth() < 176}
-                    agent={Boolean(tab().agentCreated)}
+                    compact={narrow() || tabMaxWidth() < 176}
+                    agent={Boolean(tabOf(item().active)?.agentCreated)}
+                    menu={() => stackMenu(view.index, item())}
+                    onClose={() => closeStack(item())}
+                    draggable={arranged()}
+                    dropAt={(id, side) => {
+                      const next = side === "before" ? item() : group().stacks[at() + 1];
+                      return allowed(id, { kind: "into", group: group().active, ...(next ? { before: next.active } : {}) });
+                    }}
                   />
                 )}
               </Each>
+              <If when={appendMark()}>
+                <View testID="terminal-tab-drop" style={{ width: space.hair, height: layout.navItemHeight - space.sm, borderRadius: radii.pill, backgroundColor: palette().accent }} />
+              </If>
               <If when={visibleTerminalTabs().length === 0}>
-                <Text
-                  style={{
-                    ...textStyle("caption"),
-                    paddingHorizontal: space.xs,
-                  }}
-                >
-                  {terminalStatus() === "starting"
-                    ? tr("terminal.startingShell")
-                    : tr("terminal.noActiveShell")}
+                <Text style={{ ...textStyle("caption"), paddingHorizontal: space.xs }}>
+                  {terminalStatus() === "starting" ? tr("terminal.startingShell") : tr("terminal.noActiveShell")}
                 </Text>
               </If>
             </View>
           </Scroll>
 
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexShrink: 0 }}>
-            <If when={profilesFor(activeWorkspaceRoot()).length > 0}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: narrow() ? space.hair : space.xs, flexShrink: 0 }}>
+            <If when={main() && !narrow() && profilesFor(activeWorkspaceRoot()).length > 0}>
               <View ref={el => runProfileAnchor.set(el)} style={{ flexShrink: 0 }}>
                 <IconButton
                   icon="play"
@@ -949,84 +1213,268 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
                 onClose={() => runProfileOpen.set(false)}
               />
             </If>
-            <Button
-              label={tr("terminal.profilesCount", {
-                count: formatCount(profilesFor(activeWorkspaceRoot()).length),
-              })}
-              variant="ghost"
-              size="sm"
-              accessibilityLabel="profiles-toggle"
-              onPress={toggleProfileModal}
-            />
-            <ToolbarSeparator />
-            <NewTerminalButton disabled={deviceOffline()} onCreate={startNewShell} />
+            <If when={main() && !narrow()}>
+              <Button
+                label={tr("terminal.profilesCount", { count: formatCount(profilesFor(activeWorkspaceRoot()).length) })}
+                variant="ghost"
+                size="sm"
+                accessibilityLabel="profiles-toggle"
+                onPress={toggleProfileModal}
+              />
+              <ToolbarSeparator />
+            </If>
+            <If when={compactLayout() ? undefined : stack()}>
+              {active => (
+                <IconButton
+                  icon="columns"
+                  size="sm"
+                  disabled={!canSplit(active().active)}
+                  tooltip={canSplit(active().active) || deviceOffline() ? tr("terminal.split") : tr("terminal.splitNoRoom")}
+                  accessibilityLabel={`terminal-split-${view.index + 1}`}
+                  onPress={() => split(active().active)}
+                />
+              )}
+            </If>
+            <If when={!narrow()}>
+              <NewTerminalButton disabled={deviceOffline()} onCreate={shellId => startNewShell(shellId, group().active || undefined)} />
+            </If>
+            <If when={narrow()}>
+              <IconButton
+                icon="plus"
+                size={compactLayout() ? "md" : "sm"}
+                disabled={deviceOffline()}
+                tooltip={tr("pane.terminal.new")}
+                accessibilityLabel={tr("terminal.newShell")}
+                onPress={() => startNewShell(undefined, group().active || undefined)}
+              />
+            </If>
+            <If when={main() && narrow()}>
+              <View ref={el => compactMenuAnchor.set(el)} style={{ flexShrink: 0 }}>
+                <IconButton
+                  icon="more"
+                  size={compactLayout() ? "md" : "sm"}
+                  active={compactMenuOpen() || Boolean(profileDraft())}
+                  tooltip={tr("terminal.shellOptions")}
+                  accessibilityLabel="terminal-compact-menu"
+                  onPress={() => compactMenuOpen.set(!compactMenuOpen())}
+                />
+              </View>
+              <DropdownMenu
+                open={compactMenuOpen()}
+                anchor={compactMenuAnchor()}
+                align="end"
+                items={compactMenuItems()}
+                onClose={() => compactMenuOpen.set(false)}
+              />
+            </If>
           </View>
         </View>
-      </If>
 
-      {/* Narrow strip (< 680 pt or phone): tabs, a quiet '+', and one "…" menu. */}
-      <If when={narrow()}>
-        <View style={toolBarStyle()}>
-          <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel horizontal scrollbar={false} onLayout={tabStrip.onLayout} style={{ flex: 1, minWidth: 0 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: space.hair }}>
-              <Each of={visibleTerminalTabs()} key={tab => tab.id}>
-                {(tab, index) => (
-                  <TabChip
-                    tabId={tab().id}
-                    index={index()}
-                    title={tab().title}
-                    status={tab().status}
-                    active={tab().id === terminalId()}
-                    maxWidth={tabMaxWidth()}
-                    agent={Boolean(tab().agentCreated)}
-                    compact={true}
+        <View
+          onLayout={body.onLayout}
+          canDrop={takesTabs}
+          onDragOver={event => {
+            const drop = bodyDrop(event);
+            dropMark.set(drop === null ? null : drop.kind === "new" ? drop.side : "into");
+          }}
+          onDragLeave={() => dropMark.set(null)}
+          onDrop={event => {
+            const drop = bodyDrop(event);
+            dropMark.set(null);
+            if (drop) placeTerminalTab(draggedTab(event.value)!, drop);
+          }}
+          style={{ position: "relative", flex: 1, minWidth: 0, minHeight: 0, flexDirection: column() ? "column" : "row" }}
+        >
+          <Each of={places(panes().length)} key={index => index}>
+            {index => (
+              <>
+                <If when={index() > 0}>
+                  <SplitHandle
+                    orientation={column() ? "horizontal" : "vertical"}
+                    accessibilityLabel={`terminal-pane-handle-${index()}`}
+                    onDelta={delta => setTerminalPaneShares(stack()!.active,
+                      movedShares(paneShares(), index() - 1, delta, paneLength(), TERMINAL_PANE_MIN), false)}
+                    onDragStateChange={dragging => {
+                      const active = stack()?.active;
+                      if (!dragging && active) setTerminalPaneShares(active, paneShares(), true);
+                    }}
+                    onReset={() => setTerminalPaneShares(stack()!.active, evenShares(paneShares(), index() - 1), true)}
+                    style={column() ? { marginVertical: -4, zIndex: 2 } : { marginHorizontal: -4, zIndex: 2 }}
                   />
-                )}
-              </Each>
-              <If when={visibleTerminalTabs().length === 0}>
-                <Text
-                  style={{
-                    ...textStyle("caption"),
-                    paddingHorizontal: space.xs,
-                  }}
-                >
-                  {terminalStatus() === "starting"
-                    ? tr("terminal.startingShell")
-                    : tr("terminal.noActiveShell")}
-                </Text>
+                </If>
+                <PaneView id={panes()[index()]?.id ?? null} split={panes().length > 1}
+                  share={panes().length > 1 ? part(panes()[index()]?.share ?? 1, paneShares()) : 1} />
+              </>
+            )}
+          </Each>
+          <If when={dropMark()}>
+            {mark => (
+              <View testID={`terminal-drop-${mark()}`} style={{
+                position: "absolute", zIndex: 3, pointerEvents: "none", opacity: 0.16, backgroundColor: palette().accent,
+                left: !column() && mark() === "after" ? "50%" : 0, right: !column() && mark() === "before" ? "50%" : 0,
+                top: column() && mark() === "after" ? "50%" : 0, bottom: column() && mark() === "before" ? "50%" : 0,
+              }} />
+            )}
+          </If>
+        </View>
+      </View>
+    );
+  }
+
+  function PaneView(view: { id: string | null; split: boolean; share: number }) {
+    // Dragging a divider changes the pane layout, not the shell to replay.
+    const id = computed(() => view.id);
+    const title = () => tabOf(id())?.title
+      || tr("pane.terminal.tab", { n: visibleTerminalTabs().findIndex(tab => tab.id === id()) + 1 });
+    const active = () => id() === terminalId();
+    return (
+      <View
+        testID={id() ? `terminal-pane-${id()}` : undefined}
+        style={{
+          minWidth: view.split && !column() ? TERMINAL_PANE_MIN : 0, minHeight: view.split && column() ? TERMINAL_PANE_MIN : 0,
+          flexDirection: "column", flexGrow: view.share, flexShrink: 1, flexBasis: 0,
+        }}
+      >
+        <If when={view.split}>
+          <View
+            accessibilityLabel={`terminal-pane-title-${id()}`}
+            onPress={() => { const target = id(); if (target) selectTerminal(target); }}
+            style={{
+              flexDirection: "row", alignItems: "center", gap: space.xs, flexShrink: 0,
+              minHeight: controlHeight.sm, paddingLeft: space.md, paddingRight: space.xs,
+              backgroundColor: active() ? palette().panelHover : palette().surfaceSubtle, userSelect: "none",
+            }}
+          >
+            <Text style={{
+              ...textStyle("caption", { color: active() ? palette().text : palette().textSecondary }),
+              flex: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis",
+            }}>{title()}</Text>
+            <IconButton
+              icon="close"
+              size="xs"
+              iconSize={12}
+              tooltip={tr("terminal.closeShell")}
+              accessibilityLabel={`terminal-pane-close-${id()}`}
+              onPress={() => { const target = id(); if (target) void closeTerminalTab(target); }}
+            />
+          </View>
+        </If>
+        {/* The widget draws its cells in the theme's text colour and paints no
+            background of its own, so the surface behind it must follow the scheme:
+            a fixed dark panel makes every glyph invisible in the light theme. */}
+        <View
+          style={{
+            flex: 1,
+            minHeight: 0,
+            minWidth: 0,
+            position: "relative",
+            backgroundColor: visibleTerminalTabs().length > 0 ? palette().canvas : undefined,
+            padding: space.sm,
+          }}
+        >
+          {/* NSH measures columns and rows on layout and takes its scrollback
+              limit at mount. Remeasure even when the pane's bounds stay fixed. */}
+          <Each of={[grid()]} key={metrics => JSON.stringify(metrics)}>
+            {metrics => (
+              <TerminalViewport
+                {...metrics()}
+                terminal={id}
+                canPaste={() => canPasteInto(id())}
+                onPasteAction={(paste, owner) => {
+                  if (paste) pasters.set(paste, id);
+                  else if (owner) pasters.delete(owner);
+                }}
+              />
+            )}
+          </Each>
+          <If when={visibleTerminalTabs().length === 0}>
+            <View
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                alignItems: "center",
+                justifyContent: "center",
+                padding: props.compact ? space.lg : space.x3l,
+              }}
+            >
+              <If when={terminalStatus() === "starting"}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                  <Spinner size={16} color={palette().accent} />
+                  <Text style={textStyle("label", { color: palette().textSecondary })}>
+                    {tr("terminal.startingShell")}
+                  </Text>
+                </View>
+              </If>
+              <If when={terminalStatus() !== "starting"}>
+                <EmptyStateCard
+                  icon="terminal"
+                  title={tr("terminal.noActiveShell")}
+                  subtitle={tr("terminal.noActiveShellSubtitle")}
+                  actionLabel={!deviceOffline() && activeWorkspaceId() ? tr("pane.terminal.new") : undefined}
+                  onAction={!deviceOffline() && activeWorkspaceId() ? () => startNewShell() : undefined}
+                />
               </If>
             </View>
-          </Scroll>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.hair, flexShrink: 0 }}>
-            <IconButton
-              icon="plus"
-              size={compactLayout() ? "md" : "sm"}
-              disabled={deviceOffline()}
-              tooltip={tr("pane.terminal.new")}
-              accessibilityLabel={tr("terminal.newShell")}
-              onPress={startNewShell}
-            />
-            <View ref={el => compactMenuAnchor.set(el)} style={{ flexShrink: 0 }}>
-              <IconButton
-                icon="more"
-                size={compactLayout() ? "md" : "sm"}
-                active={compactMenuOpen() || Boolean(profileDraft())}
-                tooltip={tr("terminal.shellOptions")}
-                accessibilityLabel="terminal-compact-menu"
-                onPress={() => compactMenuOpen.set(!compactMenuOpen())}
-              />
-            </View>
-          </View>
-          <DropdownMenu
-            open={compactMenuOpen()}
-            anchor={compactMenuAnchor()}
-            align="end"
-            items={compactMenuItems()}
-            onClose={() => compactMenuOpen.set(false)}
-          />
+          </If>
         </View>
-      </If>
+        {/* Visual spec §4.10: 32px run-ended bar, below the terminal that ended. */}
+        <If when={!deviceOffline() && exited(id())}>
+          <View
+            accessibilityLabel="terminal-exited-bar"
+            style={{
+              minHeight: controlHeight.md,
+              paddingHorizontal: props.compact ? space.md : space.lg,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: space.sm,
+              flexShrink: 0,
+              borderTopWidth: 1,
+              borderColor: palette().borderSubtle,
+              backgroundColor: palette().canvasSubtle,
+            }}
+          >
+            <StateMark state="stopped" size={12} />
+            <Text
+              style={{
+                ...textStyle("caption", { color: palette().textSecondary, tabular: true }),
+                flex: 1,
+                minWidth: 0,
+                numberOfLines: 1,
+                textOverflow: "ellipsis",
+              }}
+            >
+              {exitedText(id())}
+            </Text>
+            <Button
+              label={tr("pane.terminal.restart")}
+              variant="ghost"
+              size="xs"
+              accessibilityLabel="terminal-restart"
+              onPress={() => void restartTerminal(id()!)}
+            />
+          </View>
+        </If>
+      </View>
+    );
+  }
 
+  return (
+    <View
+      onLayout={sceneWidth.onLayout}
+      style={{
+        flex: 1,
+        minHeight: 0,
+        minWidth: 0,
+        flexDirection: "column",
+      }}
+    >
+      <If when={!props.compact}>
+        <ToolPaneHeader />
+      </If>
+      <RemoteWorkspaceStatusBanner compact={props.compact} />
       <ModalDialog
         open={profileModalOpen()}
         title={tr("terminal.profilesTitle")}
@@ -1240,6 +1688,24 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
         </If>
       </ModalDialog>
 
+      <ModalDialog
+        open={closing() !== null}
+        title={tr("terminal.closeTabTitle")}
+        size="sm"
+        accessibilityLabel="terminal-close-tab-modal"
+        onClose={() => closing.set(null)}
+        footer={
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
+            <Button label={tr("common.cancel")} variant="secondary" size="sm" accessibilityLabel="terminal-close-tab-cancel"
+              onPress={() => closing.set(null)} />
+            <Button label={tr("terminal.closeTab")} variant="danger" size="sm" accessibilityLabel="terminal-close-tab-confirm"
+              onPress={closeAll} />
+          </View>
+        }
+      >
+        <Text style={textStyle("body")}>{tr("terminal.closeTabConfirm", { count: formatCount(closing()?.count ?? 0) })}</Text>
+      </ModalDialog>
+
       <If when={terminalMessage()}>
         {message => (
           <FloatingNotice
@@ -1252,7 +1718,7 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
             }
             onAction={
               terminalStatus().toLowerCase() === "failed" || terminalStatus().toLowerCase() === "closed"
-                ? startNewShell
+                ? () => startNewShell()
                 : undefined
             }
             onDismiss={() => terminalMessage.set("")}
@@ -1260,66 +1726,29 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
         )}
       </If>
 
-      {/* The widget draws its cells in the theme's text colour and paints no
-          background of its own, so the surface behind it must follow the scheme:
-          a fixed dark panel makes every glyph invisible in the light theme. */}
       <View
-        style={{
-          flex: 1,
-          minHeight: 0,
-          minWidth: 0,
-          position: "relative",
-          backgroundColor: palette().canvas,
-          padding: space.sm,
-        }}
+        onLayout={area.onLayout}
+        style={{ flex: 1, minHeight: 0, minWidth: 0, flexDirection: column() ? "column" : "row" }}
       >
-        {/* NSH measures columns and rows on layout and takes its scrollback
-            limit at mount. Remeasure even when the pane's bounds stay fixed. */}
-        <Each of={[grid()]} key={metrics => JSON.stringify(metrics)}>
-          {metrics => (
-            <TerminalViewport
-              {...metrics()}
-              canPaste={canPasteTerminal}
-              onPasteAction={(paste, owner) => {
-                if (paste) activeViewportPaste = paste;
-                else if (!owner || activeViewportPaste === owner) activeViewportPaste = null;
-              }}
-            />
+        {/* Places are kept by position: another tab in a group reuses its views. */}
+        <Each of={places(shown().groups.length)} key={index => index}>
+          {index => (
+            <>
+              <If when={index() > 0}>
+                <SplitHandle
+                  orientation={column() ? "horizontal" : "vertical"}
+                  accessibilityLabel={`terminal-group-handle-${index()}`}
+                  onDelta={delta => setTerminalGroupShares(
+                    movedShares(groupShares(), index() - 1, delta, areaLength(), TERMINAL_GROUP_MIN), false)}
+                  onDragStateChange={dragging => { if (!dragging) setTerminalGroupShares(groupShares(), true); }}
+                  onReset={() => setTerminalGroupShares(evenShares(groupShares(), index() - 1), true)}
+                  style={column() ? { marginVertical: -4, zIndex: 2 } : { marginHorizontal: -4, zIndex: 2 }}
+                />
+              </If>
+              <GroupView index={index()} />
+            </>
           )}
         </Each>
-        <If when={visibleTerminalTabs().length === 0}>
-          <View
-            style={{
-              position: "absolute",
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              backgroundColor: palette().canvas,
-              alignItems: "center",
-              justifyContent: "center",
-              padding: props.compact ? space.lg : space.x3l,
-            }}
-          >
-            <If when={terminalStatus() === "starting"}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-                <Spinner size={16} color={palette().accent} />
-                <Text style={textStyle("label", { color: palette().textSecondary })}>
-                  {tr("terminal.startingShell")}
-                </Text>
-              </View>
-            </If>
-            <If when={terminalStatus() !== "starting"}>
-              <EmptyStateCard
-                icon="terminal"
-                title={tr("terminal.noActiveShell")}
-                subtitle={tr("terminal.noActiveShellSubtitle")}
-                actionLabel={!deviceOffline() && activeWorkspaceId() ? tr("pane.terminal.new") : undefined}
-                onAction={!deviceOffline() && activeWorkspaceId() ? startNewShell : undefined}
-              />
-            </If>
-          </View>
-        </If>
       </View>
 
       {/* Touch accessory key bar for control and navigation keys missing on phone keyboards. */}
@@ -1362,12 +1791,14 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
                 onPress={() => {
                   triggerTouchHaptic("light");
                   const data = item().data;
-                  if (data === null) void activeViewportPaste?.();
+                  if (data === null) pasteIntoActive();
                   else sendTerminalInput(data);
                 }}
                 activeStyle={tactileActiveStyle(0.95, { backgroundColor: palette().panelHover })}
+                focusVisibleStyle={{ ...focusRingStyle(), outlineOffset: -1 }}
                 style={{
                   minWidth: 0, minHeight: WORKBENCH_TOUCH_MIN, paddingHorizontal: space.hair,
+                  borderRadius: radii.md, borderCurve: "continuous",
                   justifyContent: "center", cursor: "pointer", userSelect: "none",
                 }}
               >
@@ -1386,7 +1817,7 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
         </View>
       </If>
 
-      {/* Visual spec §4.10: 32px bottom offline or run-ended bar. */}
+      {/* Visual spec §4.10: 32px bottom offline bar. */}
       <If when={deviceOffline()}>
         <View
           accessibilityLabel="terminal-offline-bar"
@@ -1406,42 +1837,6 @@ export function TerminalScene(props: { compact?: boolean } = {}) {
           <Text style={{ ...textStyle("caption"), flex: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis" }}>
             {tr("pane.terminal.offline", { device: deviceLabel() })}
           </Text>
-        </View>
-      </If>
-      <If when={!deviceOffline() && activeExited()}>
-        <View
-          accessibilityLabel="terminal-exited-bar"
-          style={{
-            minHeight: controlHeight.md,
-            paddingHorizontal: props.compact ? space.md : space.lg,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: space.sm,
-            flexShrink: 0,
-            borderTopWidth: 1,
-            borderColor: palette().borderSubtle,
-            backgroundColor: palette().canvasSubtle,
-          }}
-        >
-          <StateMark state="stopped" size={12} />
-          <Text
-            style={{
-              ...textStyle("caption", { color: palette().textSecondary, tabular: true }),
-              flex: 1,
-              minWidth: 0,
-              numberOfLines: 1,
-              textOverflow: "ellipsis",
-            }}
-          >
-            {activeExitedText()}
-          </Text>
-          <Button
-            label={tr("pane.terminal.restart")}
-            variant="ghost"
-            size="xs"
-            accessibilityLabel="terminal-restart"
-            onPress={startNewShell}
-          />
         </View>
       </If>
     </View>

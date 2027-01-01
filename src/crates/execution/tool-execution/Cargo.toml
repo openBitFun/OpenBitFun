@@ -17,7 +17,6 @@ anydoc = { workspace = true, optional = true }
 csv = { workspace = true, optional = true }
 openbitfun-agent-tools = { version = "2.0.0", path = "../tool-contracts", features = ["computer-use-contract"] }
 openbitfun-core-types = { version = "2.0.0", path = "../../contracts/core-types" }
-openbitfun-events = { version = "2.0.0", path = "../../contracts/events" }
 openbitfun-runtime-ports = { version = "2.0.0", path = "../../contracts/runtime-ports", features = ["workspace-ports"] }
 dashmap = { workspace = true }
 futures = { workspace = true }

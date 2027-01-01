@@ -88,6 +88,104 @@ pub async fn read_bytes(
         .map_err(|e| e.to_string())
 }
 
+const CONTENT_TOO_LARGE: &str =
+    "FILE_CONTENT_TOO_LARGE: File is too large for a single reply. Use read_file_chunk to download it.";
+
+/// Per-call budget for read_file_content. The transport supplies its message
+/// size. An editor or viewer may ask for a smaller input, but cannot relax it.
+#[derive(Clone, Copy)]
+pub struct FileContentBudget {
+    json_bytes: usize,
+    pub input_bytes: u64,
+}
+
+impl FileContentBudget {
+    pub fn new(message_bytes: usize, base64: bool, max_bytes: Option<u64>) -> Self {
+        // Reserve space for the JSON-RPC envelope, fleet routing and byte identity.
+        let json_bytes = message_bytes.saturating_sub(64 * 1024);
+        let raw = if base64 {
+            json_bytes / 4 * 3
+        } else {
+            json_bytes
+        };
+        Self {
+            json_bytes,
+            input_bytes: max_bytes.unwrap_or(u64::MAX).min(raw as u64),
+        }
+    }
+
+    /// Count JSON escapes without allocating a second copy of the text.
+    /// A selected codec may expand the input before escaping.
+    pub fn check_text(self, text: &str) -> Result<(), String> {
+        if text.len() <= self.json_bytes / 6 {
+            return Ok(());
+        }
+        let mut size = text.len();
+        if size > self.json_bytes {
+            return Err(CONTENT_TOO_LARGE.into());
+        }
+        for byte in text.bytes() {
+            size += match byte {
+                b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 1,
+                0..=31 => 5,
+                _ => continue,
+            };
+            if size > self.json_bytes {
+                return Err(CONTENT_TOO_LARGE.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Only the single-reply command uses these bounds. Internal reads and
+/// transfers have their own budgets and must not receive a truncated prefix.
+pub async fn read_content_bytes(
+    service: &FileSystemService,
+    path: &str,
+    hint: Option<&str>,
+    budget: FileContentBudget,
+) -> Result<Vec<u8>, String> {
+    if let Some((fs, id)) = remote(path, hint).await? {
+        return read_remote_content_bytes(&fs, &id, path, budget).await;
+    }
+    service
+        .read_file_bytes_limited(path, budget.input_bytes)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn read_remote_content_bytes(
+    fs: &RemoteFileService,
+    connection_id: &str,
+    path: &str,
+    budget: FileContentBudget,
+) -> Result<Vec<u8>, String> {
+    let limit = budget.input_bytes;
+    // Follow the target, not the length of the symlink in a directory listing.
+    let meta = fs
+        .workspace_metadata(connection_id, path, true)
+        .await
+        .map_err(|e| format!("Failed to stat remote file: {e}"))?
+        .ok_or_else(|| format!("Remote file does not exist: {path}"))?;
+    if meta.size.is_some_and(|size| size > limit) {
+        return Err(CONTENT_TOO_LARGE.into());
+    }
+    // Also bound the actual read if the file grew or SFTP omitted its size.
+    let expected = meta.size.filter(|&size| size != 0);
+    let bytes = fs
+        .read_file_range(connection_id, path, 0, expected.unwrap_or(limit) + 1)
+        .await
+        .map_err(|e| format!("Failed to read remote file: {e}"))?;
+    if bytes.len() as u64 > limit {
+        return Err(CONTENT_TOO_LARGE.into());
+    }
+    if expected.is_some_and(|size| size != bytes.len() as u64) {
+        return Err("FILE_CHANGED: Remote file changed during read. Retry the operation.".into());
+    }
+    Ok(bytes)
+}
+
 /// Hard cap per `read_file_chunk` call (2 MiB raw -> ~2.67 MiB base64), safely
 /// bounded under OBP's wire frame limit on both current and legacy peers.
 pub const MAX_READ_FILE_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
@@ -295,7 +393,7 @@ pub async fn read_remote_chunk(
 
 /// Reads a bounded byte range from either a local path or a remote SSH path.
 pub async fn read_chunk(
-    _service: &FileSystemService,
+    service: &FileSystemService,
     path: &str,
     offset: u64,
     limit: u64,
@@ -305,14 +403,12 @@ pub async fn read_chunk(
     if let Some((fs, id)) = remote(path, hint).await? {
         return read_remote_chunk(&fs, &id, path, offset, limit, expected_revision).await;
     }
-    read_local_chunk(
-        path,
-        std::path::Path::new(path),
-        offset,
-        limit,
-        expected_revision,
-    )
-    .await
+    let resolved = std::path::Path::new(path);
+    service
+        .validate_read_access(resolved)
+        .await
+        .map_err(|e| e.to_string())?;
+    read_local_chunk(path, resolved, offset, limit, expected_revision).await
 }
 
 /// Serialize optimistic writes by target/path. As in Happy's writeFile handler,
@@ -456,10 +552,14 @@ pub async fn rename(
     let source = remote(from, hint).await?;
     let destination = remote(to, hint).await?;
     match (source, destination) {
-        (Some((fs, id)), Some((_, target))) if id == target => {
-            fs.rename(&id, from, to).await.map_err(|e| e.to_string())
-        }
-        (None, None) => service.move_file(from, to).await.map_err(|e| e.to_string()),
+        (Some((fs, id)), Some((_, target))) if id == target => fs
+            .rename_new(&id, from, to)
+            .await
+            .map_err(|e| e.to_string()),
+        (None, None) => service
+            .rename_new(from, to)
+            .await
+            .map_err(|e| e.to_string()),
         _ => Err("Rename cannot cross filesystem connections".into()),
     }
 }
@@ -496,7 +596,7 @@ pub async fn create_directory(
 ) -> Result<(), String> {
     if let Some((fs, id)) = remote(path, hint).await? {
         return fs
-            .create_dir_all(&id, path)
+            .create_dir_with_parents(&id, path)
             .await
             .map_err(|e| e.to_string());
     }
@@ -517,8 +617,7 @@ pub async fn exists(
     Ok(service.exists(path).await)
 }
 
-/// Create an empty file, mirroring the desktop `create_file` semantics
-/// (truncating an existing path) on either side of a filesystem connection.
+/// Create an empty file without replacing an existing entry on either host.
 pub async fn create_empty_file(
     service: &FileSystemService,
     path: &str,
@@ -526,18 +625,13 @@ pub async fn create_empty_file(
 ) -> Result<(), String> {
     if let Some((fs, id)) = remote(path, hint).await? {
         return fs
-            .write_file(&id, path, b"")
+            .create_empty_file(&id, path)
             .await
             .map_err(|e| format!("Failed to create remote file: {e}"));
     }
     service
-        .write_file_with_options(
-            path,
-            "",
-            crate::infrastructure::FileOperationOptions::default(),
-        )
+        .create_empty_file(path)
         .await
-        .map(|_| ())
         .map_err(|e| format!("Failed to create file: {e}"))
 }
 
@@ -730,8 +824,22 @@ mod tests {
             .join("created.txt")
             .to_string_lossy()
             .to_string();
-        std::fs::write(&path, "stale bytes").unwrap();
-        // Desktop `create_file` truncates an existing path.
+        let other = format!("{path}.other");
+        std::fs::write(&other, "target").unwrap();
+        let err = super::create_empty_file(&service, &other, Some(""))
+            .await
+            .unwrap_err();
+        assert!(err.contains("FILE_ALREADY_EXISTS"), "{err}");
+        std::fs::write(&path, "source").unwrap();
+        let err = super::rename(&service, &path, &other, Some(""))
+            .await
+            .unwrap_err();
+        assert!(err.contains("FILE_ALREADY_EXISTS"), "{err}");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "target");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "source");
+        super::rename(&service, &path, &format!("{path}.moved"), Some(""))
+            .await
+            .unwrap();
         super::create_empty_file(&service, &path, Some(""))
             .await
             .unwrap();
@@ -882,6 +990,27 @@ mod tests {
             tokio::fs::read_to_string(path).await.unwrap(),
             "local-secret"
         );
+    }
+
+    #[tokio::test]
+    async fn local_directory_creation_is_exclusive_and_creates_missing_parents() {
+        let root = tempfile::tempdir().unwrap();
+        let service = FileSystemService::default();
+        let nested = root.path().join("parent/child");
+        create_directory(&service, nested.to_str().unwrap(), Some(""))
+            .await
+            .unwrap();
+        let exists = create_directory(&service, nested.to_str().unwrap(), Some(""))
+            .await
+            .unwrap_err();
+        assert!(exists.contains("FILE_ALREADY_EXISTS"), "{exists}");
+        let file = root.path().join("existing.txt");
+        std::fs::write(&file, "keep").unwrap();
+        let collision = create_directory(&service, file.to_str().unwrap(), Some(""))
+            .await
+            .unwrap_err();
+        assert!(collision.contains("FILE_ALREADY_EXISTS"), "{collision}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
     }
 
     #[tokio::test]

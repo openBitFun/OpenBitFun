@@ -11,7 +11,6 @@ use openbitfun_core::service::filesystem::FileSystemService;
 use openbitfun_core::service::search::WorkspaceSearchService;
 use openbitfun_core::service::token_usage::TokenUsageService;
 use openbitfun_core::service::workspace::WorkspaceService;
-use openbitfun_runtime_ports::{AgentSubmissionSource, AgentTurnCancellationRequest};
 
 const MAX_TRACKED_PEER_TURNS: usize = 4096;
 const MAX_INTERRUPTED_PEER_TURNS: usize = 1024;
@@ -34,12 +33,14 @@ impl PeerTurnKey {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PeerBackgroundSubagentLink {
     pub(crate) parent_session_id: String,
     pub(crate) subagent_session_id: String,
 }
 
+#[cfg(test)]
 #[derive(Default)]
 pub(crate) struct PeerTurnDrain {
     pub(crate) turns: Vec<PeerTurnKey>,
@@ -412,6 +413,7 @@ impl PeerTurnTracker {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn drain_session_turns(&self, session_id: &str) -> PeerTurnDrain {
         self.inner
             .lock()
@@ -427,9 +429,10 @@ impl PeerTurnTracker {
             .unwrap_or_default()
     }
 
-    pub(crate) fn interrupt_event_stream(&self, closed: bool) -> PeerTurnDrain {
+    /// Forgets every tracked turn and returns the ones that were still active.
+    pub(crate) fn interrupt_event_stream(&self, closed: bool) -> HashSet<PeerTurnKey> {
         let Ok(mut inner) = self.inner.lock() else {
-            return PeerTurnDrain::default();
+            return HashSet::new();
         };
         let interrupted = inner.active.clone();
         if closed {
@@ -438,14 +441,14 @@ impl PeerTurnTracker {
         } else {
             quarantine_active_turns(&mut inner, &interrupted);
         }
-        let turns = drain_peer_turns(&mut inner);
+        clear_tracked_turns(&mut inner);
         inner.stream_generation = inner.stream_generation.wrapping_add(1);
         inner.stream = if closed {
             PeerEventStreamState::Closed
         } else {
             PeerEventStreamState::Recovering
         };
-        turns
+        interrupted
     }
 
     /// Clears tracked turn bookkeeping after a broadcast lag gap so turns whose
@@ -457,21 +460,27 @@ impl PeerTurnTracker {
             return 0;
         };
         let cleared = inner.active.len();
-        let _ = drain_peer_turns(&mut inner);
+        clear_tracked_turns(&mut inner);
         cleared
     }
 
+    #[cfg(test)]
     pub(crate) fn drain_peer_turns(&self) -> PeerTurnDrain {
         self.inner
             .lock()
             .map(|mut inner| {
                 let active = inner.active.clone();
                 quarantine_active_turns(&mut inner, &active);
-                drain_peer_turns(&mut inner)
+                let all_keys = inner.parents.keys().cloned().collect::<HashSet<_>>();
+                let mut drain = peer_turn_drain_for_keys(&inner, &all_keys);
+                merge_completed_background_subagents(&inner, &mut drain, None);
+                clear_tracked_turns(&mut inner);
+                drain
             })
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub(crate) fn peer_turns_for_cancellation(&self) -> PeerTurnDrain {
         self.inner
             .lock()
@@ -526,10 +535,7 @@ fn reject_interrupted_turn_id(
     Ok(())
 }
 
-fn drain_peer_turns(inner: &mut PeerTurnTrackerInner) -> PeerTurnDrain {
-    let all_keys = inner.parents.keys().cloned().collect::<HashSet<_>>();
-    let mut drain = peer_turn_drain_for_keys(inner, &all_keys);
-    merge_completed_background_subagents(inner, &mut drain, None);
+fn clear_tracked_turns(inner: &mut PeerTurnTrackerInner) {
     inner.parents.clear();
     inner.active.clear();
     inner.started.clear();
@@ -542,7 +548,6 @@ fn drain_peer_turns(inner: &mut PeerTurnTrackerInner) -> PeerTurnDrain {
     inner.early_background_follow_ups.clear();
     inner.completed_background_sources.clear();
     inner.completed_background_source_order.clear();
-    drain
 }
 
 fn quarantine_active_turns(inner: &mut PeerTurnTrackerInner, keys: &HashSet<PeerTurnKey>) {
@@ -607,6 +612,7 @@ fn bind_background_source_task(inner: &mut PeerTurnTrackerInner, call_key: &(Pee
     inner.background_task_calls.remove(call_key);
 }
 
+#[cfg(test)]
 fn merge_completed_background_subagents(
     inner: &PeerTurnTrackerInner,
     drain: &mut PeerTurnDrain,
@@ -631,6 +637,7 @@ fn merge_completed_background_subagents(
     drain.background_subagents = links.into_iter().collect();
 }
 
+#[cfg(test)]
 fn peer_turn_drain_for_keys(
     inner: &PeerTurnTrackerInner,
     keys: &HashSet<PeerTurnKey>,
@@ -658,6 +665,7 @@ fn peer_turn_drain_for_keys(
     }
 }
 
+#[cfg(test)]
 fn session_tree_keys(inner: &PeerTurnTrackerInner, session_id: &str) -> HashSet<PeerTurnKey> {
     let mut keys = inner
         .parents
@@ -747,6 +755,7 @@ fn take_completed_background_source(inner: &mut PeerTurnTrackerInner, source: &P
         .retain(|_, (_, mapped_source)| mapped_source != source);
 }
 
+#[cfg(test)]
 fn remove_completed_background_sources_for_session(
     inner: &mut PeerTurnTrackerInner,
     session_id: &str,
@@ -920,174 +929,11 @@ pub(crate) struct PeerHostState {
     pub(crate) statistics: Arc<PeerStatistics>,
 }
 
-impl PeerHostState {
-    pub(crate) async fn cancel_and_drain_peer_turns(
-        &self,
-        reason: &'static str,
-    ) -> Result<(), String> {
-        let initial = self.turns.peer_turns_for_cancellation();
-        let initial_result = self.cancel_peer_turns(initial, reason).await;
-        tokio::task::yield_now().await;
-        let raced = self.turns.drain_peer_turns();
-        let raced_result = self.cancel_peer_turns(raced, reason).await;
-        aggregate_cancellation_results(initial_result, raced_result)
-    }
-
-    pub(crate) async fn cancel_peer_turns(
-        &self,
-        drain: PeerTurnDrain,
-        reason: &'static str,
-    ) -> Result<(), String> {
-        const MAX_CONCURRENT_CANCELLATIONS: usize = 64;
-
-        let mut failure_count = 0usize;
-        let mut pending_background = drain.background_subagents.into_iter();
-        let mut background_tasks = tokio::task::JoinSet::new();
-        for _ in 0..MAX_CONCURRENT_CANCELLATIONS {
-            let Some(link) = pending_background.next() else {
-                break;
-            };
-            spawn_background_subagent_cancellation(
-                &mut background_tasks,
-                self.compatibility.clone(),
-                link,
-            );
-        }
-        while let Some(joined) = background_tasks.join_next().await {
-            match joined {
-                Ok((link, Err(error))) => {
-                    failure_count += 1;
-                    tracing::warn!(
-                        "Failed to cancel Peer-owned background subagent: parent_session_id={}, subagent_session_id={}, reason={}, error={}",
-                        link.parent_session_id,
-                        link.subagent_session_id,
-                        reason,
-                        error
-                    );
-                }
-                Err(error) => {
-                    failure_count += 1;
-                    tracing::warn!(
-                        "Peer-owned background subagent cancellation task failed: reason={}, error={}",
-                        reason,
-                        error
-                    );
-                }
-                Ok((_, Ok(_))) => {}
-            }
-            if let Some(link) = pending_background.next() {
-                spawn_background_subagent_cancellation(
-                    &mut background_tasks,
-                    self.compatibility.clone(),
-                    link,
-                );
-            }
-        }
-
-        let mut pending = drain.turns.into_iter();
-        let mut tasks = tokio::task::JoinSet::new();
-        for _ in 0..MAX_CONCURRENT_CANCELLATIONS {
-            let Some(turn) = pending.next() else {
-                break;
-            };
-            spawn_turn_cancellation(&mut tasks, self.agent_runtime.clone(), turn, reason);
-        }
-
-        while let Some(joined) = tasks.join_next().await {
-            match joined {
-                Ok((turn, Err(error))) => {
-                    failure_count += 1;
-                    tracing::warn!(
-                        "Failed to cancel Peer-owned turn: session_id={}, turn_id={}, reason={}, error={}",
-                        turn.session_id,
-                        turn.turn_id,
-                        reason,
-                        error
-                    );
-                }
-                Err(error) => {
-                    failure_count += 1;
-                    tracing::warn!(
-                        "Peer-owned turn cancellation task failed: reason={}, error={}",
-                        reason,
-                        error
-                    );
-                }
-                Ok((_, Ok(_))) => {}
-            }
-            if let Some(turn) = pending.next() {
-                spawn_turn_cancellation(&mut tasks, self.agent_runtime.clone(), turn, reason);
-            }
-        }
-        if failure_count == 0 {
-            Ok(())
-        } else {
-            Err(format!(
-                "{failure_count} Peer-owned cancellation operation(s) failed"
-            ))
-        }
-    }
-}
-
-fn aggregate_cancellation_results(
-    initial: Result<(), String>,
-    raced: Result<(), String>,
-) -> Result<(), String> {
-    let failures = [initial, raced]
-        .into_iter()
-        .filter_map(Result::err)
-        .collect::<Vec<_>>();
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("; "))
-    }
-}
-
-fn spawn_background_subagent_cancellation(
-    tasks: &mut tokio::task::JoinSet<(PeerBackgroundSubagentLink, Result<(), String>)>,
-    compatibility: CoreAgentRuntimeCompatibility,
-    link: PeerBackgroundSubagentLink,
-) {
-    tasks.spawn(async move {
-        let result = compatibility
-            .cancel_background_subagents_for_parent(
-                &link.parent_session_id,
-                &link.subagent_session_id,
-            )
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string());
-        (link, result)
-    });
-}
-
-fn spawn_turn_cancellation(
-    tasks: &mut tokio::task::JoinSet<(PeerTurnKey, Result<(), String>)>,
-    runtime: AgentRuntime,
-    turn: PeerTurnKey,
-    reason: &'static str,
-) {
-    tasks.spawn(async move {
-        let result = runtime
-            .cancel_turn(AgentTurnCancellationRequest {
-                session_id: turn.session_id.clone(),
-                turn_id: Some(turn.turn_id.clone()),
-                source: Some(AgentSubmissionSource::Cli),
-                requester_session_id: None,
-                reason: Some(reason.to_string()),
-                wait_timeout_ms: Some(1_500),
-                cancel_descendants: true,
-            })
-            .await;
-        (turn, result.map(|_| ()).map_err(|error| error.to_string()))
-    });
-}
-
 static PEER_HOST_STATE: OnceLock<PeerHostState> = OnceLock::new();
 
-pub(crate) fn set_peer_host_state(state: PeerHostState) -> Result<(), PeerHostState> {
-    PEER_HOST_STATE.set(state)
+/// Installs the process-wide state. Returns `false` when it was already set.
+pub(crate) fn set_peer_host_state(state: PeerHostState) -> bool {
+    PEER_HOST_STATE.set(state).is_ok()
 }
 
 pub(crate) fn try_peer_host_state() -> Option<&'static PeerHostState> {
@@ -1102,7 +948,7 @@ pub(crate) fn peer_host_state() -> Result<&'static PeerHostState, String> {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{aggregate_cancellation_results, PeerTurnKey, PeerTurnTracker};
+    use super::{PeerTurnKey, PeerTurnTracker};
 
     fn register_background_child(
         tracker: &PeerTurnTracker,
@@ -1119,21 +965,6 @@ mod tests {
     }
 
     #[test]
-    fn continuity_loss_reports_any_unconfirmed_cancellation_round() {
-        assert!(aggregate_cancellation_results(Ok(()), Ok(())).is_ok());
-
-        let error =
-            aggregate_cancellation_results(Err("initial cancellation failed".to_string()), Ok(()))
-                .expect_err("continuity loss must not hide an unconfirmed cancellation");
-        assert!(error.contains("initial cancellation failed"), "{error}");
-
-        let error =
-            aggregate_cancellation_results(Ok(()), Err("raced cancellation failed".to_string()))
-                .expect_err("continuity loss must report a raced cancellation failure");
-        assert!(error.contains("raced cancellation failed"), "{error}");
-    }
-
-    #[test]
     fn tracker_rejects_turns_until_event_stream_is_ready_and_after_close() {
         let tracker = PeerTurnTracker::new();
         let turn = PeerTurnKey::new("session-1", "turn-1");
@@ -1142,8 +973,8 @@ mod tests {
         tracker.mark_event_stream_ready();
         tracker.register_root(turn.clone()).expect("register turn");
         assert_eq!(
-            tracker.interrupt_event_stream(true).turns,
-            vec![turn.clone()]
+            tracker.interrupt_event_stream(true),
+            HashSet::from([turn.clone()])
         );
         assert!(tracker.register_root(turn).is_err());
     }
@@ -1712,14 +1543,10 @@ mod tests {
             .expect("register child");
 
         assert_eq!(
-            tracker
-                .interrupt_event_stream(false)
-                .turns
-                .into_iter()
-                .collect::<HashSet<_>>(),
+            tracker.interrupt_event_stream(false),
             HashSet::from([root, child])
         );
-        assert!(tracker.interrupt_event_stream(false).turns.is_empty());
+        assert!(tracker.interrupt_event_stream(false).is_empty());
     }
 
     #[test]

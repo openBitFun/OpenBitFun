@@ -15,7 +15,8 @@
 //   resources/dsh-profile/            DeepSeek Harness bridge
 //                                     (`acp/src/client/dsh_profile.rs::bundled_profile_source`)
 //                                     (`services-integrations/src/workspace_search/service.rs`)
-//   remote-desktop/                   Managed `openbitfun-rustdesk` sidecar + AGPL-3.0 notices
+//   remote-desktop/rustdesk/          Managed RustDesk sidecar, viewer and AGPL-3.0 notices
+//                                     (macOS executables live under `Contents/Helpers`)
 //                                     (`services/remote-desktop/src/binaries.rs`)
 //
 // Product customization: `--product-config <path>` selects a product
@@ -82,6 +83,7 @@ export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** The build stamp of a compiled DeepSeek Harness profile (`scripts/prepare-dsh-profile.mjs`). */
 const DSH_PROFILE_DIR = join(root, "packages/dsh-acp/dist-profile");
 const DSH_PROFILE_STAMP = ".openbitfun-bridge.json";
+const RUSTDESK_RESOURCE = "remote-desktop/rustdesk";
 // Prebuilt UI skips source hashing. Invalidate bundles from before the font asset change.
 const NATIVE_UI_STAMP_SCHEMA = 6;
 const BUNDLED_FONT_FAMILIES = ["fira-code"];
@@ -637,10 +639,9 @@ export function dshProfileResource(source = DSH_PROFILE_DIR) {
 }
 
 /**
- * The staged Remote Desktop sidecar directory (`[source, "remote-desktop"]`),
- * containing `rustdesk/openbitfun-rustdesk(.exe)`, `LICENCE`, and `NOTICES.txt`
- * for `target`. Returns null when explicitly skipped or absent in non-strict
- * builds; throws when `OPENBITFUN_REQUIRE_REMOTE_DESKTOP_INSTALL=1` and missing.
+ * Select only the staged RustDesk directory. Its parent is a shared cache
+ * that may contain unrelated components. Returns null when explicitly skipped
+ * or absent in non-strict builds. Strict builds require the sidecar and notices.
  */
 export function remoteDesktopResource({
   target = null,
@@ -673,7 +674,7 @@ export function remoteDesktopResource({
     console.warn(message);
     return null;
   }
-  return [dir, "remote-desktop"];
+  return [rustdeskDir, RUSTDESK_RESOURCE];
 }
 
 /**
@@ -753,10 +754,8 @@ export function copyResources(pairs, destRoot) {
     }
     mkdirSync(dirname(join(destRoot, dest)), { recursive: true });
     const filter = resourceCopyFilter(dest);
-    // Preserve relative symlinks verbatim inside `remote-desktop` (e.g. macOS Sunshine.app
-    // Qt `.framework` bundles); dereferencing or absolutizing symlinks breaks Apple
-    // `codesign --verify --deep --strict` and notarization.
-    const preserveSymlinks = dest === "remote-desktop";
+    // Keep the RustDesk client's relative library links relocatable.
+    const preserveSymlinks = dest === RUSTDESK_RESOURCE;
     cpSync(src, join(destRoot, dest), {
       recursive: true,
       dereference: !preserveSymlinks,

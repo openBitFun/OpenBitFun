@@ -2241,9 +2241,9 @@ mod tests {
         }
         let calls = recorded.calls.lock().unwrap();
         assert_eq!(calls.len(), 36);
-        for pair in calls.chunks_exact(2) {
-            assert!(pair[0].starts_with("input:"));
-            assert_eq!(pair[1], "recover observation");
+        for [input, observation] in calls.as_chunks::<2>().0 {
+            assert!(input.starts_with("input:"));
+            assert_eq!(observation, "recover observation");
         }
     }
 

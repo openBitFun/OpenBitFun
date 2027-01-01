@@ -356,16 +356,16 @@ impl MigrationEngine {
         }
         normalize_report(plan, &mut report);
         let mut journal_sequence = journal_sequence(&layout)?;
-        transition(
-            &layout,
-            &mut report,
-            &mut journal_sequence,
-            MigrationRunStatus::Staging,
-            MigrationPhase::Acquire,
-            None,
-            None,
-            "lock_acquired",
-        )?;
+        transition(MigrationTransitionParams {
+            layout: &layout,
+            report: &mut report,
+            sequence: &mut journal_sequence,
+            status: MigrationRunStatus::Staging,
+            phase: MigrationPhase::Acquire,
+            domain: None,
+            domain_state: None,
+            code: "lock_acquired",
+        })?;
 
         let mut last_failure = None;
         for (index, step) in plan.steps.iter().enumerate() {
@@ -422,9 +422,8 @@ impl MigrationEngine {
                 recovered_state,
                 MigrationDomainState::NotStarted | MigrationDomainState::Failed
             ) {
-                cancellation.check().map_err(|error| {
+                cancellation.check().inspect_err(|_error| {
                     let _ = record_cancelled(&layout, &mut report, &mut journal_sequence);
-                    error
                 })?;
                 inject(crash_injector, CrashPoint::BeforeStage(step.domain))?;
                 emit_progress(
@@ -436,16 +435,16 @@ impl MigrationEngine {
                     true,
                     "staging_domain",
                 );
-                transition(
-                    &layout,
-                    &mut report,
-                    &mut journal_sequence,
-                    MigrationRunStatus::Staging,
-                    MigrationPhase::Stage,
-                    Some(step.domain),
-                    Some(MigrationDomainState::NotStarted),
-                    "stage_started",
-                )?;
+                transition(MigrationTransitionParams {
+                    layout: &layout,
+                    report: &mut report,
+                    sequence: &mut journal_sequence,
+                    status: MigrationRunStatus::Staging,
+                    phase: MigrationPhase::Stage,
+                    domain: Some(step.domain),
+                    domain_state: Some(MigrationDomainState::NotStarted),
+                    code: "stage_started",
+                })?;
                 let mut staged = match adapter.stage(&context) {
                     Ok(staged) => staged,
                     Err(error) => {
@@ -491,9 +490,8 @@ impl MigrationEngine {
             }
 
             if report.domain_results[result_index].state == MigrationDomainState::Staged {
-                cancellation.check().map_err(|error| {
+                cancellation.check().inspect_err(|_error| {
                     let _ = record_cancelled(&layout, &mut report, &mut journal_sequence);
-                    error
                 })?;
                 emit_progress(
                     &mut progress,
@@ -504,16 +502,16 @@ impl MigrationEngine {
                     true,
                     "validating_staged_domain",
                 );
-                transition(
-                    &layout,
-                    &mut report,
-                    &mut journal_sequence,
-                    MigrationRunStatus::ValidatingStage,
-                    MigrationPhase::ValidateStage,
-                    Some(step.domain),
-                    Some(MigrationDomainState::Staged),
-                    "stage_validation_started",
-                )?;
+                transition(MigrationTransitionParams {
+                    layout: &layout,
+                    report: &mut report,
+                    sequence: &mut journal_sequence,
+                    status: MigrationRunStatus::ValidatingStage,
+                    phase: MigrationPhase::ValidateStage,
+                    domain: Some(step.domain),
+                    domain_state: Some(MigrationDomainState::Staged),
+                    code: "stage_validation_started",
+                })?;
                 if let Err(error) = adapter.validate_stage(&context) {
                     record_domain_failure(
                         &layout,
@@ -547,9 +545,8 @@ impl MigrationEngine {
             }
 
             if report.domain_results[result_index].state == MigrationDomainState::Staged {
-                cancellation.check().map_err(|error| {
+                cancellation.check().inspect_err(|_error| {
                     let _ = record_cancelled(&layout, &mut report, &mut journal_sequence);
-                    error
                 })?;
                 emit_progress(
                     &mut progress,
@@ -560,16 +557,16 @@ impl MigrationEngine {
                     false,
                     "committing_domain",
                 );
-                transition(
-                    &layout,
-                    &mut report,
-                    &mut journal_sequence,
-                    MigrationRunStatus::Committing,
-                    MigrationPhase::Commit,
-                    Some(step.domain),
-                    Some(MigrationDomainState::Staged),
-                    "commit_intent",
-                )?;
+                transition(MigrationTransitionParams {
+                    layout: &layout,
+                    report: &mut report,
+                    sequence: &mut journal_sequence,
+                    status: MigrationRunStatus::Committing,
+                    phase: MigrationPhase::Commit,
+                    domain: Some(step.domain),
+                    domain_state: Some(MigrationDomainState::Staged),
+                    code: "commit_intent",
+                })?;
                 inject(crash_injector, CrashPoint::BeforeCommit(step.domain))?;
                 if let Err(error) = adapter.commit(&context) {
                     record_domain_failure(
@@ -615,16 +612,16 @@ impl MigrationEngine {
                     false,
                     "validating_committed_domain",
                 );
-                transition(
-                    &layout,
-                    &mut report,
-                    &mut journal_sequence,
-                    MigrationRunStatus::ValidatingCommit,
-                    MigrationPhase::ValidateCommit,
-                    Some(step.domain),
-                    Some(MigrationDomainState::Committed),
-                    "commit_validation_started",
-                )?;
+                transition(MigrationTransitionParams {
+                    layout: &layout,
+                    report: &mut report,
+                    sequence: &mut journal_sequence,
+                    status: MigrationRunStatus::ValidatingCommit,
+                    phase: MigrationPhase::ValidateCommit,
+                    domain: Some(step.domain),
+                    domain_state: Some(MigrationDomainState::Committed),
+                    code: "commit_validation_started",
+                })?;
                 if let Err(error) = adapter.validate_commit(&context) {
                     record_domain_failure(
                         &layout,
@@ -763,31 +760,31 @@ impl MigrationEngine {
             "migration_completed"
         };
         if let Some((domain, phase, error)) = last_failure {
-            transition(
-                &layout,
-                &mut report,
-                &mut journal_sequence,
-                MigrationRunStatus::FailedRecoverable,
+            transition(MigrationTransitionParams {
+                layout: &layout,
+                report: &mut report,
+                sequence: &mut journal_sequence,
+                status: MigrationRunStatus::FailedRecoverable,
                 phase,
-                Some(domain),
-                Some(MigrationDomainState::Failed),
-                "domain_failed_recoverable",
-            )?;
+                domain: Some(domain),
+                domain_state: Some(MigrationDomainState::Failed),
+                code: "domain_failed_recoverable",
+            })?;
             return Err(LegacyMigrationError::Domain {
                 domain,
                 message: error.to_string(),
             });
         }
-        transition(
-            &layout,
-            &mut report,
-            &mut journal_sequence,
-            final_status,
-            MigrationPhase::Finalize,
-            None,
-            None,
-            final_code,
-        )?;
+        transition(MigrationTransitionParams {
+            layout: &layout,
+            report: &mut report,
+            sequence: &mut journal_sequence,
+            status: final_status,
+            phase: MigrationPhase::Finalize,
+            domain: None,
+            domain_state: None,
+            code: final_code,
+        })?;
         emit_progress(
             &mut progress,
             plan,
@@ -960,16 +957,29 @@ fn normalize_report(plan: &MigrationPlan, report: &mut MigrationRunReport) {
     });
 }
 
-fn transition(
-    layout: &MigrationLayout,
-    report: &mut MigrationRunReport,
-    sequence: &mut u64,
+/// Arguments of [`transition`].
+struct MigrationTransitionParams<'a> {
+    layout: &'a MigrationLayout,
+    report: &'a mut MigrationRunReport,
+    sequence: &'a mut u64,
     status: MigrationRunStatus,
     phase: MigrationPhase,
     domain: Option<MigrationDomainId>,
     domain_state: Option<MigrationDomainState>,
-    code: &str,
-) -> LegacyMigrationResult<()> {
+    code: &'a str,
+}
+
+fn transition(params: MigrationTransitionParams<'_>) -> LegacyMigrationResult<()> {
+    let MigrationTransitionParams {
+        layout,
+        report,
+        sequence,
+        status,
+        phase,
+        domain,
+        domain_state,
+        code,
+    } = params;
     report.status = status;
     persist_report(layout, report)?;
     journal(layout, report, sequence, phase, domain, domain_state, code)
@@ -1139,16 +1149,16 @@ fn record_cancelled(
     report: &mut MigrationRunReport,
     sequence: &mut u64,
 ) -> LegacyMigrationResult<()> {
-    transition(
+    transition(MigrationTransitionParams {
         layout,
         report,
         sequence,
-        MigrationRunStatus::Cancelled,
-        MigrationPhase::Stage,
-        None,
-        None,
-        "migration_cancelled",
-    )
+        status: MigrationRunStatus::Cancelled,
+        phase: MigrationPhase::Stage,
+        domain: None,
+        domain_state: None,
+        code: "migration_cancelled",
+    })
 }
 
 fn persist_report(

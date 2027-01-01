@@ -25,6 +25,8 @@ fn rename_new(from: &str, to: &str) -> anyhow::Result<()> {
         // Both NUL-terminated paths live through the call. The kernel performs
         // the existence check and rename together for files and directories.
         #[cfg(target_vendor = "apple")]
+        // SAFETY: both paths are NUL-terminated strings owned by this function, and the flag is a
+        // constant.
         let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let result = unsafe {

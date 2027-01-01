@@ -240,14 +240,13 @@ and the error says so. A headless process,
 SSH host, bot, browser gateway or detached job cannot substitute its own screen or receive automatic
 permission. The browser gateway carries OBP but has no native viewer tunnel.
 
-1. The controller calls `remote_desktop_open` on the target over authenticated OBP. It sends
-   `offer_rustdesk_link: true` (`offer_glass_link: false`) and requests raw RustDesk server mode
-   (`host_viewer: false`) when the native `openbitfun-rd` Flutter client is staged locally, or
-   `host_viewer: true` to fall back to the host-rendered RustDesk Web Viewer. The host checks the local
-   grant, session, display, permissions and media resources, and responds with `transportMode: "rustdesk_link"`
-   (`supportsRustdeskLink: true`, `rustdeskInstalled: true`; the retired Glass Link / Sunshine / Moonlight-Web
-   flags report `false`). A view-only request cannot unlock, send input, synchronize the clipboard or access
-   transfers. Changing access creates a fresh session.
+1. The controller calls `remote_desktop_open` on the target over authenticated OBP. A desktop with
+   the native `openbitfun-rd` client requests a RustDesk server (`hostViewer: false`). Phones and
+   desktops without that client request the host's RustDesk Web Viewer (`hostViewer: true`).
+   The host checks the local grant, session, display, permissions and media resources. A successful
+   response identifies the transport as `rustdesk_link` and reports `supportsRustdeskLink` and
+   `rustdeskInstalled`. View-only sessions cannot send input, synchronize the clipboard or transfer
+   files. Changing access creates a fresh session.
 2. The desktop or CLI host starts a session-scoped `openbitfun-rustdesk --host` sidecar and
    configures it through stdin. On macOS and Linux it runs as the interactive user. On Windows a
    user process cannot send input to administrator windows or show UAC prompts and the lock screen,
@@ -260,14 +259,11 @@ permission. The browser gateway carries OBP but has no native viewer tunnel.
    program or path from a client, and ends the host when the client disconnects. Files, clipboard and
    terminals are handled by a companion process with the signed-in user's token. There is no
    user-level fallback. macOS and Linux install no privileged helper.
-3. A native desktop controller opens a loopback `ViewerTunnel` to the selected Link service port. Link
-   supplies account membership, path selection, direct connection and relay. On the primary desktop path,
-   the controller launches the native `openbitfun-rd` Flutter desktop client (`--openbitfun-session`, passing
-   connection details and the one-time token strictly via process environment, watching piped stdin and
-   process exit to tear down the tunnel). When `openbitfun-rd` is not staged locally (or on mobile), the
-   controller tunnels to the host's in-process RustDesk Web Viewer; the session token travels strictly in the
-   launch URL fragment (`/#v2.<64-hex>`) and must stay out of request paths, navigation history, telemetry
-   and logs.
+3. The native desktop client uses KCP over a loopback `ViewerUdpTunnel` to the selected Link UDP
+   port. Its launcher passes the session address and one-time password through the process environment
+   and watches the client process to tear down the tunnel on exit. The Web Viewer uses a TCP
+   `ViewerTunnel` instead. Its token travels in the launch URL fragment (`/#v2.<64-hex>`) and must
+   stay out of request paths, navigation history, telemetry and logs.
 4. Video encoding, adaptive quality/resolution, display switching, audio, clipboard, and input handling are
    executed by the isolated `openbitfun-rustdesk` host and `openbitfun-rd` / host Web Viewer endpoints
    without altering the host display mode. Turning off either remote-control switch on the host, including
@@ -358,6 +354,70 @@ any of them can be the entry, there is no home device, and the user never picks 
   which is offline"; a stored reference this host cannot resolve fails the turn instead of running the
   primary model. Publishing the catalog is the negotiation: a device with a catalog runs a build whose relay
   admits other devices.
+- **External ACP agents across devices.** For local and SSH projects, the session host includes agents from online
+  desktop and CLI peers advertising `fleet_acp_v1` in `get_session_mode_catalog`. The private `fleet_acp`
+  verb accepts only account-device connections. Catalog replies contain client IDs, names and a flag
+  indicating whether the agent accepts delegation. A selection
+  binds `acp:fleet:<deviceId>/<clientId>` to the session or its next ACP handoff. The session host owns
+  the transcript, model selection, cancellation and permission mailbox. The peer launches its configured
+  agent with its own credentials in a separate working directory. SSH sessions also list agents detected on the SSH target.
+  - **ACP mentions.** The session host answers `get_acp_clients({forDelegation: true, workspaceId})` with ready
+    delegation targets. Settings still read the configured clients on the selected device. Only peers
+    advertising delegation for a client appear in mentions, so older peers retain main-session support.
+    The native agent passes the complete `fleet:<deviceId>/<clientId>` reference to `acp__fleet_prompt`.
+    The peer checks delegation access again at launch. Each child has its own ACP session and uses the
+    parent turn's project and permission mailbox. Both ACP pickers show the device name. The composer
+    and session list keep the selected agent's short name.
+  - **SSH workspaces.** Check the workspace owner's `ssh_acp_delegation_v1` capability before
+    requesting workspace-scoped mentions. Older owners may return device-local clients for an
+    unknown workspace field. The owner resolves the SSH connection and POSIX root from the workspace
+    record for discovery, model lookup and launch. It routes borrowed agents' project tools to that
+    same workspace. Only the owner needs the SSH connection ID.
+  - **Conversation titles.** On first admission of a new ACP conversation the session host uses the
+    visible request to name it. An explicit title model can generate the title when enabled. Otherwise
+    the local title heuristic applies. Reopening history and later turns do not trigger this step.
+  - **Delegation models.** Hosts advertise `supportsModelSelection` on configured and delegable clients.
+    Only an explicit lookup starts a temporary ACP session for the selected client. A peer can return its
+    optional `defaultModelId` in the catalog and at delegated launch. A task's explicit `model_id` wins.
+    With `supportsThoughtLevelQuery`, a picker can pass `modelId` to `get_acp_delegation_models` to
+    discover that model's effort values. The session host checks the live model list, switches models,
+    then validates and confirms any explicit `thought_level` before submitting the prompt.
+    Direct conversations keep their own model. Older providers omit the default and use their agent's
+    configuration when no model is specified.
+  - **Workspace transport.** The peer attaches `openbitfun_workspace` to ACP new, load and resume.
+    Agents advertising HTTP MCP receive an authenticated loopback endpoint. Other agents use ACP's
+    stdio transport when the peer advertises `workspaceStdio` on open. The peer starts its own
+    desktop or CLI executable in helper mode through the agent's MCP configuration. The helper
+    authenticates to a process-local listener and forwards newline-delimited JSON-RPC. The peer
+    generates the launch command and credentials locally. Older hosts without a helper report that
+    the agent device needs an update. The bundled DSH profile advertises `_meta.openbitfunWorkspaceV1`
+    and accepts only the OpenBitFun loopback endpoint. In these sessions DSH exposes the session
+    device's tools and disables its local tools and presets.
+  - **Agent compatibility.** The same HTTP or stdio path serves agents that accept ACP's
+    `mcpServers`. Antigravity versions with lazy discovery get an eager loading hint for the
+    workspace server. The provider removes the proxy's display-only `toolSummary` argument.
+    Antigravity's single-choice questions go to the session's question mailbox even when ordinary
+    tools are auto-approved. A cancelled or expired question grants no permission.
+  - **Pi.** The pinned `pi-acp` adapter ignores `mcpServers`. For the built-in launch the peer
+    advertises `workspaceExtension` and starts Pi with only the session's tools. An ephemeral
+    launcher and extension live on the agent device. The user’s Pi configuration stays unchanged.
+    Each new or loaded session requires both a live, authenticated loopback stream from the Pi
+    child and a successful ACP setup response. Loss of the current child closes the link even if
+    its parent adapter is still alive. Settings flag versions below the adapter's RPC minimum.
+  - **Session options.** Native `configOptions` take precedence. A legacy `modes` list fills
+    a missing mode selector and uses `session/set_mode` only on a local connection or a peer
+    advertising `supportsSetMode`. Late observations cannot overwrite a confirmed selection.
+  - **Project access.** The session host offers project listing, search,
+    reads, edits and commands through its existing tool pipeline. It resolves the workspace, checks
+    permissions and owns execution. The agent device cannot supply another root or change the session.
+    Each admitted prompt has a fresh reference that expires at the end of that turn. Read-only agents
+    receive only read tools. The project is accessed on demand without copying a checkout. A third-party
+    agent's built-in shell and filesystem still run on the agent device, so the prompt directs it to
+    use the workspace tools and the picker explains the distinction. The process directory is not a sandbox.
+  - **Delivery.** A separate poll carries tool calls while agent updates, cancellation and permission
+    responses continue. Sequenced writes, cursor reads and acknowledged tool results let a lost
+    response be retried without repeating a prompt, edit or command. A closed or expired link stops
+    the agent and never selects a local substitute.
 - **Events: per-origin cursors** (`fleet/mux.rs`). A client that sends `fleet: {protocol: 1, cursor: {[deviceId]:
   {instanceId, seq}}}` on its hello gets one stream of frames `{seq, event, payload, origin, originInstance}`,
   where `seq` is the origin's own and the payload is unchanged. Order holds within an origin only. The entry keeps
@@ -646,6 +706,10 @@ A browser runs the exact web UI bundle of the device it controls, never a server
 (`https://super.openbitfun.com/`) signs in, gets the device's manifest over the end-to-end channel, and a Service Worker
 runs the device's bundle from a content-addressed pool on the server, verifying every byte against that manifest.
 
+The gateway browser (`ControllerPort.kind === "web"`) uses built-in themes and keeps the choice in browser
+storage. It skips the device's theme catalog, wallpaper downloads and appearance selection sync. Desktop,
+the native phone app and web pages served directly by a device still follow the entry device's appearance.
+
 - **Launcher and loader** (`src/nsh-ui/web/ui-loader.js`, `src/nsh-ui/web/launcher.js`,
   `src/nsh-ui/web/launcher/host.js`, and the app host `src/nsh-ui/host.js`). After sign-in the launcher opens the newest
   connectable device by itself (`pickUiSourceDevice`, the next one on failure) and calls `ui_bundle_manifest`. When
@@ -795,7 +859,7 @@ and response shapes older clients send). An unregistered command answers `unsupp
 | `desktop_card_*` (8 commands: `list`, `get`, `delete`, `refresh`, `set_visible`, `set_always_on_top`, `set_bounds`, `set_checklist_item`) | Native (`desktop_cards/desktop_card_api.rs`, `Proxied`; native NSH card windows and inline cards) |
 | `show/hide/resize_agent_companion_desktop_pet`, `load_agent_companion_pet_spritesheet`, `load_agent_companion_pet_still` | Native (`native_commands/pet.rs` over shell channel ops `pet.show`/`pet.hide`/`pet.resize`; `api/companion_pet_api.rs`) |
 | `browser_webview_{create,navigate,reload,eval,set_bounds}`, `browser_get_url` | Adapter over the shell channel (embedded browser above) |
-| `browser_webview_capture_preview` | Adapter, `Proxied` (wave 22): `{label?, conversationId?}` picks the page (the conversation's newest, else the device's newest) and answers a script-free copy of its document made in the page through `browser.evaluate` (`status: "snapshot"`, or `noPage`, `tooLarge` over 1 MiB, `unsupported` when the window offers no browser). Phones, browsers and other desktops draw it as a read-only live view. NSH's web view (pinned at `0.11.1`) has no pixel snapshot API, so agent `Page.captureScreenshot` still fails with `CAPTURE_UNSUPPORTED_REASON` |
+| `browser_webview_capture_preview` | Adapter, `Proxied` (wave 22): `{label?, conversationId?}` picks the page (the conversation's newest, else the device's newest) and answers a script-free copy of its document made in the page through `browser.evaluate` (`status: "snapshot"`, or `noPage`, `tooLarge` over 1 MiB, `unsupported` when the window offers no browser). Phones, browsers and other desktops draw it as a read-only live view. NSH's web view (pinned at `0.12.0`) has no pixel snapshot API, so agent `Page.captureScreenshot` still fails with `CAPTURE_UNSUPPORTED_REASON` |
 | `browser_webview_report_page_load` (new, `ControllerLocal`) | Native: the NSH web views report `started`/`finished`/`failed` |
 | `confirm_frontend_update`, `frontend_update_candidate_{ready,failed}`, `get_frontend_update_status`, `rollback_frontend_update` | Removed (WebView frontend hot update; the native UI bundle ships inside the app bundle) |
 | `debug_{open,close}_devtools`, `debug_devtools_available`, `debug_element_picked` | Removed (WebView devtools and element inspector) |

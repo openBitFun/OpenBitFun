@@ -1,6 +1,5 @@
 import { Text, View, type JSX } from "nsh";
 import { layout, space, textStyle, uiFontWeight } from "../../theme";
-import { PhoneMaterial } from "./PhoneMaterial";
 
 interface PhoneNavigationBarProps {
   title: string;
@@ -14,7 +13,7 @@ interface PhoneNavigationBarProps {
  * their title between the back target and a matching trailing slot. */
 export function PhoneNavigationBar(props: PhoneNavigationBarProps): JSX.Element {
   return (
-    <PhoneMaterial tone="canvas" accessibilityLabel={props.accessibilityLabel}
+    <View accessibilityLabel={props.accessibilityLabel}
       style={{
         minHeight: layout.phoneTopBarHeight, flexShrink: 0,
         flexDirection: "row", alignItems: "center",
@@ -37,6 +36,6 @@ export function PhoneNavigationBar(props: PhoneNavigationBarProps): JSX.Element 
       }}>
         {props.trailing}
       </View>
-    </PhoneMaterial>
+    </View>
   );
 }

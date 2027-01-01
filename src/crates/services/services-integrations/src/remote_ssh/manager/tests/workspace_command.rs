@@ -316,7 +316,13 @@ impl russh::server::Handler for DelayedWorkspaceOpenServer {
     }
 }
 
-async fn assert_workspace_late_open_is_closed(stop: SshCommandStop, docker_setup: bool) {
+enum LateOpenTarget {
+    Internal,
+    Docker,
+    Stdin,
+}
+
+async fn assert_workspace_late_open_is_closed(stop: SshCommandStop, target: LateOpenTarget) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (requested_tx, requested_rx) = tokio::sync::oneshot::channel();
@@ -357,7 +363,7 @@ async fn assert_workspace_late_open_is_closed(stop: SshCommandStop, docker_setup
     };
     let owner_handle = handle.clone();
     let fixture = tempfile::tempdir().unwrap();
-    let caller = if docker_setup {
+    let caller = if !matches!(target, LateOpenTarget::Internal) {
         let manager = SSHConnectionManager::new(fixture.path().into());
         let config = SSHConnectionConfig {
             id: "workspace-late-open".into(),
@@ -372,15 +378,17 @@ async fn assert_workspace_late_open_is_closed(stop: SshCommandStop, docker_setup
             default_workspace: None,
             proxy_jump: None,
             proxy_command: None,
-            container: Some(ContainerWorkspaceConfig {
-                name: "fixture".into(),
-                access: ContainerAccess::DockerExec,
-                local: false,
-                docker_path: "docker".into(),
-                shell: "/bin/sh".into(),
-                user: None,
-                interactive: true,
-            }),
+            container: matches!(target, LateOpenTarget::Docker).then_some(
+                ContainerWorkspaceConfig {
+                    name: "fixture".into(),
+                    access: ContainerAccess::DockerExec,
+                    local: false,
+                    docker_path: "docker".into(),
+                    shell: "/bin/sh".into(),
+                    user: None,
+                    interactive: true,
+                },
+            ),
             wsl: None,
             options: Default::default(),
         };
@@ -401,9 +409,24 @@ async fn assert_workspace_late_open_is_closed(stop: SshCommandStop, docker_setup
             },
         );
         tokio::spawn(async move {
-            manager
-                .execute_command_with_options("workspace-late-open", "must never execute", options)
-                .await
+            if matches!(target, LateOpenTarget::Stdin) {
+                manager
+                    .execute_command_with_input(
+                        "workspace-late-open",
+                        "must never execute",
+                        b"patch".to_vec(),
+                        options,
+                    )
+                    .await
+            } else {
+                manager
+                    .execute_command_with_options(
+                        "workspace-late-open",
+                        "must never execute",
+                        options,
+                    )
+                    .await
+            }
         })
     } else {
         // Exercise the formerly unsupervised internal entry directly.
@@ -478,22 +501,32 @@ async fn assert_workspace_late_open_is_closed(stop: SshCommandStop, docker_setup
 
 #[tokio::test]
 async fn workspace_command_cancel_closes_late_confirmation_without_executing() {
-    assert_workspace_late_open_is_closed(SshCommandStop::Cancelled, false).await;
+    assert_workspace_late_open_is_closed(SshCommandStop::Cancelled, LateOpenTarget::Internal).await;
 }
 
 #[tokio::test]
 async fn workspace_command_timeout_closes_late_confirmation_without_executing() {
-    assert_workspace_late_open_is_closed(SshCommandStop::TimedOut, false).await;
+    assert_workspace_late_open_is_closed(SshCommandStop::TimedOut, LateOpenTarget::Internal).await;
 }
 
 #[tokio::test]
 async fn workspace_docker_setup_cancel_closes_late_confirmation_without_executing() {
-    assert_workspace_late_open_is_closed(SshCommandStop::Cancelled, true).await;
+    assert_workspace_late_open_is_closed(SshCommandStop::Cancelled, LateOpenTarget::Docker).await;
 }
 
 #[tokio::test]
 async fn workspace_docker_setup_timeout_closes_late_confirmation_without_executing() {
-    assert_workspace_late_open_is_closed(SshCommandStop::TimedOut, true).await;
+    assert_workspace_late_open_is_closed(SshCommandStop::TimedOut, LateOpenTarget::Docker).await;
+}
+
+#[tokio::test]
+async fn workspace_stdin_cancel_closes_late_confirmation_without_executing() {
+    assert_workspace_late_open_is_closed(SshCommandStop::Cancelled, LateOpenTarget::Stdin).await;
+}
+
+#[tokio::test]
+async fn workspace_stdin_timeout_closes_late_confirmation_without_executing() {
+    assert_workspace_late_open_is_closed(SshCommandStop::TimedOut, LateOpenTarget::Stdin).await;
 }
 
 #[tokio::test]

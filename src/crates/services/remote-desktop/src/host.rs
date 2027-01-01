@@ -1,5 +1,5 @@
 //! Controlled-host session lifecycle supervising the standalone `openbitfun-rustdesk`
-//! sidecar over stdin/stdout JSON and an OpenBitFun Link virtual TCP tunnel.
+//! sidecar over stdin/stdout JSON and OpenBitFun Link tunnels for native KCP/UDP and Web Viewer TCP.
 //!
 //! Security & privacy invariants:
 //! - Enforces `remote_control_allowed` and the local "Allow remote desktop control" switch
@@ -279,7 +279,7 @@ impl Sessions {
                     .unwrap_or_else(|| "Display 1".to_string());
                 RemoteDesktopHostSessionInfo {
                     session_id: s.session_id.clone(),
-                    view_only: Some(s.view_only),
+                    view_only: s.view_only,
                     controller_name: s.controller_name.clone(),
                     controller_device_id: s.controller_device_id.clone(),
                     started_at_ms: s.started_at_ms,
@@ -483,7 +483,6 @@ impl RemoteDesktopHostManager {
                 platform: host_platform().to_string(),
                 engine: "rustdesk".to_string(),
                 active_sessions,
-                allow_unlock_device: false,
                 screen_locked,
                 ..Default::default()
             };
@@ -523,7 +522,6 @@ impl RemoteDesktopHostManager {
                     supports_444: false,
                     supports_audio: true,
                     supports_clipboard: true,
-                    mobile_clipboard_limits: None,
                     supports_virtual_display: false,
                     supports_privacy_screen: false,
                     supports_link_udp: true,
@@ -534,15 +532,11 @@ impl RemoteDesktopHostManager {
                     } else {
                         p.engine
                     },
-                    sunshine_installed: false,
-                    moonlight_installed: false,
                     rustdesk_installed: true,
                     supports_host_viewer: true,
-                    supports_glass_link: false,
                     supports_rustdesk_link: true,
                     supports_file_transfer: true,
                     supports_lock_and_disconnect: supports_lock,
-                    allow_unlock_device: false,
                     screen_locked,
                 }
             }
@@ -556,7 +550,6 @@ impl RemoteDesktopHostManager {
                 platform: host_platform().to_string(),
                 engine: "rustdesk".to_string(),
                 active_sessions,
-                allow_unlock_device: false,
                 screen_locked,
                 ..Default::default()
             },
@@ -603,7 +596,7 @@ impl RemoteDesktopHostManager {
             }
         }
 
-        // Reserve an unused Link virtual TCP slot.
+        // Reserve a Link slot for the session.
         let virtual_port = {
             let guard = self.sessions.active.lock().await;
             STREAM_SLOTS
@@ -707,9 +700,7 @@ impl RemoteDesktopHostManager {
             }
         };
 
-        // Determine which local port and Link transport to expose:
-        // - Mobile/Browser (`host_viewer: true`): expose host-side Web Viewer HTTP+WS over Link TCP.
-        // - Desktop (`host_viewer: false`): expose RustDesk native KCP-over-UDP over Link UDP.
+        // The Web Viewer uses HTTP and WebSocket over TCP. The native client uses KCP over UDP.
         let local_target_port = if request.host_viewer {
             primary_port
         } else {
@@ -822,48 +813,27 @@ impl RemoteDesktopHostManager {
             supports_444: false,
             supports_audio: true,
             supports_clipboard: !request.config.view_only,
-            mobile_clipboard_limits: None,
             supports_virtual_display: false,
             supports_privacy_screen: false,
             supports_link_udp: true,
             displays: Vec::new(),
             active_sessions: 1,
             engine: "rustdesk".to_string(),
-            sunshine_installed: false,
-            moonlight_installed: false,
             rustdesk_installed: true,
             supports_host_viewer: true,
-            supports_glass_link: false,
             supports_rustdesk_link: true,
             supports_file_transfer: !request.config.view_only,
             supports_lock_and_disconnect: self.unlock.supports_lock(),
-            allow_unlock_device: false,
             screen_locked: self.unlock.is_screen_locked(),
         };
 
         Ok(RemoteDesktopOpenResponse {
             session_id,
             transport_mode: RemoteDesktopTransportMode::RustdeskLink,
-            sunshine_base_port: None,
-            host_viewer_port: Some(exposed_port),
-            host_viewer_path: if request.host_viewer {
-                Some(format!("/#v2.{token}"))
-            } else {
-                None
-            },
-            rustdesk_port: if request.host_viewer {
-                None
-            } else {
-                Some(exposed_port)
-            },
-            rustdesk_token: if request.host_viewer {
-                None
-            } else {
-                Some(token)
-            },
-            clipboard_port: None,
-            clipboard_token: None,
-            unlocked_automatically: false,
+            host_viewer_port: request.host_viewer.then_some(exposed_port),
+            host_viewer_path: request.host_viewer.then(|| format!("/#v2.{token}")),
+            rustdesk_port: (!request.host_viewer).then_some(exposed_port),
+            rustdesk_token: (!request.host_viewer).then_some(token),
             codec: negotiated_codec,
             chroma_444: false,
             active_display: None,
@@ -958,10 +928,6 @@ impl RemoteDesktopHostManager {
                     ..Default::default()
                 })
             }
-            // Only offered by controllers when a host announces `allow_unlock_device`.
-            RemoteDesktopControlAction::Unlock => {
-                Err("unlock_unsupported_platform: type the password at the lock screen".into())
-            }
             RemoteDesktopControlAction::LockAndDisconnect => {
                 let closing = self.sessions.closing.read().await;
                 let session = {
@@ -986,15 +952,6 @@ impl RemoteDesktopHostManager {
                     ..Default::default()
                 })
             }
-            // Clipboard & file transfers are handled natively inside RustDesk's encrypted session.
-            RemoteDesktopControlAction::SubmitPairPin { .. }
-            | RemoteDesktopControlAction::ClipboardCursor
-            | RemoteDesktopControlAction::GetClipboard { .. }
-            | RemoteDesktopControlAction::SetClipboard { .. }
-            | RemoteDesktopControlAction::SetClipboardSync { .. }
-            | RemoteDesktopControlAction::FileTransfer { .. } => Err(
-                "unsupported_in_rustdesk_mode: handled natively by RustDesk session".to_string(),
-            ),
         }
     }
 
@@ -1395,14 +1352,32 @@ mod tests {
         let mut unlock = RemoteUnlockManager::with_dir(tmp.path().to_path_buf());
         unlock.screen_override = Some(Arc::new(|| ScreenState::Locked));
         let mgr = RemoteDesktopHostManager::with_unlock(Arc::new(unlock), || true);
-        for by_this_process in [false, true] {
+        for (host_viewer, by_this_process) in [(false, false), (true, true)] {
             std::fs::write(&marker, "1").unwrap();
             let _ = std::fs::remove_file(&ended);
-            let opened = mgr
-                .open_session(RemoteDesktopOpenRequest::default(), true, None)
-                .await
-                .unwrap();
-            assert!(opened.capabilities.screen_locked && !opened.unlocked_automatically);
+            let request = RemoteDesktopOpenRequest {
+                host_viewer,
+                ..Default::default()
+            };
+            let opened = mgr.open_session(request, true, None).await.unwrap();
+            assert_eq!(
+                opened.transport_mode,
+                RemoteDesktopTransportMode::RustdeskLink
+            );
+            if host_viewer {
+                assert_eq!(opened.host_viewer_port, Some(1));
+                assert!(opened
+                    .host_viewer_path
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("/#v2."));
+                assert!(opened.rustdesk_port.is_none() && opened.rustdesk_token.is_none());
+            } else {
+                assert_eq!(opened.rustdesk_port, Some(2));
+                assert!(opened.rustdesk_token.is_some());
+                assert!(opened.host_viewer_port.is_none() && opened.host_viewer_path.is_none());
+            }
+            assert!(opened.capabilities.screen_locked);
             assert_eq!(mgr.host_status(true).active_sessions.len(), 1);
             if by_this_process {
                 let request = RemoteDesktopSetUnlockRequest::default();

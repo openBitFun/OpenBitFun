@@ -209,7 +209,7 @@ async fn workspace_container_unreadable_directory_is_not_empty() {
     let denied = temp.path().join("denied");
     std::fs::create_dir(&denied).unwrap();
     std::fs::write(denied.join("existing.txt"), b"exists").unwrap();
-    std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o0)).unwrap();
     let result = manager
         .container_read_dir("workspace-shell-fixture", denied.to_str().unwrap())
         .await;

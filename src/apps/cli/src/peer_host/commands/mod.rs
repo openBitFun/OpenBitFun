@@ -1,6 +1,6 @@
 //! Product HostInvoke command handlers for CLI Peer Host.
 
-mod acp;
+pub(super) mod acp;
 mod agents;
 mod bots;
 mod btw;
@@ -25,6 +25,8 @@ mod skills;
 mod snapshot;
 mod soft;
 mod ssh;
+#[cfg(test)]
+mod ssh_workspace_live_tests;
 mod system;
 mod terminal;
 mod terminal_profiles;
@@ -202,11 +204,12 @@ pub(crate) fn dispatch<'a>(
         "open_remote_workspace" => Box::pin(workspace::open_remote_workspace(state, args)),
         "cleanup_invalid_workspaces" => Box::pin(workspace::cleanup_invalid_workspaces(state)),
         "reload_config" => Box::pin(workspace::reload_config()),
+        "theme_media_transfer" => Box::pin(config::theme_media_transfer(args)),
         "get_config" => Box::pin(config::get_config(args)),
         "get_configs" => Box::pin(config::get_configs(args)),
         "get_image_generation_providers" => Box::pin(config::get_image_generation_providers()),
         "test_image_generation_service" => Box::pin(config::test_image_generation_service(args)),
-        "set_config" => Box::pin(config::set_config(state, args)),
+        "set_config" => Box::pin(config::set_config(args)),
         "export_config" => Box::pin(config::export_config()),
         "import_config" => Box::pin(config::import_config(args)),
         "get_global_config_status" => Box::pin(config::get_global_config_status()),
@@ -323,12 +326,14 @@ pub(crate) fn dispatch<'a>(
         }
         // ACP client management and ACP flow sessions
         "initialize_acp_clients" => Box::pin(acp::initialize_acp_clients()),
-        "get_acp_clients" => Box::pin(acp::get_acp_clients()),
+        "get_acp_clients" => Box::pin(acp::get_acp_clients(state, args)),
+        "get_acp_delegation_models" => Box::pin(acp::get_acp_delegation_models(state, args)),
         "probe_acp_client_requirements" => Box::pin(acp::probe_acp_client_requirements(args)),
         "predownload_acp_client_adapter" => Box::pin(acp::predownload_acp_client_adapter(args)),
         "install_acp_client_cli" => Box::pin(acp::install_acp_client_cli(args)),
         "stop_acp_client" => Box::pin(acp::stop_acp_client(args)),
         "add_acp_client_preset" => Box::pin(acp::add_acp_client_preset(args)),
+        "set_acp_client_default_model" => Box::pin(acp::set_acp_client_default_model(args)),
         "set_acp_client_permission_mode" => Box::pin(acp::set_acp_client_permission_mode(args)),
         "load_acp_json_config" => Box::pin(acp::load_acp_json_config()),
         "save_acp_json_config" => Box::pin(acp::save_acp_json_config(args)),
@@ -381,7 +386,7 @@ pub(crate) fn dispatch<'a>(
         | "bot_channel_import_handoff"
         | "bot_channel_run_turn" => Box::pin(bots::dispatch(command, args)),
         "terminal_execute" => Box::pin(terminal::execute(args)),
-        "terminal_create" => Box::pin(terminal::create(state, args)),
+        "terminal_create" => Box::pin(terminal::create(args)),
         "terminal_write" => Box::pin(terminal::write(args)),
         "terminal_resize" => Box::pin(terminal::resize(args)),
         "terminal_close" => Box::pin(terminal::close(args)),
@@ -406,6 +411,11 @@ pub(crate) fn dispatch<'a>(
         "get_directory_children" | "explorer_get_children" => {
             Box::pin(filesystem::get_directory_children(&state.filesystem_service, &state.workspace_service, args))
         }
+        "get_directory_chains" => {
+            Box::pin(filesystem::get_directory_chains(&state.filesystem_service, &state.workspace_service, args))
+        }
+        "get_document_outline" => Box::pin(filesystem::get_document_outline(args)),
+        "build_search_tree" => Box::pin(filesystem::build_search_tree(args)),
         "get_directory_children_paginated" | "explorer_get_children_paginated" => {
             Box::pin(filesystem::get_directory_children_paginated(&state.filesystem_service, &state.workspace_service, args))
         }
@@ -628,6 +638,14 @@ pub(crate) fn dispatch<'a>(
         | "git_discard_files"
         | "git_reset_to_commit"
         | "git_commit_and_checkout"
+        | "git_get_change_overview"
+        | "git_stage_lines"
+        | "git_commit_and_push"
+        | "git_list_stashes"
+        | "git_get_stash_files"
+        | "git_stash_push"
+        | "git_stash_apply"
+        | "git_stash_drop"
         | "git_cherry_pick"
         | "git_cherry_pick_abort"
         | "git_cherry_pick_continue"
@@ -901,6 +919,7 @@ pub(crate) const HANDLED_COMMANDS: &[&str] = &[
     "get_session_mode_catalog",
     "get_config",
     "get_configs",
+    "theme_media_transfer",
     "get_image_generation_providers",
     "test_image_generation_service",
     "get_current_workspace",
@@ -908,6 +927,9 @@ pub(crate) const HANDLED_COMMANDS: &[&str] = &[
     "workspace_file_upload",
     "html_preview_read_resource",
     "get_directory_children",
+    "get_directory_chains",
+    "get_document_outline",
+    "build_search_tree",
     "get_directory_children_paginated",
     "get_file_tree",
     "explorer_get_children",
@@ -1095,11 +1117,13 @@ pub(crate) const HANDLED_COMMANDS: &[&str] = &[
     // ACP client management and ACP flow sessions
     "initialize_acp_clients",
     "get_acp_clients",
+    "get_acp_delegation_models",
     "probe_acp_client_requirements",
     "predownload_acp_client_adapter",
     "install_acp_client_cli",
     "stop_acp_client",
     "add_acp_client_preset",
+    "set_acp_client_default_model",
     "set_acp_client_permission_mode",
     "load_acp_json_config",
     "save_acp_json_config",
@@ -1135,6 +1159,14 @@ pub(crate) const HANDLED_COMMANDS: &[&str] = &[
     "git_discard_files",
     "git_reset_to_commit",
     "git_commit_and_checkout",
+    "git_get_change_overview",
+    "git_stage_lines",
+    "git_commit_and_push",
+    "git_list_stashes",
+    "git_get_stash_files",
+    "git_stash_push",
+    "git_stash_apply",
+    "git_stash_drop",
     "git_cherry_pick",
     "git_cherry_pick_abort",
     "git_cherry_pick_continue",

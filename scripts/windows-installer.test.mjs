@@ -56,6 +56,22 @@ test("Inno Setup script exists and buildIsccArgs passes expected defines", () =>
   assert.ok(!args.some(arg => arg.startsWith("/S") || arg === "/DSignWindowsSetup"));
 });
 
+test("Windows upgrades refresh only the existing remote desktop host from Setup", () => {
+  const script = readFileSync(INNO_SCRIPT_PATH, "utf8");
+  assert.match(script, /IsUpgrade := FileExists\(ExpandConstant\('\{app\}\\openbitfun-package\.json'\)\)/);
+  assert.match(script, /if \(CurStep = ssPostInstall\) and IsUpgrade then RefreshDesktopHost/);
+  const maintenance = script.slice(script.indexOf("procedure UpdateProtectedHost;"),
+    script.indexOf("procedure PruneWebBundle;"));
+  for (const filename of ["openbitfun-rd-service.exe", "openbitfun-rustdesk.exe", "LICENCE", "NOTICES.txt"]) {
+    assert.ok(script.includes("\\" + filename + '"; Flags: dontcopy'));
+    assert.ok(maintenance.includes("ExtractTemporaryFile('" + filename + "')"));
+  }
+  assert.match(maintenance, /Exec\(ExpandConstant\('\{tmp\}\\openbitfun-rd-service\.exe'\),\s*'--update-host-if-needed'/);
+  assert.match(maintenance, /'--host-update-needed'[\s\S]*ShellExec\('runas', ExpandConstant\('\{srcexe\}'\),\s*'\/ALLUSERS \/OBFHOSTONLY=1 /);
+  assert.match(maintenance, /Result := ExpandConstant\('\{param:OBFHOSTONLY\|0\}'\) <> '1';\s*if not Result then UpdateProtectedHost/);
+  assert.doesNotMatch(maintenance, /--install|--authorize|--remove|--revoke/);
+});
+
 test("release builds let ISCC sign temporary Setup, uninstaller and outer installer", () => {
   const script = readFileSync(INNO_SCRIPT_PATH, "utf8");
   assert.match(script, /#ifdef SignWindowsSetup\s+SignTool=openbitfun\s+SignedUninstaller=yes\s+#endif/);

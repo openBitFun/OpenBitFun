@@ -2,6 +2,7 @@
 
 use super::AppState;
 use crate::host::State;
+use openbitfun_core::external_sources::ExpandExternalPromptCommandParams;
 use openbitfun_core::external_sources::{
     acknowledge_external_ecosystems, apply_external_source_control_action,
     choose_external_mcp_conflict, choose_external_subagent_conflict,
@@ -701,17 +702,17 @@ pub async fn expand_external_prompt_command_command(
     )
     .await?;
     let workspace = workspace_id.as_deref();
-    expand_external_prompt_command(
-        workspace,
-        &request.name,
-        &request.arguments,
-        request.native_commands,
-        Some(&request.candidate_id),
-        Some(&request.expected_content_version),
-        request.expected_native_conflict_key.as_deref(),
-        request.expected_preference_revision,
-        request.shell_review_decision.as_ref(),
-    )
+    expand_external_prompt_command(ExpandExternalPromptCommandParams {
+        workspace_id: workspace,
+        name: &request.name,
+        arguments: &request.arguments,
+        native_commands: request.native_commands,
+        expected_candidate_id: Some(&request.candidate_id),
+        expected_content_version: Some(&request.expected_content_version),
+        expected_native_conflict_key: request.expected_native_conflict_key.as_deref(),
+        expected_preference_revision: request.expected_preference_revision,
+        shell_review_decision: request.shell_review_decision.as_ref(),
+    })
     .await
     .map_err(openbitfun_core::external_sources::sanitize_external_source_operation_error)
 }

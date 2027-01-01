@@ -43,6 +43,28 @@ pub(super) struct AcpSessionPersistence {
     pub(super) manager: PersistenceManager,
 }
 
+/// Arguments of [`AcpSessionPersistence::prepare_dialog_turn`].
+pub(super) struct PrepareDialogTurnParams<'a> {
+    pub(super) path: &'a Path,
+    pub(super) session: &'a str,
+    pub(super) turn: &'a str,
+    pub(super) client: &'a str,
+    pub(super) input: &'a str,
+    pub(super) original_input: &'a str,
+    pub(super) user_metadata: Option<Value>,
+}
+
+/// Arguments of [`AcpSessionPersistence::update_remote_session_state`].
+pub(super) struct UpdateRemoteSessionStateParams<'a> {
+    pub(super) session_storage_path: &'a Path,
+    pub(super) openbitfun_session_id: &'a str,
+    pub(super) client: &'a str,
+    pub(super) remote_session_id: &'a str,
+    pub(super) resume_strategy: &'a str,
+    pub(super) last_resume_error: Option<String>,
+    pub(super) require_record: bool,
+}
+
 impl AcpSessionPersistence {
     pub(super) fn new(path_manager: Arc<PathManager>) -> OpenBitFunResult<Self> {
         Ok(Self {
@@ -58,11 +80,18 @@ impl AcpSessionPersistence {
         client_id: &str,
         session_name: Option<String>,
     ) -> OpenBitFunResult<CreateAcpFlowSessionRecordResponse> {
-        let session_id = format!("acp_{}_{}", client_id, uuid::Uuid::new_v4());
+        // The identity belongs in metadata. A device-qualified client id
+        // contains ':' and '/', neither of which belongs in a session filename.
+        let key = if client_id.contains([':', '/', '\\']) {
+            "agent"
+        } else {
+            client_id
+        };
+        let session_id = format!("acp_{}_{}", key, uuid::Uuid::new_v4());
         let agent_type = format!("acp:{}", client_id);
-        let session_name = session_name
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| format!("{} ACP", client_id));
+        let session_name = session_name.filter(|value| !value.trim().is_empty());
+        let user_named = session_name.is_some();
+        let session_name = session_name.unwrap_or_else(|| format!("{client_id} ACP"));
 
         let mut metadata = SessionMetadata::new(
             session_id.clone(),
@@ -74,6 +103,7 @@ impl AcpSessionPersistence {
         metadata.workspace_path = Some(workspace_path.to_string());
         metadata.custom_metadata = Some(json!({
             "kind": "normal",
+            "titleUserEdited": user_named,
             CUSTOM_METADATA_PROVIDER_KEY: CUSTOM_METADATA_PROVIDER_VALUE,
             CUSTOM_METADATA_CLIENT_ID_KEY: client_id,
             CUSTOM_METADATA_REMOTE_SESSION_ID_KEY: null,
@@ -185,9 +215,9 @@ impl AcpSessionPersistence {
             return Ok(());
         }
 
-        let session_name = session_name
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| format!("{client_id} ACP"));
+        let session_name = session_name.filter(|value| !value.trim().is_empty());
+        let user_named = session_name.is_some();
+        let session_name = session_name.unwrap_or_else(|| format!("{client_id} ACP"));
         let mut metadata = SessionMetadata::new(
             openbitfun_session_id.to_string(),
             session_name,
@@ -198,6 +228,7 @@ impl AcpSessionPersistence {
         metadata.workspace_path = Some(workspace_path.to_string());
         metadata.custom_metadata = Some(json!({
             "kind": "normal",
+            "titleUserEdited": user_named,
             CUSTOM_METADATA_PROVIDER_KEY: CUSTOM_METADATA_PROVIDER_VALUE,
             CUSTOM_METADATA_CLIENT_ID_KEY: client_id,
             CUSTOM_METADATA_REMOTE_SESSION_ID_KEY: null,
@@ -335,14 +366,17 @@ impl AcpSessionPersistence {
 
     pub(super) async fn prepare_dialog_turn(
         &self,
-        path: &Path,
-        session: &str,
-        turn: &str,
-        client: &str,
-        input: &str,
-        original_input: &str,
-        user_metadata: Option<Value>,
+        params: PrepareDialogTurnParams<'_>,
     ) -> OpenBitFunResult<Option<(DialogTurnData, bool)>> {
+        let PrepareDialogTurnParams {
+            path,
+            session,
+            turn,
+            client,
+            input,
+            original_input,
+            user_metadata,
+        } = params;
         let record = self
             .manager
             .load_session_metadata(path, session)
@@ -759,14 +793,17 @@ impl AcpSessionPersistence {
 
     pub(super) async fn update_remote_session_state(
         &self,
-        session_storage_path: &Path,
-        openbitfun_session_id: &str,
-        client: &str,
-        remote_session_id: &str,
-        resume_strategy: &str,
-        last_resume_error: Option<String>,
-        require_record: bool,
+        params: UpdateRemoteSessionStateParams<'_>,
     ) -> OpenBitFunResult<()> {
+        let UpdateRemoteSessionStateParams {
+            session_storage_path,
+            openbitfun_session_id,
+            client,
+            remote_session_id,
+            resume_strategy,
+            last_resume_error,
+            require_record,
+        } = params;
         self.update_binding(
             session_storage_path,
             openbitfun_session_id,

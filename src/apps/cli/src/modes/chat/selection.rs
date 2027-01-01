@@ -951,13 +951,51 @@ fn session_update_unavailable_message(setting_name: &str, is_processing: bool) -
 
 #[cfg(test)]
 mod usage_metadata_tests {
-    use super::{session_update_allowed, session_update_unavailable_message};
+    use super::{
+        session_update_unavailable_message, AgentItem, ChatMode, ChatState, ChatView,
+        CliAgentRuntimeClient, CliConfig, PendingSessionOperationKind, Theme,
+    };
 
-    #[test]
-    fn session_update_is_rechecked_when_an_idle_popup_outlives_turn_start() {
-        assert!(session_update_allowed(false, false));
-        assert!(!session_update_allowed(true, false));
-        assert!(!session_update_allowed(false, true));
+    #[tokio::test]
+    async fn session_update_is_rechecked_when_an_idle_popup_outlives_turn_start() {
+        let workspace = tempfile::tempdir().unwrap();
+        let client = CliAgentRuntimeClient::embedded_fixture(workspace.path());
+        let mut chat = ChatMode::new(
+            CliConfig::default(),
+            "Standard".into(),
+            None,
+            client.into(),
+            None,
+        );
+        let mut state = ChatState::new("session".into(), "Session".into(), "Standard".into(), None);
+        let mut view = ChatView::new(Theme::dark(), Vec::new());
+        let handle = tokio::runtime::Handle::current();
+        view.show_agent_selector(
+            vec![AgentItem {
+                id: "workspace-plan".into(),
+                route_key: Some("external::workspace-plan".into()),
+                description: "Workspace plan".into(),
+            }],
+            Some(chat.agent_type.clone()),
+            false,
+            true,
+        );
+
+        state.handle_turn_started("turn", "hello");
+        let action = view.agent_selector_confirm().expect("open selector");
+        chat.handle_agent_selector_action(action, &mut view, &mut state, &handle);
+        assert!(chat.pending_session_operation.is_none());
+        assert!(view.agent_selector_visible());
+
+        state.handle_turn_completed(1, 0);
+        let retry = view.agent_selector_confirm().expect("retry when idle");
+        chat.handle_agent_selector_action(retry, &mut view, &mut state, &handle);
+        let pending = chat.pending_session_operation.expect("idle update");
+        pending.handle.abort();
+        assert!(matches!(
+            pending.kind,
+            PendingSessionOperationKind::Mode { mode_id } if mode_id == "workspace-plan"
+        ));
     }
 
     #[test]

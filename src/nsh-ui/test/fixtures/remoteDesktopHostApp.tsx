@@ -11,7 +11,7 @@ const shared = { controllerName: "Tablet with a long name ".repeat(5), startedAt
 let activeSessions = [
   { ...shared, sessionId: "watch", viewOnly: true },
   { ...shared, sessionId: "control", viewOnly: false },
-  { ...shared, sessionId: "legacy", controllerName: "Phone" },
+  { ...shared, sessionId: "phone", controllerName: "Phone", viewOnly: false },
 ];
 
 installBackendConnection({

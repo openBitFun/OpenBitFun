@@ -4,7 +4,7 @@
 //!   [`openbitfun_link::LinkUdpSocket`] with per-flow isolation (so Remote Desktop video
 //!   and concurrent File Transfer / reconnect KCP streams never collide).
 //! - [`ViewerTunnel`]: TCP loopback tunnel used by the host-rendered Web Viewer fallback
-//!   (mobile / browser controllers).
+//!   on phones and desktops without the native client.
 //!
 //! Dropping either tunnel cancels its entire task group, including in-progress dials.
 use std::collections::HashMap;
@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openbitfun_link::{
-    enlarge_udp_buffers, Link, LinkStream, LinkUdpSocket, MESH_SUNSHINE_PORT_FIRST,
-    MESH_SUNSHINE_PORT_LAST,
+    enlarge_udp_buffers, Link, LinkStream, LinkUdpSocket, MESH_REMOTE_DESKTOP_PORT_FIRST,
+    MESH_REMOTE_DESKTOP_PORT_LAST,
 };
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::watch;
@@ -33,9 +33,9 @@ const MAX_UDP_FLOWS: usize = 16;
 const UDP_FLOW_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const UDP_REAP_INTERVAL: Duration = Duration::from_secs(15);
 const UDP_PER_PORT_BIND_TIMEOUT: Duration = Duration::from_secs(2);
-/// Dedicated controller virtual UDP port range strictly inside EasyTier's `udp_whitelist`
-/// (`47984..=48175`) and disjoint from host `STREAM_SLOTS` (`48011, 48051, ...`).
-const CONTROLLER_UDP_PORT_FIRST: u16 = MESH_SUNSHINE_PORT_FIRST;
+/// Controller UDP ports occupy the part of Link's remote desktop range
+/// below the first RustDesk host slot.
+const CONTROLLER_UDP_PORT_FIRST: u16 = MESH_REMOTE_DESKTOP_PORT_FIRST;
 const CONTROLLER_UDP_PORT_LAST: u16 = 48010;
 
 pub struct ViewerTunnel {
@@ -87,12 +87,7 @@ impl ViewerTunnel {
                         connections.spawn(async move {
                             let _ = local.set_nodelay(true);
                             let dial = connect(&link, &device, port);
-                            let remote = if crate::ports::STREAM_SLOTS.contains(&port) {
-                                dial_while_open(&mut local, dial).await
-                            } else {
-                                dial.await.ok()
-                            };
-                            if let Some(mut remote) = remote {
+                            if let Some(mut remote) = dial_while_open(&mut local, dial).await {
                                 let _ = tokio::io::copy_bidirectional_with_sizes(
                                     &mut local, &mut remote, 16 * 1024, 64 * 1024,
                                 ).await;
@@ -135,9 +130,9 @@ impl Drop for ClientUdpFlow {
 /// Loopback UDP <-> Link virtual UDP forwarder for native `openbitfun-rd` KCP sessions.
 ///
 /// Each distinct local UDP source port opened by `openbitfun-rd` (primary desktop stream,
-/// concurrent file transfer, or reconnect) receives its own Link virtual UDP socket bound
-/// inside `MESH_SUNSHINE_PORT_FIRST..=MESH_SUNSHINE_PORT_LAST` so inbound replies always
-/// pass EasyTier's UDP allowlist and concurrent KCP streams stay isolated.
+/// concurrent file transfer, or reconnect) receives its own Link virtual UDP socket
+/// in the controller port range. This admits replies through EasyTier's UDP allowlist
+/// and isolates concurrent KCP streams.
 pub struct ViewerUdpTunnel {
     port: u16,
     shutdown_tx: watch::Sender<bool>,
@@ -330,7 +325,7 @@ impl ViewerUdpTunnel {
 }
 
 async fn bind_controller_udp(link: &Link, timeout: Duration) -> Result<LinkUdpSocket, String> {
-    const { assert!(CONTROLLER_UDP_PORT_LAST <= MESH_SUNSHINE_PORT_LAST) };
+    const { assert!(CONTROLLER_UDP_PORT_LAST <= MESH_REMOTE_DESKTOP_PORT_LAST) };
     tokio::time::timeout(
         timeout,
         link.bind_udp_in_range(
@@ -507,8 +502,8 @@ mod tests {
 
     #[test]
     fn controller_udp_port_range_is_allowlisted_and_disjoint_from_host_slots() {
-        const { assert!(CONTROLLER_UDP_PORT_FIRST >= MESH_SUNSHINE_PORT_FIRST) };
-        const { assert!(CONTROLLER_UDP_PORT_LAST <= MESH_SUNSHINE_PORT_LAST) };
+        const { assert!(CONTROLLER_UDP_PORT_FIRST >= MESH_REMOTE_DESKTOP_PORT_FIRST) };
+        const { assert!(CONTROLLER_UDP_PORT_LAST <= MESH_REMOTE_DESKTOP_PORT_LAST) };
         assert!(
             CONTROLLER_UDP_PORT_LAST - CONTROLLER_UDP_PORT_FIRST + 1 >= MAX_UDP_FLOWS as u16,
             "controller UDP port sub-range must hold at least MAX_UDP_FLOWS concurrent flows"

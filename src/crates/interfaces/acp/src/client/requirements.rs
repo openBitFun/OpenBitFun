@@ -8,7 +8,7 @@ use openbitfun_core::service::remote_ssh::{SSHCommandOptions, SSHConnectionManag
 use openbitfun_core::util::errors::{OpenBitFunError, OpenBitFunResult};
 use tokio::process::Command;
 
-use super::builtin_clients::builtin_acp_client_preset;
+use super::builtin_clients::{builtin_acp_client_preset, PI_MIN_VERSION};
 use super::config::{AcpClientConfig, AcpRequirementProbeItem};
 use super::remote_shell::{remote_user_shell_command, render_remote_env_assignments, shell_escape};
 
@@ -89,6 +89,32 @@ pub(crate) fn acp_requirement_spec<'a>(
         install_package: None,
         adapter: None,
     }
+}
+
+/// Evaluate the executable that was actually probed. A custom launcher or a
+/// different Pi binary can have a different RPC version. Unknown versions
+/// remain usable and the live handshake remains authoritative.
+pub(super) fn required_tool_update(
+    id: &str,
+    config: Option<&AcpClientConfig>,
+    tool: &AcpRequirementProbeItem,
+    remote: bool,
+) -> Option<String> {
+    if id != "pi" || !tool.installed {
+        return None;
+    }
+    let preset = builtin_acp_client_preset(id)?;
+    if config.is_some_and(|c| {
+        !preset.matches_launch(c)
+            || c.env.contains_key("PI_ACP_PI_COMMAND")
+            || (!remote && configured_path_value(&c.env).is_some())
+    }) || (!remote && env::var_os("PI_ACP_PI_COMMAND").is_some())
+    {
+        return None;
+    }
+    let reported = tool.version.as_deref()?.trim();
+    let version = semver::Version::parse(reported.trim_start_matches('v')).ok()?;
+    (version < semver::Version::parse(PI_MIN_VERSION).ok()?).then(|| PI_MIN_VERSION.into())
 }
 
 pub(crate) async fn probe_executable(command: &str) -> AcpRequirementProbeItem {
@@ -213,12 +239,42 @@ fn npx_adapter_probe_item(package: &str) -> AcpRequirementProbeItem {
     }
 }
 
+/// A failed SSH channel is not evidence that a command is absent. Bound each
+/// check (including login shell startup) and propagate transport failures to
+/// the caller so the discovery cache can keep its last completed snapshot.
+async fn run_remote_probe(
+    ssh_manager: &SSHConnectionManager,
+    connection_id: &str,
+    command: &str,
+) -> OpenBitFunResult<(String, String, i32)> {
+    let result = ssh_manager
+        .execute_command_with_options(
+            connection_id,
+            command,
+            SSHCommandOptions {
+                timeout_ms: Some(10_000),
+                cancellation_token: None,
+            },
+        )
+        .await
+        .map_err(|error| {
+            OpenBitFunError::service(format!("Remote ACP discovery failed: {error}"))
+        })?;
+    if result.timed_out || result.interrupted || result.exit_code < 0 {
+        return Err(OpenBitFunError::service(
+            "Remote ACP discovery was interrupted. Check the SSH connection and retry.",
+        ));
+    }
+    Ok((result.stdout, result.stderr, result.exit_code))
+}
+
 pub(crate) async fn probe_remote_executable(
     ssh_manager: &SSHConnectionManager,
     connection_id: &str,
     command: &str,
     env: Option<&HashMap<String, String>>,
-) -> AcpRequirementProbeItem {
+    check_version: bool,
+) -> OpenBitFunResult<AcpRequirementProbeItem> {
     let mut item = AcpRequirementProbeItem {
         name: command.to_string(),
         installed: false,
@@ -230,11 +286,8 @@ pub(crate) async fn probe_remote_executable(
     let env_prefix = render_remote_env_prefix(env);
     let resolve_command =
         remote_user_shell_command(&format!("{env_prefix}command -v {}", shell_escape(command)));
-    match ssh_manager
-        .execute_command(connection_id, &resolve_command)
-        .await
-    {
-        Ok((stdout, _stderr, 0)) => {
+    match run_remote_probe(ssh_manager, connection_id, &resolve_command).await? {
+        (stdout, _stderr, 0) => {
             let resolved_path = stdout
                 .lines()
                 .map(str::trim)
@@ -243,38 +296,34 @@ pub(crate) async fn probe_remote_executable(
             item.installed = resolved_path.is_some();
             item.path = resolved_path;
         }
-        Ok((stdout, stderr, _)) => {
+        (stdout, stderr, 1) => {
             let summary = remote_command_error_summary(&stderr, &stdout);
             if !summary.is_empty() {
                 item.error = Some(summary);
             }
         }
-        Err(error) => {
-            item.error = Some(error.to_string());
+        (_, _, code) => {
+            return Err(OpenBitFunError::service(format!(
+                "Remote ACP command lookup failed with exit status {code}"
+            )));
         }
     }
 
-    if item.installed {
+    if check_version && item.installed {
         let version_command =
             remote_user_shell_command(&format!("{env_prefix}{} --version", shell_escape(command)));
-        match ssh_manager
-            .execute_command(connection_id, &version_command)
-            .await
-        {
-            Ok((stdout, stderr, 0)) => {
+        match run_remote_probe(ssh_manager, connection_id, &version_command).await? {
+            (stdout, stderr, 0) => {
                 item.version = parse_version_text(stdout.as_bytes())
                     .or_else(|| parse_version_text(stderr.as_bytes()));
             }
-            Ok((stdout, stderr, _)) => {
+            (stdout, stderr, _) => {
                 item.error = Some(remote_command_error_summary(&stderr, &stdout));
-            }
-            Err(error) => {
-                item.error = Some(error.to_string());
             }
         }
     }
 
-    item
+    Ok(item)
 }
 
 pub(crate) async fn probe_remote_npx_adapter(
@@ -282,44 +331,13 @@ pub(crate) async fn probe_remote_npx_adapter(
     connection_id: &str,
     package: &str,
     env: Option<&HashMap<String, String>>,
-) -> AcpRequirementProbeItem {
-    let mut item = AcpRequirementProbeItem {
-        name: package.to_string(),
-        installed: false,
-        version: None,
-        path: None,
-        error: None,
-    };
-
-    let env_prefix = render_remote_env_prefix(env);
-    let resolve_command = remote_user_shell_command(&format!("{env_prefix}command -v npx"));
-    match ssh_manager
-        .execute_command(connection_id, &resolve_command)
-        .await
-    {
-        Ok((stdout, _stderr, 0)) => {
-            item.installed = true;
-            item.path = stdout
-                .lines()
-                .map(str::trim)
-                .find(|line| !line.is_empty())
-                .map(ToString::to_string)
-                .or_else(|| Some("remote npx auto-install".to_string()));
-        }
-        Ok((stdout, stderr, _)) => {
-            let summary = remote_command_error_summary(&stderr, &stdout);
-            item.error = Some(if summary.is_empty() {
-                "npx is not available on remote PATH".to_string()
-            } else {
-                summary
-            });
-        }
-        Err(error) => {
-            item.error = Some(error.to_string());
-        }
+) -> OpenBitFunResult<AcpRequirementProbeItem> {
+    let mut item = probe_remote_executable(ssh_manager, connection_id, "npx", env, false).await?;
+    item.name = package.to_owned();
+    if !item.installed && item.error.is_none() {
+        item.error = Some("npx is not available on remote PATH".to_string());
     }
-
-    item
+    Ok(item)
 }
 
 pub(crate) async fn predownload_npm_adapter(package: &str, bin: &str) -> OpenBitFunResult<()> {
@@ -594,7 +612,7 @@ pub(crate) async fn detect_os_proxy_env() -> Option<ResolvedProxyEnv> {
         if !output.status.success() {
             return None;
         }
-        return parse_macos_scutil_proxy(&String::from_utf8_lossy(&output.stdout));
+        parse_macos_scutil_proxy(&String::from_utf8_lossy(&output.stdout))
     }
 
     #[cfg(windows)]
@@ -1038,11 +1056,19 @@ fn push_split_paths(paths: &mut Vec<PathBuf>, seen: &mut HashSet<OsString>, valu
 }
 
 fn push_user_bin_paths(paths: &mut Vec<PathBuf>, seen: &mut HashSet<OsString>) {
-    let Some(home) = env::var_os("HOME") else {
+    let Some(home) = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")) else {
         return;
     };
-    let home = PathBuf::from(home);
+    push_user_bin_paths_for_home(&PathBuf::from(home), paths, seen);
+}
+
+fn push_user_bin_paths_for_home(
+    home: &Path,
+    paths: &mut Vec<PathBuf>,
+    seen: &mut HashSet<OsString>,
+) {
     push_existing_search_path(paths, seen, home.join(".local/bin"));
+    push_existing_search_path(paths, seen, home.join(".grok/bin"));
     push_existing_search_path(paths, seen, home.join(".cargo/bin"));
     push_existing_search_path(paths, seen, home.join(".npm-global/bin"));
 }
@@ -1130,6 +1156,22 @@ fn executable_file(path: &Path) -> bool {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn offline_ssh_is_a_probe_error_not_a_missing_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = SSHConnectionManager::new(dir.path().to_owned());
+        assert!(
+            probe_remote_executable(&manager, "offline", "pi", None, true)
+                .await
+                .is_err()
+        );
+        assert!(
+            probe_remote_npx_adapter(&manager, "offline", "adapter", None)
+                .await
+                .is_err()
+        );
+    }
+
     #[test]
     fn npm_adapter_argument_builders_preserve_cli_order() {
         assert_eq!(
@@ -1157,6 +1199,44 @@ mod tests {
             ]
             .map(str::to_string)
         );
+    }
+
+    #[test]
+    fn pinned_pi_requires_thinking_levels_without_blocking_unknown_or_custom_versions() {
+        let mut tool = AcpRequirementProbeItem {
+            name: "pi".into(),
+            installed: true,
+            version: Some("v0.80.10".into()),
+            path: None,
+            error: None,
+        };
+        let mut config =
+            super::super::builtin_clients::default_config_for_builtin_client("pi").unwrap();
+        let update = |tool: &AcpRequirementProbeItem, config: &AcpClientConfig| {
+            required_tool_update("pi", Some(config), tool, true)
+        };
+        assert_eq!(update(&tool, &config).as_deref(), Some("0.81.0"));
+        assert!(required_tool_update("grok", None, &tool, true).is_none());
+        for version in ["0.81.0", "1.1.0", "custom"] {
+            tool.version = Some(version.into());
+            assert!(update(&tool, &config).is_none());
+        }
+        tool.version = Some("0.80.10".into());
+        config
+            .env
+            .insert("PI_ACP_PI_COMMAND".into(), "other-pi".into());
+        assert!(update(&tool, &config).is_none());
+        config.env.clear();
+        config.command = "alternative".into();
+        assert!(update(&tool, &config).is_none());
+        let legacy = serde_json::json!({"id":"pi","tool":tool,"runnable":true});
+        let probe: super::super::config::AcpClientRequirementProbe =
+            serde_json::from_value(legacy).unwrap();
+        assert!(probe.update_required.is_none());
+        assert!(serde_json::to_value(probe)
+            .unwrap()
+            .get("updateRequired")
+            .is_none());
     }
 
     #[test]
@@ -1211,6 +1291,20 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&test_dir);
         assert_eq!(found, Some(executable));
+    }
+
+    #[test]
+    fn user_bin_paths_include_grok_bin_directory() {
+        let home = env::temp_dir().join(format!("openbitfun-acp-home-{}", uuid::Uuid::new_v4()));
+        let grok_bin = home.join(".grok/bin");
+        std::fs::create_dir_all(&grok_bin).expect("grok bin dir should be created");
+
+        let mut paths = Vec::new();
+        let mut seen = HashSet::new();
+        push_user_bin_paths_for_home(&home, &mut paths, &mut seen);
+
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(paths.contains(&grok_bin));
     }
 
     #[test]

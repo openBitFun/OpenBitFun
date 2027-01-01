@@ -4,6 +4,7 @@ import { designControlColors, palette, textStyle } from "../theme";
 import { Icon, type IconName } from "./icons";
 import { pressTransition } from "./motion";
 import { focusRingStyle } from "./primitives";
+import { skinSurfaceStyle } from "./skinStyle";
 
 const metrics = designTokens.metrics.actionCard;
 
@@ -38,6 +39,7 @@ export function ActionCard(props: {
         outlineColor: props.selected ? palette().border : "transparent",
         backgroundColor: props.selected ? selection() : designControlColors()?.actionCardSurface ?? palette().surfaceSubtle,
         cursor: props.disabled ? "not-allowed" : "pointer", ...pressTransition(),
+        ...skinSurfaceStyle("card", { selected: props.selected }),
       }}
       hoverStyle={{ backgroundColor: designControlColors()?.neutralActionHover ?? palette().panelHover, outlineColor: palette().border }}
       activeStyle={{ backgroundColor: designControlColors()?.neutralActionPressed ?? palette().panelHover }}

@@ -119,10 +119,7 @@ pub(super) fn change(
     }
     let mut success = location.clone();
     let target = if pop && args.is_empty() {
-        match success.stack.as_mut().and_then(Vec::pop) {
-            Some(paths) => Some(paths),
-            None => None,
-        }
+        success.stack.as_mut().and_then(Vec::pop)
     } else if !pop && args.len() == 1 && !args[0].is_empty() && !args[0].starts_with(['-', '+']) {
         if !powershell && !args[0].starts_with(['/', '.']) {
             result.requires_default_cdpath = true;

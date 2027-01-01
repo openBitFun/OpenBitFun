@@ -298,6 +298,93 @@ fn update_project_skill_availability(
     result
 }
 
+pub fn project_mode_skills_path_for_remote(remote_root: &str) -> String {
+    project_agent_profiles_path_for_remote(remote_root)
+}
+
+pub fn get_disabled_mode_skills_from_document(
+    document: &ProjectAgentProfilesDocument,
+    mode_id: &str,
+) -> Vec<String> {
+    get_disabled_project_skills(document, &resolve_profile_id(mode_id))
+}
+
+pub fn set_mode_skill_disabled_in_document(
+    document: &mut ProjectAgentProfilesDocument,
+    mode_id: &str,
+    skill_key: &str,
+    disabled: bool,
+) -> OpenBitFunResult<Vec<String>> {
+    Ok(set_project_skill_disabled(
+        document,
+        &resolve_profile_id(mode_id),
+        skill_key,
+        disabled,
+    ))
+}
+
+pub fn set_disabled_mode_skills_in_document(
+    document: &mut ProjectAgentProfilesDocument,
+    mode_id: &str,
+    skill_keys: Vec<String>,
+) -> OpenBitFunResult<Vec<String>> {
+    Ok(set_disabled_project_skills(
+        document,
+        &resolve_profile_id(mode_id),
+        skill_keys,
+    ))
+}
+
+pub async fn load_project_mode_skills_document_local(
+    workspace_root: &Path,
+) -> OpenBitFunResult<ProjectAgentProfilesDocument> {
+    load_project_agent_profiles_document_local(workspace_root).await
+}
+
+pub async fn save_project_mode_skills_document_local(
+    workspace_root: &Path,
+    document: &ProjectAgentProfilesDocument,
+) -> OpenBitFunResult<()> {
+    save_project_agent_profiles_document_local(workspace_root, document).await
+}
+
+pub async fn load_disabled_mode_skills_local(
+    workspace_root: &Path,
+    mode_id: &str,
+) -> OpenBitFunResult<Vec<String>> {
+    let document = load_project_agent_profiles_document_local(workspace_root).await?;
+    Ok(get_disabled_project_skills(
+        &document,
+        &resolve_profile_id(mode_id),
+    ))
+}
+
+pub async fn load_disabled_mode_skills_remote(
+    fs: &dyn WorkspaceFileSystem,
+    remote_root: &str,
+    mode_id: &str,
+) -> OpenBitFunResult<Vec<String>> {
+    let document = load_project_mode_skills_document_remote(fs, remote_root).await?;
+    Ok(get_disabled_mode_skills_from_document(&document, mode_id))
+}
+
+pub async fn load_project_mode_skills_document_remote(
+    fs: &dyn WorkspaceFileSystem,
+    remote_root: &str,
+) -> OpenBitFunResult<ProjectAgentProfilesDocument> {
+    let path = project_agent_profiles_path_for_remote(remote_root);
+    if !fs.exists(&path).await.unwrap_or(false) {
+        return Ok(ProjectAgentProfilesDocument::default());
+    }
+    let content = fs.read_file_text(&path).await.map_err(|error| {
+        OpenBitFunError::config(format!(
+            "Failed to read remote project mode profiles: {}",
+            error
+        ))
+    })?;
+    deserialize_project_agent_profiles_document(&content)
+}
+
 #[cfg(test)]
 mod availability_tests {
     use super::*;
@@ -384,91 +471,4 @@ mod availability_tests {
             &mut fresh, None, &identity
         ));
     }
-}
-
-pub fn project_mode_skills_path_for_remote(remote_root: &str) -> String {
-    project_agent_profiles_path_for_remote(remote_root)
-}
-
-pub fn get_disabled_mode_skills_from_document(
-    document: &ProjectAgentProfilesDocument,
-    mode_id: &str,
-) -> Vec<String> {
-    get_disabled_project_skills(document, &resolve_profile_id(mode_id))
-}
-
-pub fn set_mode_skill_disabled_in_document(
-    document: &mut ProjectAgentProfilesDocument,
-    mode_id: &str,
-    skill_key: &str,
-    disabled: bool,
-) -> OpenBitFunResult<Vec<String>> {
-    Ok(set_project_skill_disabled(
-        document,
-        &resolve_profile_id(mode_id),
-        skill_key,
-        disabled,
-    ))
-}
-
-pub fn set_disabled_mode_skills_in_document(
-    document: &mut ProjectAgentProfilesDocument,
-    mode_id: &str,
-    skill_keys: Vec<String>,
-) -> OpenBitFunResult<Vec<String>> {
-    Ok(set_disabled_project_skills(
-        document,
-        &resolve_profile_id(mode_id),
-        skill_keys,
-    ))
-}
-
-pub async fn load_project_mode_skills_document_local(
-    workspace_root: &Path,
-) -> OpenBitFunResult<ProjectAgentProfilesDocument> {
-    load_project_agent_profiles_document_local(workspace_root).await
-}
-
-pub async fn save_project_mode_skills_document_local(
-    workspace_root: &Path,
-    document: &ProjectAgentProfilesDocument,
-) -> OpenBitFunResult<()> {
-    save_project_agent_profiles_document_local(workspace_root, document).await
-}
-
-pub async fn load_disabled_mode_skills_local(
-    workspace_root: &Path,
-    mode_id: &str,
-) -> OpenBitFunResult<Vec<String>> {
-    let document = load_project_agent_profiles_document_local(workspace_root).await?;
-    Ok(get_disabled_project_skills(
-        &document,
-        &resolve_profile_id(mode_id),
-    ))
-}
-
-pub async fn load_disabled_mode_skills_remote(
-    fs: &dyn WorkspaceFileSystem,
-    remote_root: &str,
-    mode_id: &str,
-) -> OpenBitFunResult<Vec<String>> {
-    let document = load_project_mode_skills_document_remote(fs, remote_root).await?;
-    Ok(get_disabled_mode_skills_from_document(&document, mode_id))
-}
-
-pub async fn load_project_mode_skills_document_remote(
-    fs: &dyn WorkspaceFileSystem,
-    remote_root: &str,
-) -> OpenBitFunResult<ProjectAgentProfilesDocument> {
-    let path = project_agent_profiles_path_for_remote(remote_root);
-    if !fs.exists(&path).await.unwrap_or(false) {
-        return Ok(ProjectAgentProfilesDocument::default());
-    }
-    let content = fs.read_file_text(&path).await.map_err(|error| {
-        OpenBitFunError::config(format!(
-            "Failed to read remote project mode profiles: {}",
-            error
-        ))
-    })?;
-    deserialize_project_agent_profiles_document(&content)
 }

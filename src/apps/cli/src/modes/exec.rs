@@ -5,5 +5,6 @@ mod tests;
 mod verification;
 
 pub(crate) use lifecycle::{
-    emit_preflight_json_error, ExecApprovalMode, ExecMode, ExecOutputFormat, ExecSessionOptions,
+    emit_preflight_json_error, ExecApprovalMode, ExecMode, ExecModeParams, ExecOutputFormat,
+    ExecSessionOptions,
 };

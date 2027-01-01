@@ -126,6 +126,7 @@ test("batch deletion needs confirmation and leaves failed sessions selected for 
   const idleDeleteStyle = app.viewStyle("session-batch-delete")!;
   await app.press("session-batch-delete");
   await app.waitFor("session-batch-delete-confirm");
+  expect(app.texts()).toContain("Delete selected (3)");
   expect(app.layout("session-batch-delete-inline-confirm")?.height).toBe(footerButtonHeight);
   expect(app.layout("session-batch-delete-confirm")?.height).toBe(footerButtonHeight);
   expect(app.layout("session-batch-delete-cancel")?.height).toBe(footerButtonHeight);

@@ -328,9 +328,12 @@ enum ReferenceDocumentReadError {
     TransientIo,
 }
 
+/// The text of a configuration file and the object parsed from it.
+type ReferenceDocument = (String, Map<String, Value>);
+
 fn read_reference_document(
     document: &LocalConfigDocument,
-) -> Result<Option<(String, Map<String, Value>)>, ReferenceDocumentReadError> {
+) -> Result<Option<ReferenceDocument>, ReferenceDocumentReadError> {
     let content = match document.read_bounded(MAX_CONFIG_FILE_BYTES) {
         Ok(BoundedTextRead::Content(content)) => content,
         Ok(BoundedTextRead::TooLarge) => {

@@ -1,7 +1,7 @@
 import { Text, View, cleanup, type InputRef, type JSX, type StyleProp, type ViewRef, type ViewStyle } from "nsh";
 import { lineBoxHeight, sizeToken, space, textRecipe, token, useAppearance, uiFontWeight } from "./appearance";
 import { Button, IconButton } from "./controls";
-import { FieldInput, FieldSurface } from "./fieldSurface";
+import { fieldInk, FieldInput, FieldSurface } from "./fieldSurface";
 import { Icon, type LibraryIconName } from "./icon";
 import { ModalFormContext } from "./modalForm";
 import { KeyHint } from "./selection";
@@ -117,7 +117,7 @@ export function TextField(props: TextFieldProps) {
               <Icon
                 name={iconName() as LibraryIconName}
                 size={(props.size ?? "md") === "sm" ? 14 : (props.size ?? "md") === "lg" ? 20 : 16}
-                tint={props.disabled ? token("color.content.disabled") : placeholderColor()}
+                tint={props.disabled ? token("color.content.disabled") : fieldInk() ?? placeholderColor()}
               />
             </View>
           )}
@@ -285,7 +285,8 @@ export function SearchInput(props: SearchInputProps) {
   const inputLineHeight = () => inputFontSize() * sizeToken("type.label.md.lineHeight");
   const clearSize = () => props.compact ? fieldHeight() : sizeToken("control.iconButton.xsSize");
   const row = (isPanel: boolean) => (
-    <FieldSurface appearance={bare() ? "embedded" : "field"} shape={(props.pill ?? true) ? "pill" : "field"}
+    <FieldSurface appearance={bare() ? "embedded" : "field"} shape={props.pill ? "pill" : "field"}
+      nested={isPanel}
       surfaceHeight={props.surfaceHeight}
       onPressPadding={props.surfaceHeight ? () => editor?.focus() : undefined}
       disabled={props.disabled} invalid={props.invalid}
@@ -308,7 +309,7 @@ export function SearchInput(props: SearchInputProps) {
         <Icon
           name={props.leadingIcon || "search"}
           size={size() === "lg" ? 20 : size() === "sm" ? 14 : 16}
-          tint={props.disabled ? token("color.content.disabled") : placeholderColor()}
+          tint={props.disabled ? token("color.content.disabled") : fieldInk() ?? placeholderColor()}
         />
       </If>
       <FieldInput
@@ -360,7 +361,7 @@ export function SearchInput(props: SearchInputProps) {
           <Text
             style={{
               flexShrink: 0,
-              color: token("color.content.muted"),
+              color: fieldInk() ?? token("color.content.muted"),
               fontSize: textSize(11),
               fontWeight: uiFontWeight("500"),
               fontVariant: ["tabular-nums"],

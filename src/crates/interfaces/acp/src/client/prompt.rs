@@ -110,14 +110,14 @@ impl AcpPrompt {
             biased;
             () = &mut self.cancel_deadline => {
                 // Prefer a real terminal result if it arrived at the deadline.
-                self.response.as_mut().now_or_never().ok_or_else(|| PromptError::OutcomeUnknown(
+                self.response.as_mut().now_or_never().ok_or(PromptError::OutcomeUnknown(
                     "The ACP agent did not confirm the stop. Check the previous turn's work before sending it again."
                 ))?
             }
             // Deliver queued partial output before the terminal response.
             update = active.read_update() => match update {
                 Ok(update) => return Ok(update),
-                Err(_) => self.response.as_mut().now_or_never().ok_or_else(|| PromptError::OutcomeUnknown(
+                Err(_) => self.response.as_mut().now_or_never().ok_or(PromptError::OutcomeUnknown(
                     "The ACP connection closed before the agent confirmed the turn outcome."
                 ))?,
             },

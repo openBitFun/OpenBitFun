@@ -2,6 +2,7 @@ use super::super::SessionManager;
 use super::support::{test_manager, TestWorkspace};
 use crate::agentic::core::{Message, SessionConfig, ToolCall, ToolResult, TurnStats};
 use crate::agentic::persistence::PersistenceManager;
+use crate::agentic::CompleteDialogTurnParams;
 use crate::service::session::{DialogTurnData, TurnStatus, UserMessageData};
 use serde_json::json;
 use std::sync::Arc;
@@ -465,20 +466,20 @@ async fn completion_turn_usage_survives_missing_or_stale_client_and_reopen() {
         }
         for _ in 0..2 {
             manager
-                .complete_dialog_turn(
-                    &session.session_id,
-                    &turn_id,
-                    "Sunny".into(),
-                    &[],
-                    TurnStats {
+                .complete_dialog_turn(CompleteDialogTurnParams {
+                    session_id: &session.session_id,
+                    turn_id: &turn_id,
+                    final_response: "Sunny".into(),
+                    new_messages: &[],
+                    stats: TurnStats {
                         total_rounds: 2,
                         total_tools: 1,
                         total_tokens: 0,
                         duration_ms: 4250,
                     },
-                    Some("complete".into()),
-                    Some(true),
-                )
+                    finish_reason: Some("complete".into()),
+                    has_final_response: Some(true),
+                })
                 .await
                 .unwrap();
         }
@@ -588,26 +589,26 @@ async fn generation_round_order_survives_completion_with_a_projected_final_prefi
     .with_turn_id(turn_id.clone())
     .with_round_id("round-first".into());
     manager
-        .complete_dialog_turn(
-            &session.session_id,
-            &turn_id,
-            complete_response.to_string(),
-            &[
+        .complete_dialog_turn(CompleteDialogTurnParams {
+            session_id: &session.session_id,
+            turn_id: &turn_id,
+            final_response: complete_response.to_string(),
+            new_messages: &[
                 earlier,
                 result,
                 Message::assistant(complete_response.to_string())
                     .with_turn_id(turn_id.clone())
                     .with_round_id("round-final".to_string()),
             ],
-            TurnStats {
+            stats: TurnStats {
                 total_rounds: 2,
                 total_tools: 1,
                 total_tokens: 0,
                 duration_ms: 1,
             },
-            Some("complete".to_string()),
-            Some(true),
-        )
+            finish_reason: Some("complete".to_string()),
+            has_final_response: Some(true),
+        })
         .await
         .expect("completion should persist");
 

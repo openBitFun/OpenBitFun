@@ -1,6 +1,7 @@
 use super::support::{test_manager, TestWorkspace};
 use crate::agentic::core::{ProcessingPhase, Session, SessionConfig, SessionState};
 use crate::agentic::persistence::PersistenceManager;
+use crate::agentic::UpdateSessionModelSelectionInStorageWithRoutingParams;
 use crate::service::session::SessionKind;
 use crate::util::errors::OpenBitFunError;
 use serde_json::json;
@@ -400,12 +401,14 @@ async fn cold_session_model_update_preserves_history_and_unknown_state_without_r
     assert_eq!(std::fs::read(&state_path).unwrap(), bytes);
     manager
         .update_session_model_selection_in_storage_with_routing(
-            Some(workspace.path()),
-            &id,
-            "fast",
-            Some("high"),
-            Some("manual"),
-            false,
+            UpdateSessionModelSelectionInStorageWithRoutingParams {
+                storage_path: Some(workspace.path()),
+                session_id: &id,
+                model_id: "fast",
+                reasoning_preset: Some("high"),
+                routing_mode: Some("manual"),
+                include_internal: false,
+            },
             |_| Ok(()),
         )
         .await
@@ -417,12 +420,14 @@ async fn cold_session_model_update_preserves_history_and_unknown_state_without_r
     assert_eq!(routed["config"]["future_config"], 42);
     assert!(manager
         .update_session_model_selection_in_storage_with_routing(
-            Some(workspace.path()),
-            &id,
-            "fast",
-            Some("high"),
-            Some("future-mode"),
-            false,
+            UpdateSessionModelSelectionInStorageWithRoutingParams {
+                storage_path: Some(workspace.path()),
+                session_id: &id,
+                model_id: "fast",
+                reasoning_preset: Some("high"),
+                routing_mode: Some("future-mode"),
+                include_internal: false
+            },
             |_| Ok(())
         )
         .await

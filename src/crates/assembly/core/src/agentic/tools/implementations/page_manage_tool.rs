@@ -99,12 +99,12 @@ fn parse_request(
                     "publish requires files or directory; use deploy for a saved version".into(),
                 );
             }
-            PageManageRequest::Update { note, deploy, .. } if !has_content => {
-                if title.is_none() || note.is_some() || *deploy {
-                    return Err(
-                        "update requires title or content; note and deploy require content".into(),
-                    );
-                }
+            PageManageRequest::Update { note, deploy, .. }
+                if !has_content && (title.is_none() || note.is_some() || *deploy) =>
+            {
+                return Err(
+                    "update requires title or content; note and deploy require content".into(),
+                );
             }
             _ => {}
         }

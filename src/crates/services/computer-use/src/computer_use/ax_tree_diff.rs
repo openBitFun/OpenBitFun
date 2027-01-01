@@ -63,22 +63,23 @@ struct AxDiffLine {
     frame_global: Option<(f64, f64, f64, f64)>,
 }
 
+/// Role, subrole, identifier, title, description and help of a line.
+type StrongKey<'a> = (
+    &'a str,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
 impl AxDiffLine {
     fn rendered(&self, anchor: &str) -> String {
         let indent = "  ".repeat(self.depth);
         format!("{indent}[{}{anchor}] {}", self.id, self.body)
     }
 
-    fn strong_key(
-        &self,
-    ) -> (
-        &str,
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
-    ) {
+    fn strong_key(&self) -> StrongKey<'_> {
         (
             self.role.as_str(),
             self.subrole.as_deref(),
@@ -325,10 +326,10 @@ pub(crate) fn apply_ax_tree_diff(
         display_to_native.insert(stable_id, native_idx);
     }
     for node in &snapshot.nodes {
-        if !native_to_stable.contains_key(&node.idx) {
+        if let std::collections::hash_map::Entry::Vacant(e) = native_to_stable.entry(node.idx) {
             let id = next_id;
             next_id = next_id.saturating_add(1);
-            native_to_stable.insert(node.idx, id);
+            e.insert(id);
             display_to_native.insert(id, node.idx);
         }
     }

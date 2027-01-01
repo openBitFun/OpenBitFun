@@ -17,6 +17,7 @@ import {
   type WorkspaceRecord,
 } from "./api";
 import { currentLocale, tr } from "./i18n";
+import { fleetDeviceById, fleetWorkspaceByKey } from "./fleetStore";
 import { acpClientIdOf, isAcpAgentType } from "./shared/acpIdentity";
 import { isAssistantWorkspace } from "./shared/workspaceUtils";
 import {
@@ -63,6 +64,14 @@ export interface AgentChoice {
 }
 
 export { acpClientIdOf, isAcpAgentType };
+
+/** A legacy owner ignores workspaceId in get_acp_clients and returns its own
+ * installations. Require the workspace owner's capability, even on this device. */
+export function sshAcpWorkspace(deviceId: string, workspaceId: string | null | undefined) {
+  if (!workspaceId || !fleetDeviceById(deviceId)?.hostCapabilities.includes("ssh_acp_delegation_v1")) return null;
+  const workspace = fleetWorkspaceByKey({ deviceId, workspaceId });
+  return workspace?.kind === "remote_ssh" && workspace.connectionId?.trim() ? workspace : null;
+}
 
 export function acpClientIdForExternalEcosystem(ecosystemId: string | null | undefined): string | null {
   switch ((ecosystemId ?? "").trim().toLowerCase()) {
@@ -251,6 +260,17 @@ function builtinMode(id: string) {
   }
 }
 
+/** Display only. Keep the complete client id for binding, options and handoffs. */
+function fleetAcpDisplayParts(clientId: string) {
+  const match = /^fleet:([^/]+)\/(.+)$/.exec(clientId);
+  return match ? { deviceId: match[1]!, clientId: match[2]! } : undefined;
+}
+
+/** A peer can be offline while its sessions are still visible. */
+function acpFallbackLabel(clientId: string): string {
+  return fleetAcpDisplayParts(clientId)?.clientId ?? clientId;
+}
+
 export function agentLabel(agentType: string, hostLabel?: string): string {
   const id = (agentType ?? "").trim() || DEFAULT_AGENT_TYPE;
   const mode = builtinMode(id);
@@ -259,7 +279,7 @@ export function agentLabel(agentType: string, hostLabel?: string): string {
   if (hostLabel || fromCatalog) return hostLabel || fromCatalog!;
   if (mode) return tr(`agents.mode${mode}`);
   const acpId = acpClientIdOf(id);
-  if (acpId) return acpId;
+  if (acpId) return acpFallbackLabel(acpId);
   return id;
 }
 
@@ -268,8 +288,8 @@ export function acpClientLabelOnDevice(clientId: string, deviceId: string): stri
   const id = "acp:" + clientId;
   if (deviceId === activeSessionDevice()) return agentLabel(id);
   const choices = secondaryAgentChoices();
-  if (!secondaryCatalogKey?.startsWith(deviceId + "\u0000")) return clientId;
-  return choices.find(choice => agentIdsMatch(choice.id, id))?.label || clientId;
+  if (!secondaryCatalogKey?.startsWith(deviceId + "\u0000")) return acpFallbackLabel(clientId);
+  return choices.find(choice => agentIdsMatch(choice.id, id))?.label || acpFallbackLabel(clientId);
 }
 
 export function agentDescription(choice: AgentChoice): string {
@@ -281,10 +301,24 @@ export function agentDescription(choice: AgentChoice): string {
 
 function choiceOf(entry: SessionModeCatalogEntry): AgentChoice {
   const acpId = entry.clientId ?? acpClientIdOf(entry.id) ?? undefined;
+  let label = entry.label || (acpId ? acpFallbackLabel(acpId) : entry.id);
+  let description = entry.description ?? "";
+  // Older session hosts appended the device to the name. Prefer the known
+  // suffix since both agent and device names can contain a middle dot.
+  if (entry.statusHint === "fleet_acp" && !description && acpId) {
+    const deviceName = fleetDeviceById(fleetAcpDisplayParts(acpId)?.deviceId)?.name;
+    const separator = " · ";
+    const split = deviceName && label.endsWith(separator + deviceName)
+      ? label.length - deviceName.length - separator.length : label.lastIndexOf(separator);
+    if (split > 0) {
+      description = label.slice(split + separator.length);
+      label = label.slice(0, split);
+    }
+  }
   return {
     id: entry.id,
-    label: entry.label || entry.id,
-    description: entry.description ?? "",
+    label,
+    description,
     profile: entry.profile === true,
     switchable: entry.switchable !== false,
     runtimeKind: entry.runtimeKind ?? (acpId ? "acp" : undefined),

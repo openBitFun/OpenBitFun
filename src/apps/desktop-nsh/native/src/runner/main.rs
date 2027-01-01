@@ -138,6 +138,15 @@ mod platform {
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 fn main() -> ExitCode {
+    // The helper is a separate protocol process, including on Windows. It
+    // never waits for a restart, acquires the singleton or initializes NSH.
+    #[cfg(not(target_env = "ohos"))]
+    if let Some(exit) = workspace_stdio_exit(
+        std::env::args_os().skip(1),
+        backend_library::BackendLibrary::serve_workspace_stdio,
+    ) {
+        return exit;
+    }
     #[cfg(windows)]
     windows_instance::wait_for_restart();
     let launch = miniapp_launch::prepare_cli_launch();
@@ -181,6 +190,53 @@ fn main() -> ExitCode {
         backend.shutdown(SHUTDOWN_TIMEOUT_MS);
     }
     exit
+}
+
+fn workspace_stdio_exit(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+    serve: impl FnOnce() -> Result<(), String>,
+) -> Option<ExitCode> {
+    if args.next()?.as_os_str() != "__openbitfun-acp-workspace-mcp" {
+        return None;
+    }
+    if args.next().is_some() {
+        return Some(ExitCode::FAILURE);
+    }
+    Some(match serve() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    })
+}
+
+#[test]
+fn workspace_stdio_requires_the_exact_argument_and_never_falls_through_to_ui() {
+    use std::ffi::OsString;
+
+    let helper = OsString::from("__openbitfun-acp-workspace-mcp");
+    let unexpected = || -> Result<(), String> { panic!("unexpected helper invocation") };
+    assert_eq!(workspace_stdio_exit(std::iter::empty(), unexpected), None);
+    assert_eq!(
+        workspace_stdio_exit(
+            ["--miniapp-launch".into(), helper.clone()].into_iter(),
+            unexpected
+        ),
+        None
+    );
+    assert_eq!(
+        workspace_stdio_exit([helper.clone(), "extra".into()].into_iter(), unexpected),
+        Some(ExitCode::FAILURE)
+    );
+    assert_eq!(
+        workspace_stdio_exit([helper.clone()].into_iter(), || Err("Old backend".into())),
+        Some(ExitCode::FAILURE)
+    );
+    assert_eq!(
+        workspace_stdio_exit([helper].into_iter(), || Ok(())),
+        Some(ExitCode::SUCCESS)
+    );
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]

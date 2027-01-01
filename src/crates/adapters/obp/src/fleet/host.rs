@@ -33,7 +33,7 @@ use futures::StreamExt;
 use openbitfun_link::session::Link;
 use openbitfun_link::{MeshPeer, MeshRoute};
 use openbitfun_product_domains::fleet::*;
-use openbitfun_product_domains::remote_surface::FleetEntity;
+use openbitfun_product_domains::remote_surface::{FleetEntity, PeerHostCapability};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -1383,6 +1383,33 @@ impl FleetHost {
         self.links.call(device_id, command, args).await
     }
 
+    /// The ACP picker and the transport use the same account index and
+    /// negotiated capability. Older ACP hosts only support local clients.
+    pub fn acp_peers(&self) -> Vec<FleetDeviceFacts> {
+        self.index
+            .device_ids()
+            .into_iter()
+            .filter_map(|id| self.index.runtime_peer(&id, PeerHostCapability::FleetAcpV1))
+            .collect()
+    }
+
+    /// Recheck the selected device on every call, including a resumed poll.
+    pub async fn call_acp(&self, device_id: &str, args: Value) -> Result<Value, String> {
+        if self.local_only || device_id == self.device_id {
+            return Err("fleet_acp_unavailable: select an ACP agent on another device".into());
+        }
+        let peer = self
+            .index
+            .runtime_peer(device_id, PeerHostCapability::FleetAcpV1)
+            .ok_or_else(|| {
+                format!("fleet_acp_unavailable: {device_id} is not an ACP peer of this account")
+            })?;
+        if peer.state != FleetDeviceState::Online {
+            return Err(format!("{FLEET_DEVICE_OFFLINE}: {} is offline", peer.name));
+        }
+        self.call_device(device_id, FLEET_ACP, args).await
+    }
+
     /// The device network changed (a device came, left, or moved).
     pub fn presence_changed(&self) {
         self.sync.presence_changed();
@@ -2051,7 +2078,7 @@ impl FleetHost {
         // Legacy turn pushes accepted an empty acknowledgement. A one-shot
         // notification requires positive confirmation from the actual owner.
         let mut resp: BotChannelDeliverResponse =
-            serde_json::from_value(raw).unwrap_or_else(|_| BotChannelDeliverResponse {
+            serde_json::from_value(raw).unwrap_or(BotChannelDeliverResponse {
                 delivered: !notification,
                 owner_device_id: None,
             });

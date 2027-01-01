@@ -1,6 +1,6 @@
 import { Text, View, type JSX, type StyleProp, type TextStyle, type ViewRef, type ViewStyle } from "nsh";
 import { Button as NativeButton, Collapsible, Radio, RadioGroup } from "nsh/base";
-import { focusPaint, Glyph, sizeToken, space, TextLabel, textRecipe, token, useAppearance, type GlyphArtwork } from "./appearance";
+import { focusPaint, Glyph, shapeStyle, sizeToken, space, surfacePaint, TextLabel, textRecipe, token, useAppearance, type GlyphArtwork } from "./appearance";
 import { MOTION_SPRING, pressTransition } from "./motion";
 
 export interface RadioOption<T extends string> {
@@ -28,7 +28,7 @@ export function RadioOptions<T extends string>(props: {
             accessibilityLabel={item().label} onChange={() => props.onChange(item().value)}
             focusVisibleStyle={{ outlineWidth: 2, outlineColor: token("color.focus.ring"), outlineOffset: 2 }}
             checkedStyle={props.selectedStyle ?? { backgroundColor: token("color.selection.surface") }}
-            style={[{ borderRadius: 8, cursor: "pointer" }, props.itemStyle]}>
+            style={[{ borderRadius: sizeToken("radius.md"), cursor: "pointer", ...shapeStyle("control", props.itemStyle) }, props.itemStyle]}>
             {props.children(item)}
           </Radio>
         )}
@@ -147,9 +147,12 @@ export function OptionRow(props: { label: string; selected: boolean; onPress: ()
   return (
     <NativeButton role="option" accessibilityLabel={props.label} selected={props.selected} onPress={props.onPress} disabled={props.disabled}
       focusVisibleStyle={{ outlineColor: token("color.focus.ring"), outlineWidth: 2, outlineOffset: -2 }}
-      hoverStyle={{ backgroundColor: token("color.action.quiet.hover") }}
-      selectedStyle={{ backgroundColor: token("color.selection.surface") }}
-      style={[{ backgroundColor: token("color.surface.panel"), alignSelf: "stretch", cursor: "pointer" }, props.style]}>
+      hoverStyle={{ backgroundColor: token("color.action.quiet.hover"),
+        ...surfacePaint("pickerItem", { selected: props.selected, hovered: true, disabled: props.disabled }).style }}
+      selectedStyle={{ backgroundColor: token("color.selection.surface"),
+        ...surfacePaint("pickerItem", { selected: true, disabled: props.disabled }).style }}
+      style={[{ backgroundColor: token("color.surface.panel"), alignSelf: "stretch", cursor: "pointer" }, props.style,
+        surfacePaint("pickerItem", { selected: props.selected, disabled: props.disabled }).style]}>
       {props.children}
     </NativeButton>
   );
@@ -168,8 +171,9 @@ export function SearchResultRow(props: {
   viewRef?: (view: ViewRef | null) => void;
 }) {
   const selection = () => props.selectionColor ?? token("color.action.neutral.surfaceHover");
+  const paint = () => surfacePaint("pickerItem", { selected: props.selected });
   const stacked = () => props.stacked && Boolean(props.description);
-  const title = () => <Text style={{ ...textRecipe("type.body.md"), color: token("color.content.primary"),
+  const title = () => <Text style={{ ...textRecipe("type.body.md"), color: paint().ink ?? token("color.content.primary"),
     flexShrink: 0, maxWidth: stacked() || !props.description ? "100%" : "62%", numberOfLines: 1,
     textOverflow: "ellipsis" }}>{props.label}</Text>;
   return <View ref={node => props.viewRef?.(node)} role="option" testID={props.testID} accessibilityLabel={props.label}
@@ -181,16 +185,16 @@ export function SearchResultRow(props: {
     style={{ flexDirection: "row", alignItems: stacked() ? "flex-start" : "center", gap: space(3),
       minWidth: 0, minHeight: sizeToken("control.height.md"), paddingHorizontal: space(3), paddingVertical: space(2),
       borderRadius: sizeToken("radius.md"), borderCurve: "continuous", backgroundColor: props.selected ? selection() : "transparent",
-      cursor: "pointer", ...pressTransition() }}>
+      cursor: "pointer", ...pressTransition(), ...paint().style }}>
     <View style={{ width: space(4), height: useAppearance().scaleText?.(space(5)) ?? space(5), flexShrink: 0,
       alignItems: "center", justifyContent: "center" }}>
-      <Glyph paths={props.icon} size={space(4) - 1} tone={props.selected ? "default" : "muted"} />
+      <Glyph paths={props.icon} size={space(4) - 1} tone={props.selected ? "default" : "muted"} color={paint().ink} />
     </View>
     <View style={{ flex: 1, minWidth: 0, flexDirection: stacked() ? "column" : "row",
       alignItems: stacked() ? "stretch" : "baseline", gap: stacked() ? sizeToken("border.width.default") * 2 : space(2) }}>
       {title()}
       <If when={props.description}>{description => <Text
-        style={{ ...textRecipe("type.label.sm", "type.body.md.lineHeight"), color: token("color.content.muted"),
+        style={{ ...textRecipe("type.label.sm", "type.body.md.lineHeight"), color: paint().ink ?? token("color.content.muted"),
           flex: stacked() ? undefined : 1, minWidth: 0, numberOfLines: stacked() ? 2 : 1, textOverflow: "ellipsis" }}>
         {description()}
       </Text>}</If>
@@ -218,6 +222,7 @@ export function StatusPill(props: {
 }) {
   const tone = () => props.tone ?? "neutral";
   const badge = () => props.appearance === "badge";
+  const paint = () => surfacePaint("badge", { danger: tone() === "danger" });
   const chrome = () => props.surface === "chrome";
   const bordered = () => props.bordered ?? (badge() && tone() !== "neutral" && (tone() !== "accent" || !chrome()));
   const fontSize = () => {
@@ -241,13 +246,13 @@ export function StatusPill(props: {
     <View accessibilityLabel={props.accessibilityLabel} accessibilityLiveRegion={props.live ? "polite" : undefined} style={[{
       flexDirection: "row", alignItems: "center", justifyContent: "center", flexShrink: 0, maxWidth: "100%",
       alignSelf: badge() ? undefined : "flex-start", gap: pill("gap"), borderCurve: "continuous",
-      borderRadius: props.shape === "rounded" ? sizeToken(props.compact ? "radius.xs" : "radius.sm") : pill("radius"),
+      borderRadius: props.shape === "pill" ? sizeToken("radius.pill") : props.compact ? sizeToken("radius.xs") : pill("radius"),
       paddingHorizontal: badge() ? (props.compact ? space(1) + 1 : space(2) - 1) : pill("paddingInline") - (props.compact ? 1 : 0),
       paddingVertical: pill("paddingBlock") - (props.compact ? 1 : 0),
       borderWidth: bordered() ? sizeToken("border.width.default") : 0,
       borderColor: bordered() ? color("border") : undefined,
       backgroundColor: color("surface"),
-    }, props.style]}>
+    }, props.style, paint().style]}>
       <If when={props.leading != null}>
         <View style={{ flexShrink: 0, width: pill("iconSize"), height: pill("iconSize"), alignItems: "center", justifyContent: "center" }}>
           {props.leading}
@@ -256,7 +261,7 @@ export function StatusPill(props: {
       <TextLabel size={fontSize()} lineHeight={fontSize() * sizeToken("type.statusPill.lineHeight")}
         weight={String(sizeToken("type.meta.fontWeight")) as TextStyle["fontWeight"]}
         style={[{ color: color("content"), flexShrink: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis",
-          letterSpacing: fontSize() * sizeToken("type.meta.letterSpacing") }, props.labelStyle]}>
+          letterSpacing: fontSize() * sizeToken("type.meta.letterSpacing") }, props.labelStyle, paint().ink ? { color: paint().ink } : undefined]}>
         {props.label}
       </TextLabel>
     </View>

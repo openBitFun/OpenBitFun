@@ -1472,9 +1472,10 @@ async fn query_passes_output_schema_to_runtime_and_returns_parsed_json() {
 
     let accepted = output.recv().await.unwrap();
     assert_eq!(accepted["result"]["accepted"], true);
-    let submitted = owner.dialog_requests.lock().unwrap();
-    assert_eq!(submitted.last().unwrap().output_schema, Some(schema));
-    drop(submitted);
+    {
+        let submitted = owner.dialog_requests.lock().unwrap();
+        assert_eq!(submitted.last().unwrap().output_schema, Some(schema));
+    }
 
     assert_eq!(output.recv().await.unwrap()["method"], "query/event");
     let result = output.recv().await.unwrap();
@@ -3712,8 +3713,8 @@ async fn stalled_user_permission_response_is_bounded_and_cancels_the_exact_turn(
             } else if value["id"] == "stalled-permission-response" {
                 response = Some(value);
             }
-            if result.is_some() && response.is_some() {
-                break (result.unwrap(), response.unwrap());
+            if let (Some(result), Some(response)) = (&result, &response) {
+                break (result.clone(), response.clone());
             }
         }
     })

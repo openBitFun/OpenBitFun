@@ -9,7 +9,7 @@ import { readRendererAsset, resolveBrowserAsset } from "./documentRendererAssets
 import { Spinner } from "./motion";
 import { DropdownMenu, type DropdownMenuItem } from "./overlays";
 import { Button, EmptyStateCard, IconButton, InputBox } from "./primitives";
-import { Toolbar, ToolbarSeparator } from "./Toolbar";
+import { Toolbar, ToolbarSeparator, toolbarTextStyle } from "./Toolbar";
 
 const PDF_CHUNK = 128 * 1024;
 const zoomPresets = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
@@ -305,7 +305,7 @@ export function PdfDocumentViewer(props: {
 
   return <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
     <Toolbar size="sm"
-      leading={<Text style={{ ...textStyle("caption", { color: palette().text }),
+      leading={<Text style={{ ...toolbarTextStyle("caption", { color: palette().text }),
         numberOfLines: 1, textOverflow: "ellipsis-middle", fontWeight: uiFontWeight("600"), flexShrink: 1 }}>{props.name}</Text>}
       trailing={<>
         <IconButton icon="chevron-left" size="xs" tooltip={tr("doc.pdfPreviousPage")}
@@ -314,7 +314,7 @@ export function PdfDocumentViewer(props: {
           <InputBox value={pageDraft() ?? String(page())} onChange={pageDraft.set} size="sm" content="number"
             disabled={!ready()} accessibilityLabel="file-pdf-page" onSubmit={jump} />
         </View>
-        <Text accessibilityLabel="file-pdf-count" style={textStyle("caption", { color: palette().textMuted, tabular: true })}>
+        <Text accessibilityLabel="file-pdf-count" style={toolbarTextStyle("caption", { color: palette().textMuted, tabular: true })}>
           {count() ? `/ ${formatCount(count())}` : ""}
         </Text>
         <IconButton icon="chevron-right" size="xs" tooltip={tr("doc.pdfNextPage")}

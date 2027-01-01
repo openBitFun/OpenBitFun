@@ -343,16 +343,16 @@ async fn legacy_reopens_skip_unchanged_index_writes_but_still_detect_native_edit
         "codex",
         "source-1",
     );
-    let mut native = convert_document(
-        &id,
-        &workspace,
-        &workspace,
-        "primary",
-        "Old import",
-        &original,
-        true,
-        true,
-    )
+    let mut native = convert_document(ConvertDocumentParams {
+        session_id: &id,
+        workspace: &workspace,
+        project: &workspace,
+        agent_id: "primary",
+        session_name: "Old import",
+        document: &original,
+        include_tool_history: true,
+        include_thinking: true,
+    })
     .unwrap();
     let store = OfflineSessionImportStore::new(&root);
     store.write_bundle_atomic(&native).await.unwrap();

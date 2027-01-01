@@ -142,7 +142,7 @@ impl DialogScheduler {
             }
             SessionCommandId::Prune => {
                 let keep = crate::agentic::session_policy::prune_turn_count(arg)
-                    .map_err(|error| OpenBitFunError::validation(error))?;
+                    .map_err(OpenBitFunError::validation)?;
                 self.prune_session(session_id, keep)
                     .await
                     .map(|prune| SessionCommandOutcome::Pruned { prune })

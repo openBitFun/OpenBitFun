@@ -57,6 +57,13 @@ export function unnamedHostInline(): string {
   return tr(isDesktopLocalShell() ? "cards.thisDevice" : "device.connectedDeviceInline");
 }
 
+/** Name the runtime whose directories are being shown to another client. */
+export function deviceSubtitle(deviceId: string): string | undefined {
+  if (isDeviceOnThisMachine(deviceId)) return undefined;
+  const device = fleetActive() ? fleetDeviceById(deviceId)?.name : undefined;
+  return tr("ssh.deviceWorkspaceSubtitle", { device: device || tr("device.connectedDeviceInline") });
+}
+
 /** Stable device-scope prefix for per-device store caches and watch keys. */
 export function currentDeviceScopeKey(): string {
   return deviceContext() || "local";

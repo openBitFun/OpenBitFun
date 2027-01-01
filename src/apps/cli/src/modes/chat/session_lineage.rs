@@ -190,7 +190,7 @@ impl ChatMode {
                 .map_err(LineageInspectionTaskError::Runtime)
         });
         self.pending_lineage_operation = Some(PendingLineageOperation::Inspect {
-            entry,
+            entry: Box::new(entry),
             refresh: false,
             event_generation,
             handle,
@@ -273,7 +273,7 @@ impl ChatMode {
             }
         });
         self.pending_lineage_operation = Some(PendingLineageOperation::Inspect {
-            entry,
+            entry: Box::new(entry),
             refresh: true,
             event_generation: self.lineage_event_generation(&selected_session_id),
             handle,
@@ -337,14 +337,14 @@ impl ChatMode {
                 handle,
             } => match tokio::task::block_in_place(|| rt_handle.block_on(handle)) {
                 Ok(Ok(inspection)) => self.apply_lineage_inspection(
-                    entry,
+                    *entry,
                     inspection,
                     refresh,
                     event_generation,
                     chat_view,
                 ),
                 Ok(Err(error)) => self.apply_lineage_inspection_error(
-                    entry,
+                    *entry,
                     refresh,
                     event_generation,
                     error,

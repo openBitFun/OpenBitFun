@@ -8,6 +8,7 @@ import { compactLayout, layout, palette, radii, space, textStyle, uiFontWeight }
 import { Icon } from "./icons";
 import { MOTION_DURATION, pressTransition, tactileActiveStyle } from "./motion";
 import { focusRingStyle } from "./primitives";
+import { toolRowStyle } from "./skinStyle";
 
 /** Below this laid-out scene width a workbench scene stacks its panes. */
 export const WORKBENCH_STACK_WIDTH = 600;
@@ -21,7 +22,8 @@ export function toolBarStyle(): ViewStyle {
     flexDirection: "row", alignItems: "center", flexShrink: 0, minWidth: 0,
     minHeight: compactLayout() ? layout.touchTarget : layout.topBarHeight,
     paddingHorizontal: space.sm, paddingVertical: compactLayout() ? 0 : space.xs, gap: space.xs,
-    backgroundColor: palette().canvas, borderBottomWidth: 0,
+    // Override Toolbar's raised default. Explicit toolbar paint still takes precedence.
+    backgroundColor: "transparent", borderBottomWidth: 0,
   };
 }
 
@@ -34,6 +36,7 @@ export function documentTabStyle(active: boolean): ViewStyle {
     borderRadius: radii.md, borderCurve: "continuous",
     backgroundColor: active && !compactLayout() ? palette().panelHover : "transparent",
     userSelect: "none",
+    ...(!compactLayout() && toolRowStyle(active)),
   };
 }
 
@@ -44,6 +47,7 @@ export function DocumentTabSurface(props: { active: boolean; testID: string }) {
       position: "absolute", left: 0, right: space.xs, pointerEvents: "none",
       top: (layout.touchTarget - layout.phoneTabHeight) / 2, height: layout.phoneTabHeight,
       borderRadius: radii.md, borderCurve: "continuous", backgroundColor: palette().panelHover,
+      ...toolRowStyle(props.active),
     }} />
   </If>;
 }
@@ -57,6 +61,8 @@ export interface SceneWidth {
   height: () => number;
   /** True when the scene is narrower than 600 pt (phones, narrow windows, narrow side aux pane). */
   stacked: () => boolean;
+  /** Too little height for toolbars, a fixed editor and touch-sized list rows. */
+  short: () => boolean;
 }
 
 /**
@@ -83,6 +89,7 @@ export function createSceneWidth(): SceneWidth {
     width: () => width(),
     height: () => height(),
     stacked: () => stacked(),
+    short: () => compactLayout() && height() > 0 && height() < WORKBENCH_TOUCH_MIN * 9,
   };
 }
 

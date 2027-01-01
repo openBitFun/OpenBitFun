@@ -247,7 +247,7 @@ pub async fn ping_service() -> Result<ServiceResponse, String> {
 pub async fn ensure_installed(_username: &str) -> Result<(), String> {
     let _install_guard = WINDOWS_INSTALL_LOCK.lock().await;
     let ready = |r: ServiceResponse| r.supports_desktop() && r.follows_session;
-    if ping_service().await.is_ok_and(ready) && !desktop::host_outdated() {
+    if ping_service().await.is_ok_and(ready) && !desktop::package_outdated() {
         return Ok(());
     }
     // The UAC prompt approves this account for the LocalSystem desktop host.
@@ -409,7 +409,7 @@ fn run_elevated_install(service_exe: &Path, account: &str, log_path: &Path) -> R
 }
 
 // ---------------------------------------------------------------------------
-// Service executable CLI (`--install`, `--service`, `--revoke`, `--remove`)
+// Service executable CLI
 // ---------------------------------------------------------------------------
 
 pub fn run_cli(args: &[String]) -> Result<(), String> {
@@ -436,6 +436,18 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     let mode = args.first().map(String::as_str).unwrap_or("--service");
     let res = match mode {
         "--install" => install_windows_service(account),
+        // Only prompt during a per-user upgrade if this account already opted in.
+        "--host-update-needed" if args.len() == 1 => {
+            if desktop::current_user_sid()
+                .is_some_and(|sid| super::access::is_authorized(&installed_service_dir(), &sid))
+                && pending_update()?.is_some()
+            {
+                Ok(())
+            } else {
+                Err("no remote desktop host update needed".into())
+            }
+        }
+        "--update-host-if-needed" if args.len() == 1 => update_installed_host(),
         // A per-user uninstall withdraws that user. It needs no administrator.
         "--revoke" => tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -454,6 +466,63 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
         }
     }
     res
+}
+
+struct ServiceUpdate {
+    host: bool,
+    service: Option<PathBuf>,
+}
+
+/// Recheck both protected files after elevation. Never authorize, create,
+/// start or stop a service from the desktop upgrade path.
+fn pending_update() -> Result<Option<ServiceUpdate>, String> {
+    let target = installed_service_exe();
+    if !is_running()
+        || !target.is_file()
+        || !desktop::installed_host().is_file()
+        || !super::access::has_authorizations(&installed_service_dir())
+    {
+        return Ok(None);
+    }
+    let source = std::env::current_exe().map_err(|e| e.to_string())?;
+    let service = !desktop::same_contents(&source, &target)
+        .map_err(|e| format!("could not compare remote desktop services: {e}"))?;
+    let host = desktop::host_outdated();
+    Ok((host || service).then_some(ServiceUpdate {
+        host,
+        service: service.then_some(source),
+    }))
+}
+
+/// Setup runs this from its own elevated extraction. The running service
+/// and active sessions keep their mapped images until their next start.
+fn update_installed_host() -> Result<(), String> {
+    if !is_process_elevated() {
+        return Err("updating the protected remote desktop host requires an administrator".into());
+    }
+    if let Some(update) = pending_update()? {
+        if update.host {
+            desktop::install_host(&installed_service_dir())?;
+        }
+        if let Some(source) = update.service {
+            replace_service_exe(&source, &installed_service_exe())?;
+        }
+    }
+    Ok(())
+}
+
+fn replace_service_exe(source: &Path, target: &Path) -> Result<(), String> {
+    super::replace_service_binary_staged(
+        source,
+        target,
+        SERVICE_BINARY_BASENAME,
+        20,
+        Duration::from_millis(150),
+        apply_service_exe_acl,
+        |from, to| std::fs::rename(from, to),
+        schedule_delete_on_reboot,
+    )?;
+    apply_service_exe_acl(target)
 }
 
 fn install_windows_service(account: Option<&str>) -> Result<(), String> {
@@ -497,18 +566,7 @@ fn install_windows_service(account: Option<&str>) -> Result<(), String> {
     if super::same_executable_path(&current_exe, &target_exe) {
         apply_service_exe_acl(&target_exe)?;
     } else {
-        super::replace_service_binary_staged(
-            &current_exe,
-            &target_exe,
-            SERVICE_BINARY_BASENAME,
-            20,
-            Duration::from_millis(150),
-            apply_service_exe_acl,
-            |from, to| std::fs::rename(from, to),
-            schedule_delete_on_reboot,
-        )?;
-        // Re-apply explicit ACL on the final target path to ensure consistent ownership/ACEs.
-        apply_service_exe_acl(&target_exe)?;
+        replace_service_exe(&current_exe, &target_exe)?;
     }
     desktop::install_host(&target_dir)?;
     if let Some(sid) = account {

@@ -149,7 +149,65 @@ await app.storage.set('myKey', { foo: 'bar' });
 const value = await app.storage.get('myKey'); // { foo: 'bar' }
 ```
 
-### `app.agent.*` — 小应用自有 Agent 会话
+### `app.chat.*` — OpenBitFun 2.0 普通会话协同（推荐）
+
+需声明 `permissions.agent.enabled = true`（或 `permissions.host.chat_composer = true`）。
+在 OpenBitFun 2.0 中，Agentic MiniApp 直接与宿主可见的**普通会话**协同（独立场景使用独立悬浮伴生会话窗，停靠在会话右侧栏 `auxPane` 时直接关联当前正在打开的会话），不再需要隐藏 `miniapp-agent:*` 会话或伪造占位 `sessionId`：
+
+```javascript
+// 1. 打开或切换主题时绑定当前 scope 与持久化的普通 sessionId（不会为空白主题制造垃圾会话）
+const bound = await app.chat.bind({
+  scopeId: state.topicId,
+  sessionId: state.savedSessionId || undefined,
+  workspaceSubdir: 'decks/project-1',
+  title: 'PPT Live',
+  composer: { placeholder: '描述你想生成的演示稿...' },
+  welcome: {
+    title: 'PPT Live',
+    description: '在悬浮会话窗中描述需求',
+    suggestions: [{ label: '10 页战略方案', prompt: '生成一份 10 页战略方案 PPT' }],
+  },
+});
+// bound.status: 'found' | 'unbound' | 'missing'
+// 'missing' 表示历史会话已删除或属于 1.x 旧隐藏会话：保留当前画布/主题数据，下次发消息时懒创建新普通会话。
+
+// 2. 监听懒创建的新会话绑定与从会话反向跳转回对应主题
+app.chat.onSessionBound(({ scopeId, sessionId }) => {
+  if (!scopeId || scopeId === state.topicId) saveTopicSessionId(sessionId);
+});
+app.chat.onOpenScope(({ scopeId }) => restoreTopicByScopeId(scopeId));
+
+// 3. 接收用户输入并由宿主后端直接向普通会话提交回合
+app.chat.onUserMessage((payload) => {
+  return app.chat.submitTurn({
+    prompt: buildInternalPrompt(payload.text),
+    displayText: payload.displayText || payload.text,
+    sessionId: payload.sessionId || state.savedSessionId || undefined,
+    scopeId: state.topicId,
+    workspaceSubdir: 'decks/project-1',
+    title: 'PPT Live',
+    imageContexts: payload.imageContexts,
+    chatRequestId: payload.requestId,
+  });
+});
+
+// 4. 停止回合与断线/重载兜底文本查询
+await app.chat.cancelTurn(sessionId, turnId);
+const { text, terminalStatus } = await app.chat.getTurnText(sessionId, turnId);
+```
+
+核心方法说明：
+- `app.chat.bind(opts)`：幂等注册当前 MiniApp 的 `scopeId`、可选 `sessionId`、`workspaceSubdir`、`title`、`composer` 与 `welcome`；后端通过 `chat.resolveSession` 校验会话并返回 `{ status: 'found' | 'unbound' | 'missing', sessionId, workspaceId, workspacePath, isRemoteWorkspace, hostMode }`，不会因历史会话缺失而抛错阻断界面。
+- `app.chat.unbind()`：主动解除绑定（视图卸载时自动清理）。
+- `app.chat.resolveSession({ sessionId?, scopeId?, workspaceId? })`：只读解析普通会话（支持通过 `sessionId` 或持久化 `customMetadata.miniappBinding` 反查）。
+- `app.chat.createSession({ scopeId?, title?, workspaceSubdir?, displayText?, workspaceId? })`：在本地主助手（或指定本地）工作区创建可见的 `Standard` 普通会话并持久化 `miniappBinding`。
+- `app.chat.submitTurn(opts)`：直接由 Rust 后端落盘按回合隔离的 `contextFiles`、**先注册事件追踪再提交回合**，把该回合及子 Agent 的 `agent:event` 推送回 MiniApp；本地 MiniApp 不会向远端 SSH/Docker 工作区静默透传本地路径，而是明确返回不支持提示。
+- `app.chat.cancelTurn(sessionId, turnId?)`：真实停止/中断进行中的普通会话回合。
+- `app.chat.getTurnText(sessionId, turnId)`：读取回合最终助手文本及 `terminalStatus`（`'completed' | 'failed' | 'cancelled' | 'interrupted' | null`）。
+- `app.chat.open(opts?) / toggle(opts?) / close()`：控制独立悬浮伴生会话窗（独立于账号菜单的 Compact 精简模式，不会隐藏主窗口或改动主窗口工作区/会话）；侧栏停靠模式下自动聚焦宿主普通会话输入框。
+- `app.chat.getHostMode() / onHostModeChange(fn)`：查询或监听 `'standalone' | 'sidebar'` 宿主模式。
+
+### `app.agent.*` — 小应用自有 Agent 会话（1.x / 独立后台回合兼容）
 
 需声明 `permissions.agent.enabled = true`。市场小应用先用 appdata 相对工作区创建会话，再提交 Agent 回合：
 

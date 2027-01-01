@@ -493,9 +493,9 @@ impl ChatMode {
             match action {
                 ModelFormAction::Save(result) => {
                     if result.editing_model_id.is_some() {
-                        self.update_existing_model(result, chat_view, chat_state, rt_handle);
+                        self.update_existing_model(*result, chat_view, chat_state, rt_handle);
                     } else {
-                        self.save_new_model(result, chat_view, chat_state, rt_handle);
+                        self.save_new_model(*result, chat_view, chat_state, rt_handle);
                     }
                 }
                 ModelFormAction::Cancel => {

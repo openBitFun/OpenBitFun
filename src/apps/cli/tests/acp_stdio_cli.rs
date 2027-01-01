@@ -7,6 +7,97 @@ use serde_json::{json, Value};
 use support::{CliTestEnvironment, MockOpenAiServer};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+fn workspace_stdio_command(root: &std::path::Path) -> tokio::process::Command {
+    let mut command = openbitfun_services_core::process_manager::create_tokio_command(env!(
+        "CARGO_BIN_EXE_openbitfun"
+    ));
+    command
+        .arg("__openbitfun-acp-workspace-mcp")
+        .env("OPENBITFUN_USER_ROOT", root)
+        .env("OPENBITFUN_HOME", root)
+        .env_remove("OPENBITFUN_WORKSPACE_MCP_KEY")
+        .env_remove("OPENBITFUN_WORKSPACE_MCP_PORT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    command
+}
+
+#[tokio::test]
+async fn workspace_stdio_fails_without_credentials_before_cli_startup() {
+    let root = tempfile::tempdir().unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        workspace_stdio_command(root.path()).output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap().trim(),
+        "Workspace MCP helper failed."
+    );
+    assert!(root.path().read_dir().unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn workspace_stdio_authenticates_and_relays_only_protocol_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let key = uuid::Uuid::new_v4().to_string();
+    let mut child = workspace_stdio_command(root.path())
+        .env(
+            "OPENBITFUN_WORKSPACE_MCP_PORT",
+            socket.local_addr().unwrap().port().to_string(),
+        )
+        .env("OPENBITFUN_WORKSPACE_MCP_KEY", &key)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (mut peer, _) = socket.accept().await.unwrap();
+        let mut credential = [0u8; 36];
+        peer.read_exact(&mut credential).await.unwrap();
+        assert!(credential.as_slice() == key.as_bytes());
+        peer.write_all(&[1]).await.unwrap();
+        let request = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n";
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(request)
+            .await
+            .unwrap();
+        let mut received = vec![0; request.len()];
+        peer.read_exact(&mut received).await.unwrap();
+        assert_eq!(received.as_slice(), request);
+        let response = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n";
+        peer.write_all(response).await.unwrap();
+        let mut reply = vec![0; response.len()];
+        child
+            .stdout
+            .as_mut()
+            .unwrap()
+            .read_exact(&mut reply)
+            .await
+            .unwrap();
+        assert_eq!(reply.as_slice(), response);
+        drop(child.stdin.take());
+        drop(peer);
+        let output = child.wait_with_output().await.unwrap();
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(output.stderr.is_empty());
+    })
+    .await
+    .expect("workspace MCP helper timed out");
+    assert!(root.path().read_dir().unwrap().next().is_none());
+}
+
 struct AcpProcess {
     child: tokio::process::Child,
     stdin: Option<tokio::process::ChildStdin>,

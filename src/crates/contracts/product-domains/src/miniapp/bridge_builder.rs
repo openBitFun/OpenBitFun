@@ -80,11 +80,11 @@ pub fn build_bridge_script(
     return execution;
   }};
 
-  // Existing MiniApps often forward only text. While their onUserMessage
-  // Promise is alive, inherit its attachments on the first accepted turn in
-  // that session. Never guess between concurrent messages; explicit request
-  // ids or imageContexts let apps with parallel work select their own input.
-  const _runAgent = async (prompt, opts = {{}}) => {{
+  // Resolve the active chat:userMessage context (if any) so `agent.run` and
+  // `chat.submitTurn` / `chat.sendMessage` inherit inline image attachments on
+  // the first turn and pass `chatRequestId` so the host settles its short
+  // submit handoff immediately without waiting for long-running post-processing.
+  const _resolveChatMessageInput = (opts = {{}}) => {{
     let input;
     if (opts.chatRequestId !== undefined) {{
       input = _chatUserMessageInputs.get(opts.chatRequestId);
@@ -101,13 +101,27 @@ pub fn build_bridge_script(
     const images = opts.imageContexts === undefined && input
       && (!opts.sessionId || !input.sessions.has(opts.sessionId))
       ? input.payload.imageContexts : undefined;
+    return {{ input, images }};
+  }};
+
+  const _runAgent = async (prompt, opts = {{}}) => {{
+    const {{ input, images }} = _resolveChatMessageInput(opts);
     const result = await _rpc('agent.run', {{
       prompt, ...opts,
       ...(input ? {{ chatRequestId: input.requestId }} : {{}}),
       ...(images?.length ? {{ imageContexts: images }} : {{}}),
     }});
-    // Explicit attachments (including []) also settle this message's choice
-    // for the session; a later implicit follow-up must not re-attach them.
+    if (input && result?.sessionId) input.sessions.add(result.sessionId);
+    return result;
+  }};
+
+  const _submitChatTurn = async (method, opts = {{}}) => {{
+    const {{ input, images }} = _resolveChatMessageInput(opts);
+    const result = await _rpc(method, {{
+      ...opts,
+      ...(input ? {{ chatRequestId: input.requestId }} : {{}}),
+      ...(images?.length ? {{ imageContexts: images }} : {{}}),
+    }});
     if (input && result?.sessionId) input.sessions.add(result.sessionId);
     return result;
   }};
@@ -375,25 +389,40 @@ pub fn build_bridge_script(
     // it cannot replace or resize ChatInput or inject arbitrary host markup.
     // Requires manifest permissions.agent.enabled = true; enforced host-side.
     chat: {{
+      // 2.0 unified normal-session collaboration API:
+      // - `bind(opts)` registers the MiniApp's active scope/topic, optional
+      //   persisted normal `sessionId`, composer placeholder, and welcome card.
+      // - `resolveSession(opts)` checks whether a persisted normal session
+      //   still exists without creating blank sessions or throwing on missing IDs.
+      // - `createSession(opts)` creates a visible normal session persisted with
+      //   `miniappBinding` metadata.
+      // - `submitTurn(opts)` submits a turn directly on the host backend into a
+      //   normal session, routing turn-scoped `agent:event` updates back here.
+      // - `cancelTurn` / `getTurnText` provide real stop & text fallback.
+      bind:             (opts) => _rpc('chat.bind', opts || {{}}),
+      unbind:           () => _rpc('chat.unbind', {{}}),
+      resolveSession:   (opts) => _rpc('chat.resolveSession', opts || {{}}),
+      createSession:    (opts) => _rpc('chat.createSession', opts || {{}}),
+      submitTurn:       (opts) => _submitChatTurn('chat.submitTurn', opts || {{}}),
+      cancelTurn:       (sessionId, turnId) => _rpc('chat.cancelTurn', {{ sessionId, ...(turnId ? {{ turnId }} : {{}}) }}),
+      getTurnText:      (sessionId, turnId) => _rpc('chat.getTurnText', {{ sessionId, turnId }}),
+      // Legacy / compatibility composer claim & floating surface controls.
       claimComposer:    (opts) => _rpc('chat.claimComposer', opts || {{}}),
       releaseComposer:  () => _rpc('chat.releaseComposer', {{}}),
       clearSession:     () => _rpc('chat.clearSession', {{}}),
       focusSession:     (sessionId) => _rpc('chat.focusSession', {{ sessionId }}),
-      // Opens the bubble and prefills its composer without sending, so the
-      // MiniApp can offer example prompts the user still edits and submits.
       setComposerDraft: (text) => _rpc('chat.setComposerDraft', {{ text }}),
-      // 2.0 normal-session chat bridge: opens/toggles the narrow floating
-      // compact session (standalone) or focuses the adjacent normal session
-      // (sidebar), and submits turns into the active normal session.
       open:             (opts) => _rpc('chat.open', opts || {{}}),
       toggle:           (opts) => _rpc('chat.toggle', opts || {{}}),
       close:            () => _rpc('chat.close', {{}}),
-      sendMessage:      (opts) => _rpc('chat.sendMessage', opts || {{}}),
+      sendMessage:      (opts) => _submitChatTurn('chat.sendMessage', opts || {{}}),
       getHostMode:      () => _chatHostMode,
       onHostModeChange: (fn) => app.on('chat:hostModeChange', fn),
       offHostModeChange:(fn) => app.off('chat:hostModeChange', fn),
-      // Returning a Promise from the callback keeps realtime voice attached
-      // until MiniApp post-processing and any Agent retries have completed.
+      onSessionBound:   (fn) => app.on('chat:sessionBound', fn),
+      offSessionBound:  (fn) => app.off('chat:sessionBound', fn),
+      onOpenScope:      (fn) => app.on('chat:openScope', fn),
+      offOpenScope:     (fn) => app.off('chat:openScope', fn),
       onUserMessage:    (fn) => app.on('chat:userMessage', fn),
       offUserMessage:   (fn) => app.off('chat:userMessage', fn),
     }},

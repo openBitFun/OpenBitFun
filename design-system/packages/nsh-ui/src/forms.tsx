@@ -1,7 +1,7 @@
 import { Scroll, signal, View, type JSX, type StyleProp, type ViewRef, type ViewStyle } from "nsh";
 import { Button as NativeButton, Checkbox as NativeCheckbox, Combobox as NativeCombobox,
   NumberInput as NativeNumberInput, Radio as NativeRadio, type SelectItem } from "nsh/base";
-import { focusPaint, Glyph, sizeToken, space, TextLabel, token, useAppearance } from "./appearance";
+import { focusPaint, Glyph, shapeStyle, sizeToken, space, surfacePaint, TextLabel, token, useAppearance } from "./appearance";
 import { Button, Field } from "./controls";
 import { KeyHint, OptionRow } from "./selection";
 import { Spinner } from "./spinner";
@@ -168,14 +168,15 @@ function ChoicePopup(props: ChoicePopupProps & {
   const overflow = () => selected().length - shown().length;
   const line = () => sizeToken(`control.height.${props.size ?? "md"}`);
   const border = () => token(props.invalid ? "color.status.danger.border" : "color.field.border");
+  const field = () => surfacePaint("field", { disabled: props.disabled, danger: props.invalid });
   return <NativeCombobox accessibilityLabel={props.label} testID={props.testID} inputTestID={props.testID && `${props.testID}-query`}
     items={items()} value={[...props.value]} multiple={props.multiple} placeholder={props.placeholder}
     open={props.open} defaultOpen={props.defaultOpen} onOpenChange={event => props.onOpenChange?.(event.open)}
     query={query()} onQueryChange={event => query.set(event.query)} onChange={event => props.onValuesChange(event.value)}
     accessibilityState={{ invalid: props.invalid, busy: props.loading }} disabled={props.disabled}
     cleanable={Boolean(props.clearable && props.clearLabel)} clearButtonAccessibilityLabel={props.clearLabel}
-    clearButton={<Glyph paths="xmark" size={14} tone="muted" />}
-    triggerButton={props.showIndicator === false ? undefined : <Glyph paths="chevron-down" size={14} tone="secondary" />}
+    clearButton={<Glyph paths="xmark" size={14} tone="muted" color={field().ink} />}
+    triggerButton={props.showIndicator === false ? undefined : <Glyph paths="chevron-down" size={14} tone="secondary" color={field().ink} />}
     prefix={<>
       {props.valuePrefix}
       <If when={props.multiple}>
@@ -190,16 +191,17 @@ function ChoicePopup(props: ChoicePopupProps & {
       borderRadius: sizeToken(props.variant === "pill" ? "radius.pill" : "radius.base"),
       borderColor: props.bordered === false || props.bordered === "hover" ? "transparent" : border(),
       backgroundColor: token("color.field.background"),
-    }, props.style]} hoverStyle={props.bordered === "hover" ? { borderColor: border() } : undefined}
+    }, props.style, field().style]} hoverStyle={props.bordered === "hover" ? { borderColor: border() } : undefined}
     focusWithinStyle={{ borderColor: token("color.field.borderFocus") }}
-    inputStyle={{ minHeight: line() - 2, color: token("color.content.primary"),
+    inputStyle={{ minHeight: line() - 2, color: field().ink ?? token("color.content.primary"),
       placeholderColor: token("color.field.placeholder"), fontSize: sizeToken("type.label.md.fontSize"), fontFamily: useAppearance().fontFamily }}
-    popupStyle={{ ...overlayFrameStyle("menu"), width: typeof props.popupWidth === "number" ? props.popupWidth : undefined,
+    popupStyle={{ ...overlayFrameStyle("picker"), width: typeof props.popupWidth === "number" ? props.popupWidth : undefined,
       minWidth: props.popupWidth === "content" ? sizeToken("overlay.menu.minInlineSize") : undefined,
       padding: sizeToken("overlay.menu.surfacePadding") }}
     listStyle={{ gap: sizeToken("overlay.menu.rowGap"), maxHeight: sizeToken("overlay.menu.maxBlockSize") }}
     itemStyle={{ minHeight: sizeToken("overlay.menu.itemHeight"), paddingHorizontal: sizeToken("overlay.menu.itemPaddingInline"),
-      borderRadius: sizeToken("overlay.menu.itemRadius"), color: token("color.content.primary"), fontSize: sizeToken("type.label.md.fontSize") }}
+      borderRadius: sizeToken("overlay.menu.itemRadius"), color: surfacePaint("pickerItem").ink ?? token("color.content.primary"),
+      fontSize: sizeToken("type.label.md.fontSize"), ...surfacePaint("pickerItem").style }}
     empty={<If when={props.loading} else={props.emptyContent}><Spinner size={16} /></If>}
     footer={<View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(1) }}>
       <If when={props.multiple && props.selectAllLabel && props.options.some(option => !option.disabled)}>
@@ -252,6 +254,9 @@ export function Listbox(props: {
   let list: ViewRef | null | undefined;
   const focusEntry = () => enabled().find(option => option.value === focused())?.value
     ?? enabled().find(option => props.value.includes(option.value))?.value ?? enabled()[0]?.value;
+  const hovered = signal("");
+  const paint = (option: Choice, over = hovered() === option.value || (keyboardFocus() && focusEntry() === option.value)) =>
+    surfacePaint("pickerItem", { selected: props.value.includes(option.value), disabled: props.disabled || option.disabled, hovered: over });
   const moveTo = (option: Choice) => {
     focused.set(option.value);
     const view = refs.get(option.value);
@@ -269,7 +274,8 @@ export function Listbox(props: {
     onPress={() => list?.focus()}
     onFocus={() => { activeRef.set(refs.get(focusEntry() ?? "") ?? null); keyboardFocus.set(true); }}
     onBlur={() => keyboardFocus.set(false)} focusVisibleStyle={focusPaint(-2)}
-    style={[{ minHeight: 0, minWidth: 0, height: height() }, props.style]} captureKeys={["ArrowDown", "ArrowUp", "Home", "End", "Enter", "Space"]}
+    style={[{ minHeight: 0, minWidth: 0, height: height() }, props.style, surfacePaint("picker").style]}
+    captureKeys={["ArrowDown", "ArrowUp", "Home", "End", "Enter", "Space"]}
     onKeyDown={event => {
       const rows = enabled();
       if (props.disabled || rows.length === 0) return;
@@ -294,14 +300,17 @@ export function Listbox(props: {
         }}
         accessibilityLabel={option().label} selected={props.value.includes(option().value)}
         disabled={props.disabled || option().disabled} focusable={false}
+        onMouseEnter={() => hovered.set(option().value)} onMouseLeave={() => hovered.set("")}
         onPress={() => { moveTo(option()); list?.focus(); activate(option()); }}
-        selectedStyle={{ backgroundColor: token("color.selection.surface") }}
-        hoverStyle={{ backgroundColor: token("color.action.quiet.hover") }} disabledStyle={{ opacity: 0.5 }}
+        selectedStyle={{ backgroundColor: token("color.selection.surface"), ...paint(option()).style }}
+        hoverStyle={{ backgroundColor: token("color.action.quiet.hover"), ...paint(option(), true).style }} disabledStyle={{ opacity: 0.5 }}
         style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-start", minWidth: 0,
           minHeight: itemHeight(), gap: sizeToken("overlay.menu.itemGap"),
           borderRadius: sizeToken("overlay.menu.itemRadius"), paddingHorizontal: sizeToken("overlay.menu.itemPaddingInline"),
-          backgroundColor: keyboardFocus() && focusEntry() === option().value ? token("color.action.quiet.hover") : undefined }}>
-        {option().leading}<TextLabel size={13} style={{ flexShrink: 1, numberOfLines: 1, textOverflow: "ellipsis" }}>{option().label}</TextLabel>
+          backgroundColor: keyboardFocus() && focusEntry() === option().value ? token("color.action.quiet.hover") : undefined,
+          ...paint(option()).style }}>
+        {option().leading}<TextLabel size={13} style={{ flexShrink: 1, numberOfLines: 1, textOverflow: "ellipsis",
+          color: paint(option()).ink ?? token("color.content.primary") }}>{option().label}</TextLabel>
       </NativeButton>}</Each>
     </If>
     </Scroll>
@@ -315,6 +324,7 @@ export function NumberInput(props: {
   style?: StyleProp<ViewStyle>; testID?: string;
 }) {
   const gripper = { width: 28, alignItems: "center", justifyContent: "center", flexShrink: 0 } as const;
+  const field = () => surfacePaint("field", { disabled: props.disabled, danger: props.invalid });
   return <NativeNumberInput accessibilityLabel={props.label} testID={props.testID} value={props.value} defaultValue={props.defaultValue}
     min={props.min} max={props.max} step={props.step} disabled={props.disabled} controlsRight={props.variant !== "stepper"}
     accessibilityState={{ invalid: props.invalid }} onChange={event => props.onValueChange?.(event.value)}
@@ -322,12 +332,12 @@ export function NumberInput(props: {
       borderWidth: 1, borderRadius: sizeToken("radius.base"),
       borderColor: token(props.invalid ? "color.status.danger.border" : "color.field.border"), backgroundColor: token("color.field.background"),
       paddingHorizontal: space(2), gap: space(1),
-    }, props.style]}
+    }, props.style, field().style]}
     focusWithinStyle={{ borderColor: token("color.field.borderFocus") }}
-    inputStyle={{ flex: 1, minWidth: 0, color: token("color.content.primary"), fontFamily: useAppearance().fontFamily, fontSize: 13 }}
+    inputStyle={{ flex: 1, minWidth: 0, color: field().ink ?? token("color.content.primary"), fontFamily: useAppearance().fontFamily, fontSize: 13 }}
     decrementButtonStyle={gripper} incrementButtonStyle={gripper}
-    decrementButton={<View accessibilityLabel={props.decrementLabel}><Glyph paths="minus" size={14} tone="secondary" /></View>}
-    incrementButton={<View accessibilityLabel={props.incrementLabel}><Glyph paths="plus" size={14} tone="secondary" /></View>}
+    decrementButton={<View accessibilityLabel={props.decrementLabel}><Glyph paths="minus" size={14} tone="secondary" color={field().ink} /></View>}
+    incrementButton={<View accessibilityLabel={props.incrementLabel}><Glyph paths="plus" size={14} tone="secondary" color={field().ink} /></View>}
     suffix={props.unit ? <TextLabel size={11} tone="secondary">{props.unit}</TextLabel> : undefined} />;
 }
 
@@ -371,6 +381,7 @@ export function FieldGroup(props: { title?: string; description?: string; leadin
       </View>
     </If>
     <View style={{ borderRadius: sizeToken("layout.card.radiusMd"), gap: space(3), padding: props.appearance === "plain" ? 0 : space(4),
+      ...(props.appearance === "plain" ? undefined : shapeStyle("card")),
       backgroundColor: props.appearance === "plain" ? "transparent" : token(props.fieldSurface === "raised" ? "color.surface.raised" : "color.surface.subtle") }}>
       {props.children}
     </View>

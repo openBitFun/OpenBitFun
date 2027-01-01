@@ -55,10 +55,9 @@ test("welcome empty state also renders when no sessions exist yet", async () => 
   const backend = createBackend({ sessions: [] });
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
 
-  // Create the first session from its workspace in the sidebar.
-  await showAllSessions(app);
-  await app.hover("id:sidebar-workspace-row-workspace-1");
-  await app.press("sidebar-new-session-workspace-1");
+  // The first session can be created from the empty state without finding a hover action.
+  await app.waitFor("welcome-new-session");
+  await app.press("welcome-new-session");
   await app.waitFor("How can I help today?");
   expect(app.shows("OpenBitFun")).toBe(true);
   expect(app.shows("starter-card-plan-feature")).toBe(false);
@@ -268,7 +267,7 @@ test("tool file preview in a split session reads a relative POSIX filename on it
   const reads = host.fleetCalls.filter(call => ["get_file_metadata", "read_file_content"].includes(call.command));
   expect(reads.map(call => [call.target, call.command, call.args.request])).toEqual([
     ["dev-b", "get_file_metadata", { workspaceId: "ws-b", path }],
-    ["dev-b", "read_file_content", { workspaceId: "ws-b", filePath: path, encoding: "base64" }],
+    ["dev-b", "read_file_content", { workspaceId: "ws-b", filePath: path, encoding: "base64", maxBytes: 10 * 1024 * 1024 }],
   ]);
 });
 
@@ -561,6 +560,62 @@ test("layered 3-band chat input dock supports attachments, agent selector, unifi
   expect(menuItem.y + menuItem.height).toBeLessThan(plus.y);
   await app.press("Actions");
   await app.waitFor("Commit");
+});
+
+test("stacked permissions scroll independently of an expanded command and keep the composer reachable", async () => {
+  const backend = createBackend();
+  const height = 600;
+  const app = await open("../App.tsx", { ...DESKTOP, width: 1024, height, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.waitFor("allow-once-perm-1");
+  const command = Array.from({ length: 50 }, (_, i) => `echo ${i}`).join("\n");
+  for (const requestId of ["long", "middle", "last"]) {
+    await app.host.send("openbitfun.event", {
+      event: "permission://event",
+      payload: {
+        event: "asked",
+        request: { requestId, action: "process.execute", resources: [command], sessionId: "session-1", agentId: "Standard" },
+      },
+    });
+  }
+
+  const list = "id:session-permission-list";
+  expect(app.shows("composer")).toBe(true);
+  const composer = app.layout("composer")!;
+  expect(composer.y + composer.height).toBeLessThanOrEqual(height);
+  const viewport = app.layout(list)!;
+  const bottom = viewport.y + viewport.height;
+  expect(bottom).toBeLessThanOrEqual(composer.y);
+  expect(app.layout("allow-once-last")!.clipped).toBe(true);
+  await app.scroll(list, app.layout("id:session-prompt-long")!.y - viewport.y);
+  await app.press("id:session-prompt-long >> label:Show all");
+  const body = "id:session-prompt-long >> id:permission-command";
+  const cardTop = app.layout("id:session-prompt-long")!.y;
+  const start = app.layout(body)!.y;
+  await app.scroll(body, 160);
+  await app.waitUntil(() => app.layout(body)!.y < start);
+  expect(app.layout("id:session-prompt-long")!.y).toBe(cardTop);
+  await app.scroll(list, 3000);
+  await app.waitUntil(() => app.layout("allow-once-last")?.clipped === false);
+  const last = app.layout("allow-once-last")!;
+  expect(last.y + last.height).toBeLessThanOrEqual(bottom);
+  expect(app.layout("composer")!.y).toBe(composer.y);
+  await app.press("allow-once-last");
+  expect(backend.calls.find(call => call.action === "respond_permission")?.request).toMatchObject({
+    requestId: "last", reply: "once",
+  });
+  await app.setViewport(390, 844);
+  await app.setKeyboardHeight(320);
+  for (const requestId of ["middle", "perm-1"]) {
+    await app.host.send("openbitfun.event", { event: "permission://event", payload: { event: "replied", requestId } });
+  }
+  // The remaining command keeps its expanded state, even as the keyboard takes space.
+  expect(app.shows("id:session-prompt-long >> label:Show less")).toBe(true);
+  expect(app.shows("allow-all-permissions")).toBe(false);
+  expect(app.layout("composer")!.y).toBeLessThan(844 - 320);
+  expect(app.layout("allow-once-long")!.clipped).toBe(false);
+  await app.press("deny-long");
+  await app.waitFor(list, { state: "gone" });
 });
 
 test("permission card and interactive question options answer blocking host interactions", async () => {
@@ -1012,6 +1067,10 @@ test("the permission pill writes the session's mode", async () => {
   expect(app.shows("id:permission-mode-icon-shield")).toBe(true);
   await app.press("permission-mode-pill");
   await app.waitFor("label:permission-mode-popover-end");
+  // Crossing the compact breakpoint replaces the trigger while the menu is open.
+  await app.setViewport(390, 844);
+  await app.setViewport(DESKTOP.width, DESKTOP.height);
+  await app.waitFor("permission-mode-pill");
   const permBtn = app.layout("permission-mode-pill")!;
   const permPop = app.layout("id:permission-mode-surface")!;
   expect(Math.abs((permPop.x + permPop.width) - (permBtn.x + permBtn.width))).toBeLessThanOrEqual(1);
@@ -1378,6 +1437,10 @@ test("the context ring reports the window the host measured", async () => {
   await app.waitFor("id:context-breakdown-conversation");
 
   // Context popover anchors directly over the context ring button (not forced to the outer composer card).
+  // Crossing the compact breakpoint replaces the trigger while the menu is open.
+  await app.setViewport(390, 844);
+  await app.setViewport(DESKTOP.width, DESKTOP.height);
+  await app.waitFor("context-usage");
   const ring = app.layout("context-usage")!;
   const popover = app.layout("id:context-usage-surface")!;
   expect(Math.abs((popover.x + popover.width) - (ring.x + ring.width))).toBeLessThanOrEqual(1);
@@ -2154,11 +2217,17 @@ test("/model switches models locally, bare /goal & /btw open dialogs, and visual
   await app.submit("composer");
   expect(composerValue(app)).toBe("");
   expect(backend.actions()).not.toContain("submit_user_message");
+  await app.waitFor("id:model-picker");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:model-picker", { state: "gone" });
 
   // Bare `/goal` and `/btw` do not fall through as literal prompts.
   await app.type("composer", "/goal");
   await app.submit("composer");
   expect(composerValue(app)).toBe("");
+  await app.waitFor("id:session-goal-dialog-backdrop");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:session-goal-dialog-backdrop", { state: "gone" });
   await app.type("composer", "/btw");
   await app.submit("composer");
   expect(composerValue(app)).toBe("");
@@ -4261,11 +4330,20 @@ test("session actions menu matches sidebar session row height and composer mode/
   expect(app.layout("session-menu-copy-id-session-1")?.height).toBe(sessionRow?.height);
   expect(app.layout("session-menu-export-session-1")?.height).toBe(sessionRow?.height);
   expect(app.layout("session-menu-storage-session-1")?.height).toBe(sessionRow?.height);
-  expect(app.layout("session-delete-trigger")?.height).toBe(sessionRow?.height);
+  const deleteRow = app.layout("session-delete-trigger");
+  expect(deleteRow?.height).toBe(sessionRow?.height);
 
+  const menu = app.layout("role:menu");
+  expect(menu).not.toBeNull();
   await app.press("session-delete-trigger");
   await app.waitFor("session-delete-inline-confirm");
-  expect(app.layout("session-delete-inline-confirm")?.height).toBe(sessionRow?.height);
+  expect(app.layout("role:menu")).toEqual(menu);
+  expect(app.texts("role:menu")[0]).not.toContain("Its history will be deleted");
+  expect(app.layout("session-delete-inline-confirm")).toEqual(deleteRow);
+  await app.press("session-delete-cancel");
+  await app.waitFor("session-delete-trigger");
+  expect(app.layout("role:menu")).toEqual(menu);
+  expect(backend.calls.some(call => call.action === "delete_persisted_session")).toBe(false);
 });
 
 test("workspace plus reopens the owner's blank session and preserves an unsent draft", async () => {

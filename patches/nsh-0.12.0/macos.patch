@@ -1,0 +1,745 @@
+diff --git a/src/app.rs b/src/app.rs
+index 48a415d..3d1355c 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1790,6 +1790,10 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
+     nsh_core::restart::run_at_exit();
+     if RESTART.take() {
+         if dev_host {
++            if std::env::var_os("OPENBITFUN_NSH_DEV_SERVER").is_some() {
++                // The desktop:dev launcher owns the dev server and relaunches the runner.
++                return std::process::ExitCode::from(75);
++            }
+             // `nsh run` ends with its host and stops the dev server: a host
+             // started again would be cut off from both, so it only quits.
+             log::warn!("a development host quits on restart; restarting runs in a packaged app");
+diff --git a/src/native.rs b/src/native.rs
+index 0813a5d..f89795b 100644
+--- a/src/native.rs
++++ b/src/native.rs
+@@ -74,12 +74,15 @@ use objc2::{
+     runtime::{AnyClass, AnyObject, Bool, ClassBuilder, ProtocolObject, Sel},
+ };
+ use objc2_app_kit::{
+-    NSEvent, NSEventModifierFlags, NSEventType, NSResponder, NSTextView, NSView, NSWindow,
++    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSAppearanceCustomization, NSEvent,
++    NSEventModifierFlags, NSEventType, NSModalResponse, NSResponder, NSTextField, NSTextView,
++    NSView, NSWindow,
+ };
+ use objc2_core_foundation::CGSize;
+ use objc2_foundation::{
+-    NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSOperationQueue,
+-    NSPoint, NSRect, NSString, NSURL, NSURLErrorCancelled, NSURLErrorDomain, ns_string,
++    NSArray, NSBundle, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol,
++    NSOperationQueue, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLErrorCancelled,
++    NSURLErrorDomain, ns_string,
+ };
+ use rustc_hash::{FxHashMap, FxHashSet};
+ 
+@@ -965,6 +968,66 @@ pub(crate) fn page_host(object: &AnyObject) -> Option<(Rc<Surface>, NshView)> {
+     Some((emitter.surface.upgrade()?, view))
+ }
+ 
++/// Fallback Safari version token when Safari.app's bundle version cannot be read.
++const DEFAULT_SAFARI_VERSION: &str = "18.4";
++const SAFARI_ENGINE_TOKEN: &str = "Safari/605.1.15";
++
++fn parse_safari_version(raw: &str) -> Option<String> {
++    let trimmed = raw.trim();
++    if trimmed.is_empty()
++        || !trimmed.bytes().next().is_some_and(|b| b.is_ascii_digit())
++        || !trimmed.bytes().all(|b| b.is_ascii_digit() || b == b'.')
++    {
++        return None;
++    }
++    Some(trimmed.to_owned())
++}
++
++fn safari_version_from_bundle() -> Option<String> {
++    for path in [
++        "/Applications/Safari.app",
++        "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app",
++    ] {
++        let Some(bundle) = NSBundle::bundleWithPath(&NSString::from_str(path)) else {
++            continue;
++        };
++        let Some(info) = bundle.infoDictionary() else {
++            continue;
++        };
++        let Some(value) = info.objectForKey(ns_string!("CFBundleShortVersionString")) else {
++            continue;
++        };
++        if let Ok(text) = value.downcast::<NSString>()
++            && let Some(version) = parse_safari_version(&text.to_string())
++        {
++            return Some(version);
++        }
++    }
++    None
++}
++
++/// Standard macOS Safari application token for `WKWebViewConfiguration`.
++/// Without it, bare `WKWebView` omits `Version/X.Y Safari/605.1.15`, causing
++/// browser-version checks on sites such as Bilibili to reject it as outdated.
++fn default_safari_user_agent_suffix() -> &'static str {
++    static SUFFIX: OnceLock<String> = OnceLock::new();
++    SUFFIX.get_or_init(|| {
++        let version =
++            safari_version_from_bundle().unwrap_or_else(|| DEFAULT_SAFARI_VERSION.to_owned());
++        format!("Version/{version} {SAFARI_ENGINE_TOKEN}")
++    })
++}
++
++fn apply_default_user_agent_suffix(config: &AnyObject) {
++    // SAFETY: WebKit's documented `WKWebViewConfiguration.applicationNameForUserAgent`.
++    unsafe {
++        let _: () = msg_send![
++            config,
++            setApplicationNameForUserAgent: &*NSString::from_str(default_safari_user_agent_suffix())
++        ];
++    }
++}
++
+ /// Makes a spare `WKWebView` ([`SpareWeb`]) unless there is one.
+ fn make_spare_web() {
+     if WEB_SPARE.with(|s| s.borrow().is_some()) || !webkit() {
+@@ -974,9 +1037,12 @@ fn make_spare_web() {
+     let spare = unsafe {
+         (|| {
+             let config: Retained<AnyObject> = msg_send![class(c"WKWebViewConfiguration")?, new];
++            apply_default_user_agent_suffix(&config);
+             if let Some(pool) = WEB_POOL.with(|p| p.borrow().clone()) {
+                 let _: () = msg_send![&config, setProcessPool: &*pool];
+             }
++            let preferences: Retained<AnyObject> = msg_send![&config, preferences];
++            let _: () = msg_send![&preferences, setElementFullscreenEnabled: true];
+             let alloc: Allocated<AnyObject> = msg_send![web_view_class()?, alloc];
+             let web: Retained<AnyObject> =
+                 msg_send![alloc, initWithFrame: NSRect::ZERO, configuration: &*config];
+@@ -2475,6 +2541,10 @@ struct WebIvars {
+     app_page: RefCell<AppPage>,
+     /// The web view's `allowOrigin` and `allowNavigation`.
+     limits: Rc<web_download::WebLimits>,
++    /// Whether new-window navigations (`target="_blank"`, `window.open`) and
++    /// JS dialogs may act on this web view (regular non-incognito URI pages
++    /// only, keeping isolated/incognito views untouched).
++    allow_in_place_new_window: Cell<bool>,
+     /// `evaluate()`'s requests in this web view.
+     evaluations: Rc<nsh_platform_apple::web_evaluation::Evaluations>,
+     /// A navigation whose page may not have painted yet is under way.
+@@ -2567,6 +2637,187 @@ define_class!(
+             decide.call((if download { 2 } else { allowed as isize },));
+         }
+ 
++        /// Opens `target="_blank"` / `window.open` HTTP(S) requests in place on
++        /// regular non-incognito URI pages, subject to the same capability and
++        /// host rules as `decide_policy`.
++        #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
++        fn create_web_view(
++            &self,
++            web: &AnyObject,
++            _configuration: &AnyObject,
++            action: &AnyObject,
++            _features: &AnyObject,
++        ) -> *mut AnyObject {
++            if !self.ivars().allow_in_place_new_window.get() {
++                return std::ptr::null_mut();
++            }
++            // SAFETY: WebKit's documented WKNavigationAction / NSURLRequest API.
++            let (has_target_frame, request, url) = unsafe {
++                let frame: Option<Retained<AnyObject>> = msg_send![action, targetFrame];
++                let request: Retained<AnyObject> = msg_send![action, request];
++                let url: Option<Retained<NSURL>> = msg_send![&request, URL];
++                let url = url
++                    .and_then(|u| u.absoluteString())
++                    .map(|s| s.to_string())
++                    .unwrap_or_default();
++                (frame.is_some(), request, url)
++            };
++            if has_target_frame || !is_http_or_https_url(&url) {
++                return std::ptr::null_mut();
++            }
++            let ivars = self.ivars();
++            let allowed = ivars
++                .app_page
++                .borrow()
++                .allows(ivars.access.as_deref(), &url)
++                || navigation_allowed(
++                    ivars.access.as_deref(),
++                    ivars.limits.origin.borrow().as_ref(),
++                    ivars.file.borrow().as_deref(),
++                    true,
++                    &url,
++                ) && ivars
++                    .limits
++                    .navigation
++                    .borrow()
++                    .as_ref()
++                    .is_none_or(|h| h.allows(&url));
++            if allowed {
++                // SAFETY: WebKit's documented `loadRequest:`.
++                unsafe {
++                    let _: Option<Retained<AnyObject>> = msg_send![web, loadRequest: &*request];
++                }
++            }
++            std::ptr::null_mut()
++        }
++
++        /// `window.alert(message)` for visible regular browser pages.
++        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
++        fn run_js_alert(
++            &self,
++            web: &AnyObject,
++            message: &NSString,
++            frame: &AnyObject,
++            complete: &block2::Block<dyn Fn()>,
++        ) {
++            let guard = JsDialogGuard::new(complete.copy(), |block| block.call(()));
++            let Some(window) = self
++                .ivars()
++                .allow_in_place_new_window
++                .get()
++                .then(|| visible_alert_window(web))
++                .flatten()
++            else {
++                guard.finish(|block| block.call(()));
++                return;
++            };
++            let mtm = self.mtm();
++            let alert = NSAlert::new(mtm);
++            alert.setAlertStyle(NSAlertStyle::Informational);
++            alert.setMessageText(&js_dialog_title(frame));
++            alert.setInformativeText(message);
++            alert.addButtonWithTitle(ns_string!("OK"));
++            alert
++                .window()
++                .setAppearance(Some(&window.effectiveAppearance()));
++            let handler = RcBlock::new(move |_response: NSModalResponse| {
++                guard.finish(|block| block.call(()));
++            });
++            alert.beginSheetModalForWindow_completionHandler(&window, Some(&handler));
++        }
++
++        /// `window.confirm(message)` for visible regular browser pages.
++        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
++        fn run_js_confirm(
++            &self,
++            web: &AnyObject,
++            message: &NSString,
++            frame: &AnyObject,
++            complete: &block2::Block<dyn Fn(Bool)>,
++        ) {
++            let guard = JsDialogGuard::new(complete.copy(), |block| block.call((Bool::NO,)));
++            let Some(window) = self
++                .ivars()
++                .allow_in_place_new_window
++                .get()
++                .then(|| visible_alert_window(web))
++                .flatten()
++            else {
++                guard.finish(|block| block.call((Bool::NO,)));
++                return;
++            };
++            let mtm = self.mtm();
++            let alert = NSAlert::new(mtm);
++            alert.setAlertStyle(NSAlertStyle::Informational);
++            alert.setMessageText(&js_dialog_title(frame));
++            alert.setInformativeText(message);
++            alert.addButtonWithTitle(ns_string!("OK"));
++            alert.addButtonWithTitle(ns_string!("Cancel"));
++            alert
++                .window()
++                .setAppearance(Some(&window.effectiveAppearance()));
++            let handler = RcBlock::new(move |response: NSModalResponse| {
++                let confirmed = Bool::new(response == NSAlertFirstButtonReturn);
++                guard.finish(|block| block.call((confirmed,)));
++            });
++            alert.beginSheetModalForWindow_completionHandler(&window, Some(&handler));
++        }
++
++        /// `window.prompt(prompt, defaultText)` for visible regular browser pages.
++        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
++        fn run_js_prompt(
++            &self,
++            web: &AnyObject,
++            prompt: &NSString,
++            default_text: Option<&NSString>,
++            frame: &AnyObject,
++            complete: &block2::Block<dyn Fn(*mut NSString)>,
++        ) {
++            let guard =
++                JsDialogGuard::new(complete.copy(), |block| block.call((std::ptr::null_mut(),)));
++            let Some(window) = self
++                .ivars()
++                .allow_in_place_new_window
++                .get()
++                .then(|| visible_alert_window(web))
++                .flatten()
++            else {
++                guard.finish(|block| block.call((std::ptr::null_mut(),)));
++                return;
++            };
++            let mtm = self.mtm();
++            let alert = NSAlert::new(mtm);
++            alert.setAlertStyle(NSAlertStyle::Informational);
++            alert.setMessageText(&js_dialog_title(frame));
++            alert.setInformativeText(prompt);
++            alert.addButtonWithTitle(ns_string!("OK"));
++            alert.addButtonWithTitle(ns_string!("Cancel"));
++            let field = NSTextField::initWithFrame(
++                NSTextField::alloc(mtm),
++                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(260.0, 24.0)),
++            );
++            if let Some(default) = default_text {
++                field.setStringValue(default);
++            }
++            alert.setAccessoryView(Some(&field));
++            alert.layout();
++            alert.window().setInitialFirstResponder(Some(&field));
++            alert
++                .window()
++                .setAppearance(Some(&window.effectiveAppearance()));
++            let handler = RcBlock::new(move |response: NSModalResponse| {
++                if response == NSAlertFirstButtonReturn {
++                    let value = field.stringValue();
++                    guard.finish(|block| {
++                        block.call((Retained::as_ptr(&value) as *mut NSString,))
++                    });
++                } else {
++                    guard.finish(|block| block.call((std::ptr::null_mut(),)));
++                }
++            });
++            alert.beginSheetModalForWindow_completionHandler(&window, Some(&handler));
++        }
++
+         /// The page's `getUserMedia` gets what the app's `webview.media`
+         /// capability grants, and so do its frames the web view may show;
+         /// the system still asks the user. WebKit's origin is the page's,
+@@ -2745,6 +2996,7 @@ impl WebHandler {
+             file: RefCell::new(None),
+             app_page: RefCell::default(),
+             limits,
++            allow_in_place_new_window: Cell::new(false),
+             evaluations,
+             loading,
+         });
+@@ -2782,6 +3034,12 @@ impl WebHandler {
+         *self.ivars().limits.navigation.borrow_mut() = hosts;
+     }
+ 
++    /// Whether new-window requests (`target="_blank"`, `window.open`) navigate
++    /// this view in place and visible pages may present JS dialogs.
++    fn set_allow_in_place_new_window(&self, allow: bool) {
++        self.ivars().allow_in_place_new_window.set(allow);
++    }
++
+     fn failed(&self, navigation: Option<&AnyObject>, err: &AnyObject) {
+         self.ivars().loading.set(false);
+         let downloading = navigation.is_some_and(|navigation| {
+@@ -2852,6 +3110,71 @@ fn describe(object: &AnyObject) -> String {
+     d.to_string()
+ }
+ 
++/// Ensures a `WKUIDelegate` JavaScript dialog completion handler is called
++/// exactly once even if dropped early, avoiding WebKit's assertion crash.
++struct JsDialogGuard<T, F: Fn(&T)> {
++    block: Cell<Option<T>>,
++    fallback: F,
++}
++
++impl<T, F: Fn(&T)> JsDialogGuard<T, F> {
++    fn new(block: T, fallback: F) -> Self {
++        Self {
++            block: Cell::new(Some(block)),
++            fallback,
++        }
++    }
++
++    fn finish(&self, run: impl FnOnce(&T)) {
++        if let Some(block) = self.block.take() {
++            run(&block);
++        }
++    }
++}
++
++impl<T, F: Fn(&T)> Drop for JsDialogGuard<T, F> {
++    fn drop(&mut self) {
++        if let Some(block) = self.block.take() {
++            (self.fallback)(&block);
++        }
++    }
++}
++
++fn visible_alert_window(web: &AnyObject) -> Option<Retained<NSWindow>> {
++    // SAFETY: NSView / NSWindow getters on the main thread.
++    unsafe {
++        let window: Option<Retained<NSWindow>> = msg_send![web, window];
++        let window = window?;
++        if !window.isVisible() {
++            return None;
++        }
++        let visible: NSRect = msg_send![web, visibleRect];
++        if visible.size.width <= 1.0 || visible.size.height <= 1.0 {
++            return None;
++        }
++        Some(window)
++    }
++}
++
++fn js_dialog_title(frame: &AnyObject) -> Retained<NSString> {
++    // SAFETY: WKFrameInfo.request.URL.host on the main thread.
++    unsafe {
++        let request: Option<Retained<AnyObject>> = msg_send![frame, request];
++        let url: Option<Retained<NSURL>> = request.and_then(|r| msg_send![&*r, URL]);
++        let host: Option<Retained<NSString>> = url.and_then(|u| msg_send![&*u, host]);
++        host.filter(|h| !h.is_empty())
++            .unwrap_or_else(|| NSString::from_str("Web page"))
++    }
++}
++
++fn is_http_or_https_url(url: &str) -> bool {
++    url.get(..7)
++        .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
++        || url
++            .get(..8)
++            .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
++}
++
+ /// Whether a web view may navigate to `url`: a frame inside the page, a
+ /// file in the folder of the `file://` page the app itself loaded there
+ /// (`folder`, which the `webview` grant, made of web hosts, can't name),
+@@ -3135,6 +3458,7 @@ impl WebHost {
+         let config = unsafe {
+             (|| {
+                 let config: Retained<AnyObject> = msg_send![class(c"WKWebViewConfiguration")?, new];
++                apply_default_user_agent_suffix(&config);
+                 if let Some(pool) = WEB_POOL.with(|p| p.borrow().clone()) {
+                     let _: () = msg_send![&config, setProcessPool: &*pool];
+                 }
+@@ -3283,6 +3607,8 @@ impl WebHost {
+         self.handler.set_allow_origin(p.allow_origin.clone());
+         self.handler
+             .set_allow_navigation(p.allow_navigation.clone());
++        self.handler
++            .set_allow_in_place_new_window(!p.incognito && matches!(p.source, WebSource::Uri(_)));
+         if self.props.is_none() && self.web.is_none() {
+             // The core keeps `incognito` and the URL schemes from changing
+             // once it is made.
+@@ -3977,4 +4303,25 @@ mod tests {
+         assert!(!ignore_navigation_error(webkit_domain, 102, false));
+         assert!(!ignore_navigation_error(webkit_domain, 101, true));
+     }
++
++    #[test]
++    fn default_safari_user_agent_suffix_carries_version_and_safari_token() {
++        assert_eq!(parse_safari_version("18.4"), Some("18.4".into()));
++        assert_eq!(parse_safari_version(" 27.3.1\n"), Some("27.3.1".into()));
++        assert_eq!(parse_safari_version(""), None);
++        assert_eq!(parse_safari_version("beta"), None);
++        let suffix = default_safari_user_agent_suffix();
++        assert!(suffix.starts_with("Version/"), "{suffix}");
++        assert!(suffix.ends_with(" Safari/605.1.15"), "{suffix}");
++    }
++
++    #[test]
++    fn in_place_new_window_only_accepts_http_and_https_urls() {
++        assert!(is_http_or_https_url("https://www.bilibili.com/video/BV1"));
++        assert!(is_http_or_https_url("HTTP://127.0.0.1:8080/next"));
++        assert!(!is_http_or_https_url("about:blank"));
++        assert!(!is_http_or_https_url("javascript:alert(1)"));
++        assert!(!is_http_or_https_url("file:///etc/passwd"));
++        assert!(!is_http_or_https_url(""));
++    }
+ }
+diff --git a/tests/native/main.rs b/tests/native/main.rs
+index 1d01310..e6298d8 100644
+--- a/tests/native/main.rs
++++ b/tests/native/main.rs
+@@ -258,6 +258,8 @@ mod video_controls;
+ #[cfg(target_os = "macos")]
+ mod web_background;
+ #[cfg(target_os = "macos")]
++mod web_browser_compat;
++#[cfg(target_os = "macos")]
+ mod web_file_input;
+ #[cfg(target_os = "macos")]
+ mod web_focus;
+@@ -582,6 +584,8 @@ fn main() {
+                 web_url_scheme_page::run();
+             } else if std::env::var_os("NSH_WEB_BACKGROUND_CHECK_ONLY").is_some() {
+                 web_background::run();
++            } else if std::env::var_os("NSH_WEB_BROWSER_COMPAT_CHECK_ONLY").is_some() {
++                web_browser_compat::run();
+             } else if std::env::var_os("NSH_WEB_FOCUS_CHECK_ONLY").is_some() {
+                 web_focus::run();
+             } else if std::env::var_os("NSH_INPUT_SCROLL_INTO_VIEW_CHECK_ONLY").is_some() {
+@@ -801,6 +805,7 @@ fn main() {
+                 web_url_scheme_component::run();
+                 web_url_scheme_page::run();
+                 web_background::run();
++                web_browser_compat::run();
+                 web_focus::run();
+                 mount::run();
+                 multi_view::run();
+diff --git a/tests/native/web_browser_compat.rs b/tests/native/web_browser_compat.rs
+new file mode 100644
+index 0000000..83f4ec3
+--- /dev/null
++++ b/tests/native/web_browser_compat.rs
+@@ -0,0 +1,256 @@
++//! Built-in browser compatibility checks on real `WKWebView` instances:
++//! - Default User-Agent includes `Version/<x> Safari/605.1.15` so modern sites
++//!   do not reject bare `WKWebView` as an outdated browser, while explicit
++//!   `userAgent` still overrides it.
++//! - Regular non-incognito URI pages navigate in place on `<a target="_blank">`
++//!   and `window.open(...)`, while incognito web views stay isolated.
++//!
++//! `NSH_WEB_BROWSER_COMPAT_CHECK_ONLY=1` runs this check alone.
++use std::{
++    io::{Read, Write},
++    net::TcpListener,
++    sync::{
++        Arc, Mutex,
++        atomic::{AtomicBool, Ordering},
++    },
++    time::{Duration, Instant},
++};
++
++use nsh_core::{element::web_view, prelude::*};
++use nsh_platform_macos::{
++    self as platform,
++    objc2::{MainThreadMarker, MainThreadOnly, msg_send, rc::Retained},
++    objc2_app_kit::{NSApplication, NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask},
++    objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSURL},
++};
++
++static BASE_URL: Mutex<String> = Mutex::new(String::new());
++static DEFAULT_UA: Mutex<String> = Mutex::new(String::new());
++static CUSTOM_UA: Mutex<String> = Mutex::new(String::new());
++static REGULAR_URL: Mutex<String> = Mutex::new(String::new());
++static INCOGNITO_URL: Mutex<String> = Mutex::new(String::new());
++static INCOGNITO_DIALOG_RESULT: Mutex<String> = Mutex::new(String::new());
++
++fn spawn_test_server() -> (String, Arc<AtomicBool>) {
++    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback test server");
++    listener.set_nonblocking(true).unwrap();
++    let addr = listener.local_addr().unwrap();
++    let stop = Arc::new(AtomicBool::new(false));
++    let stop_bg = stop.clone();
++    std::thread::spawn(move || {
++        while !stop_bg.load(Ordering::Relaxed) {
++            match listener.accept() {
++                Ok((mut stream, _)) => {
++                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
++                    let mut buf = [0u8; 4096];
++                    let n = stream.read(&mut buf).unwrap_or(0);
++                    let req = String::from_utf8_lossy(&buf[..n]);
++                    let path = req
++                        .lines()
++                        .next()
++                        .and_then(|line| line.split_whitespace().nth(1))
++                        .unwrap_or("/");
++                    let body = match path {
++                        "/regular" => {
++                            "<!doctype html><html><body>\
++                             <a id=\"go\" href=\"/step2\" target=\"_blank\">next</a>\
++                             <script>\
++                             window.nsh.postMessage('ua:' + navigator.userAgent);\
++                             setTimeout(() => document.getElementById('go').click(), 60);\
++                             </script></body></html>"
++                        }
++                        "/step2" => {
++                            "<!doctype html><html><body>\
++                             <script>\
++                             setTimeout(() => window.open('/step3', '_blank'), 60);\
++                             </script></body></html>"
++                        }
++                        "/step3" => "<!doctype html><html><body>done</body></html>",
++                        "/custom" => {
++                            "<!doctype html><html><body>\
++                             <script>window.nsh.postMessage('custom:' + navigator.userAgent);</script>\
++                             </body></html>"
++                        }
++                        "/incognito" => {
++                            "<!doctype html><html><body>\
++                             <a id=\"go\" href=\"/step3\" target=\"_blank\">blocked</a>\
++                             <script>\
++                             window.alert('hidden');\
++                             const c = window.confirm('ok?');\
++                             const p = window.prompt('name?', 'a');\
++                             window.nsh.postMessage('dialog:' + c + ':' + p);\
++                             setTimeout(() => document.getElementById('go').click(), 60);\
++                             </script></body></html>"
++                        }
++                        _ => "<!doctype html><html><body>ok</body></html>",
++                    };
++                    let response = format!(
++                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
++                        body.len(),
++                        body
++                    );
++                    let _ = stream.write_all(response.as_bytes());
++                    let _ = stream.flush();
++                }
++                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
++                    std::thread::sleep(Duration::from_millis(5));
++                }
++                Err(_) => break,
++            }
++        }
++    });
++    (format!("http://{addr}"), stop)
++}
++
++#[component]
++fn CompatPage() -> impl IntoElement {
++    let base = BASE_URL.lock().unwrap().clone();
++    view()
++        .flex_1()
++        .flex_row()
++        .child(
++            web_view(format!("{base}/regular"))
++                .w(px(220.0))
++                .h(px(160.0))
++                .on_message(|msg: &str| {
++                    if let Some(ua) = msg.strip_prefix("ua:") {
++                        *DEFAULT_UA.lock().unwrap() = ua.to_owned();
++                    }
++                })
++                .on_load(|nav: &WebNavigation| {
++                    *REGULAR_URL.lock().unwrap() = nav.url.clone();
++                }),
++        )
++        .child(
++            web_view(format!("{base}/custom"))
++                .w(px(160.0))
++                .h(px(160.0))
++                .user_agent("OpenBitFunTestAgent/1.0")
++                .on_message(|msg: &str| {
++                    if let Some(ua) = msg.strip_prefix("custom:") {
++                        *CUSTOM_UA.lock().unwrap() = ua.to_owned();
++                    }
++                }),
++        )
++        .child(
++            web_view(format!("{base}/incognito"))
++                .w(px(160.0))
++                .h(px(160.0))
++                .incognito(true)
++                .on_message(|msg: &str| {
++                    if let Some(result) = msg.strip_prefix("dialog:") {
++                        *INCOGNITO_DIALOG_RESULT.lock().unwrap() = result.to_owned();
++                    }
++                })
++                .on_load(|nav: &WebNavigation| {
++                    *INCOGNITO_URL.lock().unwrap() = nav.url.clone();
++                }),
++        )
++}
++
++fn pump(seconds: f64) {
++    NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(seconds));
++}
++
++fn web_views(view: Retained<NSView>, out: &mut Vec<Retained<NSView>>) {
++    if view.class().name().to_bytes().ends_with(b"WKWebView") {
++        out.push(view);
++        return;
++    }
++    for child in view.subviews().iter() {
++        web_views(child, out);
++    }
++}
++
++fn web_url(root: &Retained<NSView>, width: f64) -> Option<String> {
++    let mut found = Vec::new();
++    web_views(root.clone(), &mut found);
++    let web = found
++        .iter()
++        .find(|v| (v.frame().size.width - width).abs() < 0.5)?;
++    // SAFETY: WKWebView.URL getter on the main thread.
++    let url: Option<Retained<NSURL>> = unsafe { msg_send![&**web, URL] };
++    url.and_then(|u| u.absoluteString()).map(|s| s.to_string())
++}
++
++pub(super) fn run() {
++    let mtm = MainThreadMarker::new().unwrap();
++    NSApplication::sharedApplication(mtm).finishLaunching();
++    let (base, stop) = spawn_test_server();
++    *BASE_URL.lock().unwrap() = base.clone();
++    DEFAULT_UA.lock().unwrap().clear();
++    CUSTOM_UA.lock().unwrap().clear();
++    REGULAR_URL.lock().unwrap().clear();
++    INCOGNITO_URL.lock().unwrap().clear();
++    INCOGNITO_DIALOG_RESULT.lock().unwrap().clear();
++
++    // SAFETY: created on the main thread and retained until after close.
++    let window = unsafe {
++        NSWindow::initWithContentRect_styleMask_backing_defer(
++            NSWindow::alloc(mtm),
++            NSRect::new(NSPoint::new(100.0, 100.0), NSSize::new(560.0, 200.0)),
++            NSWindowStyleMask::Titled,
++            NSBackingStoreType::Buffered,
++            false,
++        )
++    };
++    unsafe { window.setReleasedWhenClosed(false) };
++    let app = platform::AppView::new(
++        mtm,
++        platform::AppOptions {
++            size: (560, 200),
++            ..Default::default()
++        },
++    );
++    window.setContentView(Some(&app.view()));
++    app.load(platform::App::Rust(platform::Root::of::<CompatPage>()));
++    window.orderFront(None);
++
++    let deadline = Instant::now() + Duration::from_secs(10);
++    while Instant::now() < deadline {
++        pump(0.02);
++        let ready = !DEFAULT_UA.lock().unwrap().is_empty()
++            && !CUSTOM_UA.lock().unwrap().is_empty()
++            && REGULAR_URL.lock().unwrap().ends_with("/step3")
++            && INCOGNITO_URL.lock().unwrap().ends_with("/incognito")
++            && !INCOGNITO_DIALOG_RESULT.lock().unwrap().is_empty();
++        if ready {
++            break;
++        }
++    }
++    // Give the incognito click extra time to confirm it never navigates away.
++    pump(0.3);
++
++    let default_ua = DEFAULT_UA.lock().unwrap().clone();
++    let custom_ua = CUSTOM_UA.lock().unwrap().clone();
++    let regular_url = REGULAR_URL.lock().unwrap().clone();
++    let incognito_url = INCOGNITO_URL.lock().unwrap().clone();
++    let live_regular = web_url(&app.view(), 220.0).unwrap_or_default();
++
++    assert!(
++        default_ua.contains("Version/") && default_ua.contains("Safari/605.1.15"),
++        "expected default WKWebView UA to include Safari token, got: {default_ua:?}"
++    );
++    assert_eq!(custom_ua, "OpenBitFunTestAgent/1.0");
++    assert!(
++        regular_url.ends_with("/step3") && live_regular.ends_with("/step3"),
++        "expected target=_blank + window.open to reach /step3, got load={regular_url:?} live={live_regular:?}"
++    );
++    assert!(
++        incognito_url.ends_with("/incognito"),
++        "expected incognito web view to keep its document, got: {incognito_url:?}"
++    );
++    assert_eq!(
++        INCOGNITO_DIALOG_RESULT.lock().unwrap().as_str(),
++        "false:null",
++        "expected incognito JS alert/confirm/prompt to settle safely without blocking"
++    );
++    println!(
++        "web_browser_compat: default UA={default_ua}, target=_blank & window.open navigated in place, incognito isolated"
++    );
++
++    stop.store(true, Ordering::Relaxed);
++    app.stop();
++    window.close();
++    pump(0.2);
++}

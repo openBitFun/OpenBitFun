@@ -5,13 +5,17 @@ use crate::infrastructure::{
 use crate::util::elapsed_ms_u64;
 use crate::util::errors::*;
 use log::debug;
-use openbitfun_services_core::filesystem::FileSystemService as BaseFileSystemService;
+use openbitfun_services_core::filesystem::{
+    DirectoryChain, FileSystemService as BaseFileSystemService,
+};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use super::types::{DirectoryScanResult, DirectoryStats, FileSearchOptions, FileSystemConfig};
 
 const SLOW_FILESYSTEM_OPERATION_LOG_MS: u64 = 500;
+/// Directories one chain request may name.
+const MAX_DIRECTORY_CHAIN_PATHS: usize = 500;
 
 fn map_filesystem_error(error: impl std::fmt::Display) -> OpenBitFunError {
     OpenBitFunError::service(error.to_string())
@@ -79,11 +83,12 @@ fn remote_directory_nodes(
         .collect()
 }
 
+/// The SSH manager and file service that own this runtime's saved connections.
 #[cfg(feature = "ssh-remote")]
-async fn read_saved_directory_contents(
-    path: &str,
-    connection_id: &str,
-) -> OpenBitFunResult<Vec<FileTreeNode>> {
+async fn saved_connection_services() -> OpenBitFunResult<(
+    crate::service::remote_ssh::SSHConnectionManager,
+    crate::service::remote_ssh::RemoteFileService,
+)> {
     let state = crate::service::remote_ssh::workspace_state::ensure_saved_connection_services()
         .await
         .map_err(OpenBitFunError::service)?;
@@ -95,21 +100,26 @@ async fn read_saved_directory_contents(
         .get_file_service()
         .await
         .ok_or_else(|| OpenBitFunError::service("Remote file service is unavailable"))?;
-    read_saved_directory_with_provider(path, connection_id, &ssh, &files).await
+    Ok((ssh, files))
 }
 
 #[cfg(feature = "ssh-remote")]
-async fn read_saved_directory_with_provider(
+async fn read_saved_directory_contents(
+    path: &str,
+    connection_id: &str,
+) -> OpenBitFunResult<Vec<FileTreeNode>> {
+    let (ssh, files) = saved_connection_services().await?;
+    read_saved_directory_with_provider(path, connection_id, &ssh, &files).await
+}
+
+/// Connects a saved profile before its directories are read.
+#[cfg(feature = "ssh-remote")]
+async fn connect_saved_profile(
     path: &str,
     connection_id: &str,
     ssh: &crate::service::remote_ssh::SSHConnectionManager,
-    files: &crate::service::remote_ssh::RemoteFileService,
-) -> OpenBitFunResult<Vec<FileTreeNode>> {
-    if !path.starts_with('/') || path.contains('\0') {
-        return Err(OpenBitFunError::service(
-            "Remote directory must be an absolute POSIX path",
-        ));
-    }
+) -> OpenBitFunResult<()> {
+    ensure_remote_directory_path(path)?;
     if !ssh
         .get_saved_connections()
         .await
@@ -122,7 +132,27 @@ async fn read_saved_directory_with_provider(
     }
     ssh.ensure_connected(connection_id)
         .await
-        .map_err(|error| OpenBitFunError::service(error.to_string()))?;
+        .map_err(|error| OpenBitFunError::service(error.to_string()))
+}
+
+#[cfg(feature = "remote-workspace")]
+fn ensure_remote_directory_path(path: &str) -> OpenBitFunResult<()> {
+    if path.starts_with('/') && !path.contains('\0') {
+        return Ok(());
+    }
+    Err(OpenBitFunError::service(
+        "Remote directory must be an absolute POSIX path",
+    ))
+}
+
+#[cfg(feature = "ssh-remote")]
+async fn read_saved_directory_with_provider(
+    path: &str,
+    connection_id: &str,
+    ssh: &crate::service::remote_ssh::SSHConnectionManager,
+    files: &crate::service::remote_ssh::RemoteFileService,
+) -> OpenBitFunResult<Vec<FileTreeNode>> {
+    connect_saved_profile(path, connection_id, ssh).await?;
     // A saved profile owns credentials, not a workspace root. Browsing must not
     // register or select a workspace before the user chooses a directory.
     let entries = files
@@ -130,6 +160,53 @@ async fn read_saved_directory_with_provider(
         .await
         .map_err(|error| OpenBitFunError::service(error.to_string()))?;
     Ok(remote_directory_nodes(entries))
+}
+
+/// Reads the directory chains of one saved connection.
+#[cfg(feature = "remote-workspace")]
+async fn read_remote_directory_chains(
+    paths: &[String],
+    connection_id: &str,
+) -> OpenBitFunResult<Vec<DirectoryChain>> {
+    for path in paths {
+        ensure_remote_directory_path(path)?;
+    }
+    let Some(first) = paths.first() else {
+        return Ok(Vec::new());
+    };
+    #[cfg(feature = "ssh-remote")]
+    let files = {
+        let (ssh, files) = saved_connection_services().await?;
+        connect_saved_profile(first, connection_id, &ssh).await?;
+        files
+    };
+    #[cfg(not(feature = "ssh-remote"))]
+    let files = {
+        let manager = crate::service::remote_ssh::workspace_state::get_remote_workspace_manager();
+        let files = match manager {
+            Some(manager) => manager.get_file_service().await,
+            None => None,
+        };
+        files.ok_or_else(|| {
+            OpenBitFunError::service(format!(
+                "Remote file service is unavailable for connection '{connection_id}'; local filesystem fallback was not attempted: {first}"
+            ))
+        })?
+    };
+    files
+        .directory_chains(connection_id, paths)
+        .await
+        .map_err(|error| OpenBitFunError::service(error.to_string()))
+}
+
+#[cfg(not(feature = "remote-workspace"))]
+async fn read_remote_directory_chains(
+    _paths: &[String],
+    connection_id: &str,
+) -> OpenBitFunResult<Vec<DirectoryChain>> {
+    Err(OpenBitFunError::NotImplemented(format!(
+        "Remote workspaces are not compiled into this OpenBitFun host; refusing remote directory IO on connection '{connection_id}'"
+    )))
 }
 
 /// Without the `remote-workspace` feature there is no SSH provider to route
@@ -291,6 +368,28 @@ impl FileSystemService {
             .map_err(map_filesystem_error)
     }
 
+    /// The chain of only-child directories below each of `paths`, by the rules
+    /// of the listing on the same connection.
+    pub async fn get_directory_chains_on_connection(
+        &self,
+        paths: Vec<String>,
+        connection_id: Option<&str>,
+    ) -> OpenBitFunResult<Vec<DirectoryChain>> {
+        if paths.len() > MAX_DIRECTORY_CHAIN_PATHS {
+            return Err(OpenBitFunError::service(format!(
+                "At most {MAX_DIRECTORY_CHAIN_PATHS} directories can be read for chains at once"
+            )));
+        }
+        match connection_id.map(str::trim).filter(|id| !id.is_empty()) {
+            Some(connection_id) => read_remote_directory_chains(&paths, connection_id).await,
+            None => self
+                .inner
+                .get_directory_chains(paths)
+                .await
+                .map_err(map_filesystem_error),
+        }
+    }
+
     /// Searches files.
     pub async fn search_files(
         &self,
@@ -374,10 +473,39 @@ impl FileSystemService {
             .map_err(map_filesystem_error)
     }
 
+    pub async fn validate_read_access(&self, path: &std::path::Path) -> OpenBitFunResult<()> {
+        self.inner
+            .validate_read_access(path)
+            .await
+            .map_err(map_filesystem_error)
+    }
+
+    pub async fn read_file_limited(
+        &self,
+        file_path: &str,
+        max_bytes: u64,
+    ) -> OpenBitFunResult<FileReadResult> {
+        self.inner
+            .read_file_limited(file_path, max_bytes)
+            .await
+            .map_err(map_filesystem_error)
+    }
+
     /// Reads the exact file bytes without text or binary-content inference.
     pub async fn read_file_bytes(&self, file_path: &str) -> OpenBitFunResult<Vec<u8>> {
         self.inner
             .read_file_bytes(file_path)
+            .await
+            .map_err(map_filesystem_error)
+    }
+
+    pub async fn read_file_bytes_limited(
+        &self,
+        file_path: &str,
+        max_bytes: u64,
+    ) -> OpenBitFunResult<Vec<u8>> {
+        self.inner
+            .read_file_bytes_limited(file_path, max_bytes)
             .await
             .map_err(map_filesystem_error)
     }
@@ -415,7 +543,23 @@ impl FileSystemService {
             .map_err(map_filesystem_error)
     }
 
-    /// Moves a file.
+    /// Creates only when no directory entry occupies the supplied path.
+    pub async fn create_empty_file(&self, path: &str) -> OpenBitFunResult<()> {
+        self.inner
+            .create_empty_file(path)
+            .await
+            .map_err(map_filesystem_error)
+    }
+
+    #[cfg(feature = "workspace-runtime")]
+    pub async fn rename_new(&self, from: &str, to: &str) -> OpenBitFunResult<()> {
+        self.inner
+            .rename_new(from, to)
+            .await
+            .map_err(map_filesystem_error)
+    }
+
+    /// Moves a file. For explorer renames use the exclusive rename operation.
     pub async fn move_file(&self, from: &str, to: &str) -> OpenBitFunResult<()> {
         self.inner
             .move_file(from, to)

@@ -1,11 +1,11 @@
 {
   "schemaVersion": 2,
   "generatedFrom": "src/shared/interactive-capabilities/catalog.json",
-  "catalogDigest": "c7d3e5d18ee4f23d89a76c5d65d71d5909c3402dda00bd6966f100c43477255a",
-  "commandCount": 757,
+  "catalogDigest": "fd78bf068ce3adff9e38e7a1d453cc590de54b2959dde2e5e49a2db9b653b27b",
+  "commandCount": 772,
   "coverage": {
-    "commandCount": 757,
-    "documentedCommandCount": 662,
+    "commandCount": 772,
+    "documentedCommandCount": 677,
     "implementationCommandCount": 95,
     "implementationDigest": "298ff97393760cfc4804040fb814b52e55df73729c97fd47a3a039ef6b531c84"
   },
@@ -357,7 +357,7 @@
       "visibility": "documented",
       "rustPath": "add_skill",
       "sourceFile": "src/apps/desktop/src/api/skill_api.rs",
-      "signature": "fn add_skill( _state: State<'_, AppState>, source_path: String, level: String, workspace_id: Option<String>, workspace_path: Option<String>, source_key: Option<String>, target_name: Option<String>, expected_source_fingerprint: Option<String>, ) -> Result<String, String>",
+      "signature": "fn add_skill( source_path: String, level: String, workspace_id: Option<String>, workspace_path: Option<String>, source_key: Option<String>, target_name: Option<String>, expected_source_fingerprint: Option<String>, ) -> Result<String, String>",
       "remoteWorkspacePolicy": "LegacyUnaudited"
     },
     {
@@ -975,6 +975,22 @@
       "sourceFile": "src/apps/desktop/src/api/btw_api.rs",
       "signature": "fn btw_cancel( state: State<'_, AppState>, coordinator: State<'_, Arc<ConversationCoordinator>>, request: BtwCancelRequest, ) -> Result<(), String>",
       "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
+      "id": "build_search_tree",
+      "moduleId": "commands",
+      "capabilityId": "feature.files-editor",
+      "capabilityIds": [
+        "feature.files-editor"
+      ],
+      "documentedItemIds": [
+        "feature.files-editor:indexed-search"
+      ],
+      "visibility": "documented",
+      "rustPath": "build_search_tree",
+      "sourceFile": "src/apps/desktop/src/api/commands.rs",
+      "signature": "fn build_search_tree( request: BuildSearchTreeRequest, ) -> Result<Vec<openbitfun_core::service::filesystem::SearchTreeRow>, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
     },
     {
       "id": "cancel_acp_dialog_turn",
@@ -1732,7 +1748,7 @@
       "rustPath": "create_acp_flow_session",
       "sourceFile": "src/apps/desktop/src/api/acp_client_api.rs",
       "signature": "fn create_acp_flow_session( state: State<'_, AppState>, app_handle: HostHandle, request: CreateAcpFlowSessionRequest, ) -> Result<CreateAcpFlowSessionResponse, String>",
-      "remoteWorkspacePolicy": "LegacyUnaudited"
+      "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
       "id": "create_assistant_workspace",
@@ -3155,13 +3171,30 @@
         "setting.tools.acp"
       ],
       "documentedItemIds": [
-        "setting.tools.acp:probe"
+        "setting.tools.acp:probe",
+        "setting.tools.acp:remote-detection"
       ],
       "visibility": "documented",
       "rustPath": "get_acp_clients",
       "sourceFile": "src/apps/desktop/src/api/acp_client_api.rs",
-      "signature": "fn get_acp_clients(state: State<'_, AppState>) -> Result<Vec<AcpClientInfo>, String>",
-      "remoteWorkspacePolicy": "LegacyUnaudited"
+      "signature": "fn get_acp_clients( state: State<'_, AppState>, request: Option<GetAcpClientsRequest>, ) -> Result<AcpClientListing, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
+      "id": "get_acp_delegation_models",
+      "moduleId": "acp_client",
+      "capabilityId": "setting.tools.acp",
+      "capabilityIds": [
+        "setting.tools.acp"
+      ],
+      "documentedItemIds": [
+        "setting.tools.acp:session-model-options"
+      ],
+      "visibility": "documented",
+      "rustPath": "get_acp_delegation_models",
+      "sourceFile": "src/apps/desktop/src/api/acp_client_api.rs",
+      "signature": "fn get_acp_delegation_models( state: State<'_, AppState>, request: GetAcpDelegationModelsRequest, ) -> Result<AcpDelegationModels, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
       "id": "get_acp_session_commands",
@@ -3177,7 +3210,7 @@
       "rustPath": "get_acp_session_commands",
       "sourceFile": "src/apps/desktop/src/api/acp_client_api.rs",
       "signature": "fn get_acp_session_commands( state: State<'_, AppState>, request: GetAcpSessionOptionsRequest, ) -> Result<Vec<AcpAvailableCommand>, String>",
-      "remoteWorkspacePolicy": "LegacyUnaudited"
+      "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
       "id": "get_acp_session_options",
@@ -3193,7 +3226,7 @@
       "rustPath": "get_acp_session_options",
       "sourceFile": "src/apps/desktop/src/api/acp_client_api.rs",
       "signature": "fn get_acp_session_options( state: State<'_, AppState>, request: GetAcpSessionOptionsRequest, ) -> Result<AcpSessionOptions, String>",
-      "remoteWorkspacePolicy": "LegacyUnaudited"
+      "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
       "id": "get_agent_profile_config",
@@ -3528,6 +3561,22 @@
       "remoteWorkspacePolicy": "LegacyUnaudited"
     },
     {
+      "id": "get_directory_chains",
+      "moduleId": "commands",
+      "capabilityId": "feature.files-editor",
+      "capabilityIds": [
+        "feature.files-editor"
+      ],
+      "documentedItemIds": [
+        "feature.files-editor:file-tree"
+      ],
+      "visibility": "documented",
+      "rustPath": "get_directory_chains",
+      "sourceFile": "src/apps/desktop/src/api/commands.rs",
+      "signature": "fn get_directory_chains( state: State<'_, AppState>, request: GetDirectoryChainsRequest, ) -> Result<Vec<openbitfun_core::service::filesystem::DirectoryChain>, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
       "id": "get_directory_children",
       "moduleId": "commands",
       "capabilityId": "feature.files-editor",
@@ -3560,6 +3609,22 @@
       "sourceFile": "src/apps/desktop/src/api/commands.rs",
       "signature": "fn get_directory_children_paginated( state: State<'_, AppState>, request: GetDirectoryChildrenPaginatedRequest, ) -> Result<serde_json::Value, String>",
       "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
+      "id": "get_document_outline",
+      "moduleId": "commands",
+      "capabilityId": "feature.files-editor",
+      "capabilityIds": [
+        "feature.files-editor"
+      ],
+      "documentedItemIds": [
+        "feature.files-editor:edit-save"
+      ],
+      "visibility": "documented",
+      "rustPath": "get_document_outline",
+      "sourceFile": "src/apps/desktop/src/api/commands.rs",
+      "signature": "fn get_document_outline( request: GetDocumentOutlineRequest, ) -> Result<openbitfun_core::service::filesystem::DocumentOutline, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
     },
     {
       "id": "get_external_ecosystem_awareness_command",
@@ -5001,6 +5066,23 @@
       "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
+      "id": "git_commit_and_push",
+      "moduleId": "git",
+      "capabilityId": "feature.git",
+      "capabilityIds": [
+        "feature.git"
+      ],
+      "documentedItemIds": [
+        "feature.git:commit",
+        "feature.git:sync"
+      ],
+      "visibility": "documented",
+      "rustPath": "git_commit_and_push",
+      "sourceFile": "src/apps/desktop/src/api/git_api.rs",
+      "signature": "fn git_commit_and_push( state: State<'_, AppState>, request: GitCommitAndPushRequest, ) -> Result<GitOperationResult, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
       "id": "git_create_branch",
       "moduleId": "git",
       "capabilityId": "feature.git",
@@ -5062,6 +5144,22 @@
       "rustPath": "git_get_branches",
       "sourceFile": "src/apps/desktop/src/api/git_api.rs",
       "signature": "fn git_get_branches( state: State<'_, AppState>, request: GitWorkspaceBranchesRequest, ) -> Result<Vec<GitBranch>, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
+      "id": "git_get_change_overview",
+      "moduleId": "git",
+      "capabilityId": "feature.git",
+      "capabilityIds": [
+        "feature.git"
+      ],
+      "documentedItemIds": [
+        "feature.git:stage-reset"
+      ],
+      "visibility": "documented",
+      "rustPath": "git_get_change_overview",
+      "sourceFile": "src/apps/desktop/src/api/git_api.rs",
+      "signature": "fn git_get_change_overview( state: State<'_, AppState>, request: GitRepositoryRequest, ) -> Result<GitChangeOverview, String>",
       "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
@@ -5211,6 +5309,22 @@
       "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
+      "id": "git_get_stash_files",
+      "moduleId": "git",
+      "capabilityId": "feature.git",
+      "capabilityIds": [
+        "feature.git"
+      ],
+      "documentedItemIds": [
+        "feature.git:stash"
+      ],
+      "visibility": "documented",
+      "rustPath": "git_get_stash_files",
+      "sourceFile": "src/apps/desktop/src/api/git_api.rs",
+      "signature": "fn git_get_stash_files( state: State<'_, AppState>, request: GitStashRequest, ) -> Result<GitStashFiles, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
       "id": "git_get_status",
       "moduleId": "git",
       "capabilityId": null,
@@ -5258,6 +5372,22 @@
       "rustPath": "git_is_repository",
       "sourceFile": "src/apps/desktop/src/api/git_api.rs",
       "signature": "fn git_is_repository( state: State<'_, AppState>, startup_trace: State<'_, DesktopStartupTrace>, request: GitRepositoryRequest, ) -> Result<bool, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
+      "id": "git_list_stashes",
+      "moduleId": "git",
+      "capabilityId": "feature.git",
+      "capabilityIds": [
+        "feature.git"
+      ],
+      "documentedItemIds": [
+        "feature.git:stash"
+      ],
+      "visibility": "documented",
+      "rustPath": "git_list_stashes",
+      "sourceFile": "src/apps/desktop/src/api/git_api.rs",
+      "signature": "fn git_list_stashes( state: State<'_, AppState>, request: GitRepositoryRequest, ) -> Result<Vec<GitStashEntry>, String>",
       "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
@@ -5390,6 +5520,70 @@
       "rustPath": "git_resolve_revision",
       "sourceFile": "src/apps/desktop/src/api/git_api.rs",
       "signature": "fn git_resolve_revision( state: State<'_, AppState>, request: GitResolveRevisionRequest, ) -> Result<String, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
+      "id": "git_stage_lines",
+      "moduleId": "git",
+      "capabilityId": "feature.git",
+      "capabilityIds": [
+        "feature.git"
+      ],
+      "documentedItemIds": [
+        "feature.git:stage-reset"
+      ],
+      "visibility": "documented",
+      "rustPath": "git_stage_lines",
+      "sourceFile": "src/apps/desktop/src/api/git_api.rs",
+      "signature": "fn git_stage_lines( state: State<'_, AppState>, request: GitStageLinesRequest, ) -> Result<GitOperationResult, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
+      "id": "git_stash_apply",
+      "moduleId": "git",
+      "capabilityId": "feature.git",
+      "capabilityIds": [
+        "feature.git"
+      ],
+      "documentedItemIds": [
+        "feature.git:stash"
+      ],
+      "visibility": "documented",
+      "rustPath": "git_stash_apply",
+      "sourceFile": "src/apps/desktop/src/api/git_api.rs",
+      "signature": "fn git_stash_apply( state: State<'_, AppState>, request: GitStashRequest, ) -> Result<GitOperationResult, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
+      "id": "git_stash_drop",
+      "moduleId": "git",
+      "capabilityId": "feature.git",
+      "capabilityIds": [
+        "feature.git"
+      ],
+      "documentedItemIds": [
+        "feature.git:stash"
+      ],
+      "visibility": "documented",
+      "rustPath": "git_stash_drop",
+      "sourceFile": "src/apps/desktop/src/api/git_api.rs",
+      "signature": "fn git_stash_drop( state: State<'_, AppState>, request: GitStashRequest, ) -> Result<GitOperationResult, String>",
+      "remoteWorkspacePolicy": "RemoteRouted"
+    },
+    {
+      "id": "git_stash_push",
+      "moduleId": "git",
+      "capabilityId": "feature.git",
+      "capabilityIds": [
+        "feature.git"
+      ],
+      "documentedItemIds": [
+        "feature.git:stash"
+      ],
+      "visibility": "documented",
+      "rustPath": "git_stash_push",
+      "sourceFile": "src/apps/desktop/src/api/git_api.rs",
+      "signature": "fn git_stash_push( state: State<'_, AppState>, request: GitStashPushRequest, ) -> Result<GitOperationResult, String>",
       "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
@@ -5832,7 +6026,7 @@
       "rustPath": "install_acp_client_cli",
       "sourceFile": "src/apps/desktop/src/api/acp_client_api.rs",
       "signature": "fn install_acp_client_cli( state: State<'_, AppState>, request: AcpClientIdRequest, ) -> Result<(), String>",
-      "remoteWorkspacePolicy": "LegacyUnaudited"
+      "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
       "id": "install_pending_update",
@@ -7625,13 +7819,14 @@
         "setting.tools.acp"
       ],
       "documentedItemIds": [
-        "setting.tools.acp:probe"
+        "setting.tools.acp:probe",
+        "setting.tools.acp:remote-detection"
       ],
       "visibility": "documented",
       "rustPath": "probe_acp_client_requirements",
       "sourceFile": "src/apps/desktop/src/api/acp_client_api.rs",
       "signature": "fn probe_acp_client_requirements( state: State<'_, AppState>, startup_trace: State<'_, DesktopStartupTrace>, request: ProbeAcpClientRequirementsRequest, ) -> Result<Vec<AcpClientRequirementProbe>, String>",
-      "remoteWorkspacePolicy": "LegacyUnaudited"
+      "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
       "id": "probe_magpie_gateway",
@@ -9821,6 +10016,22 @@
       "remoteWorkspacePolicy": "LocalOnly"
     },
     {
+      "id": "set_acp_client_default_model",
+      "moduleId": "acp_client",
+      "capabilityId": "setting.tools.acp",
+      "capabilityIds": [
+        "setting.tools.acp"
+      ],
+      "documentedItemIds": [
+        "setting.tools.acp:session-model-options"
+      ],
+      "visibility": "documented",
+      "rustPath": "set_acp_client_default_model",
+      "sourceFile": "src/apps/desktop/src/api/acp_client_api.rs",
+      "signature": "fn set_acp_client_default_model( state: State<'_, AppState>, request: SetAcpClientDefaultModelRequest, ) -> Result<(), String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
       "id": "set_acp_client_permission_mode",
       "moduleId": "acp_client",
       "capabilityId": "setting.tools.acp",
@@ -9864,7 +10075,7 @@
       "rustPath": "set_acp_session_model",
       "sourceFile": "src/apps/desktop/src/api/acp_client_api.rs",
       "signature": "fn set_acp_session_model( state: State<'_, AppState>, request: SetAcpSessionModelRequest, ) -> Result<AcpSessionOptions, String>",
-      "remoteWorkspacePolicy": "LegacyUnaudited"
+      "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
       "id": "set_active_workspace",
@@ -10874,7 +11085,7 @@
       "rustPath": "start_acp_dialog_turn",
       "sourceFile": "src/apps/desktop/src/api/acp_client_api.rs",
       "signature": "fn start_acp_dialog_turn( state: State<'_, AppState>, app_handle: HostHandle, request: StartAcpDialogTurnRequest, ) -> Result<(), String>",
-      "remoteWorkspacePolicy": "LegacyUnaudited"
+      "remoteWorkspacePolicy": "RemoteRouted"
     },
     {
       "id": "start_dialog_turn",
@@ -11435,6 +11646,38 @@
       "rustPath": "test_image_generation_service",
       "sourceFile": "src/apps/desktop/src/api/commands.rs",
       "signature": "fn test_image_generation_service( request: openbitfun_core::agentic::image_generation::TestImageGenerationServiceRequest, ) -> Result<openbitfun_core::agentic::image_generation::ImageServiceTestOutcome, String>",
+      "remoteWorkspacePolicy": "WorkspaceAgnostic"
+    },
+    {
+      "id": "theme_media_local",
+      "moduleId": "config",
+      "capabilityId": "setting.application.appearance",
+      "capabilityIds": [
+        "setting.application.appearance"
+      ],
+      "documentedItemIds": [
+        "setting.application.appearance:theme-media"
+      ],
+      "visibility": "documented",
+      "rustPath": "theme_media_local",
+      "sourceFile": "src/apps/desktop/src/api/config_api.rs",
+      "signature": "fn theme_media_local( state: State<'_, AppState>, request: LocalThemeMediaRequest, ) -> Result<Value, String>",
+      "remoteWorkspacePolicy": "LocalOnly"
+    },
+    {
+      "id": "theme_media_transfer",
+      "moduleId": "config",
+      "capabilityId": "setting.application.appearance",
+      "capabilityIds": [
+        "setting.application.appearance"
+      ],
+      "documentedItemIds": [
+        "setting.application.appearance:theme-media"
+      ],
+      "visibility": "documented",
+      "rustPath": "theme_media_transfer",
+      "sourceFile": "src/apps/desktop/src/api/config_api.rs",
+      "signature": "fn theme_media_transfer( state: State<'_, AppState>, request: SkinMediaTransferRequest, ) -> Result<Value, String>",
       "remoteWorkspacePolicy": "WorkspaceAgnostic"
     },
     {

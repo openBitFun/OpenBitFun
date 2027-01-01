@@ -383,6 +383,11 @@ jobs:
           cargo test --locked -p openbitfun-services-core --no-default-features --features process-runtime --test process_runtime_contracts
           cargo test --locked -p openbitfun-services-core --no-default-features --features process-runtime --lib process_tree::tests::
 
+      # Pure extraction is platform independent. Native search and IO stay in the full matrix.
+      - name: Test readable web content extraction
+        if: runner.os == 'Linux'
+        run: "node scripts/ci/require-rust-tests.mjs --locked -p tool-runtime --no-default-features --features web-readable --lib web_readable::tests::"
+
       # Search tools share matching but retain provider-specific path and
       # symlink handling. Keep the search module in the full OS matrix.
       - name: Run search tool tests
@@ -450,6 +455,9 @@ jobs:
       - name: Run the headless UI suites
         working-directory: src/nsh-ui
         run: nsh test .
+
+      - name: Test desktop mouse selection and copy focus
+        run: nsh test tests/e2e/native/copy-focus
 
   # ── Native NSH desktop runners: Windows (Win32 + WebView2) and Linux (GTK) ──
   # The runner crate is a workspace of its own (`src/apps/desktop-nsh/native`,

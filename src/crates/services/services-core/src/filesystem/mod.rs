@@ -31,10 +31,11 @@ pub use operations::{
 pub use service::FileSystemService;
 pub use sorting::sort_directory_nodes;
 pub use tree::{
-    BatchedFileSearchProgressSink, FileContentSearchOptions, FileNameSearchOptions,
+    BatchedFileSearchProgressSink, DirectoryChain, FileContentSearchOptions, FileNameSearchOptions,
     FileSearchOutcome, FileSearchProgressSink, FileSearchResult, FileSearchResultGroup,
     FileTreeNode, FileTreeOptions, FileTreeService, FileTreeStatistics, SearchMatchType,
     CONTENT_SEARCH_BINARY_SUFFIXES, CONTENT_SEARCH_MAX_FILE_BYTES,
     CONTENT_SEARCH_SKIPPED_DIRECTORIES, CONTENT_SEARCH_SKIPPED_FILE_NAMES,
+    MAX_DIRECTORY_CHAIN_LENGTH,
 };
 pub use types::{DirectoryScanResult, DirectoryStats, FileSearchOptions, FileSystemConfig};

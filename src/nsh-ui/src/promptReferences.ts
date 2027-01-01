@@ -33,7 +33,7 @@ const promptPattern = new RegExp(
     String.raw`\bWorkspace (${jsonString}) \(id: (${jsonString})(?:, path: (${jsonString}))?(?:, device: (${jsonString}))?\)`,
     String.raw`\bDevice (${jsonString}) \(id: (${jsonString})\)`,
     String.raw`\bModel (${jsonString}) \(id: (${jsonString})(?:, model: (${jsonString}))?\)`,
-    String.raw`\bACP (${jsonString}) \(client: (${jsonString})(?:, tool: (${jsonString}))?\)`,
+    String.raw`\bACP (${jsonString}) \(client: (${jsonString})(?:, tool: (${jsonString}))?(?:, model_id: (${jsonString})(?:, thought_level: (${jsonString}))?)?\)`,
     String.raw`\bCode snippet (${jsonString})`,
     String.raw`\bMermaid reference (${jsonString})`,
     String.raw`\bPull request reference (${jsonString})`,
@@ -79,10 +79,12 @@ export function modelPromptToken(
   return `Model ${JSON.stringify(modelLabel)} (${fields.join(", ")})`;
 }
 
-export function acpPromptToken(clientId: string, clientName: string, toolName?: string): string {
+export function acpPromptToken(clientId: string, clientName: string, toolName?: string, modelId?: string, thoughtLevel?: string): string {
   const fields = [`client: ${JSON.stringify(clientId)}`];
   const tool = toolName?.trim();
   if (tool) fields.push(`tool: ${JSON.stringify(tool)}`);
+  if (modelId) fields.push(`model_id: ${JSON.stringify(modelId)}`);
+  if (modelId && thoughtLevel) fields.push(`thought_level: ${JSON.stringify(thoughtLevel)}`);
   return `ACP ${JSON.stringify(clientName)} (${fields.join(", ")})`;
 }
 
@@ -113,6 +115,8 @@ export function promptReferencesIn(text: string): PromptReference[] {
       acpName,
       acpClientId,
       acpTool,
+      acpModelId,
+      acpThoughtLevel,
       snippet,
       diagram,
       pullRequest,
@@ -166,10 +170,14 @@ export function promptReferencesIn(text: string): PromptReference[] {
         continue;
       }
       if (acpName !== undefined && acpClientId !== undefined) {
-        const label = JSON.parse(acpName) as string;
+        const name = JSON.parse(acpName) as string;
         const client = JSON.parse(acpClientId) as string;
         const tool = acpTool !== undefined ? (JSON.parse(acpTool) as string) : "";
-        if (label.trim() && client.trim()) {
+        const model = acpModelId !== undefined ? (JSON.parse(acpModelId) as string) : "";
+        const level = acpThoughtLevel !== undefined ? (JSON.parse(acpThoughtLevel) as string) : "";
+        if (name.trim() && client.trim() && (acpModelId === undefined || model.trim())
+          && (acpThoughtLevel === undefined || level.trim())) {
+          const label = [name, model, level].filter(Boolean).join(" · ");
           references.push({ kind: "acp", token, label, detail: tool || client, start, end });
         }
         continue;

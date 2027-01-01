@@ -77,13 +77,13 @@ pub async fn build_tool_info(tool: &Arc<dyn Tool>) -> ToolInfoDto {
     .await
 }
 
-/// Build the catalog DTO for every tool in the global registry, in registry
-/// order. This is the Core-owned implementation behind the
+/// Build the workspace-independent catalog in registry order. This is the
+/// Core-owned implementation behind the
 /// `get_all_tools_info` HostInvoke command on both Desktop and CLI Peer Hosts.
 pub async fn build_all_tools_info() -> Vec<ToolInfoDto> {
     let tools = get_global_tool_registry().read().await.get_all_tools();
     let mut infos = Vec::with_capacity(tools.len());
-    for tool in &tools {
+    for tool in tools.iter().filter(|tool| tool.visible_in_global_catalog()) {
         infos.push(build_tool_info(tool).await);
     }
     infos

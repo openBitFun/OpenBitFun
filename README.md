@@ -1,225 +1,183 @@
-<div align="center">
-
-**English** · [中文](README.zh-CN.md) · [日本語](README.ja.md)
-
-<br />
-
-<img src="./png/openbitfun-wordmark.png" alt="OpenBitFun" width="380" />
-
-<h3>Built to keep going.</h3>
-
-<p>
-  <b>OpenBitFun is an open-source AI agent workspace for software development.</b><br />
-  Use the desktop app or CLI to edit code, run tests, and review changes. Follow the same session from your phone or browser.
-</p>
-
-<p>
-  <a href="https://github.com/openBitFun/OpenBitFun/releases"><img src="https://img.shields.io/github/v/release/openBitFun/OpenBitFun?include_prereleases&style=flat-square&logo=github&logoColor=white&label=Release&labelColor=273244&color=0EA5E9" alt="Release" /></a>
-  <a href="https://openbitfun.com/"><img src="https://img.shields.io/badge/Website-openbitfun.com-8B5CF6?style=flat-square&labelColor=273244" alt="Website" /></a>
-  <a href="./docs/architecture/nsh-frontend.md"><img src="https://img.shields.io/badge/Rust-NSH%20Native-F97316?style=flat-square&logo=rust&logoColor=white&labelColor=273244" alt="Rust & NSH Native" /></a>
-  <a href="https://openbitfun.com/download"><img src="https://img.shields.io/badge/Platforms-Desktop%20%C2%B7%20Mobile%20%C2%B7%20Web%20%C2%B7%20CLI-06B6D4?style=flat-square&labelColor=273244" alt="Platforms" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square&labelColor=273244" alt="MIT License" /></a>
-</p>
-
-<p>
-  <a href="https://trendshift.io/repositories/44672" target="_blank">
-    <img src="https://trendshift.io/api/badge/repositories/44672" alt="OpenBitFun | Trendshift" width="250" height="55" />
+<p align="center">
+  <a href="https://2026.openbitfun.com/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./png/readme/letter-en-dark.png" />
+      <img src="./png/readme/letter-en.png" width="272" alt="Open your 2026 year-end letter ↗" />
+    </picture>
   </a>
 </p>
 
-<p>
-  <a href="https://openbitfun.com/"><b>Website</b></a> &nbsp;·&nbsp;
-  <a href="https://openbitfun.com/download"><b>Download 2.0</b></a> &nbsp;·&nbsp;
-  <a href="https://market.openbitfun.com/miniapp/"><b>Mini App Marketplace</b></a> &nbsp;·&nbsp;
-  <a href="https://docs.openbitfun.com/"><b>Docs</b></a> &nbsp;·&nbsp;
-  <a href="#join-the-community"><b>Community</b></a> &nbsp;·&nbsp;
-  <a href="./CONTRIBUTING.md"><b>Contribute</b></a>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./png/readme/wordmark-dark.webp" />
+    <img src="./png/readme/wordmark.webp" width="410" alt="OpenBitFun" />
+  </picture>
 </p>
 
+<h3 align="center">Team up with your favorite agents.</h3>
+
+<p align="center">
+  OpenBitFun is an open-source, distributed AI workspace for software development.<br />
+  Ask agents to edit code and run tests in the desktop app or CLI. Review the changes on your phone or in a browser.
+</p>
+
+<p align="center">
+  <a href="https://github.com/openBitFun/OpenBitFun/releases">Get 2.0 Preview</a> &nbsp;·&nbsp;
+  <a href="https://docs.openbitfun.com/">Docs</a> &nbsp;·&nbsp;
+  <a href="#join-the-community">Community</a>
+</p>
+
+<div align="center">
+  <video src="https://github.com/user-attachments/assets/dcfc3536-f670-4d2a-b9b6-de12ab7a4679" controls playsinline preload="metadata" width="100%" aria-label="OpenBitFun 2.0 Preview demo in English"></video>
 </div>
 
----
+## 2.0 Preview
 
-## What's new in 2.0
-
-Everything you loved from 1.x—rebuilt on the **native NSH framework** and a next-generation real-time link:
+The 2.0 preview keeps the core features of 1.x and pairs a **Rust engine** with a **native NSH interface**.
 
 <table>
   <tr>
     <td width="33%" valign="top">
-      <h4>⚡ Native Speed, Tiny Footprint</h4>
-      Opens in an instant and stays silky smooth all day, with remarkably low memory usage even across multiple busy sessions.
+      <h4>Fast startup</h4>
+      The UI and backend start together. Reopen a long session and the most recent turns appear first.
     </td>
     <td width="33%" valign="top">
-      <h4>📱 One Experience Everywhere</h4>
-      Desktop, phone, and browser share the exact same interface—pick up any device and feel right at home.
+      <h4>One interface</h4>
+      The desktop, phone, and browser share the same interface. Task progress updates in real time.
     </td>
     <td width="33%" valign="top">
-      <h4>🚀 Instant Real-Time Sync</h4>
-      Send instructions and watch progress live with near-zero lag—remote control feels like sitting right at your desk.
+      <h4>Remote desktop</h4>
+      Grant access on the host computer, then view and control its desktop from a phone or another computer.
     </td>
   </tr>
 </table>
 
-<sub>Existing 1.x sessions, workspaces, and settings carry right over. Remote control requires 2.0 on both ends.</sub>
+Upgrading from 1.x preserves your sessions, workspaces, and settings. Remote control requires 2.0 on both devices.
 
-<br />
+## Take your work with you
 
-<div align="center">
-  <video src="https://github.com/user-attachments/assets/ff1780fa-d248-40f1-9582-82e0de3d2f46" controls width="820"></video>
-</div>
+Sign in to the same account on your computers, phone, and servers. **OpenBitFun Link** connects them so you can pick a machine and open its files, terminals, and sessions.
 
-<p align="center">
-  <img src="./png/openbitfun-desktop.png" alt="The OpenBitFun desktop home screen" width="49%" />
-  <img src="./png/openbitfun-desktop-session.png" alt="The OpenBitFun desktop multi-agent session" width="49%" />
-  <br />
-  <img src="./png/openbitfun-desktop-settings.png" alt="The OpenBitFun desktop settings screen" width="49%" />
-  <img src="./png/openbitfun-desktop-task-board.png" alt="The OpenBitFun desktop task board" width="49%" />
-</p>
+Before you head out, ask an agent to add dark mode to your app. On the way, check progress on your phone or in a [browser](https://super.openbitfun.com/) and follow up with “Run the regression tests.” You can also respond to approval requests in WeChat, Feishu, or Telegram.
 
-## Switch computers like switching tabs
-
-Sign in on your home laptop, office workstation, and servers to connect them automatically. Click any machine and its files, terminals, and live sessions are right there—responsive like local, with zero screen streaming.
-
-Check progress and answer approval requests from your phone, [browser](https://super.openbitfun.com/), WeChat, Feishu, or Telegram. You can disconnect your phone or browser while the task runs. Keep the host computer online with OpenBitFun Desktop or the CLI daemon running. A task that needs approval will wait for your reply.
-
-<div align="center">
-  <img src="./png/openbitfun-multi-device.png" alt="Switching between connected computers and controlling them from a phone" width="100%" />
-</div>
+The task keeps running on the host when your phone disconnects. Keep the host online with the desktop app or CLI daemon running. If an action needs approval, the agent waits for you.
 
 <details>
-<summary>Connection details, remote workspaces, and privacy</summary>
+<summary>Connections, remote development, and privacy</summary>
 
-- **Zero setup**: Sign in with the same account on each device to connect automatically over OpenBitFun Link (direct P2P on the same network, hole-punched or relayed elsewhere)—no server to deploy. See the [connection FAQ](./src/apps/relay-server/FAQ.md) and [self-hosting guide](./src/apps/relay-server/README.md#for-community-developers-and-forks).
-- **Remote workspaces, dispatch &amp; remote desktop**: Work directly over SSH, Docker, or WSL ([remote workspaces](./docs/features/remote-workspaces.md)), dispatch long jobs to an always-on machine ([detached dispatch](./docs/architecture/detached-task-dispatch.md)), share configured models across online devices, or opt into OS-authenticated remote desktop over Link when you need full screen control.
-- **End-to-end encrypted**: Control traffic is encrypted end to end, sessions and files stay on your own machines, and synced settings never leak secrets. See [privacy boundaries](./src/apps/relay-server/FAQ.md#what-can-the-services-see) and [architecture](./docs/architecture/unified-client-architecture.md).
+<div align="center">
+  <img src="./png/openbitfun-multi-device.png" alt="Switch between computers and control a session from your phone" width="100%" />
+</div>
+
+- **Connect your devices.** OpenBitFun Link connects devices on the same network directly and handles connections across networks. You can use it without running your own server. See the [connection FAQ](./src/apps/relay-server/FAQ.md) and [self-hosting guide](./src/apps/relay-server/README.md#for-community-developers-and-forks).
+- **Work remotely.** Open an [SSH, Docker, or WSL workspace](./docs/features/remote-workspaces.md), [dispatch a long task to an always-on machine](./docs/architecture/detached-task-dispatch.md), or share models across devices. For full desktop access, enable Link remote desktop and authorize it on the host.
+- **Keep control of your data.** Remote control traffic is end-to-end encrypted. Sessions and files stay on your machines, and settings sync excludes secret keys. See [what the services can see](./src/apps/relay-server/FAQ.md#what-can-the-services-see) and the [client architecture](./docs/architecture/unified-client-architecture.md).
 
 </details>
 
-## Four modes for the way you work
+## Split the work between agents
 
-![Four working modes: Minimal, Standard, Ultimate, and Creative](./png/openbitfun-harness-modes.png)
+Switch to **Ultimate** to work on dark mode in parallel. One agent updates the theme, another finds hard-coded colors in components, and a third adds tests.
 
-| Mode | Best for |
+Use the built-in agent or connect external agents such as Claude Code, Codex, and OpenCode through [ACP](./docs/interactive-capabilities/capabilities/setting.tools.acp.md).
+
+| Mode | When to use it |
 | --- | --- |
-| **Minimal** | Jump straight in and iterate together |
-| **Standard** | Plan, execute step by step, and verify |
-| **Ultimate** | Break down hard problems with multiple agents |
-| **Creative** | Build a Mini App or customize OpenBitFun itself |
+| **Minimal** | Get straight to a small fix or a wording change. |
+| **Standard** | Build a feature with a plan, implementation, and verification. |
+| **Ultimate** | Divide a change that spans several modules among multiple agents. |
+| **Creative** | Make a Mini App with an agent or customize the workspace itself. |
 
-<sub>Also includes specialist modes for Deep Review, Deep Research, Computer Use, and Personal Assistants, plus <code>/goal</code> for sustained multi-turn runs and session forking.</sub>
+<sub>Specialized modes include Deep Review, Deep Research, Computer Use, and Personal Assistant. Use <code>/goal</code> to keep working toward a goal, or branch a session to try another approach.</sub>
 
-## Turn an idea into a Mini App in one prompt
+## Build a Mini App with an agent
 
-A Git insights panel, a slide studio, a daily workflow form—describe what you need, and an agent builds a dedicated tool with its own UI and built-in AI. Keep refining it through chat, and open it on desktop, mobile, or browser.
+> Make a Git dashboard that groups commits by day. Let me click a commit to see the diff.
 
-Explore or share tools on the [Mini App Marketplace](https://market.openbitfun.com/miniapp/).
+Send that prompt in Creative mode. Once you have a first version, follow up with “Add a filter by author.”
 
-## Extend OpenBitFun with OpenBitFun
+Open your Mini App on a computer, phone, or browser, or share it on the [Mini App Marketplace](https://market.openbitfun.com/miniapp/).
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <b>Specialist Agents</b><br />
-      Pick a model, define a role, and equip it with the tools it needs to work the way you do.
-    </td>
-    <td width="50%" valign="top">
-      <b>Tools &amp; Automation</b><br />
-      Connect MCP servers, save reusable Skills, customize Hooks, and schedule Routines.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <b>Works with Your Ecosystem</b><br />
-      Use Claude Code, Codex, OpenCode, Cursor, DeepSeek Harness, Pi, and Zcode side by side—discovered Skills work out of the box alongside one-click MCP, Hook, and session import.
-    </td>
-    <td width="50%" valign="top">
-      <b>Built to Modify Itself</b><br />
-      Fully open source—you can even ask OpenBitFun's Code Agent to change and extend OpenBitFun itself.
-    </td>
-  </tr>
-</table>
+## Build OpenBitFun with OpenBitFun
 
-<sub>Learn more: <a href="./docs/interactive-capabilities/capabilities/feature.agents.md">Agent management</a> · <a href="./docs/architecture/deep-review.md">Deep Review</a> · <a href="./docs/features/agent-hooks.md">Hooks</a> · <a href="./docs/features/remote-workspaces.md">Remote Workspaces</a> · <a href="./docs/architecture/product-architecture.md">Architecture</a></sub>
-
-## Built to run long and stay steady
-
-A **Rust engine** powers long, complex runs—pick up right where you left off without slowing down.
-
-In **DeepSWE v1.1**: **GLM-5.3-Flash** reached **64.6%** pass rate (42.9 min P50) · **DeepSeek-V4-Flash** reached **56.6%** pass rate (19.6 min P50).
-
-![DeepSWE v1.1 comparison: pass rate, runtime P50, and token P50](./png/openbitfun-deepswe-v1.1.png)
-
-## More to explore
-
-![A selection of OpenBitFun's features](./png/openbitfun-feature-wall.jpg)
-
-## Where we're headed
-
-<table>
-  <tr>
-    <td width="33%" valign="top">
-      <b>Lights-Out Factory</b><br />
-      Plan during the day, let work continue overnight, review the results by morning.
-    </td>
-    <td width="33%" valign="top">
-      <b>Infinite Radius</b><br />
-      From desktops and phones to even more devices—work continues wherever you are.
-    </td>
-    <td width="33%" valign="top">
-      <b>App Evolution</b><br />
-      From personal tools to industry workspaces, letting more people shape their own software.
-    </td>
-  </tr>
-</table>
+- **Customize agents.** Choose a model, role, and tools for each task.
+- **Automate routine work.** Connect tools with MCP, turn common workflows into Skills, and use hooks and scheduled tasks for recurring work.
+- **Bring your existing setup.** OpenBitFun works with Claude Code, Codex, OpenCode, Cursor, DeepSeek Harness, Pi, and Zcode. Use discovered Skills directly or import MCP configurations, hooks, and session history.
+- **Improve the workspace.** Open this repository in OpenBitFun and ask an agent to change or extend OpenBitFun itself.
 
 <details>
-<summary><b>Download and run from source (Desktop · CLI · Mobile)</b></summary>
+<summary>More features and future plans</summary>
 
-- **Download**: Grab the macOS, Windows, or Linux package from the [download page](https://openbitfun.com/download) or [GitHub Releases](https://github.com/openBitFun/OpenBitFun/releases) ([user guide](https://playbook.openbitfun.com) · [verify downloads](./docs/verify-downloads.md)).
-- **Desktop from source**: Requires Node.js 22.12+, pnpm 12.26.0, and Rust 1.97+ (Linux also needs GTK4, libadwaita, and WebKitGTK 6.0 dev packages). `pnpm install` automatically fetches the pinned NSH CLI (`v0.11.1`); run `pnpm run check:build-prereqs` to verify your toolchain, and pass `-- --isolated-data` to keep dev data separate from your daily install:
+![More OpenBitFun features](./png/openbitfun-feature-wall.jpg)
+
+- **Overnight work.** Set the direction during the day and review the results in the morning.
+- **More devices.** Pick up a task on whichever device is at hand.
+- **Custom apps.** Grow a personal tool into a workspace for your field.
+
+</details>
+
+## Installation and development
+
+<details>
+<summary><b>Download or build the desktop app, CLI, and mobile apps</b></summary>
+
+- **2.0 Preview.** Find preview builds on [GitHub Releases](https://github.com/openBitFun/OpenBitFun/releases). [User guide](https://playbook.openbitfun.com) · [Verify downloads](./docs/verify-downloads.md)
+- **Desktop from source.** Use Node.js 22.12+, pnpm 12.26.0, and Rust 1.97+. Linux also requires development packages for GTK4, libadwaita, and WebKitGTK 6.0. The install step fetches the pinned NSH CLI (`v0.12.0`). Run `pnpm run check:build-prereqs` to check your toolchain. Use `--isolated-data` to keep development data separate from your regular installation.
+
   ```bash
   pnpm install
   pnpm run desktop:dev
-  # or keep checkout-local test data:
+  # For an isolated data directory, use this instead of the previous command.
   pnpm run desktop:dev -- --isolated-data
   ```
-- **CLI / TUI &amp; Web access**: Run `pnpm run cli:install` (see the [CLI guide](./src/apps/cli/README.md)); run `openbitfun web` for local/LAN browser access or connect E2E-encrypted via [super.openbitfun.com](https://super.openbitfun.com/).
-- **2.0 Native Mobile (iOS / Android / HarmonyOS)**: Shares the same NSH UI as desktop — see the [mobile guide](./src/apps/mobile-nsh/README.md) (legacy 1.x mobile clients remain in [OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile)).
+
+- **CLI, TUI, and browser.** Run `pnpm run cli:install` from the repository root. See the [CLI guide](./src/apps/cli/README.md). Run `openbitfun web` for local or LAN access, or use [super.openbitfun.com](https://super.openbitfun.com/) for end-to-end encrypted remote control.
+- **Native mobile apps for 2.0 Preview.** iOS, Android, and HarmonyOS share the desktop NSH interface. See the [mobile build guide](./src/apps/mobile-nsh/README.md). The 1.x apps live in [OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile).
 
 </details>
 
 <details>
-<summary><b>Architecture &amp; developer docs</b></summary>
+<summary><b>Architecture and developer guides</b></summary>
 
-- **Repository guide**: [`AGENTS.md`](./AGENTS.md) ([中文](./AGENTS-CN.md)) · [`CONTRIBUTING.md`](./CONTRIBUTING.md)
-- **Core architecture**: [Product Architecture](./docs/architecture/product-architecture.md) · [Unified Client &amp; OpenBitFun Link](./docs/architecture/unified-client-architecture.md) · [NSH Native Frontend](./docs/architecture/nsh-frontend.md) · [Rust Build &amp; Dependency Boundaries](./docs/architecture/rust-build-dependency-boundaries.md)
-- **Capabilities &amp; workflows**: [Deep Review](./docs/architecture/deep-review.md) · [Computer Use](./docs/architecture/computer-use-control.md) · [Remote Workspaces](./docs/features/remote-workspaces.md) · [Detached Task Dispatch](./docs/architecture/detached-task-dispatch.md) · [Agent Hooks](./docs/features/agent-hooks.md) · [External AI Work Sources](./docs/architecture/extensions/external-ai-work-sources-design.md)
+- **Working in this repository.** [Repository guide](./AGENTS.md) ([中文](./AGENTS-CN.md)) · [Contributing](./CONTRIBUTING.md)
+- **Add an agent to your Rust project.** Run `cargo add obf-agent-runtime` in your project. Use the [Rust SDK](./sdk/rust/README.md) to register tools, set approval rules, and resume sessions.
+- **Architecture.** [Product overview](./docs/architecture/product-architecture.md) · [Unified client and OpenBitFun Link](./docs/architecture/unified-client-architecture.md) · [Native NSH frontend](./docs/architecture/nsh-frontend.md) · [Rust dependency boundaries](./docs/architecture/rust-build-dependency-boundaries.md)
+- **Features.** [Agent management](./docs/interactive-capabilities/capabilities/feature.agents.md) · [Deep Review](./docs/architecture/deep-review.md) · [Computer Use](./docs/architecture/computer-use-control.md) · [Remote workspaces](./docs/features/remote-workspaces.md) · [Detached tasks](./docs/architecture/detached-task-dispatch.md) · [Agent hooks](./docs/features/agent-hooks.md) · [External AI tools](./docs/architecture/extensions/external-ai-work-sources-design.md)
 
 </details>
 
 ## Join the community
 
-<table>
-  <tr>
-    <td width="160" align="center">
-      <a href="./png/openbitfun-community-wechat.png">
-        <img src="./png/openbitfun-community-wechat.png" alt="WeChat QR code for joining the OpenBitFun community" width="136" />
-      </a>
-    </td>
-    <td valign="middle">
-      <b>Build with it. Help shape it.</b><br /><br />
-      Scan with WeChat to join the OpenBitFun community group, share ideas in <a href="https://github.com/openBitFun/OpenBitFun/issues">Issues</a> / <a href="https://github.com/openBitFun/OpenBitFun/discussions">Discussions</a>, or check the <a href="./CONTRIBUTING.md">contribution guide</a>.<br /><br />
-      <sub>Core code is licensed under the <a href="./LICENSE">MIT License</a> · Report vulnerabilities via our <a href="./SECURITY.md">security policy</a></sub>
-    </td>
-  </tr>
-</table>
+**Let’s build something together.**
 
-## Star History
+[Report a bug](https://github.com/openBitFun/OpenBitFun/issues), bring an idea to [Discussions](https://github.com/openBitFun/OpenBitFun/discussions), or start with the [contribution guide](./CONTRIBUTING.md).
+
+If OpenBitFun helps you, [star the repository](https://github.com/openBitFun/OpenBitFun) to help other developers find it.
+
+<details>
+<summary>Join the WeChat group</summary>
+
+<img src="./png/openbitfun-community-wechat.png" width="150" alt="Scan this QR code in WeChat to join the OpenBitFun community" />
+
+</details>
+
+<details>
+<summary>Star history</summary>
 
 <a href="https://www.star-history.com/?repos=openBitFun%2FOpenBitFun&amp;type=date&amp;legend=top-left">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=openBitFun/OpenBitFun&amp;type=date&amp;legend=top-left&amp;theme=dark" />
-    <img alt="OpenBitFun Star History Chart" src="https://api.star-history.com/chart?repos=openBitFun/OpenBitFun&amp;type=date&amp;legend=top-left" />
+    <img alt="OpenBitFun star history" src="https://api.star-history.com/chart?repos=openBitFun/OpenBitFun&amp;type=date&amp;legend=top-left" />
   </picture>
 </a>
+
+[View OpenBitFun on Trendshift](https://trendshift.io/repositories/44672)
+
+</details>
+
+---
+
+<p align="center">
+  <sub>Core code under the <a href="./LICENSE">MIT License</a> &nbsp;·&nbsp; <a href="./SECURITY.md">Security policy</a></sub><br />
+  <sub><b>English</b> &nbsp;·&nbsp; <a href="./README.zh-CN.md">中文</a> &nbsp;·&nbsp; <a href="./README.ja.md">日本語</a></sub>
+</p>

@@ -80,6 +80,145 @@ pub(crate) fn is_saved_image(path: &str, context: &ToolUseContext) -> bool {
         && image_reference(context, name).is_ok_and(|reference| reference == path)
 }
 
+/// Resolve a single user-staged file under this workspace's attachment root.
+/// Neither a raw path nor a URI for another workspace grants file access.
+pub(crate) async fn read_skin_video_attachment(
+    reference: &str,
+    context: &ToolUseContext,
+) -> OpenBitFunResult<(String, PathBuf)> {
+    let path = staged_skin_file(
+        reference,
+        context,
+        &["mp4", "webm"],
+        "Choose a staged MP4 or WebM attachment in the current workspace",
+    )
+    .await?;
+    let invalid = || OpenBitFunError::validation("Cannot read the staged video");
+    // Use a streaming digest to validate the complete theme before publishing
+    // any assets. The store checks the bytes again while copying the file.
+    let mut file = tokio::fs::File::open(&path).await.map_err(|_| invalid())?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0u8; 128 * 1024];
+    loop {
+        let count = tokio::io::AsyncReadExt::read(&mut file, &mut buffer)
+            .await
+            .map_err(|_| invalid())?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    Ok((format!("skin-video:{:x}", hash.finalize()), path))
+}
+
+pub(crate) async fn skin_icon_attachment(
+    reference: &str,
+    context: &ToolUseContext,
+) -> OpenBitFunResult<PathBuf> {
+    if is_saved_image(reference, context) {
+        return read_skin_attachment(reference, context)
+            .await
+            .map(|(_, path)| path);
+    }
+    staged_skin_file(
+        reference,
+        context,
+        &["svg", "ico", "png"],
+        "Choose a staged SVG, ICO or PNG attachment in the current workspace",
+    )
+    .await
+}
+
+async fn staged_skin_file(
+    reference: &str,
+    context: &ToolUseContext,
+    extensions: &[&str],
+    message: &'static str,
+) -> OpenBitFunResult<PathBuf> {
+    use crate::agentic::tools::workspace_paths::{
+        build_openbitfun_runtime_uri, parse_openbitfun_runtime_uri,
+    };
+    let invalid = || OpenBitFunError::validation(message);
+    let parsed = parse_openbitfun_runtime_uri(reference).map_err(|_| invalid())?;
+    if context.current_workspace_scope().as_deref() != Some(parsed.workspace_scope.as_str())
+        || build_openbitfun_runtime_uri(&parsed.workspace_scope, &parsed.relative_path)?
+            != reference
+    {
+        return Err(invalid());
+    }
+    let parts: Vec<_> = parsed.relative_path.split('/').collect();
+    let ["attachments", upload, name] = parts.as_slice() else {
+        return Err(invalid());
+    };
+    if upload.is_empty()
+        || !upload
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        || name.contains(['\\', ':'])
+        || !name.rsplit_once('.').is_some_and(|(_, ext)| {
+            extensions
+                .iter()
+                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        })
+    {
+        return Err(invalid());
+    }
+    let mut path = context.current_workspace_runtime_root()?;
+    for (index, part) in parts.iter().enumerate() {
+        path.push(part);
+        let meta = tokio::fs::symlink_metadata(&path)
+            .await
+            .map_err(|_| invalid())?;
+        if index < 2 && !meta.is_dir() || index == 2 && (!meta.is_file() || meta.len() == 0) {
+            return Err(invalid());
+        }
+    }
+    Ok(path)
+}
+
+/// Only accept content-addressed snapshots in this session or its runtime's
+/// upload directory. Never open a path supplied directly by a model or peer.
+pub(crate) async fn read_skin_attachment(
+    reference: &str,
+    context: &ToolUseContext,
+) -> OpenBitFunResult<(String, PathBuf)> {
+    if !is_saved_image(reference, context) {
+        return Err(OpenBitFunError::validation(
+            "Choose an uploaded image or the source_image_reference returned by view_image in this session",
+        ));
+    }
+    let (root, name) = if let Some(name) = session_image_name(reference) {
+        let id = context
+            .session_id
+            .as_deref()
+            .ok_or_else(|| OpenBitFunError::validation("A session image requires a session"))?;
+        openbitfun_core_types::validate_session_id(id).map_err(OpenBitFunError::validation)?;
+        (context.current_workspace_session_dir(id)?, name)
+    } else {
+        (
+            image_runtime_root(context)?,
+            reference
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+        )
+    };
+    let path = root.join(IMAGE_DIRECTORY).join(&name);
+    if !tokio::fs::symlink_metadata(&path)
+        .await
+        .is_ok_and(|meta| meta.is_file())
+    {
+        return Err(OpenBitFunError::validation(
+            "The selected image is unavailable in this session",
+        ));
+    }
+    let (digest, _) = name
+        .split_once('.')
+        .ok_or_else(|| OpenBitFunError::validation("Invalid image snapshot name"))?;
+    Ok((format!("skin-image:{digest}"), path))
+}
+
 /// Save the exact frame, including observations that never had a source file.
 pub(crate) async fn save_image(bytes: &[u8], context: &ToolUseContext) -> OpenBitFunResult<String> {
     let session = context
@@ -289,6 +428,13 @@ pub(crate) fn test_image() -> ImageContextData {
     }
 }
 
+async fn persist_attachment(path: &Path, bytes: Vec<u8>) -> OpenBitFunResult<()> {
+    JsonFileStore
+        .write_bytes_atomic_strict(path, bytes)
+        .await
+        .map_err(|error| OpenBitFunError::io(format!("Failed to save image attachment: {error}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,11 +549,4 @@ mod tests {
         }
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
-}
-
-async fn persist_attachment(path: &Path, bytes: Vec<u8>) -> OpenBitFunResult<()> {
-    JsonFileStore
-        .write_bytes_atomic_strict(path, bytes)
-        .await
-        .map_err(|error| OpenBitFunError::io(format!("Failed to save image attachment: {error}")))
 }

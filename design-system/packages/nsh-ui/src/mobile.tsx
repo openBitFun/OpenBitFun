@@ -2,7 +2,7 @@ import type { GlyphArtwork } from "./appearance";
 import { cleanup, effect, Picker, safeAreaInsets, Scroll, signal, View, windowSize, type JSX, type PickedFile, type PickFilesOptions,
   type PanResponder, type StyleProp, type ViewStyle } from "nsh";
 import { Button as NativeButton, Collapsible, Dialog, RadioGroup, Sheet, Tab, Tabs } from "nsh/base";
-import { focusPaint, Glyph, sizeToken, space, TextLabel, textRecipe, token, uiFontWeight } from "./appearance";
+import { focusPaint, Glyph, sizeToken, space, surfacePaint, TextLabel, textRecipe, token, uiFontWeight } from "./appearance";
 import { Button, Link, TabGroup } from "./controls";
 import { Avatar, Card } from "./content";
 import { Alert, type AlertTone } from "./feedback";
@@ -49,7 +49,7 @@ export function TouchButton(props: {
     variant={primary() ? "primary" : plain() ? "quiet" : "outline"} tone={danger() ? "danger" : "neutral"}
     leading={props.leading ?? (props.icon && !props.iconOnly ? <Glyph paths={props.icon} size={20} /> : undefined)}
     trailing={props.loading ? undefined : props.trailing}
-    style={[{ minHeight: length(), width: props.iconOnly ? length() : props.block ? "100%" : undefined, alignSelf: props.block ? "stretch" : "flex-start", borderRadius: sizeToken("radius.pill"),
+    style={[{ minHeight: length(), width: props.iconOnly ? length() : props.block ? "100%" : undefined, alignSelf: props.block ? "stretch" : "flex-start",
       backgroundColor: fill(), borderColor: plain() ? "transparent" : token(border()),
       paddingHorizontal: props.iconOnly ? 0 : space(props.size === "sm" ? 3 : props.size === "lg" ? 5 : 4), gap: space(2),
       boxShadow: props.disabled || plain() ? undefined : token(props.appearance === "floating" ? "shadow.base" : "shadow.xs"),
@@ -79,6 +79,7 @@ export function MobileSheet(props: {
   testID?: string;
 }) {
   const insets = safeAreaInsets();
+  const dialogShape = () => surfacePaint("dialog").style;
   return <Sheet open={props.open} side="bottom" accessibilityLabel={props.title}
     closeOnEscape={props.dismissible !== false} closeOnBackdropPress={props.dismissible !== false} closeOnSwipe={props.dismissible !== false}
     onOpenChange={event => { if (!event.open && props.dismissible !== false) props.onClose(); }}
@@ -86,7 +87,8 @@ export function MobileSheet(props: {
     backdropStyle={{ backgroundColor: token("color.overlay.scrim") }}>
     <View testID={props.testID} style={{ width: "100%", maxWidth: props.maxWidth ?? 520, minWidth: 0, maxHeight: Math.min(windowSize().height * 0.88, 760),
       overflow: "hidden", borderWidth: 1, borderColor: token("color.border.subtle"),
-      borderTopLeftRadius: Number.parseFloat(token("radius.2xl")), borderTopRightRadius: Number.parseFloat(token("radius.2xl")),
+      borderTopLeftRadius: dialogShape()?.borderRadius ?? sizeToken("radius.2xl"),
+      borderTopRightRadius: dialogShape()?.borderRadius ?? sizeToken("radius.2xl"), clipPath: dialogShape()?.clipPath,
       backgroundColor: token("color.surface.panel"), boxShadow: token("shadow.overlay"), gap: space(2), padding: space(3),
       paddingTop: space(2), paddingBottom: space(3) + (props.safeAreaBottom ?? insets().bottom) }}>
       <View style={{ width: 36, height: 4, alignSelf: "center", backgroundColor: token("color.border.strong"), borderRadius: 9999 }} />
@@ -354,7 +356,7 @@ export function MobileStepper(props: Parameters<typeof NumberInput>[0]) {
 }
 
 export function MobileSegmentedControl<T extends string>(props: Parameters<typeof SegmentedControl<T>>[0]) {
-  return <SegmentedControl<T> {...props} style={[{ minHeight: space(12) - space(1), borderRadius: sizeToken("radius.pill"),
+  return <SegmentedControl<T> {...props} style={[{ minHeight: space(12) - space(1),
     backgroundColor: token("color.surface.tertiary") }, props.style]} />;
 }
 
@@ -377,6 +379,8 @@ type MobileNavigationBarProps = {
   badgeUnderlay?: string;
   safeAreaBottom?: number;
   style?: MobileStyle;
+  selectedStyle?: MobileStyle;
+  selectedColor?: string;
 };
 
 function MobileNavigationBar(props: MobileNavigationBarProps) {
@@ -387,21 +391,23 @@ function MobileNavigationBar(props: MobileNavigationBarProps) {
     borderTopWidth: 1, borderColor: token("color.border.subtle"), backgroundColor: token("color.surface.chrome"),
   }, props.style]}>
     <Each of={props.tabs} key={item => item.id}>{item => {
-      const color = () => token(item().selected ? "color.accent.default" : "color.content.muted");
+      const color = () => item().selected
+        ? props.selectedColor ?? token("color.accent.default") : token("color.content.muted");
       const count = () => item().badge ?? 0;
       const iconSize = () => space(5);
       return <Tab selected={item().selected} testID={item().testID}
         accessibilityLabel={item().accessibilityLabel ?? props.itemLabel?.(item().id) ?? item().label}
         onPress={() => item().onPress()} focusVisibleStyle={focusPaint()} activeStyle={{ transform: [{ scale: 0.96 }] }}
-        style={{ flex: 1, minWidth: 0, paddingHorizontal: space(1), alignItems: "center", justifyContent: "center",
+        style={[{ flex: 1, minWidth: 0, paddingHorizontal: space(1), alignItems: "center", justifyContent: "center",
           gap: space(1) / 2, cursor: "pointer", userSelect: "none", transitionProperty: "transform",
-          transitionDuration: MOTION_DURATION.fast, transitionTimingFunction: MOTION_EASE_OUT }}>
+          transitionDuration: MOTION_DURATION.fast, transitionTimingFunction: MOTION_EASE_OUT },
+          item().selected ? props.selectedStyle : undefined]}>
         <View style={{ width: iconSize(), height: iconSize(), alignItems: "center", justifyContent: "center" }}>
           {item().renderIcon(color())}
           <If when={count() > 0}>
             <View accessibilityLabel={`tab-count-${count()}`} style={{ position: "absolute", left: space(3), top: -space(1),
-              borderRadius: sizeToken("radius.pill"), backgroundColor: props.badgeUnderlay, pointerEvents: "none" }}>
-              <View style={{ minHeight: 18, minWidth: 18, paddingHorizontal: space(1) + 2, borderRadius: sizeToken("radius.pill"),
+              borderRadius: sizeToken("radius.xs"), borderCurve: "continuous", backgroundColor: props.badgeUnderlay, pointerEvents: "none" }}>
+              <View style={{ minHeight: 18, minWidth: 18, paddingHorizontal: space(1) + 2, borderRadius: sizeToken("radius.xs"), borderCurve: "continuous",
                 alignItems: "center", justifyContent: "center", backgroundColor: token("color.status.warning.surface") }}>
                 <TextLabel tone="warning" style={[textRecipe("type.micro"), { numberOfLines: 1, fontVariant: ["tabular-nums"] }]}>
                   {count() > 99 ? "99+" : String(count())}
@@ -544,7 +550,7 @@ export function MobileComposer(props: { editor: JSX.Element; expanded?: boolean;
     minHeight: props.expanded ? 120 : 56, gridTemplateColumns: "auto minmax(0, 1fr) auto", gridTemplateRows: props.expanded ? "1fr auto" : "auto",
     gap: space(1), paddingVertical: space(props.expanded ? 2 : 1), paddingHorizontal: space(2),
     backgroundColor: token("color.surface.panel"), boxShadow: token(props.expanded ? "shadow.lg" : "shadow.base"),
-    borderRadius: sizeToken(props.expanded ? "radius.xl" : "radius.pill"), borderWidth: 1,
+    borderRadius: sizeToken("control.composer.surfaceRadius"), borderCurve: "continuous", borderWidth: 1,
     borderColor: token(props.invalid ? "color.status.danger.border" : "color.border.subtle") }, props.style]}
     focusWithinStyle={{ borderColor: token("color.field.borderFocus") }}>
     <View style={{ gridColumn: 1, gridRow: props.expanded ? 2 : 1, alignItems: "center", flexDirection: "row", gap: space(1) }}>

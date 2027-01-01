@@ -1707,7 +1707,7 @@ mod window_projection_tests {
         // publication and model latency. Never assert wall time in CI.
         let (width, height) = (1920, 1080);
         let pixels = image::RgbaImage::from_fn(width, height, |x, y| {
-            image::Rgba([x as u8, y as u8, (x / 12 ^ y / 12) as u8, 255])
+            image::Rgba([x as u8, y as u8, ((x / 12) ^ (y / 12)) as u8, 255])
         })
         .into_raw();
         let sample = |read| {

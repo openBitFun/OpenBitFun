@@ -6,6 +6,7 @@
 // backend's machine, so this shell never sends them. What a tab cannot do is
 // refused with a reason, never faked.
 
+import { lifecycle, untracked } from "nsh";
 import type { WindowShell } from "./windowShell";
 
 function unsupported(what: string): Promise<never> {
@@ -74,8 +75,9 @@ export function createBrowserShell(): WindowShell {
       else await doc.documentElement.requestFullscreen();
     },
     async isFocused() {
-      const doc = (globalThis as { document?: { hasFocus?: () => boolean } }).document;
-      return typeof doc?.hasFocus === "function" ? doc.hasFocus() : true;
+      // NSH runs app code in a hidden iframe. Only the renderer's lifecycle
+      // reflects visibility and keyboard focus of the page showing the UI.
+      return untracked(lifecycle) === "active";
     },
     pickDirectory() {
       // The folders a session opens live on the backend's machine.
@@ -120,8 +122,22 @@ export function createBrowserShell(): WindowShell {
     quit() {
       return unsupported("Quitting the backend");
     },
-    startIntegration() {
-      return () => undefined;
+    startIntegration(actions) {
+      // The browser supplies its own confirmation text. Check all drafts at
+      // navigation time so a just-sent message never triggers the prompt.
+      type BeforeUnload = { preventDefault(): void; returnValue: boolean };
+      type BrowserTab = {
+        addEventListener(type: "beforeunload", listener: (event: BeforeUnload) => void): void;
+        removeEventListener(type: "beforeunload", listener: (event: BeforeUnload) => void): void;
+      };
+      const tab = (globalThis as { window?: BrowserTab }).window;
+      const confirmLeave = (event: BeforeUnload) => {
+        if (!actions.hasUnsentDrafts?.()) return;
+        event.preventDefault();
+        event.returnValue = true;
+      };
+      tab?.addEventListener("beforeunload", confirmLeave);
+      return () => tab?.removeEventListener("beforeunload", confirmLeave);
     },
     async setTrayUnreadCount() {},
     async showSystemNotification() {},

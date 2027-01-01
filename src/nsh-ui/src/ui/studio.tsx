@@ -49,6 +49,7 @@ import { MOTION_DURATION, paintTransition, pressTransition, tactileActiveStyle }
 import { DropdownMenu, type DropdownMenuItem } from "./overlays";
 import { EmptyStateCard, IconButton, SettingsTextSelectionContext, focusRingStyle } from "./primitives";
 import { encodeQr, type QrMatrix } from "./qr";
+import { skinSurfaceStyle } from "./skinStyle";
 
 /** The studio content column (design spec: 720). */
 export const STUDIO_CONTENT_MAX = layout.pageWidth;
@@ -115,7 +116,6 @@ export function StudioHeader(props: StudioHeaderProps) {
         paddingHorizontal: studioGutter(),
         paddingBottom: studioCompact() ? space.lg : space.xl,
         gap: space.lg,
-        backgroundColor: palette().canvas,
       }, props.style]}
     >
       <View
@@ -280,7 +280,7 @@ export function InsetGroup(props: {
   return (
     <DesignSystemProvider appearance={componentAppearance()}>
       <Card label={props.accessibilityLabel} padding={0} gap={0} radius={radii.lg} border="none" clip
-        style={[{ backgroundColor: palette().surfaceSubtle }, props.style]}>
+        style={[{ backgroundColor: palette().surfaceSubtle, ...skinSurfaceStyle("card") }, props.style]}>
         {props.children}
       </Card>
     </DesignSystemProvider>
@@ -578,6 +578,7 @@ export function galleryCardStyle(): ViewStyle {
     padding: space.lg,
     gap: space.md,
     minWidth: 0,
+    ...skinSurfaceStyle("card"),
   };
 }
 
@@ -740,7 +741,6 @@ export interface AssistantAvatarProps {
   emoji?: string;
   name?: string;
   size?: number;
-  active?: boolean;
   accessibilityLabel?: string;
   testID?: string;
 }
@@ -761,8 +761,6 @@ export function AssistantAvatar(props: AssistantAvatarProps) {
         borderRadius: radii.pill,
         alignItems: "center",
         justifyContent: "center",
-        borderWidth: usesPreset() ? 0 : 1,
-        borderColor: props.active ? palette().accentBorder : palette().borderSubtle,
         backgroundColor: usesPreset() ? "transparent" : palette().surfaceSubtle,
       }}
     >

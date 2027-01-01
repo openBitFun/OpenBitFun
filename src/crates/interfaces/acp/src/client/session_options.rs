@@ -1,6 +1,6 @@
 use agent_client_protocol::schema::{
     Cost, ModelInfo, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOptions, SessionModelState,
+    SessionConfigSelectOptions, SessionModeState, SessionModelState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -174,6 +174,52 @@ pub struct AcpSessionConfigSelectOption {
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
+}
+
+/// Project ACP v1 modes through the same picker as modern config options.
+/// Keep this out of the agent's native config list: it uses a different setter.
+pub(super) fn legacy_mode_option(
+    modes: Option<&SessionModeState>,
+    config_options: &[SessionConfigOption],
+) -> Option<AcpSessionConfigOption> {
+    let modes = modes?;
+    if config_options
+        .iter()
+        .any(|option| matches!(option.category, Some(SessionConfigOptionCategory::Mode)))
+    {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let options: Vec<_> = modes
+        .available_modes
+        .iter()
+        .filter(|mode| !mode.id.0.trim().is_empty() && seen.insert(&mode.id))
+        .map(|mode| AcpSessionConfigSelectOption {
+            value: mode.id.to_string(),
+            name: mode.name.clone(),
+            description: mode.description.clone(),
+        })
+        .collect();
+    if options.len() < 2 {
+        return None;
+    }
+    let mut id = "_openbitfun.acp.mode".to_owned();
+    while config_options
+        .iter()
+        .any(|option| option.id.0.as_ref() == id)
+    {
+        id.push('_');
+    }
+    Some(AcpSessionConfigOption {
+        id,
+        name: "Mode".into(),
+        description: None,
+        category: Some("mode".into()),
+        kind: AcpSessionConfigKind::Select {
+            current_value: modes.current_mode_id.to_string(),
+            options,
+        },
+    })
 }
 
 pub(super) fn session_options_from_state(
@@ -390,6 +436,27 @@ mod tests {
     use agent_client_protocol::schema::{ModelInfo, SessionConfigOption};
 
     #[test]
+    fn legacy_modes_need_distinct_selectable_choices() {
+        use agent_client_protocol::schema::SessionMode;
+
+        let mut modes = SessionModeState::new(
+            "ask",
+            vec![
+                SessionMode::new("ask", "Ask"),
+                SessionMode::new("ask", "Duplicate"),
+                SessionMode::new(" ", "Invalid"),
+            ],
+        );
+        assert!(legacy_mode_option(Some(&modes), &[]).is_none());
+        modes.available_modes.push(SessionMode::new("plan", "Plan"));
+        let option = legacy_mode_option(Some(&modes), &[]).unwrap();
+        assert!(
+            matches!(option.kind, AcpSessionConfigKind::Select { options, .. }
+            if options.len() == 2 && options[0].name == "Ask" && options[1].name == "Plan")
+        );
+    }
+
+    #[test]
     fn legacy_session_options_round_trip_without_advertising_combined_metadata() {
         let legacy = serde_json::json!({
             "currentModelId": null, "availableModels": [], "modelConfigId": null,
@@ -402,8 +469,10 @@ mod tests {
 
     #[test]
     fn combined_metadata_distinguishes_empty_commands_from_legacy_absence() {
-        let mut options = AcpSessionOptions::default();
-        options.available_commands = Some(Vec::new());
+        let options = AcpSessionOptions {
+            available_commands: Some(Vec::new()),
+            ..AcpSessionOptions::default()
+        };
         let payload = serde_json::to_value(&options).unwrap();
         assert_eq!(payload["availableCommands"], serde_json::json!([]));
         let restored: AcpSessionOptions = serde_json::from_value(payload).unwrap();

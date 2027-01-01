@@ -12,6 +12,7 @@ use openbitfun_core::miniapp::ai_bridge::{
     MiniAppAiMessagePlan, MiniAppAiMessageRole, MiniAppAiModelDescriptor, MiniAppAiModelInfo,
     MiniAppAiUsage,
 };
+use openbitfun_core::miniapp::js_worker_pool::CallWithAppDirParams;
 use openbitfun_core::miniapp::lifecycle::{
     draft_worker_key, miniapp_runtime_event_payload, miniapp_worker_stopped_payload,
     should_emit_worker_restarted, should_stop_worker_for_runtime_update, worker_restart_reason,
@@ -1214,16 +1215,16 @@ pub async fn miniapp_draft_worker_call(
         }
         pool.stop(&worker_key).await;
     }
-    pool.call_with_app_dir(
-        &worker_key,
-        &request.app_id,
-        &draft_dir,
-        &worker_revision,
-        &policy_json,
-        draft.app.permissions.node.as_ref(),
-        &request.method,
-        request.params,
-    )
+    pool.call_with_app_dir(CallWithAppDirParams {
+        worker_key: &worker_key,
+        app_id: &request.app_id,
+        app_dir: &draft_dir,
+        worker_revision: &worker_revision,
+        policy_json: &policy_json,
+        permissions: draft.app.permissions.node.as_ref(),
+        method: &request.method,
+        params: request.params,
+    })
     .await
     .map_err(|e| e.to_string())
 }
@@ -1374,13 +1375,14 @@ pub async fn miniapp_decline_builtin_update(
 // ============== AI commands ==============
 
 /// Active AI stream cancellation flags: (app_id, stream_id) → cancel flag.
-static AI_STREAM_REGISTRY: OnceLock<Mutex<HashMap<(String, String), Arc<AtomicBool>>>> =
-    OnceLock::new();
+type AiStreamRegistry = HashMap<(String, String), Arc<AtomicBool>>;
+
+static AI_STREAM_REGISTRY: OnceLock<Mutex<AiStreamRegistry>> = OnceLock::new();
 
 /// Per-app rate limiter state: app_id → (request_count, window_start_ms).
 static AI_RATE_LIMITER: OnceLock<Mutex<MiniAppRateLimitState>> = OnceLock::new();
 
-fn ai_stream_registry() -> &'static Mutex<HashMap<(String, String), Arc<AtomicBool>>> {
+fn ai_stream_registry() -> &'static Mutex<AiStreamRegistry> {
     AI_STREAM_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 

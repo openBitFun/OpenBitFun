@@ -316,14 +316,15 @@ async fn official_and_local_layouts_share_authenticated_directory_and_rpc() {
                 let frame = packet(&mut controller).await;
                 if let Some(payload) = frame.strip_prefix("42") {
                     let event: Value = serde_json::from_str(payload).unwrap();
-                    if event[0] == "ephemeral" && event[1]["type"] == "device-presence" {
-                        if event[1]["devices"].as_array().unwrap().iter().any(|row| {
+                    if event[0] == "ephemeral"
+                        && event[1]["type"] == "device-presence"
+                        && event[1]["devices"].as_array().unwrap().iter().any(|row| {
                             row["device_alias"] == "Build host"
                                 && row["device_model"] == "Model"
                                 && row["device_os_version"] == "6"
-                        }) {
-                            break;
-                        }
+                        })
+                    {
+                        break;
                     }
                 }
             }

@@ -89,7 +89,7 @@ pub(crate) async fn ensure_peer_host_ready(runtime: &CliRuntimeContext) -> Resul
         statistics: Default::default(),
     };
 
-    if set_peer_host_state(state.clone()).is_err() {
+    if !set_peer_host_state(state.clone()) {
         // Another task won the race; treat as success.
         return Ok(());
     }

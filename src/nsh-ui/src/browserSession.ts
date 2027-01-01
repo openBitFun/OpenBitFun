@@ -7,8 +7,11 @@
 // app state exists, so it takes these as hooks; this module installs them
 // when the Browser tool's module loads (App.tsx imports it at startup).
 
-import { readFileContent } from "./api";
-import { entryDeviceId, windowShellId } from "./bridge";
+import { Buffer } from "buffer";
+import { pinnedFileRoute, readFileContent } from "./api";
+import { entryDeviceId, invokeCommand, windowShellId } from "./bridge";
+import { HostCommandUnavailableError } from "./hostCommands";
+import { isFileContentTooLarge } from "./shared/errorUtils";
 import { fleetWorkspaceByKey } from "./fleetStore";
 import { isRemoteWorkspace } from "./shared/workspaceUtils";
 import {
@@ -85,19 +88,28 @@ export async function openHtmlPreview(options: {
   htmlPreviewNotice.set(null);
   if (options.inInspector && !compactLayout()) openInAuxPane("browser");
   else navigateScene("browser");
+  const route = pinnedFileRoute(toolFleetRoute(deviceId ?? undefined));
+  const tooLarge = () => {
+    htmlPreview.set(null);
+    htmlPreviewNotice.set(tr("browser.preview.tooLarge", { name }));
+  };
   let html: string;
   try {
-    html = (await readFileContent(workspaceId ?? "", options.path, undefined, toolFleetRoute(deviceId ?? undefined))) ?? "";
+    const meta = await invokeCommand<{ size?: number }>("get_file_metadata", {
+      ...(workspaceId ? { workspaceId } : {}), path: options.path,
+    }, route).catch(error => {
+      if (error instanceof HostCommandUnavailableError && error.command === "get_file_metadata") return null;
+      throw error;
+    });
+    if (Number(meta?.size) > HTML_PREVIEW_MAX_BYTES) return tooLarge();
+    html = (await readFileContent(workspaceId ?? "", options.path, HTML_PREVIEW_MAX_BYTES, route)) ?? "";
   } catch (error) {
+    if (isFileContentTooLarge(error)) return tooLarge();
     htmlPreview.set(null);
     htmlPreviewNotice.set(tr("browser.preview.readFailed", { error: localizeHostError(errorText(error)) }));
     return;
   }
-  if (html.length > HTML_PREVIEW_MAX_BYTES) {
-    htmlPreview.set(null);
-    htmlPreviewNotice.set(tr("browser.preview.tooLarge", { name }));
-    return;
-  }
+  if (html.length > HTML_PREVIEW_MAX_BYTES || Buffer.byteLength(html, "utf8") > HTML_PREVIEW_MAX_BYTES) return tooLarge();
   htmlPreview.set({
     path: options.path,
     name,

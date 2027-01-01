@@ -45,28 +45,36 @@ without `--target`: sending `target_commitish` for workflow-changing commits can
 require `workflows:write`, even for an existing tag. Asset upload precedes
 publication.
 
-## 2.0.0 Preview 2
+## 2.0.0 Preview 3
 
-Use the protected `main` commit with the Preview 2 notes and workflow changes.
-Keep source manifests at `2.0.0`. The build projects `2.0.0-preview.2` into
-the UI, desktop and CLI packages. Preview uses the `stable` workflow input
-because installed Preview builds check GitHub Latest.
+Use the protected `main` commit containing the Preview 3 notes and workflows.
+Keep source manifests at `2.0.0`. The build projects `2.0.0-preview.3` into
+the UI, desktop, CLI and Android packages. Preview uses the `stable` workflow
+input because installed Preview builds check GitHub Latest.
 
-1. Dispatch **Trigger Release** with `version=2.0.0-preview.2` and
-   `release_channel=stable`. Leave `publish=false` for a dry run. With
-   `publish=true` the workflow creates the tag and starts signed builds.
-   This first Desktop Package run stops at artifacts.
+1. Dispatch **Trigger Release** on `main` with `version=2.0.0-preview.3`,
+   `release_channel=stable` and `checkout_ref` set to the chosen commit SHA.
+   Start with `publish=false` for an artifact-only dry run. After verification,
+   repeat with the same SHA and `publish=true` to create the immutable tag and
+   build signed packages. This first Desktop Package run stops at artifacts.
 2. After all producers pass, dispatch **Desktop Package** on the same revision
-   with `tag_name=v2.0.0-preview.2`, `release_channel=stable`, `target_platform=all`,
+   with `tag_name=v2.0.0-preview.3`, `release_channel=stable`, `target_platform=all`,
    `upload_to_release=true` and the signed **Desktop Package** run ID in
    `artifact_run_ids`. Never use dry-run artifacts for publication.
-3. Finalization tests the Windows and Linux 1.x migration packages and
-   uploads a prerelease. It verifies the desktop and CLI downloads before
-   promoting the release to Latest and checking the published manifest.
+3. Finalization tests the Windows and Linux 1.x migration packages, signs the
+   Android APK and uploads a prerelease. It checks the desktop and CLI downloads
+   and the APK digest before promoting the release to Latest. Both before upload
+   and before promotion, Latest must match the Preview 2 manifest byte for byte.
+   Verify the new manifest on GitHub and the mirror after promotion.
+4. For HarmonyOS PC, dispatch **HarmonyOS PC Release** separately from `main`
+   with `tag_name=v2.0.0-preview.3`. Use `publish=true` to attach the signed
+   installer ZIP to the published release. Both HarmonyOS PC and Android use
+   version code `200000903`.
 
 Keep `channel-v2-beta` at Beta.6 and `channel-v2-preview` at the first Preview,
 including their mirrors. Beta.6 only accepts the exact prerelease suffix
-`preview`. It must install that build before it can see Preview 2 on Latest.
+`preview`. Users on that build must install the first Preview and restart.
+Both the first Preview and Preview 2 can then update directly to Preview 3.
 
 Preview includes Linux NSH tarballs and separate signed Windows ZIP and
 Setup updates. Its legacy Windows and Linux keys serve migration packages

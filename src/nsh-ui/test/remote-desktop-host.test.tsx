@@ -12,7 +12,7 @@ import {
 } from "../src/remoteDesktopStore";
 
 const incoming: RemoteDesktopHostSessionInfo = {
-  sessionId: "rd-a", controllerName: "Phone", startedAtMs: 1, displayName: "Desktop",
+  sessionId: "rd-a", viewOnly: false, controllerName: "Phone", startedAtMs: 1, displayName: "Desktop",
   transportMode: "rustdesk_link", routeTier: "direct_lan", privacyScreenActive: false,
 };
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -174,7 +174,7 @@ test("the compact host banner expands distinct sessions and ends just the select
     const list = "id:remote-desktop-incoming-list";
     const watch = "id:remote-desktop-end-watch";
     const control = "id:remote-desktop-end-control";
-    const older = "id:remote-desktop-end-legacy";
+    const phone = "id:remote-desktop-end-phone";
     await app.waitFor(list);
     expect(app.shows(watch)).toBe(false);
     await app.press(list);
@@ -182,18 +182,18 @@ test("the compact host banner expands distinct sessions and ends just the select
     const banner = app.layout("remote-desktop-host-banner")!;
     expect(banner.x).toBeGreaterThanOrEqual(0);
     expect(banner.x + banner.width).toBeLessThanOrEqual(width);
-    for (const button of [watch, control, older]) {
+    for (const button of [watch, control, phone]) {
       const rect = app.layout(button)!;
       expect(rect.x + rect.width).toBeLessThanOrEqual(width);
       expect(rect.y + rect.height).toBeLessThanOrEqual(banner.y + banner.height);
     }
     expect(app.texts()).toContain(trForLocale(locale, "remoteDesktop.viewOnly"));
     expect(app.texts()).toContain(trForLocale(locale, "remoteDesktop.controlMode"));
-    expect(app.texts()).toContain(trForLocale(locale, "common.connected"));
+    expect(app.texts()).toContain("Phone");
     await app.press(control);
     await app.waitUntil(() => !app.shows(control));
     expect(app.shows(watch)).toBe(true);
-    await app.press(older);
+    await app.press(phone);
     await app.waitUntil(() => !app.shows(list));
     expect(app.shows(watch)).toBe(true);
     await app.press(watch);

@@ -28,6 +28,9 @@ pub const FLEET_PROTOCOL_VERSION: u32 = 1;
 /// `fleet_replay`. A host without it is indexed by polling as a leaf owner.
 pub const FLEET_V1_CAPABILITY: &str = "fleet_v1";
 
+/// Account-device-only owner verb for external ACP agents.
+pub const FLEET_ACP: &str = "fleet_acp";
+
 /// Bounds of one replicated partition and of the index (fleet design §1).
 pub const MAX_INDEXED_DEVICES: usize = 32;
 pub const MAX_WORKSPACES_PER_DEVICE: usize = 250;

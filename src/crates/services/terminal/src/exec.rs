@@ -2002,6 +2002,27 @@ mod tests {
         );
     }
 
+    // Observe the close notification without polling stdin: the test must be the
+    // first reader of any trailing bytes after the child's natural exit.
+    async fn wait_for_output_close(manager: &ExecProcessManager, session_id: i32) {
+        let process = {
+            let sessions = manager.sessions.lock().await;
+            Arc::clone(
+                &sessions
+                    .get(&session_id)
+                    .expect("session is still pollable")
+                    .process,
+            )
+        };
+        let exit = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            process.output.wait_closed(),
+        )
+        .await
+        .expect("child did not close its output before the final poll");
+        assert_eq!(exit, Some(0));
+    }
+
     #[tokio::test]
     async fn delayed_poll_returns_unread_output_after_process_exit() {
         let manager = ExecProcessManager::default();
@@ -2030,7 +2051,7 @@ mod tests {
             .expect("process should still be running after first yield");
         assert!(first.output.contains("first"));
 
-        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        wait_for_output_close(&manager, session_id).await;
 
         let second = manager
             .write_stdin(WriteStdinRequest {
@@ -2182,7 +2203,7 @@ mod tests {
             .session_id
             .expect("tty process should still be running after first yield");
 
-        tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+        wait_for_output_close(&manager, session_id).await;
 
         let second = manager
             .write_stdin(WriteStdinRequest {

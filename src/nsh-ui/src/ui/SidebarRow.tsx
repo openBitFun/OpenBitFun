@@ -5,6 +5,7 @@ import { designTokens } from "../generated/designTokens";
 import { compactLayout, componentChromeAppearance, layout, palette, space } from "../theme";
 import { Icon, type IconName } from "./icons";
 import { TooltipBubble } from "./primitives";
+import { navigationAppearance, paneSelectionText, skinSurfaceStyle } from "./skinStyle";
 
 export function SidebarRow(props: {
   label: string;
@@ -28,15 +29,17 @@ export function SidebarRow(props: {
     return <TooltipBubble text={trimmed} />;
   };
   return (
-    <UiTheme.Provider value={componentChromeAppearance()}>
+    <UiTheme.Provider value={navigationAppearance(props.active, componentChromeAppearance())}>
       <NavigationItem label={props.accessibilityLabel ?? props.label} testID={props.testID} selected={props.active}
+        style={skinSurfaceStyle("navigation", { selected: props.active })}
         variant={props.variant} disabled={props.disabled} tooltip={tip()} onPress={props.onPress}
         onContextMenu={props.onContextMenu} onLongPress={props.onLongPress}
         height={props.touchSized ? layout.touchTarget : undefined} leadingSize={designTokens.metrics.navigationPanel.iconSize}
         surfaceHeight={compactLayout() && props.touchSized ? layout.phoneFieldHeight : undefined}
         endContent={props.trailing}
         leading={
-          <If when={props.leading} else={<Icon name={props.icon ?? "inbox"} size={space.lg} color={palette().chromeTextMuted} />}>
+          <If when={props.leading} else={<Icon name={props.icon ?? "inbox"} size={space.lg}
+            color={paneSelectionText(props.active) ?? palette().chromeTextMuted} />}>
             {props.leading}
           </If>
         }>

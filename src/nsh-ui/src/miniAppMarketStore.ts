@@ -268,6 +268,7 @@ export const confirmingWithdrawId = signal<string | null>(null);
 
 // ── Package import ────────────────────────────────────────────────────────────
 export const packageImportOpen = signal(false);
+let inspectedScope: MarketScope | null = null;
 export const packageImportPath = signal("");
 export const packageInspection = signal<MarketPackageInspection | null>(null);
 export const packageImportBusy = signal(false);
@@ -946,7 +947,11 @@ export async function inspectPackage(): Promise<void> {
   packageImportBusy.set(true);
   packageImportError.set("");
   try {
-    const raw = asRecord(await invokeCommand<unknown>("miniapp_market_inspect_package", { path }));
+    const scope = captureMarketScope();
+    const raw = asRecord(await invokeCommand<unknown>("miniapp_market_inspect_package", { path },
+      { target: scope.device || undefined }));
+    if (!marketScopeIsCurrent(scope) || packageImportPath().trim() !== path) return;
+    inspectedScope = scope;
     const diff = asRecord(raw.permissionDiff);
     packageInspection.set({
       name: str(raw.name),
@@ -967,11 +972,16 @@ export async function inspectPackage(): Promise<void> {
 export async function importInspectedPackage(): Promise<void> {
   const path = packageImportPath().trim();
   if (!path || !packageInspection() || packageImportBusy()) return;
+  if (!inspectedScope || !marketScopeIsCurrent(inspectedScope)) {
+    setPackageImportPath("");
+    return;
+  }
   packageImportBusy.set(true);
   packageImportError.set("");
   try {
     const app = asRecord(
-      await invokeCommand<unknown>("miniapp_market_import_package", { path, confirmPermissions: true }),
+      await invokeCommand<unknown>("miniapp_market_import_package", { path, confirmPermissions: true },
+        { target: inspectedScope.device || undefined }),
     );
     pushToast(tr("market.import.imported", { name: str(app.name) || packageInspection()?.name || "" }), "success");
     packageImportBusy.set(false);

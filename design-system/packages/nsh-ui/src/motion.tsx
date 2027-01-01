@@ -283,6 +283,7 @@ export function createRowMetrics() {
 export function SlidingRowHighlight(props: {
   activeRect: () => { y: number; height: number } | null;
   backgroundColor: () => string;
+  style?: ViewStyle;
   radius?: number;
   instant?: boolean;
 }) {
@@ -356,6 +357,7 @@ export function SlidingRowHighlight(props: {
         borderRadius: props.radius ?? sizeToken("radius.sm"),
         borderCurve: "continuous",
         backgroundColor: props.backgroundColor(),
+        ...props.style,
         opacity: pillOpacity,
         transform: [{ translateY: pillY.mul(MOTION_SPRING_UNIT_PX) }],
         pointerEvents: "none",

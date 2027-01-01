@@ -1,3 +1,4 @@
+import { Buffer } from "buffer";
 import { expect, open, test } from "nsh/test";
 import { composerValue, createBackend, fleetDeviceRow, fleetObpHost, fleetSessionRow, openSession } from "./support";
 
@@ -18,6 +19,10 @@ function planHost(path: string, sessionId: string, legacy = false) {
     const request = call.request ?? {};
     actions.push({ action: call.action, request });
     const ok = (value: unknown) => ({ ok: true, value, transport: "dev" });
+    if (call.action === "get_file_metadata") {
+      const content = files.get(String(request.path));
+      return content === undefined ? base(data) : ok({ isFile: true, size: Buffer.byteLength(content, "utf8") });
+    }
     if (call.action === "read_file_content") {
       const content = files.get(String(request.filePath));
       return content === undefined ? base(data) : ok(content);
@@ -67,6 +72,9 @@ test("a saved Write plan reads its full metadata, opens in Files and shares Buil
   await app.press("transcript-plan-open");
   await app.waitFor("plan-document");
   expect(app.accessibility("plan-build")?.disabled).toBe(true);
+  expect(actions.find(call => call.action === "get_file_metadata")?.request).toMatchObject({
+    workspaceId: "workspace-1", path: PROJECT_FILE,
+  });
   expect(actions.filter(call => call.action === "read_file_content").every(call => call.request.workspaceId === "workspace-1")).toBe(true);
 });
 

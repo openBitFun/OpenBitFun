@@ -75,6 +75,15 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
+; Keep these at the start of the solid archive. Setup stores each source once.
+; Elevated maintenance must not run or copy binaries from a per-user install.
+#if FileExists(SourceDir + "\remote-desktop\rustdesk\openbitfun-rustdesk.exe")
+  #define HasDesktopHost
+Source: "{#SourceDir}\openbitfun-rd-service.exe"; Flags: dontcopy
+Source: "{#SourceDir}\remote-desktop\rustdesk\openbitfun-rustdesk.exe"; Flags: dontcopy
+Source: "{#SourceDir}\remote-desktop\rustdesk\LICENCE"; Flags: dontcopy
+Source: "{#SourceDir}\remote-desktop\rustdesk\NOTICES.txt"; Flags: dontcopy
+#endif
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -93,7 +102,56 @@ Filename: "{app}\openbitfun-rd-service.exe"; Parameters: "--remove"; Flags: runh
 
 [Code]
 var
+  IsUpgrade: Boolean;
   PreviousBundleSaved: Boolean;
+
+#ifdef HasDesktopHost
+procedure UpdateProtectedHost;
+var
+  Code: Integer;
+begin
+  if not IsAdmin then Exit;
+  try
+    ExtractTemporaryFile('openbitfun-rd-service.exe');
+    ExtractTemporaryFile('openbitfun-rustdesk.exe');
+    ExtractTemporaryFile('LICENCE');
+    ExtractTemporaryFile('NOTICES.txt');
+    if not Exec(ExpandConstant('{tmp}\openbitfun-rd-service.exe'),
+      '--update-host-if-needed', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code)
+      or (Code <> 0) then
+      Log('Could not update the protected remote desktop host. Retry from device settings.');
+  except
+    Log('Could not extract the remote desktop update: ' + GetExceptionMessage);
+  end;
+end;
+
+function InitializeSetup: Boolean;
+begin
+  { An elevated maintenance pass only consumes the installer's embedded files.
+    Never continue into an all-users installation, even on error. }
+  Result := ExpandConstant('{param:OBFHOSTONLY|0}') <> '1';
+  if not Result then UpdateProtectedHost;
+end;
+
+procedure RefreshDesktopHost;
+var
+  Code: Integer;
+begin
+  if not FileExists(ExpandConstant('{commonpf64}\OpenBitFun Remote Desktop Service\openbitfun-rustdesk.exe')) then Exit;
+  if IsAdmin then
+    UpdateProtectedHost
+  else if Exec(ExpandConstant('{app}\openbitfun-rd-service.exe'), '--host-update-needed',
+    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+  begin
+    { Ask once, with the original Setup publisher. A declined prompt leaves
+      the existing host and manual update entry intact. }
+    if not ShellExec('runas', ExpandConstant('{srcexe}'),
+      '/ALLUSERS /OBFHOSTONLY=1 /VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART',
+      '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      Log('Remote desktop update deferred: ' + SysErrorMessage(Code));
+  end;
+end;
+#endif
 
 procedure PruneWebBundle;
 var
@@ -148,9 +206,15 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
-    PreviousBundleSaved := FileExists(ExpandConstant('{app}\openbitfun-package.json')) and
+  begin
+    IsUpgrade := FileExists(ExpandConstant('{app}\openbitfun-package.json'));
+    PreviousBundleSaved := IsUpgrade and
       FileCopy(ExpandConstant('{app}\nsh-web\ui-bundle.json'),
         ExpandConstant('{tmp}\previous-ui-bundle.json'), True);
+  end;
+#ifdef HasDesktopHost
+  if (CurStep = ssPostInstall) and IsUpgrade then RefreshDesktopHost;
+#endif
   if (CurStep = ssPostInstall) and PreviousBundleSaved then PruneWebBundle;
 #if AppId == "com.openbitfun.desktop"
   if CurStep = ssPostInstall then NotifyLegacyInstallation;

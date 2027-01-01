@@ -1,8 +1,7 @@
 //! Virtual UDP sockets through the Link node's userspace stack.
 //!
-//! Real-time Remote Desktop media (Sunshine/Moonlight video, audio, and control
-//! streams) uses [`LinkUdpSocket`] rather than [`crate::LinkStream`] so single-packet
-//! loss on WAN paths never triggers userspace-TCP head-of-line blocking.
+//! Native RustDesk sessions carry KCP datagrams over [`LinkUdpSocket`] to avoid
+//! adding userspace TCP head-of-line blocking on lossy paths.
 
 use std::net::SocketAddr;
 
@@ -12,11 +11,10 @@ use easytier_core::gateway::DataPlaneUdpSocket;
 /// outer IP fragmentation after EasyTier tunnel and encryption overhead.
 pub const LINK_UDP_SAFE_PAYLOAD_BYTES: usize = 1180;
 
-/// First virtual TCP/UDP port reserved for Sunshine / Moonlight Remote Desktop tunnels.
-/// Covers 5 non-overlapping 40-port Sunshine slots (`47989`, `48029`, `48069`, `48109`, `48149`).
-pub const MESH_SUNSHINE_PORT_FIRST: u16 = 47984;
-/// Last virtual TCP/UDP port reserved for Sunshine / Moonlight Remote Desktop tunnels (inclusive).
-pub const MESH_SUNSHINE_PORT_LAST: u16 = 48175;
+/// First virtual port for remote desktop tunnels (native KCP/UDP and Web Viewer TCP).
+pub const MESH_REMOTE_DESKTOP_PORT_FIRST: u16 = 47984;
+/// Last virtual port for remote desktop tunnels (inclusive).
+pub const MESH_REMOTE_DESKTOP_PORT_LAST: u16 = 48175;
 
 /// A virtual UDP socket bound to this node's EasyTier virtual address.
 pub struct LinkUdpSocket {

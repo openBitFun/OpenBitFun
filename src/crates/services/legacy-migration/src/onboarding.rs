@@ -201,7 +201,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let store = MigrationOnboardingStore::new(roots(temporary.path()));
         fs::create_dir_all(store.path().parent().unwrap()).unwrap();
-        fs::write(&store.path(), br#"{"futureField":{"keep":true}}"#).unwrap();
+        fs::write(store.path(), br#"{"futureField":{"keep":true}}"#).unwrap();
 
         store
             .update(|state| {

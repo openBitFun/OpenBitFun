@@ -104,7 +104,7 @@ impl BotSlotFence {
 enum BotConnectionStore {
     Product,
     #[cfg(test)]
-    Memory(StdMutex<BotPersistenceData>),
+    Memory(Box<StdMutex<BotPersistenceData>>),
 }
 
 /// Shared account-identity epoch plus a per-platform lifecycle owner. Network
@@ -150,7 +150,7 @@ impl BotRuntimeFence {
         let slot = Arc::new(BotSlotFence::default());
         let lifecycle_generation = slot.advance();
         let mut fence = Self::new(account_identity_epoch, slot, lifecycle_generation);
-        fence.connection_store = BotConnectionStore::Memory(StdMutex::default());
+        fence.connection_store = BotConnectionStore::Memory(Box::default());
         fence
     }
 

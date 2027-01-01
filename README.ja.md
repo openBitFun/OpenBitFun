@@ -1,225 +1,183 @@
-<div align="center">
-
-[English](README.md) · [中文](README.zh-CN.md) · **日本語**
-
-<br />
-
-<img src="./png/openbitfun-wordmark.png" alt="OpenBitFun" width="380" />
-
-<h3>完了まで、着実に進む。</h3>
-
-<p>
-  <b>OpenBitFun は、ソフトウェア開発向けのオープンソース AI エージェントワークスペースです。</b><br />
-  デスクトップアプリや CLI でコードの編集、テストの実行、変更のレビューをエージェントに任せ、スマートフォンやブラウザーから同じセッションを続けられます。
-</p>
-
-<p>
-  <a href="https://github.com/openBitFun/OpenBitFun/releases"><img src="https://img.shields.io/github/v/release/openBitFun/OpenBitFun?include_prereleases&style=flat-square&logo=github&logoColor=white&label=Release&labelColor=273244&color=0EA5E9" alt="Release" /></a>
-  <a href="https://openbitfun.com/"><img src="https://img.shields.io/badge/Website-openbitfun.com-8B5CF6?style=flat-square&labelColor=273244" alt="Website" /></a>
-  <a href="./docs/architecture/nsh-frontend.md"><img src="https://img.shields.io/badge/Rust-NSH%20Native-F97316?style=flat-square&logo=rust&logoColor=white&labelColor=273244" alt="Rust & NSH Native" /></a>
-  <a href="https://openbitfun.com/download"><img src="https://img.shields.io/badge/Platforms-Desktop%20%C2%B7%20Mobile%20%C2%B7%20Web%20%C2%B7%20CLI-06B6D4?style=flat-square&labelColor=273244" alt="Platforms" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=flat-square&labelColor=273244" alt="MIT License" /></a>
-</p>
-
-<p>
-  <a href="https://trendshift.io/repositories/44672" target="_blank">
-    <img src="https://trendshift.io/api/badge/repositories/44672" alt="OpenBitFun | Trendshift" width="250" height="55" />
+<p align="center">
+  <a href="https://2026.openbitfun.com/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./png/readme/letter-ja-dark.png" />
+      <img src="./png/readme/letter-ja.png" width="276" alt="2026年末の手紙を開く（英語）↗" />
+    </picture>
   </a>
 </p>
 
-<p>
-  <a href="https://openbitfun.com/"><b>公式サイト</b></a> &nbsp;·&nbsp;
-  <a href="https://openbitfun.com/download"><b>2.0 をダウンロード</b></a> &nbsp;·&nbsp;
-  <a href="https://market.openbitfun.com/miniapp/"><b>Mini App マーケット</b></a> &nbsp;·&nbsp;
-  <a href="https://docs.openbitfun.com/"><b>ドキュメント（英語）</b></a> &nbsp;·&nbsp;
-  <a href="#コミュニティに参加"><b>コミュニティ</b></a> &nbsp;·&nbsp;
-  <a href="./CONTRIBUTING.md"><b>コントリビュート</b></a>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./png/readme/wordmark-dark.webp" />
+    <img src="./png/readme/wordmark.webp" width="410" alt="OpenBitFun" />
+  </picture>
 </p>
 
+<h3 align="center">いつものエージェントと、一緒に開発を始めよう。</h3>
+
+<p align="center">
+  OpenBitFun は、ソフトウェア開発のためのオープンソースの分散型 AI ワークスペースです。<br />
+  デスクトップアプリや CLI でコードの修正とテストを任せ、外出先ではスマホやブラウザーで変更を確認できます。
+</p>
+
+<p align="center">
+  <a href="https://github.com/openBitFun/OpenBitFun/releases">2.0 Preview を試す</a> &nbsp;·&nbsp;
+  <a href="https://docs.openbitfun.com/">ドキュメント（英語）</a> &nbsp;·&nbsp;
+  <a href="#コミュニティに参加">コミュニティ</a>
+</p>
+
+<div align="center">
+  <video src="https://github.com/user-attachments/assets/dcfc3536-f670-4d2a-b9b6-de12ab7a4679" controls playsinline preload="metadata" width="100%" aria-label="OpenBitFun 2.0 Preview の紹介動画（英語）"></video>
 </div>
 
----
+## 2.0 Preview
 
-## 新しくなった 2.0
-
-1.x の機能はそのままに、**NSH ネイティブフレームワーク**と次世代リアルタイム接続で体験を一新しました：
+2.0 プレビュー版は、1.x の主な機能を引き継ぎ、**Rust 製のエンジン**と **NSH のネイティブ UI** を採用しています。
 
 <table>
   <tr>
     <td width="33%" valign="top">
-      <h4>⚡ 驚くほど軽快</h4>
-      ネイティブ級の応答速度で瞬時に起動。一日中開いて複数タスクを動かしても重くならず、省メモリです。
+      <h4>軽快な動作</h4>
+      画面の描画とバックエンドの起動を並行して進めます。長い会話を開くと、直近のやり取りから表示します。
     </td>
     <td width="33%" valign="top">
-      <h4>📱 どの端末でも同じ体験</h4>
-      PC、スマートフォン、ブラウザーで同じ画面を共有。端末を変えても迷わずすぐ使えます。
+      <h4>共通の操作画面</h4>
+      PC、スマホ、ブラウザーで同じ画面を使えます。タスクの進捗はリアルタイムで同期されます。
     </td>
     <td width="33%" valign="top">
-      <h4>🚀 リアルタイム同期</h4>
-      外出先からの指示や進捗確認もほぼ遅延なし。目の前に PC があるかのような操作感です。
+      <h4>リモートデスクトップ</h4>
+      接続先の PC で許可すると、スマホや別の PC からデスクトップを表示して操作できます。
     </td>
   </tr>
 </table>
 
-<sub>1.x のセッション・ワークスペース・設定はそのまま引き継げます。リモート操作には両端で 2.0 が必要です。</sub>
+1.x から更新しても、セッション、ワークスペース、設定は引き継がれます。リモート操作には両方の端末で 2.0 が必要です。
 
-<br />
+## デバイスをつないで、外出先でも作業の続きを
 
-<div align="center">
-  <video src="https://github.com/user-attachments/assets/ff1780fa-d248-40f1-9582-82e0de3d2f46" controls width="820"></video>
-</div>
+PC、スマホ、サーバーで同じアカウントにサインインすると、**OpenBitFun Link** が各端末をつなぎます。接続先を選ぶと、その端末のファイル、ターミナル、セッションを開けます。
 
-<p align="center">
-  <img src="./png/openbitfun-desktop.png" alt="OpenBitFun のデスクトップホーム画面" width="49%" />
-  <img src="./png/openbitfun-desktop-session.png" alt="OpenBitFun のマルチエージェントセッション" width="49%" />
-  <br />
-  <img src="./png/openbitfun-desktop-settings.png" alt="OpenBitFun の設定画面" width="49%" />
-  <img src="./png/openbitfun-desktop-task-board.png" alt="OpenBitFun のタスクボード" width="49%" />
-</p>
+たとえば、出かける前にエージェントに「アプリにダークモードを追加して」と頼んでおきます。移動中にスマホや[ブラウザー](https://super.openbitfun.com/)で進捗を確認し、「回帰テストも実行して」と追加で依頼できます。承認が必要なときは、WeChat、Feishu、Telegram からも応答できます。
 
-## タブを切り替えるように、PC を切り替える
-
-自宅の PC、職場のマシン、サーバーにサインインするだけで自動接続。クリック一つで相手のファイル、ターミナル、セッションをそのまま手元のアプリのように軽快に操作できます。
-
-外出先でも、スマートフォンや[ブラウザー](https://super.openbitfun.com/)、WeChat、Feishu、Telegram から進捗の確認や操作の承認ができます。スマートフォンやブラウザーの接続を切っても、タスクは実行先の PC で続きます。PC はオンラインに保ち、デスクトップアプリまたは CLI デーモンを起動したままにしてください。承認が必要な操作では、タスクは返答を待ちます。
-
-<div align="center">
-  <img src="./png/openbitfun-multi-device.png" alt="複数 PC の切り替えとスマートフォンからのリモート操作" width="100%" />
-</div>
+スマホの接続を切っても、タスクは元の PC で動き続けます。PC はオンラインのまま、デスクトップアプリか CLI デーモンを起動しておいてください。承認が必要な操作の前で、エージェントは返答を待ちます。
 
 <details>
-<summary>接続方式・リモート開発環境・プライバシーについて</summary>
+<summary>接続方法、リモート開発、プライバシー</summary>
 
-- **サーバー構築不要**：各端末で同じアカウントにサインインするだけで OpenBitFun Link により自動接続（同一ネットワークは直接接続、外部ネットワークも自動貫通）。詳しくは[接続 FAQ](./src/apps/relay-server/FAQ.md)および[セルフホストガイド](./src/apps/relay-server/README.md#for-community-developers-and-forks)をご覧ください。
-- **リモート開発・オフライン委任・リモートデスクトップ**：SSH / Docker / WSL ワークスペースへの直接接続（[リモートワークスペース](./docs/features/remote-workspaces.md)）、常時稼働マシンへのタスク委任（[オフライン委任](./docs/architecture/detached-task-dispatch.md)）、デバイス間のモデル共有に加え、画面全体の操作が必要な場合は OS 認証付きの Link リモートデスクトップもオプトインで利用できます。
-- **エンドツーエンド暗号化**：通信はエンドツーエンドで暗号化され、セッションやファイルは自身の端末内に保持されます。設定同期でも秘密鍵は外に出ません。詳しくは[プライバシーの境界](./src/apps/relay-server/FAQ.md#what-can-the-services-see)および[アーキテクチャ](./docs/architecture/unified-client-architecture.md)をご覧ください。
+<div align="center">
+  <img src="./png/openbitfun-multi-device.png" alt="複数の PC を切り替え、スマホからセッションを操作する様子" width="100%" />
+</div>
+
+- **サーバーの構築は不要です。** OpenBitFun Link は同じネットワーク内では直接接続し、異なるネットワーク間でも自動で接続します。[接続 FAQ](./src/apps/relay-server/FAQ.md) と [セルフホストガイド](./src/apps/relay-server/README.md#for-community-developers-and-forks) を参照してください。
+- **リモート開発。** [SSH、Docker、WSL のワークスペース](./docs/features/remote-workspaces.md)を開いたり、[時間のかかるタスクを常時稼働のマシンに任せたり](./docs/architecture/detached-task-dispatch.md)、端末間でモデルを共有したりできます。デスクトップ全体を操作するには、接続先で Link のリモートデスクトップを有効にし、OS の認証を済ませます。
+- **エンドツーエンド暗号化。** リモート操作の通信はエンドツーエンドで暗号化されます。会話とファイルは自分の端末に保存され、設定の同期に秘密鍵は含まれません。[サービスから見える情報](./src/apps/relay-server/FAQ.md#what-can-the-services-see)と[アーキテクチャ](./docs/architecture/unified-client-architecture.md)もご覧ください。
 
 </details>
 
-## 働き方に合わせて選べる 4 つのモード
+## 複数のエージェントで分担する
 
-![4 つの作業モード：Minimal、Standard、Ultimate、Creative](./png/openbitfun-harness-modes.png)
+**Ultimate** モードでは、複数のエージェントが同時に作業できます。ダークモードの追加なら、テーマカラーの変更、コンポーネントに直接書かれた色の洗い出し、テストの追加をそれぞれ別のエージェントに任せられます。
 
-| モード | 使いどころ |
+内蔵エージェントのほか、[ACP](./docs/interactive-capabilities/capabilities/setting.tools.acp.md) を通じて Claude Code、Codex、OpenCode なども利用できます。
+
+| モード | どんなときに使うか |
 | --- | --- |
-| **Minimal** | すぐ着手し、会話しながら素早く磨く |
-| **Standard** | 計画を立てて順に実行し、結果まで確認する |
-| **Ultimate** | 複雑な課題を分解し、複数エージェントで解決する |
-| **Creative** | Mini App を作る、あるいは OpenBitFun 自体を改造する |
+| **Minimal** | 文言の変更や小さな不具合の修正にすぐ取りかかりたいとき。 |
+| **Standard** | 機能の実装を計画から検証まで順に進めたいとき。 |
+| **Ultimate** | 複数のモジュールにまたがる変更を分担したいとき。 |
+| **Creative** | Mini App を作ったり、ワークスペース自体をカスタマイズしたりしたいとき。 |
 
-<sub>Deep Review、Deep Research、Computer Use、パーソナルアシスタントなどの専用モードや、継続実行の <code>/goal</code>・セッション分岐にも対応しています。</sub>
+<sub>Deep Review、Deep Research、Computer Use、パーソナルアシスタントなどの専用モードもあります。<code>/goal</code> で目標に向けて作業を続けたり、セッションを分岐して別の方法を試したりできます。</sub>
 
-## ひとことで、自分だけの Mini App に
+## エージェントと Mini App を作る
 
-Git インサイトパネル、スライド作業場、定型フォーム——欲しいものを伝えるだけで、専用画面と AI を備えたミニツールが完成。使いながらチャットで改良でき、PC・スマートフォン・ブラウザーのどれからでも開けます。
+> Git のコミットを日付ごとに一覧表示するダッシュボードを作って。コミットをクリックしたら差分を見られるようにして。
 
-[Mini App マーケットプレイス](https://market.openbitfun.com/miniapp/)で他のツールを探したり、自分の作品を共有したりすることもできます。
+Creative モードでこのように頼んでみてください。最初のバージョンができたら、「作成者で絞り込めるようにして」と続けて依頼できます。
 
-## OpenBitFun で、OpenBitFun を広げる
+完成した Mini App は PC、スマホ、ブラウザーで開けます。[Mini App マーケット](https://market.openbitfun.com/miniapp/)での共有も可能です。
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <b>専門エージェントを作る</b><br />
-      モデル・役割・ツールを組み合わせて、自分の仕事に合う相棒に仕立てられます。
-    </td>
-    <td width="50%" valign="top">
-      <b>ツール連携と自動化</b><br />
-      MCP で外部ツールをつなぎ、Skills・Hooks・定期実行で繰り返し作業を任せられます。
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <b>既存エコシステムとも調和</b><br />
-      Claude Code / Codex / OpenCode / Cursor / DeepSeek Harness / Pi / Zcode を並べて利用可能——検出された Skills はそのまま使え、MCP・Hooks・セッション履歴もワンクリックで取り込めます。
-    </td>
-    <td width="50%" valign="top">
-      <b>自分自身を書き換える</b><br />
-      完全オープンソース。OpenBitFun の Code Agent に OpenBitFun 本体の改修を頼むことさえできます。
-    </td>
-  </tr>
-</table>
+## OpenBitFun で OpenBitFun を育てる
 
-<sub>さらに詳しく：<a href="./docs/interactive-capabilities/capabilities/feature.agents.md">エージェント管理</a> · <a href="./docs/architecture/deep-review.md">Deep Review</a> · <a href="./docs/features/agent-hooks.md">Hooks</a> · <a href="./docs/features/remote-workspaces.md">リモートワークスペース</a> · <a href="./docs/architecture/product-architecture.md">プロダクト設計</a></sub>
+- **エージェントをカスタマイズする。** タスクに合わせてモデル、役割、ツールを選びます。
+- **日々の作業を自動化する。** MCP でツールを接続し、よく使う手順を Skills にまとめます。繰り返しの作業にはフックや定期実行を使えます。
+- **既存の設定を活用する。** Claude Code、Codex、OpenCode、Cursor、DeepSeek Harness、Pi、Zcode に対応しています。検出された Skills をそのまま使えるほか、MCP の設定、フック、セッション履歴をインポートできます。
+- **ワークスペースを改良する。** このリポジトリを OpenBitFun で開き、OpenBitFun 自体の機能変更や拡張をエージェントに依頼できます。
 
-## 長く走らせても、ブレない安定感
-
-**Rust エンジン**が長時間の複雑なタスクをしっかり支えます。中断しても途中から再開でき、長いセッションでも軽快さが続きます。
-
-**DeepSWE v1.1** の評価結果：**GLM-5.3-Flash** 合格率 **64.6%**（P50 42.9 分） · **DeepSeek-V4-Flash** 合格率 **56.6%**（P50 19.6 分）。
-
-![DeepSWE v1.1 の比較：合格率、実行時間の P50、トークンの P50](./png/openbitfun-deepswe-v1.1.png)
-
-## 広がる可能性
+<details>
+<summary>その他の機能と今後の計画</summary>
 
 ![OpenBitFun の機能一覧](./png/openbitfun-feature-wall.jpg)
 
-## 目指す未来
+- **夜間の作業。** 日中に方針を決め、夜の間に作業を進めて翌朝に結果を確認する。
+- **対応端末の拡大。** さらに多くの端末から作業を再開できるようにする。
+- **アプリの進化。** 個人用の小さなツールを、業務に合わせたワークスペースに育てる。
 
-<table>
-  <tr>
-    <td width="33%" valign="top">
-      <b>無人ファクトリー</b><br />
-      昼に方針を決め、夜に走らせ、翌朝に成果を受け取る。
-    </td>
-    <td width="33%" valign="top">
-      <b>無限のワーク半径</b><br />
-      PC やスマホからさらに多様な端末へ、どこでも作業をつなぐ。
-    </td>
-    <td width="33%" valign="top">
-      <b>アプリの進化</b><br />
-      個人の小道具から専門ワークスペースまで、誰もがソフトを形づくる。
-    </td>
-  </tr>
-</table>
+</details>
+
+## インストールと開発
 
 <details>
-<summary><b>ダウンロードとソースからの実行（Desktop · CLI · Mobile）</b></summary>
+<summary><b>ダウンロードとソースからの実行（デスクトップ・CLI・モバイル）</b></summary>
 
-- **ダウンロード**：[公式ダウンロードページ](https://openbitfun.com/download) または [GitHub Releases](https://github.com/openBitFun/OpenBitFun/releases) から macOS / Windows / Linux 版を入手できます（[ユーザーガイド](https://playbook.openbitfun.com) · [署名検証](./docs/verify-downloads.md)）。
-- **デスクトップをソースから実行**：Node.js 22.12+、pnpm 12.26.0、Rust 1.97+ が必要です（Linux は GTK4 / libadwaita / WebKitGTK 6.0 開発パッケージも必要）。`pnpm install` で NSH CLI（`v0.11.1`）が自動導入され、`pnpm run check:build-prereqs` で環境を事前確認できます。普段のデータと分けて試すには `-- --isolated-data` を付けます：
+- **2.0 Preview**　プレビュー版は [GitHub Releases](https://github.com/openBitFun/OpenBitFun/releases) から入手できます。[ユーザーガイド](https://playbook.openbitfun.com) · [ダウンロードの検証](./docs/verify-downloads.md)
+- **デスクトップ版のビルド**　Node.js 22.12 以上、pnpm 12.26.0、Rust 1.97 以上が必要です。Linux では GTK4、libadwaita、WebKitGTK 6.0 の開発パッケージも用意してください。`pnpm install` で指定バージョンの NSH CLI（`v0.12.0`）が自動的にインストールされます。`pnpm run check:build-prereqs` で環境を確認できます。普段のデータと開発用データを分けるには `--isolated-data` を指定します。
+
   ```bash
   pnpm install
   pnpm run desktop:dev
-  # 開発用の分離データディレクトリで起動する場合：
+  # データを分ける場合は、直前のコマンドの代わりにこちらを実行します。
   pnpm run desktop:dev -- --isolated-data
   ```
-- **CLI / TUI とブラウザー接続**：`pnpm run cli:install` で導入できます（詳細は [CLI ガイド](./src/apps/cli/README.md)）。`openbitfun web` でローカル / LAN ブラウザー接続を開けるほか、[super.openbitfun.com](https://super.openbitfun.com/) からエンドツーエンド暗号化で操作できます。
-- **2.0 ネイティブモバイル（iOS / Android / HarmonyOS）**：デスクトップと同じ NSH UI を共有しています。ビルド手順は [モバイルガイド](./src/apps/mobile-nsh/README.md) を参照してください（1.x の旧モバイル版は [OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile) で管理されています）。
+
+- **CLI、TUI、ブラウザー**　リポジトリのルートで `pnpm run cli:install` を実行します。詳しくは [CLI ガイド](./src/apps/cli/README.md)をご覧ください。`openbitfun web` でローカルまたは LAN から接続できます。[super.openbitfun.com](https://super.openbitfun.com/) からエンドツーエンド暗号化でのリモート操作もできます。
+- **2.0 Preview のネイティブモバイルアプリ**　iOS、Android、HarmonyOS でデスクトップ版と共通の NSH UI を使っています。ビルド手順は[モバイルガイド](./src/apps/mobile-nsh/README.md)を参照してください。1.x 版は [OpenBitFun-Mobile](https://github.com/openBitFun/OpenBitFun-Mobile) にあります。
 
 </details>
 
 <details>
-<summary><b>アーキテクチャ・開発者ドキュメント</b></summary>
+<summary><b>アーキテクチャと開発者向けドキュメント</b></summary>
 
-- **リポジトリガイド**：[`AGENTS.md`](./AGENTS.md)（[中文](./AGENTS-CN.md)） · [`CONTRIBUTING.md`](./CONTRIBUTING.md)
-- **コアアーキテクチャ**：[プロダクト設計](./docs/architecture/product-architecture.md) · [統一クライアントと OpenBitFun Link](./docs/architecture/unified-client-architecture.md) · [NSH ネイティブフロントエンド](./docs/architecture/nsh-frontend.md) · [Rust ビルドと依存境界](./docs/architecture/rust-build-dependency-boundaries.md)
-- **主要機能**：[Deep Review](./docs/architecture/deep-review.md) · [Computer Use](./docs/architecture/computer-use-control.md) · [リモートワークスペース](./docs/features/remote-workspaces.md) · [オフラインタスク委任](./docs/architecture/detached-task-dispatch.md) · [Agent Hooks](./docs/features/agent-hooks.md) · [外部 AI エコシステム連携](./docs/architecture/extensions/external-ai-work-sources-design.md)
+- **リポジトリでの作業**　[リポジトリガイド](./AGENTS.md)（[中文](./AGENTS-CN.md)） · [コントリビューションガイド](./CONTRIBUTING.md)
+- **Rust プロジェクトへの組み込み**　プロジェクトのディレクトリで `cargo add obf-agent-runtime` を実行します。[Rust SDK](./sdk/rust/README.md) でツールの登録、承認ルールの設定、セッションの再開ができます。
+- **アーキテクチャ**　[プロダクト設計](./docs/architecture/product-architecture.md) · [統合クライアントと OpenBitFun Link](./docs/architecture/unified-client-architecture.md) · [NSH フロントエンド](./docs/architecture/nsh-frontend.md) · [Rust の依存関係](./docs/architecture/rust-build-dependency-boundaries.md)
+- **主な機能**　[エージェント管理](./docs/interactive-capabilities/capabilities/feature.agents.md) · [Deep Review](./docs/architecture/deep-review.md) · [Computer Use](./docs/architecture/computer-use-control.md) · [リモートワークスペース](./docs/features/remote-workspaces.md) · [タスクの委任](./docs/architecture/detached-task-dispatch.md) · [エージェントフック](./docs/features/agent-hooks.md) · [外部 AI ツールとの連携](./docs/architecture/extensions/external-ai-work-sources-design.md)
 
 </details>
 
 ## コミュニティに参加
 
-<table>
-  <tr>
-    <td width="160" align="center">
-      <a href="./png/openbitfun-community-wechat.png">
-        <img src="./png/openbitfun-community-wechat.png" alt="OpenBitFun コミュニティの WeChat QR コード" width="136" />
-      </a>
-    </td>
-    <td valign="middle">
-      <b>使いながら、一緒につくる。</b><br /><br />
-      WeChat でスキャンしてコミュニティグループに参加できます。<a href="https://github.com/openBitFun/OpenBitFun/issues">Issues</a> / <a href="https://github.com/openBitFun/OpenBitFun/discussions">Discussions</a> でのアイデア共有や、<a href="./CONTRIBUTING.md">コントリビュートガイド</a>からの参加も歓迎しています。<br /><br />
-      <sub>コアコードは <a href="./LICENSE">MIT License</a> · 脆弱性の報告は <a href="./SECURITY.md">セキュリティポリシー</a>へ</sub>
-    </td>
-  </tr>
-</table>
+**一緒に何か作ってみませんか。**
 
-## Star History
+不具合を見つけたら [Issue](https://github.com/openBitFun/OpenBitFun/issues) でお知らせください。アイデアの相談は [Discussions](https://github.com/openBitFun/OpenBitFun/discussions) へ。開発に参加する方は[コントリビューションガイド](./CONTRIBUTING.md)をご覧ください。
+
+OpenBitFun が役に立ったら、[GitHub で Star を付けて](https://github.com/openBitFun/OpenBitFun)応援していただけるとうれしいです。
+
+<details>
+<summary>WeChat グループに参加する</summary>
+
+<img src="./png/openbitfun-community-wechat.png" width="150" alt="OpenBitFun のコミュニティに参加するための WeChat QR コード" />
+
+</details>
+
+<details>
+<summary>Star の推移</summary>
 
 <a href="https://www.star-history.com/?repos=openBitFun%2FOpenBitFun&amp;type=date&amp;legend=top-left">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=openBitFun/OpenBitFun&amp;type=date&amp;legend=top-left&amp;theme=dark" />
-    <img alt="OpenBitFun Star History Chart" src="https://api.star-history.com/chart?repos=openBitFun/OpenBitFun&amp;type=date&amp;legend=top-left" />
+    <img alt="OpenBitFun の Star 数の推移" src="https://api.star-history.com/chart?repos=openBitFun/OpenBitFun&amp;type=date&amp;legend=top-left" />
   </picture>
 </a>
+
+[Trendshift で OpenBitFun を見る](https://trendshift.io/repositories/44672)
+
+</details>
+
+---
+
+<p align="center">
+  <sub>コアコードは <a href="./LICENSE">MIT ライセンス</a> で公開しています &nbsp;·&nbsp; <a href="./SECURITY.md">セキュリティポリシー</a></sub><br />
+  <sub><a href="./README.md">English</a> &nbsp;·&nbsp; <a href="./README.zh-CN.md">中文</a> &nbsp;·&nbsp; <b>日本語</b></sub>
+</p>

@@ -1,6 +1,6 @@
 import { effect, signal, View, type JSX, type StyleProp, type ViewProps, type ViewRef, type ViewStyle } from "nsh";
 import { Button as NativeButton } from "nsh/base";
-import { focusPaint, sizeToken, space, TextLabel, textRecipe, token, useAppearance, type Tone } from "./appearance";
+import { focusPaint, shapeStyle, sizeToken, space, TextLabel, textRecipe, token, useAppearance, type Tone } from "./appearance";
 import { Button, type ButtonSize, type ButtonVariant } from "./controls";
 import { RollingText } from "./content";
 import { MOTION_DURATION, paintTransition, pressTransition, tactileActiveStyle } from "./motion";
@@ -39,7 +39,7 @@ function MenuActionItem(props: ActionItemProps) {
   const hover = () => token(props.tone === "danger" ? "color.status.danger.surface" : "color.action.neutral.surfaceHover");
   return <View style={[{ flexDirection: "row", alignItems: "center", minWidth: 0,
     minHeight: sizeToken("control.height.sm"), gap: space(1), paddingHorizontal: space(2),
-    borderRadius: sizeToken("radius.base"), opacity: props.disabled ? 0.5 : 1,
+    borderRadius: sizeToken("radius.base"), ...shapeStyle("control", props.style), opacity: props.disabled ? 0.5 : 1,
     backgroundColor: props.selected ? token("color.selection.surface") : "transparent" }, props.style]}
     hoverStyle={props.disabled ? undefined : { backgroundColor: hover() }}>
     <NativeButton testID={props.testID} accessibilityLabel={props.label} selected={props.selected} disabled={props.disabled}
@@ -75,7 +75,7 @@ function RowActionItem(props: ActionItemProps) {
     gap: space(indented() || split() ? 2 : 1),
     paddingLeft: space(indented() ? 6 : 2), paddingRight: space(split() ? 1 : 2),
     paddingVertical: indented() ? undefined : space(1),
-    borderRadius: radius(), borderCurve: "continuous",
+    borderRadius: radius(), borderCurve: "continuous", ...shapeStyle("control", props.style),
     backgroundColor: props.selected ? color() : "transparent",
     ...paintTransition(MOTION_DURATION.fast),
   });
@@ -137,7 +137,7 @@ function PanelActionCard(props: ActionCardProps) {
   return <View style={[{
     minWidth: 0, justifyContent: "space-between", gap: space(3), padding: space(4),
     flexDirection: trailing() ? "row" : "column", alignItems: trailing() ? "flex-start" : "stretch",
-    ...cardFrameStyle({ radius: sizeToken("radius.lg") }), ...paintTransition(MOTION_DURATION.fast),
+    ...cardFrameStyle({ radius: sizeToken("radius.lg"), style: props.style }), ...paintTransition(MOTION_DURATION.fast),
   }, props.style]} hoverStyle={props.touch || props.disabled ? undefined : {
     backgroundColor: token("color.action.neutral.surfaceHover"), borderColor: token("color.border.default"),
   }}>
@@ -158,12 +158,14 @@ function RowActionCard(props: ActionCardProps) {
   const metric = (name: string) => sizeToken(`control.actionCard.${name}`);
   return <View style={[{ alignSelf: "stretch", minWidth: 0, flexDirection: "row", alignItems: "center",
     minHeight: metric(`${props.size ?? "md"}MinBlockSize`), borderRadius: metric("radius"), borderWidth: 1,
+    ...shapeStyle("card", props.style),
     borderColor: props.selected ? token("color.border.default") : "transparent",
     backgroundColor: token(props.selected ? "color.selection.surface" : "color.actionCard.background"), opacity: props.disabled ? 0.5 : 1,
   }, props.style]} hoverStyle={props.disabled ? undefined : { backgroundColor: token("color.action.neutral.surfaceHover"), borderColor: token("color.border.default") }}>
     <NativeButton testID={props.testID} accessibilityLabel={props.label} selected={props.selected} disabled={props.disabled}
       onPress={props.onPress} focusVisibleStyle={focusPaint(-1)} activeStyle={{ backgroundColor: token("color.action.neutral.surfacePressed") }}
       style={{ flex: 1, minWidth: 0, alignSelf: "stretch", borderRadius: metric("radius"), flexDirection: "row", alignItems: "center",
+        ...shapeStyle("card", props.style),
         gap: metric("gap"), paddingHorizontal: metric("paddingInline"), paddingVertical: metric("paddingBlock"), cursor: "pointer" }}>
       <If when={props.leading != null}>
         <View style={{ width: metric("leadingSize"), height: metric("leadingSize"), flexShrink: 0,
@@ -186,19 +188,23 @@ function RowActionCard(props: ActionCardProps) {
 export function Capsule(props: { label?: string; onPress?: () => void; children?: JSX.Element; leading?: JSX.Element;
   action?: { label: string; onPress: () => void; icon?: JSX.Element; disabled?: boolean }; layout?: "single" | "split";
   splitSizing?: "content" | "equal"; size?: ButtonSize; variant?: ButtonVariant; disabled?: boolean; style?: StyleProp<ViewStyle> }) {
-  const radius = () => sizeToken("radius.pill");
+  const shape = () => shapeStyle("button", props.style);
+  const radius = () => shape()?.borderRadius ?? sizeToken(props.size === "xs" ? "radius.sm" : "radius.md");
   const split = () => props.layout === "split" && props.action != null;
   const equal = () => split() && props.splitSizing !== "content";
+  // A split button has one silhouette. Cut its outer corners, never the seam.
+  const part = () => split() ? { borderRadius: radius() } : shape();
   return <View style={[{ minWidth: 0, maxWidth: "100%", width: equal() ? "100%" : undefined,
-    flexDirection: "row", alignItems: "center", borderRadius: radius(), columnGap: split() ? 0 : space(1) }, props.style]}>
+    flexDirection: "row", alignItems: "center", borderRadius: radius(), borderCurve: "continuous", columnGap: split() ? 0 : space(1),
+    ...(split() ? shape() : undefined) }, props.style]}>
     <If when={props.label && props.onPress} else={props.children}>
       <Button label={props.label!} size={props.size ?? "sm"} variant={props.variant ?? "fill"} leading={props.leading}
         onPress={props.onPress!} disabled={props.disabled} labelBehavior="overflow"
-        style={{ flex: equal() ? 1 : undefined, minWidth: 0, borderTopRightRadius: split() ? 0 : radius(), borderBottomRightRadius: split() ? 0 : radius() }} />
+        style={{ flex: equal() ? 1 : undefined, minWidth: 0, ...part(), borderTopRightRadius: split() ? 0 : radius(), borderBottomRightRadius: split() ? 0 : radius() }} />
     </If>
     <If when={props.action}>{action => <Button label={action().label} size={props.size ?? "sm"} variant={props.variant ?? "fill"}
       disabled={props.disabled || action().disabled} onPress={action().onPress}
-      style={{ flex: equal() ? 1 : undefined, minWidth: 0, borderTopLeftRadius: split() ? 0 : radius(), borderBottomLeftRadius: split() ? 0 : radius() }}>
+      style={{ flex: equal() ? 1 : undefined, minWidth: 0, ...part(), borderTopLeftRadius: split() ? 0 : radius(), borderBottomLeftRadius: split() ? 0 : radius() }}>
       {action().icon}
     </Button>}</If>
   </View>;
@@ -210,7 +216,7 @@ export function LauncherButton(props: { label: string; leading?: JSX.Element; on
   return <Button label={props.label} onPress={props.onPress} disabled={props.disabled} selected={props.selected}
     testID={props.testID} tooltip={props.tooltip} leading={props.leading} variant="fill" labelBehavior="overflow"
     style={{ minWidth: metric("minInlineSize"), minHeight: metric("blockSize"), gap: metric("gap"),
-      paddingHorizontal: metric("paddingInline"), borderRadius: metric("radius") }} />;
+      paddingHorizontal: metric("paddingInline"), borderRadius: metric("radius"), ...shapeStyle("button") }} />;
 }
 
 export function ActivityItem(props: { title: string; description?: string; timestamp?: string; leading?: JSX.Element;

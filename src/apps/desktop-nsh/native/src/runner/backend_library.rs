@@ -20,6 +20,10 @@ type InvokeFn =
 type EventsAfterFn = unsafe extern "C" fn(u64, u32, EventsCallback, *mut c_void);
 type LogFn = unsafe extern "C" fn(*const u8, usize, *const u8, usize);
 type ShutdownFn = unsafe extern "C" fn(u32);
+#[cfg(not(target_env = "ohos"))]
+type ServeWorkspaceStdioFn = unsafe extern "C" fn() -> i32;
+#[cfg(not(target_env = "ohos"))]
+const SERVE_WORKSPACE_STDIO: &[u8] = b"obf_backend_serve_acp_workspace_stdio\0";
 
 /// File name of the backend library on this platform.
 fn library_file_name() -> String {
@@ -28,15 +32,12 @@ fn library_file_name() -> String {
         .into_owned()
 }
 
-/// Where the library is looked for: `OPENBITFUN_BACKEND_LIB`, next to the
+/// Locations relative to the runner executable only: next to the
 /// executable (development: `target/<profile>`), the macOS app bundle's
 /// `Frameworks`, and Linux's `../lib` FHS directory.
 #[cfg(not(target_env = "ohos"))]
 fn candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
-    if let Some(path) = std::env::var_os("OPENBITFUN_BACKEND_LIB") {
-        candidates.push(PathBuf::from(path));
-    }
     if let Ok(exe) = std::env::current_exe() {
         let exe = exe.canonicalize().unwrap_or(exe);
         if let Some(dir) = exe.parent() {
@@ -65,14 +66,20 @@ pub(crate) struct BackendLibrary {
 }
 
 impl BackendLibrary {
-    pub(crate) fn load() -> Result<&'static Self, String> {
+    fn open(
+        _override_path: Option<PathBuf>,
+    ) -> Result<(&'static libloading::Library, bool), String> {
         // The app linker namespace resolves libraries from the HAP by soname.
         #[cfg(target_env = "ohos")]
         let path = PathBuf::from(library_file_name());
+        #[cfg(target_env = "ohos")]
+        let can_launch_helper = false;
         #[cfg(not(target_env = "ohos"))]
         let tried = candidates();
         #[cfg(not(target_env = "ohos"))]
-        let path = tried.iter().find(|path| path.is_file()).ok_or_else(|| {
+        let default_path = tried.iter().find(|path| path.is_file());
+        #[cfg(not(target_env = "ohos"))]
+        let path = _override_path.as_ref().filter(|path| path.is_file()).or(default_path).ok_or_else(|| {
             format!(
                 "OpenBitFun backend library not found (build it with `cargo build -p openbitfun-desktop --lib`); tried: {}",
                 tried
@@ -82,6 +89,10 @@ impl BackendLibrary {
                     .join(", ")
             )
         })?;
+        // The helper will only load the bundled library. A custom development
+        // backend at another path cannot safely enable this launch mode.
+        #[cfg(not(target_env = "ohos"))]
+        let can_launch_helper = Some(path) == default_path;
         // SAFETY: loading runs the library's initializers; the library is
         // OpenBitFun's own backend, found at a path this process controls.
         let library = unsafe { libloading::Library::new(path.as_path()) }
@@ -101,6 +112,31 @@ impl BackendLibrary {
                     path.display()
                 ));
             }
+        }
+        Ok((library, can_launch_helper))
+    }
+
+    #[cfg(not(target_env = "ohos"))]
+    pub(crate) fn serve_workspace_stdio() -> Result<(), String> {
+        // The agent that starts us controls its environment, including any
+        // OPENBITFUN_BACKEND_LIB. Never accept a library path from it.
+        let (library, _) = Self::open(None)?;
+        // SAFETY: the library passed the ABI check and lives for the process.
+        let serve = unsafe { library.get::<ServeWorkspaceStdioFn>(SERVE_WORKSPACE_STDIO) }
+            .map_err(|_| "Backend does not support the workspace MCP helper.")?;
+        if unsafe { serve() } == BACKEND_STATUS_OK {
+            Ok(())
+        } else {
+            Err("Workspace MCP helper failed.".into())
+        }
+    }
+
+    pub(crate) fn load() -> Result<&'static Self, String> {
+        let (library, _can_launch_helper) =
+            Self::open(std::env::var_os("OPENBITFUN_BACKEND_LIB").map(PathBuf::from))?;
+        // SAFETY: symbol signatures match backend_protocol::ffi, with the ABI
+        // version checked in open before any entrypoint is called.
+        unsafe {
             fn bind<T: Copy>(
                 library: &'static libloading::Library,
                 name: &[u8],
@@ -122,6 +158,17 @@ impl BackendLibrary {
                 launch_shortcut: bind(library, b"obf_backend_ohos_shortcut\0")?,
                 shutdown: bind::<ShutdownFn>(library, b"obf_backend_shutdown\0")?,
             };
+            #[cfg(not(target_env = "ohos"))]
+            if _can_launch_helper
+                && bind::<ServeWorkspaceStdioFn>(library, SERVE_WORKSPACE_STDIO).is_ok()
+            {
+                if let Ok(enable) = bind::<unsafe extern "C" fn()>(
+                    library,
+                    b"obf_backend_enable_acp_workspace_stdio\0",
+                ) {
+                    enable();
+                }
+            }
             Ok(Box::leak(Box::new(bound)))
         }
     }

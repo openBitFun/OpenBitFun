@@ -1,10 +1,31 @@
-import { expect, open, test } from "nsh/test";
+import { expect, open, test, type App } from "nsh/test";
 import { composerValue, createBackend, openSession } from "./support";
 
 const stored = "openbitfun:appearance:flowChatWidth";
 const left = "id:primary-session-pane-width-left";
 const right = "id:primary-session-pane-width-right";
 const composer = "id:primary-session-pane >> id:chat-composer-surface";
+const pane = "id:primary-session-pane";
+
+function maxWidthWithRail(app: App) {
+  const bounds = app.layout(pane)!;
+  const rail = app.layout("turn-jump-rail")!;
+  const gutter = rail.x + rail.width - bounds.x + 12 + 4;
+  return Math.floor(bounds.width - 2 * gutter);
+}
+
+function expectHandleSpacing(app: App) {
+  const column = app.layout(composer)!;
+  const start = app.layout(left)!;
+  const end = app.layout(right)!;
+  const rail = app.layout("turn-jump-rail")!;
+  expect(start.width).toBe(12);
+  expect(end.width).toBe(12);
+  expect(start.x).toBeGreaterThanOrEqual(rail.x + rail.width);
+  expect(column.x - (start.x + start.width)).toBe(4);
+  expect(end.x - (column.x + column.width)).toBe(4);
+  expect(app.layout("Planned, then edited.")!.x).toBe(column.x);
+}
 
 async function session(width = 1600, preferred = 760) {
   const backend = createBackend();
@@ -24,14 +45,14 @@ test("both edges resize around the session centre, preserving the draft and savi
   const before = app.layout(composer)!;
   const answerX = app.layout("copy-answer-turn-2")!.x;
   expect(before.width).toBe(760);
-  expect(app.layout(left)!.x + 6).toBe(before.x);
+  expectHandleSpacing(app);
   const initial = writes().length;
   await app.dragAndHold(left, { x: -70 });
   await app.wait(80);
   expect(app.layout(composer)!.width).toBe(900);
   expect(app.layout(composer)!.x).toBe(before.x - 70);
   expect(app.layout("copy-answer-turn-2")!.x).toBe(answerX - 70);
-  expect(app.layout(right)!.x + 6).toBe(before.x + 830);
+  expectHandleSpacing(app);
   expect(app.storage()[stored]).toBe("760");
   expect(writes().length).toBe(initial);
   await app.drop();
@@ -45,8 +66,9 @@ test("both edges resize around the session centre, preserving the draft and savi
 
 test("Escape and a resized pane discard the preview without shrinking the saved preference", async () => {
   const { app } = await session(1600, 1400);
-  const max = Math.floor(app.layout("id:primary-session-pane")!.width - 84);
+  const max = maxWidthWithRail(app);
   expect(app.layout(composer)!.width).toBe(max);
+  expectHandleSpacing(app);
   await app.dragAndHold(right, { x: -60 });
   await app.wait(80);
   expect(app.layout(composer)!.width).toBe(max - 120);
@@ -61,6 +83,16 @@ test("Escape and a resized pane discard the preview without shrinking the saved 
   await app.waitFor(left);
   expect(app.layout(composer)!.width).toBe(1400);
   expect(app.storage()[stored]).toBe("1400");
+});
+
+test("narrow panes give the handle space back to the transcript", async () => {
+  const { app } = await session();
+  await app.setViewport(1000, 900);
+  await app.waitFor(left, { state: "gone" });
+  expect(app.layout(composer)!.width).toBe(600);
+  await app.setViewport(980, 900);
+  expect(app.layout(composer)!.width).toBe(app.layout(pane)!.width - 2 * 42);
+  expect(app.storage()[stored]).toBe("760");
 });
 
 test("Escape cancels a resize even when a turn starts during the drag", async () => {
@@ -89,7 +121,8 @@ test("keyboard movement follows the physical edge, with larger steps and Home/En
   await app.keyboard.press("Home");
   expect(app.layout(composer)!.width).toBe(600);
   await app.keyboard.press("End");
-  expect(app.layout(composer)!.width).toBe(Math.floor(app.layout("id:primary-session-pane")!.width - 84));
+  expect(app.layout(composer)!.width).toBe(maxWidthWithRail(app));
+  expectHandleSpacing(app);
 });
 
 test("split sessions preview independently and share the saved width", async () => {

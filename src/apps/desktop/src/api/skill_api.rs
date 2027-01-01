@@ -391,12 +391,12 @@ async fn persist_project_mode_skill_selection_remote(
         .map_err(|e| format!("Remote file service not available: {}", e))?;
     let config_path = project_mode_skills_path_for_remote(remote_root);
     let mut document = if remote_fs
-        .exists(&entry, &config_path)
+        .exists(entry, &config_path)
         .await
         .map_err(|e| format!("Failed to check remote project skill overrides: {}", e))?
     {
         let content = remote_fs
-            .read_file(&entry, &config_path)
+            .read_file(entry, &config_path)
             .await
             .map_err(|e| format!("Failed to read remote project skill overrides: {}", e))?;
         let content = String::from_utf8(content)
@@ -416,7 +416,7 @@ async fn persist_project_mode_skill_selection_remote(
         .ok_or_else(|| format!("Invalid remote project config path '{}'", config_path))?;
 
     remote_fs
-        .create_dir_all(&entry, &config_dir)
+        .create_dir_all(entry, &config_dir)
         .await
         .map_err(|e| {
             format!(
@@ -426,7 +426,7 @@ async fn persist_project_mode_skill_selection_remote(
         })?;
     remote_fs
         .write_file(
-            &entry,
+            entry,
             &config_path,
             serialize_project_agent_profiles_document(&document)
                 .map_err(|e| format!("Failed to serialize remote project skill overrides: {}", e))?
@@ -486,7 +486,7 @@ async fn clear_project_mode_skill_selection_remote(
         .map_err(|e| format!("Remote file service not available: {}", e))?;
     let config_path = project_mode_skills_path_for_remote(remote_root);
     let exists = remote_fs
-        .exists(&entry, &config_path)
+        .exists(entry, &config_path)
         .await
         .map_err(|e| format!("Failed to check remote project skill overrides: {}", e))?;
     if !exists {
@@ -494,7 +494,7 @@ async fn clear_project_mode_skill_selection_remote(
     }
 
     let content = remote_fs
-        .read_file(&entry, &config_path)
+        .read_file(entry, &config_path)
         .await
         .map_err(|e| format!("Failed to read remote project skill overrides: {}", e))?;
     let content = String::from_utf8(content)
@@ -509,13 +509,13 @@ async fn clear_project_mode_skill_selection_remote(
 
     if document_is_empty {
         remote_fs
-            .remove_file(&entry, &config_path)
+            .remove_file(entry, &config_path)
             .await
             .map_err(|e| format!("Failed to remove remote project skill overrides: {}", e))?;
     } else {
         remote_fs
             .write_file(
-                &entry,
+                entry,
                 &config_path,
                 serialize_project_agent_profiles_document(&document)
                     .map_err(|e| {
@@ -1105,7 +1105,6 @@ pub async fn validate_skill_path(
 
 // @backend-command
 pub async fn add_skill(
-    _state: State<'_, AppState>,
     source_path: String,
     level: String,
     workspace_id: Option<String>,

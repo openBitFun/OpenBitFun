@@ -4,6 +4,7 @@ use crate::agentic::agents::get_agent_registry;
 use crate::agentic::tools::framework::ToolUseContext;
 use crate::agentic::tools::registry::{get_global_tool_registry, ToolRef};
 use crate::agentic::tools::tool_context_runtime::build_tool_description_context;
+use crate::agentic::tools::tool_context_runtime::BuildToolDescriptionContextParams;
 use crate::agentic::WorkspaceBinding;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -83,17 +84,17 @@ pub async fn build_chat_mcp_catalog(
         return Err(format!("Agent mode is unavailable: {mode_id}"));
     }
     let policy = registry.get_agent_tool_policy(mode_id, workspace_id).await;
-    let context = build_tool_description_context(
-        mode_id,
-        workspace.as_ref(),
-        None,
-        None,
-        None,
-        None,
-        None,
-        &HashMap::new(),
-        &Default::default(),
-    );
+    let context = build_tool_description_context(BuildToolDescriptionContextParams {
+        agent_type: mode_id,
+        workspace: workspace.as_ref(),
+        workspace_services: None,
+        session_id: None,
+        terminal_port: None,
+        remote_exec_port: None,
+        primary_model_facts: None,
+        context_vars: &HashMap::new(),
+        runtime_tool_restrictions: &Default::default(),
+    });
     let tools = get_global_tool_registry().read().await.get_all_tools();
     project_chat_mcp_catalog(&tools, &policy.allowed_tools, &context).await
 }
@@ -146,6 +147,7 @@ mod tests {
     use crate::agentic::tools::framework::{
         DynamicMcpToolInfo, DynamicToolInfo, Tool, ToolExposure, ToolResult,
     };
+    use crate::agentic::tools::tool_context_runtime::BuildToolDescriptionContextParams;
     use crate::util::errors::OpenBitFunResult;
     use serde_json::{json, Value};
     use std::sync::Arc;
@@ -196,17 +198,17 @@ mod tests {
     }
 
     fn context(mode: &str) -> ToolUseContext {
-        build_tool_description_context(
-            mode,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            &HashMap::new(),
-            &Default::default(),
-        )
+        build_tool_description_context(BuildToolDescriptionContextParams {
+            agent_type: mode,
+            workspace: None,
+            workspace_services: None,
+            session_id: None,
+            terminal_port: None,
+            remote_exec_port: None,
+            primary_model_facts: None,
+            context_vars: &HashMap::new(),
+            runtime_tool_restrictions: &Default::default(),
+        })
     }
 
     #[tokio::test]

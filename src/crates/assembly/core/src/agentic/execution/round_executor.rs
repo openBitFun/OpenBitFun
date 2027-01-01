@@ -3,7 +3,7 @@
 //! Executes a single model round: calls AI, processes streaming responses, executes tools
 
 use super::model_exchange_trace::prepare_model_exchange_trace;
-use super::model_requests::{ModelRequests, ProductModelRequests};
+use super::model_requests::{is_context_limit, is_refusal, ModelRequests, ProductModelRequests};
 use super::stream_processor::{
     StreamProcessError, StreamProcessOptions, StreamProcessor, StreamResult,
 };
@@ -169,6 +169,98 @@ fn permission_tool_history(
     history
 }
 
+/// Arguments of [`RoundExecutor::channel_after_failure`].
+struct ChannelAfterFailureParams<'a> {
+    context: &'a RoundContext,
+    category: &'a ErrorCategory,
+    retry_after_ms: Option<u64>,
+    fallback_delay_ms: u64,
+    effective_output: bool,
+    opaque_replay: bool,
+    remaining_attempts: usize,
+    excluded: &'a mut Vec<String>,
+    cancel: &'a CancellationToken,
+}
+
+/// Arguments of [`RoundExecutor::account_after_failure`].
+struct AccountAfterFailureParams<'a> {
+    source:
+        Option<&'a Arc<dyn crate::infrastructure::ai::account_client_source::AccountClientSource>>,
+    current: Option<&'a openbitfun_core_types::ModelAccountOrigin>,
+    credential_revision: Option<u64>,
+    rejected: &'a crate::infrastructure::ai::AIClient,
+    authentication_recovery_attempted: &'a mut std::collections::HashSet<String>,
+    excluded: &'a mut Vec<String>,
+    replay_origin: Option<&'a openbitfun_core_types::ModelAccountOrigin>,
+    category: &'a ErrorCategory,
+    retry_after_ms: Option<u64>,
+    fallback_delay_ms: u64,
+    cache_lineage: Option<&'a str>,
+    effective_output: bool,
+    remaining_attempts: usize,
+    cancel: &'a CancellationToken,
+}
+
+/// Arguments of [`RoundExecutor::record_retry_diagnostic`].
+struct RecordRetryDiagnosticParams<'a> {
+    context: &'a RoundContext,
+    round_id: &'a str,
+    attempt_id: String,
+    attempt_index: u32,
+    category: &'a str,
+    raw_error: Option<String>,
+    tool_calls: &'a [ToolCall],
+}
+
+/// Arguments of [`RoundExecutor::process_model_stream`].
+struct ProcessModelStreamParams<'a> {
+    response: StreamResponse,
+    context: &'a RoundContext,
+    round_id: &'a str,
+    attempt_id: &'a str,
+    attempt_number: u32,
+    cancel_token: &'a CancellationToken,
+    idle_timeout: Option<Duration>,
+    allow_normal_tool_json_repair: bool,
+    request_started_at: Instant,
+}
+
+/// Arguments of [`RoundExecutor::execute_round_with_lifecycle`].
+pub(super) struct ExecuteRoundWithLifecycleParams<'a> {
+    pub(super) ai_client: Arc<AIClient>,
+    pub(super) context: RoundContext,
+    pub(super) ai_messages: Vec<AIMessage>,
+    pub(super) tool_definitions: Option<Vec<ToolDefinition>>,
+    pub(super) context_window: Option<usize>,
+    pub(super) lifecycle: &'a mut ModelRoundLifecycle,
+    pub(super) session_manager: Option<&'a SessionManager>,
+    pub(super) pool_attempt: Option<&'a super::model_pool::PoolAttempt>,
+}
+
+/// Arguments of [`RoundExecutor::execute_round_with_lifecycle_inner`].
+struct ExecuteRoundWithLifecycleInnerParams<'a> {
+    ai_client: Arc<AIClient>,
+    context: RoundContext,
+    ai_messages: Vec<AIMessage>,
+    tool_definitions: Option<Vec<ToolDefinition>>,
+    context_window: Option<usize>,
+    lifecycle: &'a mut ModelRoundLifecycle,
+    session_manager: Option<&'a SessionManager>,
+    pool_attempt: Option<&'a super::model_pool::PoolAttempt>,
+}
+
+/// Arguments of [`RoundExecutor::execute_product_tools`].
+struct ExecuteProductToolsParams<'a> {
+    context: &'a RoundContext,
+    round_id: &'a str,
+    attempt_number: u32,
+    tool_calls: &'a [ToolCall],
+    ai_client: &'a Arc<AIClient>,
+    ai_messages: &'a [AIMessage],
+    global_config: &'a crate::service::config::types::GlobalConfig,
+    native_call: Option<crate::agentic::tools::pipeline::NativeToolCall>,
+}
+
 impl RoundExecutor {
     pub(super) fn allows_pool_failover(
         lifecycle: &ModelRoundLifecycle,
@@ -198,26 +290,26 @@ impl RoundExecutor {
             &'static str,
         )>,
     > {
-        if let Some(next) = Self::account_after_failure(
-            failure.source,
-            failure.origin,
-            failure.credential_revision,
-            failure.client,
+        if let Some(next) = Self::account_after_failure(AccountAfterFailureParams {
+            source: failure.source,
+            current: failure.origin,
+            credential_revision: failure.credential_revision,
+            rejected: failure.client,
             authentication_recovery_attempted,
-            excluded_accounts,
-            failure.replay_origin,
-            failure.category,
-            failure.retry_after_ms,
-            failure.fallback_delay_ms,
-            failure
+            excluded: excluded_accounts,
+            replay_origin: failure.replay_origin,
+            category: failure.category,
+            retry_after_ms: failure.retry_after_ms,
+            fallback_delay_ms: failure.fallback_delay_ms,
+            cache_lineage: failure
                 .context
                 .model_request_context
                 .prompt_cache_route_key
                 .as_deref(),
-            failure.effective_output,
-            failure.remaining_attempts,
+            effective_output: failure.effective_output,
+            remaining_attempts: failure.remaining_attempts,
             cancel,
-        )
+        })
         .await?
         {
             let diagnostic = if failure.origin == Some(&next.origin) {
@@ -236,33 +328,36 @@ impl RoundExecutor {
                 diagnostic,
             )));
         }
-        Ok(Self::channel_after_failure(
-            failure.context,
-            failure.category,
-            failure.retry_after_ms,
-            failure.fallback_delay_ms,
-            failure.effective_output,
-            failure.nonportable_history,
-            failure.remaining_attempts,
-            excluded_channels,
+        Ok(Self::channel_after_failure(ChannelAfterFailureParams {
+            context: failure.context,
+            category: failure.category,
+            retry_after_ms: failure.retry_after_ms,
+            fallback_delay_ms: failure.fallback_delay_ms,
+            effective_output: failure.effective_output,
+            opaque_replay: failure.nonportable_history,
+            remaining_attempts: failure.remaining_attempts,
+            excluded: excluded_channels,
             cancel,
-        )
+        })
         .await?
         .map(|next| (next, "channel_switch")))
     }
 
     async fn channel_after_failure(
-        context: &RoundContext,
-        category: &ErrorCategory,
-        retry_after_ms: Option<u64>,
-        fallback_delay_ms: u64,
-        effective_output: bool,
-        opaque_replay: bool,
-        remaining_attempts: usize,
-        excluded: &mut Vec<String>,
-        cancel: &CancellationToken,
+        params: ChannelAfterFailureParams<'_>,
     ) -> OpenBitFunResult<Option<crate::infrastructure::ai::channel_client_source::PreparedChannel>>
     {
+        let ChannelAfterFailureParams {
+            context,
+            category,
+            retry_after_ms,
+            fallback_delay_ms,
+            effective_output,
+            opaque_replay,
+            remaining_attempts,
+            excluded,
+            cancel,
+        } = params;
         let Some(source) = &context.channel_client_source else {
             return Ok(None);
         };
@@ -379,24 +474,25 @@ impl RoundExecutor {
     }
 
     async fn account_after_failure(
-        source: Option<
-            &Arc<dyn crate::infrastructure::ai::account_client_source::AccountClientSource>,
-        >,
-        current: Option<&openbitfun_core_types::ModelAccountOrigin>,
-        credential_revision: Option<u64>,
-        rejected: &crate::infrastructure::ai::AIClient,
-        authentication_recovery_attempted: &mut std::collections::HashSet<String>,
-        excluded: &mut Vec<String>,
-        replay_origin: Option<&openbitfun_core_types::ModelAccountOrigin>,
-        category: &ErrorCategory,
-        retry_after_ms: Option<u64>,
-        fallback_delay_ms: u64,
-        cache_lineage: Option<&str>,
-        effective_output: bool,
-        remaining_attempts: usize,
-        cancel: &CancellationToken,
+        params: AccountAfterFailureParams<'_>,
     ) -> OpenBitFunResult<Option<crate::infrastructure::ai::account_client_source::AccountClient>>
     {
+        let AccountAfterFailureParams {
+            source,
+            current,
+            credential_revision,
+            rejected,
+            authentication_recovery_attempted,
+            excluded,
+            replay_origin,
+            category,
+            retry_after_ms,
+            fallback_delay_ms,
+            cache_lineage,
+            effective_output,
+            remaining_attempts,
+            cancel,
+        } = params;
         use openbitfun_agent_runtime::account_routing::{admit_account_switch, SwitchBoundary};
         let (Some(source), Some(current)) = (source, current) else {
             return Ok(None);
@@ -559,16 +655,16 @@ impl RoundExecutor {
         }
     }
 
-    async fn record_retry_diagnostic(
-        &self,
-        context: &RoundContext,
-        round_id: &str,
-        attempt_id: String,
-        attempt_index: u32,
-        category: &str,
-        raw_error: Option<String>,
-        tool_calls: &[ToolCall],
-    ) {
+    async fn record_retry_diagnostic(&self, params: RecordRetryDiagnosticParams<'_>) {
+        let RecordRetryDiagnosticParams {
+            context,
+            round_id,
+            attempt_id,
+            attempt_index,
+            category,
+            raw_error,
+            tool_calls,
+        } = params;
         let diagnostic =
             Self::retry_diagnostic(attempt_id, attempt_index, category, raw_error, tool_calls);
         self.emit_event(
@@ -789,31 +885,34 @@ impl RoundExecutor {
         context_window: Option<usize>,
     ) -> OpenBitFunResult<RoundResult> {
         let mut lifecycle = ModelRoundLifecycle::new();
-        self.execute_round_with_lifecycle(
+        self.execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
             ai_client,
             context,
             ai_messages,
             tool_definitions,
             context_window,
-            &mut lifecycle,
-            None,
-            None,
-        )
+            lifecycle: &mut lifecycle,
+            session_manager: None,
+            pool_attempt: None,
+        })
         .await
     }
 
     async fn process_model_stream(
         &self,
-        response: StreamResponse,
-        context: &RoundContext,
-        round_id: &str,
-        attempt_id: &str,
-        attempt_number: u32,
-        cancel_token: &CancellationToken,
-        idle_timeout: Option<Duration>,
-        allow_normal_tool_json_repair: bool,
-        request_started_at: Instant,
+        params: ProcessModelStreamParams<'_>,
     ) -> ProcessedModelStream {
+        let ProcessModelStreamParams {
+            response,
+            context,
+            round_id,
+            attempt_id,
+            attempt_number,
+            cancel_token,
+            idle_timeout,
+            allow_normal_tool_json_repair,
+            request_started_at,
+        } = params;
         let send_to_stream_ms = elapsed_ms_u64(request_started_at);
         debug!(
             "Starting AI stream processing: session={}, round={}, attempt={}",
@@ -858,18 +957,11 @@ impl RoundExecutor {
     // stack. Tool execution and all retries still share the same lifecycle.
     pub(super) fn execute_round_with_lifecycle<'a>(
         &'a self,
-        ai_client: Arc<AIClient>,
-        context: RoundContext,
-        ai_messages: Vec<AIMessage>,
-        tool_definitions: Option<Vec<ToolDefinition>>,
-        context_window: Option<usize>,
-        lifecycle: &'a mut ModelRoundLifecycle,
-        session_manager: Option<&'a SessionManager>,
-        pool_attempt: Option<&'a super::model_pool::PoolAttempt>,
+        params: ExecuteRoundWithLifecycleParams<'a>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = OpenBitFunResult<RoundResult>> + Send + 'a>,
     > {
-        Box::pin(self.execute_round_with_lifecycle_inner(
+        let ExecuteRoundWithLifecycleParams {
             ai_client,
             context,
             ai_messages,
@@ -878,20 +970,35 @@ impl RoundExecutor {
             lifecycle,
             session_manager,
             pool_attempt,
-        ))
+        } = params;
+        Box::pin(
+            self.execute_round_with_lifecycle_inner(ExecuteRoundWithLifecycleInnerParams {
+                ai_client,
+                context,
+                ai_messages,
+                tool_definitions,
+                context_window,
+                lifecycle,
+                session_manager,
+                pool_attempt,
+            }),
+        )
     }
 
     async fn execute_round_with_lifecycle_inner(
         &self,
-        mut ai_client: Arc<AIClient>,
-        mut context: RoundContext,
-        mut ai_messages: Vec<AIMessage>,
-        tool_definitions: Option<Vec<ToolDefinition>>,
-        context_window: Option<usize>,
-        lifecycle: &mut ModelRoundLifecycle,
-        session_manager: Option<&SessionManager>,
-        pool_attempt: Option<&super::model_pool::PoolAttempt>,
+        params: ExecuteRoundWithLifecycleInnerParams<'_>,
     ) -> OpenBitFunResult<RoundResult> {
+        let ExecuteRoundWithLifecycleInnerParams {
+            mut ai_client,
+            mut context,
+            mut ai_messages,
+            tool_definitions,
+            context_window,
+            lifecycle,
+            session_manager,
+            pool_attempt,
+        } = params;
         lifecycle.begin_model(pool_attempt.is_some());
         let round_started_at = lifecycle.started_at;
         let is_subagent = context.subagent_parent_info.is_some();
@@ -1269,17 +1376,17 @@ impl RoundExecutor {
                 request_trace_config,
             );
             let attempt = run_model_attempt(&cancel_token, send_future, |response| {
-                self.process_model_stream(
+                self.process_model_stream(ProcessModelStreamParams {
                     response,
-                    &context,
-                    &round_id,
-                    &attempt_id,
+                    context: &context,
+                    round_id: &round_id,
+                    attempt_id: &attempt_id,
                     attempt_number,
-                    &cancel_token,
-                    ai_client.stream_idle_timeout(),
+                    cancel_token: &cancel_token,
+                    idle_timeout: ai_client.stream_idle_timeout(),
                     allow_normal_tool_json_repair,
                     request_started_at,
-                )
+                })
             })
             .await;
             let ProcessedModelStream {
@@ -1366,15 +1473,15 @@ impl RoundExecutor {
                     )
                     .await?
                     {
-                        self.record_retry_diagnostic(
-                            &context,
-                            &round_id,
-                            attempt_id.clone(),
-                            attempt_number,
-                            diagnostic,
-                            Some(err_msg.clone()),
-                            &[],
-                        )
+                        self.record_retry_diagnostic(RecordRetryDiagnosticParams {
+                            context: &context,
+                            round_id: &round_id,
+                            attempt_id: attempt_id.clone(),
+                            attempt_index: attempt_number,
+                            category: diagnostic,
+                            raw_error: Some(err_msg.clone()),
+                            tool_calls: &[],
+                        })
                         .await;
                         if context.model_config_id != next.model_id {
                             excluded_accounts.clear();
@@ -1400,15 +1507,15 @@ impl RoundExecutor {
                         continue;
                     }
                     if retryable && !prefer_alternative && attempts.remaining() > 0 {
-                        self.record_retry_diagnostic(
-                            &context,
-                            &round_id,
-                            attempt_id.clone(),
-                            attempt_number,
-                            "request_error",
-                            Some(err_msg.clone()),
-                            &[],
-                        )
+                        self.record_retry_diagnostic(RecordRetryDiagnosticParams {
+                            context: &context,
+                            round_id: &round_id,
+                            attempt_id: attempt_id.clone(),
+                            attempt_index: attempt_number,
+                            category: "request_error",
+                            raw_error: Some(err_msg.clone()),
+                            tool_calls: &[],
+                        })
                         .await;
                         let delay_ms = Self::retry_delay_ms_for_provider_error(
                             local_attempt_index,
@@ -1457,6 +1564,9 @@ impl RoundExecutor {
                     });
                     let reasoning_token_limit_truncated =
                         result.is_reasoning_only_token_limit_truncation();
+                    let refused =
+                        is_refusal(result.finish_reason.as_deref(), result.tool_call_completion);
+                    let context_limit = is_context_limit(result.finish_reason.as_deref());
                     let disposition = attempts.resolve_stream(
                         lifecycle,
                         StreamObservation {
@@ -1469,22 +1579,6 @@ impl RoundExecutor {
                             invalid_calls: result.tool_calls.iter().any(|call| !call.is_valid()),
                         },
                     );
-                    usage_context.response_model = result.response_model.clone();
-                    self.record_attempt_usage(
-                        &context,
-                        &usage_context,
-                        result.usage.as_ref(),
-                        if result.partial_recovery_reason.is_some()
-                            || reasoning_token_limit_truncated
-                        {
-                            openbitfun_services_core::token_usage::types::ModelRequestOutcome::Failed
-                        } else {
-                            openbitfun_services_core::token_usage::types::ModelRequestOutcome::Completed
-                        },
-                        context_window,
-                        is_subagent,
-                    )
-                    .await;
                     let structured_stream_error = if context
                         .model_request_context
                         .output_schema
@@ -1500,6 +1594,69 @@ impl RoundExecutor {
                     } else {
                         None
                     };
+                    usage_context.response_model = result.response_model.clone();
+                    self.record_attempt_usage(
+                        &context,
+                        &usage_context,
+                        result.usage.as_ref(),
+                        if refused
+                            || context_limit
+                            || structured_stream_error.is_some()
+                            || !matches!(disposition, StreamDisposition::Accept)
+                            || result.partial_recovery_reason.is_some()
+                            || reasoning_token_limit_truncated
+                        {
+                            openbitfun_services_core::token_usage::types::ModelRequestOutcome::Failed
+                        } else {
+                            openbitfun_services_core::token_usage::types::ModelRequestOutcome::Completed
+                        },
+                        context_window,
+                        is_subagent,
+                    )
+                    .await;
+                    // A refusal or context limit invalidates the entire response, including
+                    // any tool calls. Keep their arguments out of diagnostics.
+                    if refused || context_limit {
+                        let (kind, message, category) = if refused {
+                            (
+                                "refusal",
+                                "The model declined this request. Disregard any partial response.",
+                                ErrorCategory::ContentPolicy,
+                            )
+                        } else {
+                            (
+                                "context_limit",
+                                "The model reached its context limit before completing the response.",
+                                ErrorCategory::ContextOverflow,
+                            )
+                        };
+                        lifecycle.finish_model();
+                        if result.has_effective_output || !result.tool_calls.is_empty() {
+                            self.record_retry_diagnostic(RecordRetryDiagnosticParams {
+                                context: &context,
+                                round_id: &round_id,
+                                attempt_id: attempt_id.clone(),
+                                attempt_index: attempt_number,
+                                category: kind,
+                                raw_error: None,
+                                tool_calls: &[],
+                            })
+                            .await;
+                        }
+                        Self::complete_model_exchange_trace(
+                            trace_config.as_ref(),
+                            trace_handle.as_ref(),
+                            Self::error_trace_response(kind, message.to_owned()),
+                        )
+                        .await;
+                        let error = AiProviderError::classified(message.to_owned(), category);
+                        // Existing smaller-plan recovery is only safe before visible output.
+                        if !refused && !result.has_effective_output && result.tool_calls.is_empty()
+                        {
+                            return Err(OpenBitFunError::RecoverableContextOverflow(error));
+                        }
+                        return Err(OpenBitFunError::AIProvider(error));
+                    }
                     match disposition {
                         // Report this round's usage before failing, without replaying the model
                         // request or dispatching even well-formed tool calls from it.
@@ -1524,15 +1681,15 @@ impl RoundExecutor {
                                         finish_reason,
                                     ),
                                 ));
-                                self.record_retry_diagnostic(
-                                    &context,
-                                    &round_id,
-                                    attempt_id.clone(),
-                                    attempt_number,
-                                    "reasoning_token_limit_truncation",
-                                    Some(detail.clone()),
-                                    &result.tool_calls,
-                                )
+                                self.record_retry_diagnostic(RecordRetryDiagnosticParams {
+                                    context: &context,
+                                    round_id: &round_id,
+                                    attempt_id: attempt_id.clone(),
+                                    attempt_index: attempt_number,
+                                    category: "reasoning_token_limit_truncation",
+                                    raw_error: Some(detail.clone()),
+                                    tool_calls: &result.tool_calls,
+                                })
                                 .await;
                                 Self::complete_model_exchange_trace(
                                     trace_config.as_ref(),
@@ -1611,15 +1768,15 @@ impl RoundExecutor {
                             partial,
                             diagnostic_detail,
                         } => {
-                            self.record_retry_diagnostic(
-                                &context,
-                                &round_id,
-                                attempt_id.clone(),
-                                attempt_number,
+                            self.record_retry_diagnostic(RecordRetryDiagnosticParams {
+                                context: &context,
+                                round_id: &round_id,
+                                attempt_id: attempt_id.clone(),
+                                attempt_index: attempt_number,
                                 category,
-                                diagnostic_detail.then(|| message.to_owned()),
-                                &result.tool_calls,
-                            )
+                                raw_error: diagnostic_detail.then(|| message.to_owned()),
+                                tool_calls: &result.tool_calls,
+                            })
                             .await;
                             let trace = if partial {
                                 Self::trace_response_from_stream_result("partial", &result)
@@ -1685,8 +1842,8 @@ impl RoundExecutor {
                 Err(stream_err) => {
                     lifecycle.observe_output(stream_err.has_effective_output);
                     usage_context.response_model = stream_err.response_model.clone();
-                    self.record_attempt_usage(&context, &usage_context, stream_err.usage.as_ref(), if matches!(&stream_err.error, OpenBitFunError::Cancelled(_)) { openbitfun_services_core::token_usage::types::ModelRequestOutcome::Cancelled } else { openbitfun_services_core::token_usage::types::ModelRequestOutcome::Failed }, context_window, is_subagent).await;
-                    if matches!(&stream_err.error, OpenBitFunError::Cancelled(_)) {
+                    self.record_attempt_usage(&context, &usage_context, stream_err.usage.as_deref(), if matches!(&*stream_err.error, OpenBitFunError::Cancelled(_)) { openbitfun_services_core::token_usage::types::ModelRequestOutcome::Cancelled } else { openbitfun_services_core::token_usage::types::ModelRequestOutcome::Failed }, context_window, is_subagent).await;
+                    if matches!(&*stream_err.error, OpenBitFunError::Cancelled(_)) {
                         Self::complete_model_exchange_trace(
                             trace_config.as_ref(),
                             trace_handle.as_ref(),
@@ -1694,7 +1851,7 @@ impl RoundExecutor {
                         )
                         .await;
                         return Err(Self::explain_replay_account_boundary(
-                            stream_err.error,
+                            *stream_err.error,
                             ordered,
                             replay_origin.is_some() && !routed,
                             channels.is_some() && has_opaque_replay && !routed,
@@ -1703,7 +1860,7 @@ impl RoundExecutor {
                     let err_msg = stream_err.error.to_string();
                     let stream_error_category = stream_err.error.error_category();
                     let retryable = Self::should_retry_provider_error(&stream_error_category);
-                    let provider_error = match &stream_err.error {
+                    let provider_error = match &*stream_err.error {
                         OpenBitFunError::AIProvider(error)
                         | OpenBitFunError::RecoverableContextOverflow(error) => Some(error),
                         _ => None,
@@ -1715,7 +1872,7 @@ impl RoundExecutor {
                     )
                     .await;
                     if provider_error.is_some_and(|error| error.delivery_uncertain) {
-                        return Err(stream_err.error);
+                        return Err(*stream_err.error);
                     }
                     let prefer_alternative = Self::prefer_pool_alternative(
                         &stream_error_category,
@@ -1748,15 +1905,15 @@ impl RoundExecutor {
                     )
                     .await?
                     {
-                        self.record_retry_diagnostic(
-                            &context,
-                            &round_id,
-                            attempt_id.clone(),
-                            attempt_number,
-                            diagnostic,
-                            Some(err_msg.clone()),
-                            &[],
-                        )
+                        self.record_retry_diagnostic(RecordRetryDiagnosticParams {
+                            context: &context,
+                            round_id: &round_id,
+                            attempt_id: attempt_id.clone(),
+                            attempt_index: attempt_number,
+                            category: diagnostic,
+                            raw_error: Some(err_msg.clone()),
+                            tool_calls: &[],
+                        })
                         .await;
                         if context.model_config_id != next.model_id {
                             excluded_accounts.clear();
@@ -1782,15 +1939,15 @@ impl RoundExecutor {
                         continue;
                     }
                     if retryable && !prefer_alternative && attempts.remaining() > 0 {
-                        self.record_retry_diagnostic(
-                            &context,
-                            &round_id,
-                            attempt_id.clone(),
-                            attempt_number,
-                            "stream_error",
-                            Some(err_msg.clone()),
-                            &[],
-                        )
+                        self.record_retry_diagnostic(RecordRetryDiagnosticParams {
+                            context: &context,
+                            round_id: &round_id,
+                            attempt_id: attempt_id.clone(),
+                            attempt_index: attempt_number,
+                            category: "stream_error",
+                            raw_error: Some(err_msg.clone()),
+                            tool_calls: &[],
+                        })
                         .await;
                         let delay_ms = Self::retry_delay_ms_for_provider_error(
                             local_attempt_index,
@@ -1825,7 +1982,7 @@ impl RoundExecutor {
                         err_msg
                     );
                     if stream_error_category == ErrorCategory::ContextOverflow {
-                        let provider_error = match stream_err.error {
+                        let provider_error = match *stream_err.error {
                             OpenBitFunError::AIProvider(error)
                             | OpenBitFunError::RecoverableContextOverflow(error) => error,
                             _ => {
@@ -1835,7 +1992,7 @@ impl RoundExecutor {
                         return Err(OpenBitFunError::RecoverableContextOverflow(provider_error));
                     }
                     return Err(Self::explain_replay_account_boundary(
-                        stream_err.error,
+                        *stream_err.error,
                         ordered,
                         replay_origin.is_some() && !routed,
                         channels.is_some() && has_opaque_replay && !routed,
@@ -2101,15 +2258,18 @@ impl RoundExecutor {
     /// Supply product tools, permissions and result storage to the portable round.
     async fn execute_product_tools(
         &self,
-        context: &RoundContext,
-        round_id: &str,
-        attempt_number: u32,
-        tool_calls: &[ToolCall],
-        ai_client: &Arc<AIClient>,
-        ai_messages: &[AIMessage],
-        global_config: &crate::service::config::types::GlobalConfig,
-        native_call: Option<crate::agentic::tools::pipeline::NativeToolCall>,
+        params: ExecuteProductToolsParams<'_>,
     ) -> OpenBitFunResult<Vec<Message>> {
+        let ExecuteProductToolsParams {
+            context,
+            round_id,
+            attempt_number,
+            tool_calls,
+            ai_client,
+            ai_messages,
+            global_config,
+            native_call,
+        } = params;
         // Execute tool calls
         debug!(
             "Preparing to execute tool calls: count={}",
@@ -2221,7 +2381,7 @@ impl RoundExecutor {
                 .agent_profiles
                 .get(agent_profile_id.as_ref());
             let permission_policy = Self::resolve_permission_policy(
-                &global_config,
+                global_config,
                 permission_mode,
                 &project_rules,
                 agent_profile,
@@ -2380,7 +2540,7 @@ impl RoundExecutor {
                                     })
                                     .ok()
                                 }
-                                (endpoint, Ok(Some(_))) if endpoint.is_empty() => {
+                                ("", Ok(Some(_))) => {
                                     warn!("Jev approval provider is unavailable: decision-model endpoint is not configured");
                                     None
                                 }
@@ -2904,6 +3064,8 @@ pub(super) mod tests {
     use crate::agentic::events::{AgenticEvent, EventQueue, EventQueueConfig};
     use crate::agentic::execution::stream_processor::StreamResult;
     use crate::agentic::execution::types::RoundContext;
+    use crate::agentic::execution::ExecuteRoundWithLifecycleParams;
+    use crate::agentic::round_executor::AccountAfterFailureParams;
     use crate::agentic::tools::ToolRuntimeRestrictions;
     use crate::service::config::types::{AgentProfileConfig, GlobalConfig};
     use crate::util::errors::OpenBitFunError;
@@ -3214,7 +3376,6 @@ pub(super) mod tests {
         url: String,
         pub(in crate::agentic::execution) requests: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         headers: Arc<std::sync::Mutex<Vec<HashMap<String, String>>>>,
-        disconnected: Arc<std::sync::atomic::AtomicUsize>,
         opened_streams: Arc<std::sync::atomic::AtomicUsize>,
         stop: Arc<std::sync::atomic::AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
@@ -3227,10 +3388,6 @@ pub(super) mod tests {
 
         fn with_open_stream(replies: Vec<(u16, String)>, keep_open: bool) -> Self {
             Self::with_options(replies, keep_open, None)
-        }
-
-        fn with_retry_after(replies: Vec<(u16, String)>, seconds: u64) -> Self {
-            Self::with_options(replies, false, Some(seconds))
         }
 
         fn with_options(
@@ -3260,8 +3417,6 @@ pub(super) mod tests {
             let captured = requests.clone();
             let headers = Arc::new(std::sync::Mutex::new(Vec::new()));
             let captured_headers = headers.clone();
-            let disconnected = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let closed = disconnected.clone();
             let opened_streams = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let opened = opened_streams.clone();
             let stop = Arc::new(AtomicBool::new(false));
@@ -3339,7 +3494,6 @@ pub(super) mod tests {
                     while keep_open && !stopped.load(Ordering::Relaxed) {
                         match socket.peek(&mut [0; 1]) {
                             Ok(0) => {
-                                closed.fetch_add(1, Ordering::SeqCst);
                                 break;
                             }
                             Err(error)
@@ -3349,7 +3503,6 @@ pub(super) mod tests {
                                         | std::io::ErrorKind::ConnectionAborted
                                 ) =>
                             {
-                                closed.fetch_add(1, Ordering::SeqCst);
                                 break;
                             }
                             Err(error) if error.kind() != std::io::ErrorKind::WouldBlock => {
@@ -3365,7 +3518,6 @@ pub(super) mod tests {
                 url,
                 requests,
                 headers,
-                disconnected,
                 opened_streams,
                 stop,
                 thread: Some(thread),
@@ -3643,8 +3795,8 @@ pub(super) mod tests {
             }
             let result = tokio::time::timeout(
                 Duration::from_secs(12),
-                executor.execute_round_with_lifecycle(client, context, history.clone(), None, None,
-                    &mut lifecycle, None, None),
+                executor.execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams { ai_client: client, context, ai_messages: history.clone(), tool_definitions: None, context_window: None,
+                    lifecycle: &mut lifecycle, session_manager: None, pool_attempt: None }),
             )
             .await
             .unwrap_or_else(|_| panic!("Channel fixture did not settle: protocol={format}, manual={manual}, signed_history={blocked}, primary_requests={}, backup_requests={}", primary.requests.lock().unwrap().len(), backup.requests.lock().unwrap().len()));
@@ -4001,16 +4153,16 @@ pub(super) mod tests {
             context.account_client_source = Some(source.clone());
             let started = chrono::Utc::now().timestamp();
             let result = test_round_executor()
-                .execute_round_with_lifecycle(
-                    primary.client(),
+                .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                    ai_client: primary.client(),
                     context,
-                    vec![super::AIMessage::user("Probe routing".into())],
-                    None,
-                    None,
-                    &mut ModelRoundLifecycle::new(),
-                    None,
-                    None,
-                )
+                    ai_messages: vec![super::AIMessage::user("Probe routing".into())],
+                    tool_definitions: None,
+                    context_window: None,
+                    lifecycle: &mut ModelRoundLifecycle::new(),
+                    session_manager: None,
+                    pool_attempt: None,
+                })
                 .await;
             assert_eq!(result.is_ok(), eligible);
             let failures = source.routing_failures.lock().unwrap();
@@ -4020,7 +4172,7 @@ pub(super) mod tests {
                     (&failures[0].0, failures[0].1),
                     (&"account-0".to_string(), 7)
                 );
-                assert!(failures[0].2 >= started + 1);
+                assert!(failures[0].2 > started);
                 assert_eq!(
                     *source.routing_completions.lock().unwrap(),
                     vec![("account-1".into(), 7, Some("stable-lineage".into()))]
@@ -4054,16 +4206,16 @@ pub(super) mod tests {
                 let executor = test_round_executor();
                 let mut lifecycle = ModelRoundLifecycle::new();
                 let result = executor
-                    .execute_round_with_lifecycle(
-                        primary.client(),
+                    .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                        ai_client: primary.client(),
                         context,
-                        vec![super::AIMessage::user("Recover this account".into())],
-                        None,
-                        None,
-                        &mut lifecycle,
-                        None,
-                        None,
-                    )
+                        ai_messages: vec![super::AIMessage::user("Recover this account".into())],
+                        tool_definitions: None,
+                        context_window: None,
+                        lifecycle: &mut lifecycle,
+                        session_manager: None,
+                        pool_attempt: None,
+                    })
                     .await
                     .unwrap();
                 assert!(result.had_assistant_text);
@@ -4119,16 +4271,16 @@ pub(super) mod tests {
         context.account_client_source = Some(source.clone());
         let mut lifecycle = ModelRoundLifecycle::new();
         let result = test_round_executor()
-            .execute_round_with_lifecycle(
-                primary.client(),
+            .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                ai_client: primary.client(),
                 context,
-                vec![super::AIMessage::user("Use one budget".into())],
-                None,
-                None,
-                &mut lifecycle,
-                None,
-                None,
-            )
+                ai_messages: vec![super::AIMessage::user("Use one budget".into())],
+                tool_definitions: None,
+                context_window: None,
+                lifecycle: &mut lifecycle,
+                session_manager: None,
+                pool_attempt: None,
+            })
             .await
             .unwrap();
         assert!(result.had_assistant_text);
@@ -4187,18 +4339,18 @@ pub(super) mod tests {
             context.account_client_source = Some(source.clone());
             let mut lifecycle = ModelRoundLifecycle::new();
             let error = test_round_executor()
-                .execute_round_with_lifecycle(
-                    primary.client(),
+                .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                    ai_client: primary.client(),
                     context,
-                    vec![super::AIMessage::user(
+                    ai_messages: vec![super::AIMessage::user(
                         "Preserve the output boundary".into(),
                     )],
-                    None,
-                    None,
-                    &mut lifecycle,
-                    None,
-                    None,
-                )
+                    tool_definitions: None,
+                    context_window: None,
+                    lifecycle: &mut lifecycle,
+                    session_manager: None,
+                    pool_attempt: None,
+                })
                 .await
                 .unwrap_err();
             assert_eq!(error.error_category(), ErrorCategory::Auth);
@@ -4253,25 +4405,27 @@ pub(super) mod tests {
         let source_port: Arc<
             dyn crate::infrastructure::ai::account_client_source::AccountClientSource,
         > = source.clone();
-        assert!(RoundExecutor::account_after_failure(
-            Some(&source_port),
-            Some(&origin),
-            Some(7),
-            client.as_ref(),
-            &mut Default::default(),
-            &mut Vec::new(),
-            None,
-            &ErrorCategory::Auth,
-            None,
-            500,
-            None,
-            false,
-            0,
-            &CancellationToken::new()
-        )
-        .await
-        .unwrap()
-        .is_none());
+        assert!(
+            RoundExecutor::account_after_failure(AccountAfterFailureParams {
+                source: Some(&source_port),
+                current: Some(&origin),
+                credential_revision: Some(7),
+                rejected: client.as_ref(),
+                authentication_recovery_attempted: &mut Default::default(),
+                excluded: &mut Vec::new(),
+                replay_origin: None,
+                category: &ErrorCategory::Auth,
+                retry_after_ms: None,
+                fallback_delay_ms: 500,
+                cache_lineage: None,
+                effective_output: false,
+                remaining_attempts: 0,
+                cancel: &CancellationToken::new()
+            })
+            .await
+            .unwrap()
+            .is_none()
+        );
         assert!(source.recoveries.lock().unwrap().is_empty());
         assert!(primary.requests.lock().unwrap().is_empty());
     }
@@ -4517,16 +4671,16 @@ pub(super) mod tests {
         let executor = test_round_executor();
         let mut lifecycle = ModelRoundLifecycle::new();
         let result = executor
-            .execute_round_with_lifecycle(
-                primary.client(),
+            .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                ai_client: primary.client(),
                 context,
-                vec![super::AIMessage::user("Use my backup".into())],
-                None,
-                None,
-                &mut lifecycle,
-                None,
-                None,
-            )
+                ai_messages: vec![super::AIMessage::user("Use my backup".into())],
+                tool_definitions: None,
+                context_window: None,
+                lifecycle: &mut lifecycle,
+                session_manager: None,
+                pool_attempt: None,
+            })
             .await
             .unwrap();
         assert!(result.had_assistant_text);
@@ -4566,16 +4720,16 @@ pub(super) mod tests {
                 lifecycle.begin_attempt();
             }
             let result = test_round_executor()
-                .execute_round_with_lifecycle(
-                    primary.client(),
+                .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                    ai_client: primary.client(),
                     context,
-                    vec![super::AIMessage::user("Try the next pool member".into())],
-                    None,
-                    None,
-                    &mut lifecycle,
-                    None,
-                    None,
-                )
+                    ai_messages: vec![super::AIMessage::user("Try the next pool member".into())],
+                    tool_definitions: None,
+                    context_window: None,
+                    lifecycle: &mut lifecycle,
+                    session_manager: None,
+                    pool_attempt: None,
+                })
                 .await
                 .unwrap();
             assert!(result.had_assistant_text);
@@ -4605,16 +4759,16 @@ pub(super) mod tests {
         context.account_client_source = Some(source.clone());
         let mut lifecycle = ModelRoundLifecycle::new();
         let error = test_round_executor()
-            .execute_round_with_lifecycle(
-                server.client(),
+            .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                ai_client: server.client(),
                 context,
-                vec![super::AIMessage::user("Bounded attempts".into())],
-                None,
-                None,
-                &mut lifecycle,
-                None,
-                None,
-            )
+                ai_messages: vec![super::AIMessage::user("Bounded attempts".into())],
+                tool_definitions: None,
+                context_window: None,
+                lifecycle: &mut lifecycle,
+                session_manager: None,
+                pool_attempt: None,
+            })
             .await
             .unwrap_err();
         assert_eq!(error.error_category(), ErrorCategory::ProviderQuota);
@@ -4817,9 +4971,11 @@ pub(super) mod tests {
                 "completed tools must not execute again"
             );
             assert_eq!(serde_json::to_value(&history).unwrap(), before);
-            let requests = server.requests.lock().unwrap();
-            assert_eq!(requests.len(), 1, "{format}");
-            let sent = requests[0].to_string();
+            let sent = {
+                let requests = server.requests.lock().unwrap();
+                assert_eq!(requests.len(), 1, "{format}");
+                requests[0].to_string()
+            };
             for secret in [
                 "original-signature",
                 "original-encrypted-state",
@@ -4838,7 +4994,6 @@ pub(super) mod tests {
             if format == "gemini" {
                 assert!(sent.contains("skip_thought_signature_validator"));
             }
-            drop(requests);
             if format == "responses" {
                 // Switching back projects the original durable history again;
                 // compatible encrypted reasoning must still reach its producer.
@@ -5284,16 +5439,16 @@ pub(super) mod tests {
         let cancellation = CancellationToken::new();
         executor.register_cancel_token("turn-1", cancellation.clone());
         let mut lifecycle = ModelRoundLifecycle::new();
-        let execution = executor.execute_round_with_lifecycle(
-            server.client(),
+        let execution = executor.execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+            ai_client: server.client(),
             context,
-            vec![super::AIMessage::user("Run the tool".into())],
-            None,
-            None,
-            &mut lifecycle,
-            Some(&manager),
-            None,
-        );
+            ai_messages: vec![super::AIMessage::user("Run the tool".into())],
+            tool_definitions: None,
+            context_window: None,
+            lifecycle: &mut lifecycle,
+            session_manager: Some(&manager),
+            pool_attempt: None,
+        });
         let observer = async {
             entered.notified().await;
             let messages = context_store.get_context_messages("session-1");
@@ -5547,6 +5702,310 @@ pub(super) mod tests {
                     event.event,
                     AgenticEvent::ModelRoundAttemptSuperseded { .. }
                 )));
+        }
+    }
+
+    pub(in crate::agentic::execution) fn anthropic_reply(
+        blocks: Vec<serde_json::Value>,
+        reason: Option<&str>,
+    ) -> (u16, String) {
+        let mut events = vec![json!({"type":"message_start", "message":{
+            "model":"reported-claude", "usage":{"input_tokens":12,"output_tokens":0}}})];
+        events.extend(blocks);
+        events.push(
+            json!({"type":"message_delta","delta":{"stop_reason":reason},
+            "usage":{"output_tokens":3}}),
+        );
+        events.push(json!({"type":"message_stop"}));
+        let body = events
+            .iter()
+            .map(|event| {
+                format!(
+                    "event: {}\ndata: {event}\n\n",
+                    event["type"].as_str().unwrap()
+                )
+            })
+            .collect();
+        (200, body)
+    }
+
+    impl RetryTestServer {
+        pub(in crate::agentic::execution) fn anthropic_client(
+            &self,
+        ) -> Arc<crate::infrastructure::ai::AIClient> {
+            let mut config = self.client().config.clone();
+            config.format = "anthropic".into();
+            config.model = "claude-fable-5-2".into();
+            Arc::new(crate::infrastructure::ai::AIClient::new(config))
+        }
+    }
+
+    fn anthropic_text_blocks() -> Vec<serde_json::Value> {
+        vec![
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}),
+            json!({"type":"content_block_stop","index":0}),
+        ]
+    }
+
+    #[tokio::test]
+    async fn anthropic_context_limit_never_commits_partial_text() {
+        for partial in [false, true] {
+            let blocks = if partial {
+                anthropic_text_blocks()
+            } else {
+                vec![]
+            };
+            let server = RetryTestServer::new(vec![anthropic_reply(
+                blocks,
+                Some("model_context_window_exceeded"),
+            )]);
+            let executor = test_round_executor();
+            let error = executor
+                .execute_round(
+                    server.anthropic_client(),
+                    test_round_context(),
+                    vec![super::AIMessage::user("Request".into())],
+                    None,
+                    None,
+                )
+                .await
+                .expect_err("incomplete answer must not be committed");
+            assert_eq!(error.error_category(), ErrorCategory::ContextOverflow);
+            assert_eq!(error.is_recoverable_context_overflow(), !partial);
+            assert_eq!(server.requests.lock().unwrap().len(), 1);
+            assert!(!executor
+                .event_queue
+                .dequeue_batch(64)
+                .await
+                .iter()
+                .any(|e| matches!(e.event, AgenticEvent::ModelRoundCompleted { .. })));
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_retry_and_final_answer_have_distinct_usage_outcomes() {
+        use openbitfun_services_core::token_usage::types::{
+            model_request_context, ModelRequestOutcome,
+        };
+        let server = RetryTestServer::new(vec![
+            anthropic_reply(vec![], Some("end_turn")),
+            anthropic_reply(anthropic_text_blocks(), Some("end_turn")),
+        ]);
+        let executor = test_round_executor();
+        executor
+            .execute_round(
+                server.anthropic_client(),
+                test_round_context(),
+                vec![super::AIMessage::user("Request".into())],
+                None,
+                None,
+            )
+            .await
+            .expect("second attempt returns text");
+        assert_eq!(server.requests.lock().unwrap().len(), 2);
+        let outcomes: Vec<_> = executor
+            .event_queue
+            .dequeue_batch(64)
+            .await
+            .iter()
+            .filter_map(|e| match &e.event {
+                AgenticEvent::TokenUsageUpdated { token_details, .. } => {
+                    model_request_context(token_details.as_ref())
+                        .unwrap()
+                        .map(|c| c.outcome)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            outcomes,
+            [ModelRequestOutcome::Failed, ModelRequestOutcome::Completed]
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_refusal_stops_before_retry_pool_switch_or_tool_execution() {
+        for blocks in [
+            vec![],
+            anthropic_text_blocks(),
+            vec![
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-1","name":"Read","input":{}}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"file_path\":\"unused\"}"}}),
+                json!({"type":"content_block_stop","index":0}),
+            ],
+        ] {
+            let streamed_content = !blocks.is_empty();
+            let server = RetryTestServer::new(vec![
+                anthropic_reply(blocks, Some("refusal")),
+                anthropic_reply(vec![], Some("end_turn")),
+            ]);
+            let executor = test_round_executor();
+            let mut lifecycle = ModelRoundLifecycle::new();
+            let dir = tempfile::tempdir().unwrap();
+            let attempt = crate::agentic::execution::model_pool::test_attempt(
+                Arc::new(std::sync::Mutex::new(Default::default())),
+                dir.path().join("pool-state.json"),
+            );
+            let error = executor
+                .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                    ai_client: server.anthropic_client(),
+                    context: test_round_context(),
+                    ai_messages: vec![super::AIMessage::user("Test refusal".into())],
+                    tool_definitions: None,
+                    context_window: None,
+                    lifecycle: &mut lifecycle,
+                    session_manager: None,
+                    pool_attempt: Some(&attempt),
+                })
+                .await
+                .expect_err("refusal must not be committed");
+            assert_eq!(error.error_category(), ErrorCategory::ContentPolicy);
+            assert!(!RoundExecutor::allows_pool_failover(&lifecycle, &error));
+            assert_eq!(server.requests.lock().unwrap().len(), 1);
+            let events = executor.event_queue.dequeue_batch(100).await;
+            assert_eq!(
+                events.iter().any(|e| matches!(&e.event,
+                    AgenticEvent::ModelRoundAttemptSuperseded { diagnostic, .. }
+                        if diagnostic.category == "refusal" && diagnostic.tool_calls.is_empty()
+                )),
+                streamed_content
+            );
+            assert!(!events.iter().any(|e| matches!(
+                e.event,
+                AgenticEvent::ModelRoundCompleted { .. }
+                    | AgenticEvent::ToolEvent {
+                        tool_event: super::ToolEventData::Queued { .. }
+                            | super::ToolEventData::Started { .. }
+                            | super::ToolEventData::Completed { .. },
+                        ..
+                    }
+            )));
+            use openbitfun_services_core::token_usage::types::{
+                model_request_context, ModelRequestOutcome,
+            };
+            let attempts: Vec<_> = events
+                .iter()
+                .filter_map(|e| match &e.event {
+                    AgenticEvent::TokenUsageUpdated { token_details, .. } => {
+                        model_request_context(token_details.as_ref()).unwrap()
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(attempts.len(), 1);
+            assert_eq!(attempts[0].outcome, ModelRequestOutcome::Failed);
+            assert_eq!(
+                attempts[0].response_model.as_deref(),
+                Some("reported-claude")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_refusal_after_tool_delta_stops_without_a_finish_reason() {
+        let tool = json!({"object":"chat.completion.chunk", "choices":[{"delta":{
+            "tool_calls":[{"index":0, "id":"call-1", "type":"function",
+                "function":{"name":"Read", "arguments":"{\"file_path\":\"unused\"}"}}]
+        }}]});
+        let refusal =
+            json!({"object":"chat.completion.chunk", "choices":[{"delta":{"refusal":"blocked"}}]});
+        for trailer in ["data: [DONE]\n\n", ""] {
+            let server = RetryTestServer::new(vec![
+                (200, format!("data: {tool}\n\ndata: {refusal}\n\n{trailer}")),
+                retry_test_success(),
+            ]);
+            let executor = test_round_executor();
+            let error = executor
+                .execute_round(
+                    server.client(),
+                    test_round_context(),
+                    vec![super::AIMessage::user("Request".into())],
+                    None,
+                    None,
+                )
+                .await
+                .expect_err("refusal must invalidate the streamed tool call");
+            assert_eq!(error.error_category(), ErrorCategory::ContentPolicy);
+            assert_eq!(server.requests.lock().unwrap().len(), 1);
+            assert!(!executor
+                .event_queue
+                .dequeue_batch(64)
+                .await
+                .iter()
+                .any(|e| matches!(
+                    e.event,
+                    AgenticEvent::ModelRoundCompleted { .. }
+                        | AgenticEvent::ToolEvent {
+                            tool_event: super::ToolEventData::Queued { .. }
+                                | super::ToolEventData::Started { .. }
+                                | super::ToolEventData::Completed { .. },
+                            ..
+                        }
+                )));
+        }
+    }
+
+    #[tokio::test]
+    async fn gemini_safety_refusal_stops_before_retry_pool_switch_or_tool_execution() {
+        for payload in [
+            json!({"candidates":[{"content":{"role":"model","parts":[
+                {"text":"partial"},
+                {"functionCall":{"id":"call-1","name":"Read","args":{"file_path":"unused"}}}
+            ]},"finishReason":"SAFETY"}]}),
+            json!({"candidates":[{"content":{"role":"model","parts":[
+                {"functionCall":{"id":"call-2","name":"Read","args":{"file_path":"unused"}}}
+            ]},"finishReason":"BLOCKLIST"}]}),
+            json!({"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}),
+        ] {
+            let server = RetryTestServer::new(vec![
+                (200, format!("data: {payload}\n\n")),
+                (
+                    200,
+                    format!(
+                        "data: {}\n\n",
+                        json!({"candidates":[{"content":{"role":"model","parts":[{"text":"Recovered"}]},"finishReason":"STOP"}]})
+                    ),
+                ),
+            ]);
+            let mut config = (*server.client()).clone();
+            config.config.format = "gemini".into();
+            config.config.model = "gemini-3-pro".into();
+            let client = Arc::new(config);
+            let executor = test_round_executor();
+            let mut lifecycle = ModelRoundLifecycle::new();
+            let dir = tempfile::tempdir().unwrap();
+            let attempt = crate::agentic::execution::model_pool::test_attempt(
+                Arc::new(std::sync::Mutex::new(Default::default())),
+                dir.path().join("pool-state.json"),
+            );
+            let error = executor
+                .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                    ai_client: client,
+                    context: test_round_context(),
+                    ai_messages: vec![super::AIMessage::user("Test refusal".into())],
+                    tool_definitions: None,
+                    context_window: None,
+                    lifecycle: &mut lifecycle,
+                    session_manager: None,
+                    pool_attempt: Some(&attempt),
+                })
+                .await
+                .expect_err("safety refusal must not be committed");
+            assert_eq!(error.error_category(), ErrorCategory::ContentPolicy);
+            assert!(!RoundExecutor::allows_pool_failover(&lifecycle, &error));
+            assert_eq!(server.requests.lock().unwrap().len(), 1);
+            let events = executor.event_queue.dequeue_batch(100).await;
+            assert!(!events.iter().any(|e| matches!(
+                e.event,
+                AgenticEvent::ModelRoundCompleted { .. }
+                    | AgenticEvent::ToolEvent {
+                        tool_event: super::ToolEventData::Queued { .. }
+                            | super::ToolEventData::Started { .. }
+                            | super::ToolEventData::Completed { .. },
+                        ..
+                    }
+            )));
         }
     }
 
@@ -5974,6 +6433,7 @@ pub(super) mod tests {
             first_visible_output_ms: None,
             partial_recovery_reason: Some("tool arguments invalid".to_string()),
             finish_reason: Some("tool_calls".to_string()),
+            tool_call_completion: None,
         };
 
         let trace = RoundExecutor::error_trace_response_from_stream_result(
@@ -6209,16 +6669,16 @@ pub(super) mod tests {
         let messages = vec![super::AIMessage::user("Test pool".into())];
         let failure = {
             let result = executor
-                .execute_round_with_lifecycle(
-                    failure.client(),
-                    test_round_context(),
-                    messages.clone(),
-                    None,
-                    None,
-                    &mut lifecycle,
-                    None,
-                    Some(&first),
-                )
+                .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                    ai_client: failure.client(),
+                    context: test_round_context(),
+                    ai_messages: messages.clone(),
+                    tool_definitions: None,
+                    context_window: None,
+                    lifecycle: &mut lifecycle,
+                    session_manager: None,
+                    pool_attempt: Some(&first),
+                })
                 .await;
             assert_eq!(failure.requests.lock().unwrap().len(), 1);
             result.unwrap_err()
@@ -6235,16 +6695,16 @@ pub(super) mod tests {
         let second = crate::agentic::execution::model_pool::test_attempt(router.clone(), path);
         assert_eq!(second.reservation.binding.model_id, "b");
         executor
-            .execute_round_with_lifecycle(
-                success.client(),
-                test_round_context(),
-                messages,
-                None,
-                None,
-                &mut lifecycle,
-                None,
-                Some(&second),
-            )
+            .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                ai_client: success.client(),
+                context: test_round_context(),
+                ai_messages: messages,
+                tool_definitions: None,
+                context_window: None,
+                lifecycle: &mut lifecycle,
+                session_manager: None,
+                pool_attempt: Some(&second),
+            })
             .await
             .unwrap();
         assert_eq!(success.requests.lock().unwrap().len(), 1);
@@ -6283,16 +6743,16 @@ pub(super) mod tests {
         let first =
             crate::agentic::execution::model_pool::test_attempt(router.clone(), path.clone());
         executor
-            .execute_round_with_lifecycle(
-                original_client.clone(),
-                test_round_context(),
-                messages.clone(),
-                None,
-                None,
-                &mut ModelRoundLifecycle::new(),
-                None,
-                Some(&first),
-            )
+            .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                ai_client: original_client.clone(),
+                context: test_round_context(),
+                ai_messages: messages.clone(),
+                tool_definitions: None,
+                context_window: None,
+                lifecycle: &mut ModelRoundLifecycle::new(),
+                session_manager: None,
+                pool_attempt: Some(&first),
+            })
             .await
             .unwrap();
         assert_eq!(original.requests.lock().unwrap().len(), 1);
@@ -6318,16 +6778,16 @@ pub(super) mod tests {
         context.turn_index = 1;
         let mut lifecycle = ModelRoundLifecycle::new();
         let error = executor
-            .execute_round_with_lifecycle(
-                original_client,
-                context.clone(),
-                messages.clone(),
-                None,
-                None,
-                &mut lifecycle,
-                None,
-                Some(&retry),
-            )
+            .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                ai_client: original_client,
+                context: context.clone(),
+                ai_messages: messages.clone(),
+                tool_definitions: None,
+                context_window: None,
+                lifecycle: &mut lifecycle,
+                session_manager: None,
+                pool_attempt: Some(&retry),
+            })
             .await
             .unwrap_err();
         assert_eq!(error.error_category(), ErrorCategory::Network);
@@ -6340,16 +6800,16 @@ pub(super) mod tests {
         let next = crate::agentic::execution::model_pool::test_attempt(router.clone(), path);
         assert_eq!(next.reservation.binding.model_id, "b");
         executor
-            .execute_round_with_lifecycle(
-                fallback.client(),
+            .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                ai_client: fallback.client(),
                 context,
-                messages,
-                None,
-                None,
-                &mut lifecycle,
-                None,
-                Some(&next),
-            )
+                ai_messages: messages,
+                tool_definitions: None,
+                context_window: None,
+                lifecycle: &mut lifecycle,
+                session_manager: None,
+                pool_attempt: Some(&next),
+            })
             .await
             .unwrap();
         assert_eq!(lifecycle.attempts_started(), 2);
@@ -6393,16 +6853,16 @@ pub(super) mod tests {
             assert!(attempt.has_available_alternative());
             let mut lifecycle = ModelRoundLifecycle::new();
             test_round_executor()
-                .execute_round_with_lifecycle(
-                    server.client(),
-                    test_round_context(),
-                    vec![super::AIMessage::user("Recover".into())],
-                    None,
-                    None,
-                    &mut lifecycle,
-                    None,
-                    Some(&attempt),
-                )
+                .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                    ai_client: server.client(),
+                    context: test_round_context(),
+                    ai_messages: vec![super::AIMessage::user("Recover".into())],
+                    tool_definitions: None,
+                    context_window: None,
+                    lifecycle: &mut lifecycle,
+                    session_manager: None,
+                    pool_attempt: Some(&attempt),
+                })
                 .await
                 .unwrap();
             assert_eq!(server.requests.lock().unwrap().len(), 2, "body={body}");
@@ -6447,16 +6907,16 @@ pub(super) mod tests {
         let context = test_round_context();
         let mut retries = 0;
         let error = {
-            let run = executor.execute_round_with_lifecycle(
-                server.client(),
+            let run = executor.execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                ai_client: server.client(),
                 context,
-                messages,
-                None,
-                None,
-                &mut lifecycle,
-                None,
-                Some(&first),
-            );
+                ai_messages: messages,
+                tool_definitions: None,
+                context_window: None,
+                lifecycle: &mut lifecycle,
+                session_manager: None,
+                pool_attempt: Some(&first),
+            });
             tokio::pin!(run);
             loop {
                 tokio::select! {
@@ -6506,16 +6966,16 @@ pub(super) mod tests {
         );
         assert_eq!(next.reservation.binding.model_id, "b");
         executor
-            .execute_round_with_lifecycle(
-                fallback.client(),
-                test_round_context(),
-                vec![super::AIMessage::user("Recover".into())],
-                None,
-                None,
-                &mut lifecycle,
-                None,
-                Some(&next),
-            )
+            .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                ai_client: fallback.client(),
+                context: test_round_context(),
+                ai_messages: vec![super::AIMessage::user("Recover".into())],
+                tool_definitions: None,
+                context_window: None,
+                lifecycle: &mut lifecycle,
+                session_manager: None,
+                pool_attempt: Some(&next),
+            })
             .await
             .unwrap();
         assert_eq!(lifecycle.attempts_started(), 11);
@@ -6578,16 +7038,16 @@ pub(super) mod tests {
         assert!(!attempt.has_available_alternative());
         let mut lifecycle = ModelRoundLifecycle::new();
         test_round_executor()
-            .execute_round_with_lifecycle(
-                server.client(),
-                test_round_context(),
-                vec![super::AIMessage::user("Retry".into())],
-                None,
-                None,
-                &mut lifecycle,
-                None,
-                Some(&attempt),
-            )
+            .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                ai_client: server.client(),
+                context: test_round_context(),
+                ai_messages: vec![super::AIMessage::user("Retry".into())],
+                tool_definitions: None,
+                context_window: None,
+                lifecycle: &mut lifecycle,
+                session_manager: None,
+                pool_attempt: Some(&attempt),
+            })
             .await
             .unwrap();
         assert_eq!(server.requests.lock().unwrap().len(), 2);
@@ -6626,16 +7086,16 @@ pub(super) mod tests {
         );
         let mut lifecycle = ModelRoundLifecycle::new();
         let error = test_round_executor()
-            .execute_round_with_lifecycle(
-                server.client(),
-                test_round_context(),
-                vec![super::AIMessage::user("Partial output".into())],
-                None,
-                None,
-                &mut lifecycle,
-                None,
-                Some(&attempt),
-            )
+            .execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                ai_client: server.client(),
+                context: test_round_context(),
+                ai_messages: vec![super::AIMessage::user("Partial output".into())],
+                tool_definitions: None,
+                context_window: None,
+                lifecycle: &mut lifecycle,
+                session_manager: None,
+                pool_attempt: Some(&attempt),
+            })
             .await
             .unwrap_err();
         assert_eq!(error.error_category(), ErrorCategory::Auth);
@@ -6664,16 +7124,16 @@ pub(super) mod tests {
             dir.path().join("state.json"),
         );
         let mut lifecycle = ModelRoundLifecycle::new();
-        let run = executor.execute_round_with_lifecycle(
-            server.client(),
-            test_round_context(),
-            vec![super::AIMessage::user("Cancel after output".into())],
-            None,
-            None,
-            &mut lifecycle,
-            None,
-            Some(&attempt),
-        );
+        let run = executor.execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+            ai_client: server.client(),
+            context: test_round_context(),
+            ai_messages: vec![super::AIMessage::user("Cancel after output".into())],
+            tool_definitions: None,
+            context_window: None,
+            lifecycle: &mut lifecycle,
+            session_manager: None,
+            pool_attempt: Some(&attempt),
+        });
         let cancel = async {
             loop {
                 if executor
@@ -6824,7 +7284,7 @@ pub(super) mod tests {
         assert_eq!(result.tool_calls[0].tool_name, "Read");
         assert_eq!(result.tool_calls[0].arguments, json!({"path": "proof.v"}));
 
-        let requests = server.requests.lock().unwrap();
+        let requests = server.requests.lock().unwrap().clone();
         assert_eq!(requests.len(), 2);
         let first_messages = requests[0]["messages"].as_array().unwrap();
         let second_messages = requests[1]["messages"].as_array().unwrap();
@@ -6916,16 +7376,16 @@ pub(super) mod tests {
 
         let error = tokio::time::timeout(
             Duration::from_secs(5),
-            executor.execute_round_with_lifecycle(
-                server.client(),
-                test_round_context(),
-                vec![super::AIMessage::user("Solve hard proof".to_string())],
-                None,
-                None,
-                &mut lifecycle,
-                None,
-                None,
-            ),
+            executor.execute_round_with_lifecycle(ExecuteRoundWithLifecycleParams {
+                ai_client: server.client(),
+                context: test_round_context(),
+                ai_messages: vec![super::AIMessage::user("Solve hard proof".to_string())],
+                tool_definitions: None,
+                context_window: None,
+                lifecycle: &mut lifecycle,
+                session_manager: None,
+                pool_attempt: None,
+            }),
         )
         .await
         .expect("bounded reasoning recovery should not stall for 10 retries")
@@ -7016,12 +7476,14 @@ pub(super) mod tests {
             .expect("empty stream should recover on retry");
 
             assert!(result.had_assistant_text, "case={label}");
-            let requests = server.requests.lock().unwrap();
-            assert_eq!(requests.len(), 2, "case={label}");
-            assert_eq!(
-                requests[1]["messages"], requests[0]["messages"],
-                "case={label} must keep normal identical retry without reasoning nudge"
-            );
+            {
+                let requests = server.requests.lock().unwrap();
+                assert_eq!(requests.len(), 2, "case={label}");
+                assert_eq!(
+                    requests[1]["messages"], requests[0]["messages"],
+                    "case={label} must keep normal identical retry without reasoning nudge"
+                );
+            }
             let events = executor.event_queue.dequeue_batch(64).await;
             assert!(
                 events.iter().any(|event| matches!(

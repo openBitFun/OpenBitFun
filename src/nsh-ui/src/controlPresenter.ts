@@ -37,8 +37,7 @@ import { refreshLoadedMcpConfig } from "./mcpStore";
 import { loadAcpClients } from "./acpStore";
 import { loadRuntimeLogging } from "./diagnosticsStore";
 import { navigateScene, type SceneId } from "./state";
-import { APPEARANCE_PRESETS, selectAppearancePreset, type AppearanceId } from "./theme";
-import { applyLocalAppearance, syncAppearanceFromHost } from "./themeStore";
+import { applyAppearanceEffect, syncAppearanceFromHost } from "./themeStore";
 import { controllerPort } from "./controller/controllerPort";
 
 const REQUEST_EVENT = "agentic://openbitfun-control-request";
@@ -65,6 +64,7 @@ interface ControlEffect {
   requestId: string;
   phase?: "commit" | "rollback";
   capabilityId?: string;
+  optionId?: string;
   changedPaths?: string[];
   value?: unknown;
 }
@@ -305,16 +305,8 @@ export async function applyControlEffect(effect: ControlEffect): Promise<void> {
       status = "applied";
     }
     if (paths.includes("appearance.selection")) {
-      const id = typeof effect.value === "string" ? effect.value : "";
-      if (id === "system") {
-        applyLocalAppearance("system");
-        status = "applied";
-      } else if (APPEARANCE_PRESETS.some(preset => preset.id === id)) {
-        selectAppearancePreset(id as AppearanceId);
-        status = "applied";
-      } else {
-        throw new Error(`The desktop UI has no appearance named ${id || "(empty)"}`);
-      }
+      await applyAppearanceEffect(typeof effect.value === "string" ? effect.value : "", effect.optionId);
+      status = "applied";
     }
     if (status === "alreadyApplied" && paths.length > 0) {
       await loadSettingsValues();
@@ -337,7 +329,9 @@ interface AppliedSetting {
 async function refreshAppliedSetting(change: AppliedSetting, origin: string): Promise<void> {
   // Appearance follows the entry host even when the settings page is scoped to a peer.
   if (change.capabilityId === "setting.application.appearance" && (!origin || origin === entryDeviceId())) {
-    if (change.optionId === "theme") await syncAppearanceFromHost();
+    if (change.optionId === "theme" || change.optionId === "custom-theme" || change.optionId === "delete-custom-theme" || change.optionId === "theme-media" || change.optionId === "theme-icon") {
+      await syncAppearanceFromHost();
+    }
     if (change.optionId === "language") await loadAppLocale({ forceHost: true });
   }
   const sendPolicyUpdate = change.capabilityId === "setting.application.input" && change.optionId === "send-during-turn"

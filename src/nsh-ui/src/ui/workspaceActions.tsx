@@ -1,6 +1,6 @@
 // Workspace actions (ux-redesign §3.6: a workspace row in All sessions › By
 // device): the ⋯ menu that replaced the old sidebar's workspace menu, and the
-// rename and assistant reset/delete dialogs it opens.
+// rename and assistant reset dialogs it opens.
 //
 // Display only: each action is one backend command for the workspace's own
 // device. A workspace of the device whose workspace list is loaded here (a
@@ -12,7 +12,7 @@
 
 import { Clipboard, signal, Text, View, type JSX } from "nsh";
 import { revealInExplorer, type WorkspaceRecord } from "../api";
-import { saveAssistantWorkspaceAvatar } from "../assistantStore";
+import { assistantCatalogDevice, discardPersonaDrafts, loadAssistants, saveAssistantWorkspaceAvatar } from "../assistantStore";
 import { fleetActive, invokeCommand, invokeRawCommand, listenEvent } from "../bridge";
 import { fleetDeviceById, refreshFleetNavigator } from "../fleetStore";
 import { formatBytes } from "../format";
@@ -32,6 +32,7 @@ import {
 import {
   closeWorkspace,
   deviceContext,
+  forgetWorkspaceView,
   loadWorkspaces,
   navigateScene,
   openInAuxPane,
@@ -46,6 +47,7 @@ import {
   layout,
   palette,
   radii,
+  skinRadius,
   space,
   textStyle,
   touchSlop,
@@ -77,7 +79,7 @@ const renameTarget = signal<WorkspaceActionTarget | null>(null);
 const renameDraft = signal("");
 const renameBusy = signal(false);
 const renameError = signal("");
-const assistantTarget = signal<(WorkspaceActionTarget & { action: "reset" | "delete" }) | null>(null);
+const assistantResetTarget = signal<WorkspaceActionTarget | null>(null);
 const assistantBusy = signal(false);
 
 function errorText(error: unknown): string {
@@ -176,15 +178,18 @@ async function executeAssistantAction(target: WorkspaceActionTarget & { action: 
   try {
     const command = target.action === "reset" ? "reset_assistant_workspace" : "delete_assistant_workspace";
     await invokeCommand<unknown>(command, { workspaceId: target.workspaceId }, routeOptions(target));
+    const device = fleetActive() ? target.deviceId : "";
+    discardPersonaDrafts(device, target.workspaceId);
+    if (target.action === "delete") forgetWorkspaceView(device, target.workspaceId);
+    if (device === deviceContext() && device === assistantCatalogDevice()) void loadAssistants();
     pushToast(
       target.action === "reset"
         ? tr("shell.ws.assistantReset", { name: target.name })
         : tr("shell.ws.assistantDeleted", { name: target.name }),
       "success",
     );
-    assistantTarget.set(null);
-    if (fleetActive()) void refreshFleetNavigator();
-    else await loadWorkspaces();
+    assistantResetTarget.set(null);
+    await loadWorkspaces();
   } catch (error) {
     pushToast(errorText(error), "error");
   } finally {
@@ -192,10 +197,10 @@ async function executeAssistantAction(target: WorkspaceActionTarget & { action: 
   }
 }
 
-async function runAssistantAction(): Promise<void> {
-  const target = assistantTarget();
+async function runAssistantReset(): Promise<void> {
+  const target = assistantResetTarget();
   if (!target) return;
-  await executeAssistantAction(target);
+  await executeAssistantAction({ ...target, action: "reset" });
 }
 
 /**
@@ -346,7 +351,7 @@ export function workspaceMenuItems(target: WorkspaceActionTarget): DropdownMenuI
         icon: "undo",
         separator: true,
         accessibilityLabel: `workspace-menu-reset-assistant-${key}`,
-        onSelect: () => assistantTarget.set({ ...target, action: "reset" }),
+        onSelect: () => assistantResetTarget.set(target),
       },
       {
         id: `workspace-delete-assistant-${key}`,
@@ -354,6 +359,7 @@ export function workspaceMenuItems(target: WorkspaceActionTarget): DropdownMenuI
         icon: "trash",
         danger: true,
         confirmDelete: true,
+        confirmLabel: tr("assistants.deleteAssistant"),
         confirmAccessibilityLabel: "assistant-action-confirm",
         accessibilityLabel: `workspace-menu-delete-assistant-${key}`,
         onSelect: () => void executeAssistantAction({ ...target, action: "delete" }),
@@ -374,7 +380,7 @@ export function workspaceMenuItems(target: WorkspaceActionTarget): DropdownMenuI
   return items;
 }
 
-/** Rename and assistant reset/delete confirmations; mounted once by the shell. */
+/** Rename and assistant reset dialogs; mounted once by the shell. */
 export function WorkspaceActionDialogs(): JSX.Element {
   const submitRename = async () => {
     const target = renameTarget();
@@ -442,16 +448,12 @@ export function WorkspaceActionDialogs(): JSX.Element {
         </View>
       </ModalDialog>
       <ModalDialog
-        open={Boolean(assistantTarget())}
-        title={
-          assistantTarget()?.action === "delete"
-            ? tr("shell.ws.deleteAssistantTitle", { name: assistantTarget()?.name ?? "" })
-            : tr("shell.ws.resetAssistantTitle", { name: assistantTarget()?.name ?? "" })
-        }
+        open={Boolean(assistantResetTarget())}
+        title={tr("shell.ws.resetAssistantTitle", { name: assistantResetTarget()?.name ?? "" })}
         size="sm"
         accessibilityLabel="assistant-action-modal"
         onClose={() => {
-          if (!assistantBusy()) assistantTarget.set(null);
+          if (!assistantBusy()) assistantResetTarget.set(null);
         }}
         footer={
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
@@ -461,26 +463,24 @@ export function WorkspaceActionDialogs(): JSX.Element {
               size="sm"
               disabled={assistantBusy()}
               style={compactLayout() ? { minHeight: layout.touchTarget } : undefined}
-              onPress={() => assistantTarget.set(null)}
+              onPress={() => assistantResetTarget.set(null)}
             />
             <Button
-              label={assistantTarget()?.action === "delete" ? tr("common.delete") : tr("shell.ws.resetConfirm")}
+              label={tr("shell.ws.resetConfirm")}
               variant="danger"
               size="sm"
               loading={assistantBusy()}
               disabled={assistantBusy()}
               accessibilityLabel="assistant-action-confirm"
               style={compactLayout() ? { minHeight: layout.touchTarget } : undefined}
-              onPress={() => void runAssistantAction()}
+              onPress={() => void runAssistantReset()}
             />
           </View>
         }
       >
         <View style={{ gap: space.sm }}>
           <Text style={textStyle("body", { color: palette().textSecondary })}>
-            {assistantTarget()?.action === "delete"
-              ? tr("shell.ws.deleteAssistantMessage")
-              : tr("shell.ws.resetAssistantMessage")}
+            {tr("shell.ws.resetAssistantMessage")}
           </Text>
           <Text
             style={{
@@ -490,7 +490,7 @@ export function WorkspaceActionDialogs(): JSX.Element {
               textOverflow: "ellipsis-middle",
             }}
           >
-            {assistantTarget()?.rootPath ?? ""}
+            {assistantResetTarget()?.rootPath ?? ""}
           </Text>
         </View>
       </ModalDialog>
@@ -1039,7 +1039,7 @@ function TransferDialog(): JSX.Element {
               <View
                 style={{
                   height: 4,
-                  borderRadius: radii.pill,
+                  borderRadius: skinRadius(radii.pill),
                   backgroundColor: palette().surfaceTertiary,
                   overflow: "hidden",
                 }}
@@ -1048,7 +1048,7 @@ function TransferDialog(): JSX.Element {
                   style={{
                     width: `${progressPercent()}%`,
                     height: "100%",
-                    borderRadius: radii.pill,
+                    borderRadius: skinRadius(radii.pill),
                     backgroundColor: palette().accent,
                   }}
                 />

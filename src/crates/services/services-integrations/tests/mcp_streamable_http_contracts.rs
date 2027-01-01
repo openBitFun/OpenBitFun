@@ -23,6 +23,7 @@ struct TestState {
     sse_clients_by_session: Arc<Mutex<HashMap<String, Vec<mpsc::UnboundedSender<String>>>>>,
     sse_connected: Arc<AtomicBool>,
     sse_connected_notify: Arc<Notify>,
+    active_sse_connections: Arc<std::sync::atomic::AtomicUsize>,
     saw_session_header: Arc<AtomicBool>,
     saw_roots_capability: Arc<AtomicBool>,
     saw_sampling_capability: Arc<AtomicBool>,
@@ -126,6 +127,15 @@ async fn serve_sse(
     state: TestState,
     session_id: String,
 ) -> std::io::Result<()> {
+    struct ActiveSseGuard(Arc<std::sync::atomic::AtomicUsize>);
+    impl Drop for ActiveSseGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    state.active_sse_connections.fetch_add(1, Ordering::SeqCst);
+    let _active_guard = ActiveSseGuard(state.active_sse_connections.clone());
+
     stream
         .write_all(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n",
@@ -143,14 +153,28 @@ async fn serve_sse(
     }
 
     let mut rx = rx;
-    while let Some(payload) = rx.recv().await {
-        let event = format!("data: {payload}\n\n");
-        stream
-            .write_all(format!("{:X}\r\n", event.len()).as_bytes())
-            .await?;
-        stream.write_all(event.as_bytes()).await?;
-        stream.write_all(b"\r\n").await?;
-        stream.flush().await?;
+    let mut probe = [0u8; 16];
+    loop {
+        tokio::select! {
+            msg = rx.recv() => {
+                let Some(payload) = msg else {
+                    break;
+                };
+                let event = format!("data: {payload}\n\n");
+                stream
+                    .write_all(format!("{:X}\r\n", event.len()).as_bytes())
+                    .await?;
+                stream.write_all(event.as_bytes()).await?;
+                stream.write_all(b"\r\n").await?;
+                stream.flush().await?;
+            }
+            read = stream.read(&mut probe) => {
+                match read {
+                    Ok(0) | Err(_) => return Ok(()),
+                    Ok(_) => {}
+                }
+            }
+        }
     }
     stream.write_all(b"0\r\n\r\n").await?;
     Ok(())
@@ -849,4 +873,314 @@ async fn remote_mcp_health_falls_back_only_for_unsupported_ping() {
         "failed fallback must not report healthy"
     );
     server.abort();
+}
+
+#[tokio::test]
+async fn remote_mcp_repeated_restarts_release_connections_and_sse_streams() {
+    let state = TestState::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_state = state.clone();
+    let server = tokio::spawn(async move {
+        let mut connections = JoinSet::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            let state = server_state.clone();
+            connections.spawn(async move {
+                let _ = handle_connection(stream, state).await;
+            });
+        }
+    });
+
+    let runtime = MCPServerRuntimeState::new();
+    let config = MCPServerConfig {
+        id: "remote-restart-leak-repro".to_string(),
+        name: "Remote restart leak repro".to_string(),
+        server_type: MCPServerType::Remote,
+        transport: Some(MCPServerTransport::StreamableHttp),
+        command: None,
+        args: Vec::new(),
+        env: Default::default(),
+        working_directory: None,
+        inherit_parent_environment: None,
+        headers: Default::default(),
+        url: Some(format!("http://{addr}/mcp")),
+        auto_start: true,
+        enabled: true,
+        location: ConfigLocation::BuiltIn,
+        capabilities: Vec::new(),
+        settings: Default::default(),
+        oauth: None,
+        oauth_enabled: Some(false),
+        xaa: None,
+        timeouts: MCPServerTimeouts {
+            startup_ms: Some(5_000),
+            ..Default::default()
+        },
+    };
+    let data_dir = tempfile::tempdir().unwrap();
+    let mut weak_connections = Vec::new();
+
+    for cycle in 0..8 {
+        state.sse_connected.store(false, Ordering::SeqCst);
+        let outcome = runtime
+            .start_process(
+                &config,
+                MCPProcessStartContext::Remote {
+                    data_dir: data_dir.path().to_path_buf(),
+                },
+            )
+            .await
+            .expect("remote server should start");
+        let connection = match outcome {
+            openbitfun_services_integrations::mcp::server::MCPProcessStartOutcome::Started {
+                connection,
+            } => connection,
+            other => panic!("expected Started outcome on cycle {cycle}, got {other:?}"),
+        };
+        if !state.sse_connected.load(Ordering::SeqCst) {
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                state.sse_connected_notify.notified(),
+            )
+            .await
+            .expect("SSE stream should connect");
+        }
+        assert_eq!(
+            runtime.process_status(&config.id).await.unwrap(),
+            MCPServerStatus::Connected
+        );
+        assert_eq!(state.active_sse_connections.load(Ordering::SeqCst), 1);
+        // Perform a real request so the connection is actively exercised before stop.
+        connection
+            .ping()
+            .await
+            .expect("active remote connection should answer ping");
+        let weak = Arc::downgrade(&connection);
+        drop(connection);
+
+        runtime
+            .stop_process(&config.id)
+            .await
+            .expect("remote server should stop");
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if weak.strong_count() == 0
+                    && state.active_sse_connections.load(Ordering::SeqCst) == 0
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "cycle {cycle}: leaked remote MCP connection (strong_count={}) or SSE stream (active_sse={})",
+                weak.strong_count(),
+                state.active_sse_connections.load(Ordering::SeqCst)
+            )
+        });
+        weak_connections.push(weak);
+    }
+
+    assert!(weak_connections.iter().all(|w| w.strong_count() == 0));
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn remote_mcp_stalled_handshake_timeout_aborts_in_flight_http_request() {
+    let active_stalled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let connected_notify = Arc::new(Notify::new());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let stalled_counter = active_stalled.clone();
+    let stalled_notify = connected_notify.clone();
+    let server = tokio::spawn(async move {
+        let mut connections = JoinSet::new();
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let counter = stalled_counter.clone();
+            let notify = stalled_notify.clone();
+            connections.spawn(async move {
+                struct ActiveGuard(Arc<std::sync::atomic::AtomicUsize>);
+                impl Drop for ActiveGuard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+                let _guard = ActiveGuard(counter);
+                notify.notify_waiters();
+
+                // Read request headers/body, then stall indefinitely until the client closes.
+                let _ = read_request(&mut stream).await;
+                let mut probe = [0u8; 16];
+                while let Ok(n) = stream.read(&mut probe).await {
+                    if n == 0 {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let runtime = MCPServerRuntimeState::new();
+    let config = MCPServerConfig {
+        id: "stalled-handshake".to_string(),
+        name: "Stalled handshake".to_string(),
+        server_type: MCPServerType::Remote,
+        transport: Some(MCPServerTransport::StreamableHttp),
+        command: None,
+        args: Vec::new(),
+        env: Default::default(),
+        working_directory: None,
+        inherit_parent_environment: None,
+        headers: HashMap::from([
+            (
+                "Authorization".to_string(),
+                "Bearer custom-token".to_string(),
+            ),
+            ("X-Trace-Header".to_string(), "trace-123".to_string()),
+        ]),
+        url: Some(format!("http://{addr}/mcp")),
+        auto_start: true,
+        enabled: true,
+        location: ConfigLocation::BuiltIn,
+        capabilities: Vec::new(),
+        settings: Default::default(),
+        oauth: None,
+        oauth_enabled: Some(false),
+        xaa: None,
+        timeouts: MCPServerTimeouts {
+            startup_ms: Some(40),
+            ..Default::default()
+        },
+    };
+    let data_dir = tempfile::tempdir().unwrap();
+
+    let err = runtime
+        .start_process(
+            &config,
+            MCPProcessStartContext::Remote {
+                data_dir: data_dir.path().to_path_buf(),
+            },
+        )
+        .await
+        .expect_err("stalled handshake must time out");
+    assert_eq!(err.kind(), MCPRuntimeErrorKind::Timeout);
+
+    // The cancelled HTTP request must close its socket promptly rather than leaking a worker task.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if active_stalled.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("timed-out handshake must abort the in-flight HTTP request and close the socket");
+
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn remote_mcp_shared_client_forwards_custom_default_headers() {
+    let saw_auth = Arc::new(AtomicBool::new(false));
+    let saw_custom = Arc::new(AtomicBool::new(false));
+    let saw_user_agent = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let auth_flag = saw_auth.clone();
+    let custom_flag = saw_custom.clone();
+    let ua_flag = saw_user_agent.clone();
+    let server = tokio::spawn(async move {
+        let mut connections = JoinSet::new();
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let auth_flag = auth_flag.clone();
+            let custom_flag = custom_flag.clone();
+            let ua_flag = ua_flag.clone();
+            connections.spawn(async move {
+                let Some(request) = read_request(&mut stream).await.ok().flatten() else {
+                    return;
+                };
+                if request.headers.get("authorization").map(String::as_str)
+                    == Some("Bearer static-test-token")
+                {
+                    auth_flag.store(true, Ordering::SeqCst);
+                }
+                if request.headers.get("x-custom-mcp").map(String::as_str) == Some("header-ok") {
+                    custom_flag.store(true, Ordering::SeqCst);
+                }
+                if request
+                    .headers
+                    .get("user-agent")
+                    .is_some_and(|ua| ua.contains("OpenBitFun-MCP-Client"))
+                {
+                    ua_flag.store(true, Ordering::SeqCst);
+                }
+                let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+                let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+                let id = body.get("id").cloned().unwrap_or(Value::Null);
+                if method == "initialize" {
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": { "tools": { "listChanged": false } },
+                            "serverInfo": { "name": "hdr-test", "version": "1.0.0" }
+                        }
+                    });
+                    let _ = write_response(
+                        &mut stream,
+                        "200 OK",
+                        &[("Content-Type", "application/json")],
+                        &resp.to_string(),
+                    )
+                    .await;
+                } else {
+                    let _ = write_response(&mut stream, "202 Accepted", &[], "").await;
+                }
+            });
+        }
+    });
+
+    let headers = HashMap::from([
+        ("Authorization".to_string(), "static-test-token".to_string()),
+        ("X-Custom-MCP".to_string(), "header-ok".to_string()),
+    ]);
+    let connection = MCPConnection::new_remote(
+        "headers-check",
+        format!("http://{addr}/mcp"),
+        headers,
+        false,
+    )
+    .await
+    .expect("create remote connection");
+    connection
+        .initialize("OpenBitFunTest", "1.0.0")
+        .await
+        .expect("initialize should succeed");
+    connection.close().await;
+
+    assert!(
+        saw_auth.load(Ordering::SeqCst),
+        "Authorization header must be forwarded"
+    );
+    assert!(
+        saw_custom.load(Ordering::SeqCst),
+        "custom header must be forwarded"
+    );
+    assert!(
+        saw_user_agent.load(Ordering::SeqCst),
+        "User-Agent header must be forwarded"
+    );
+
+    server.abort();
+    let _ = server.await;
 }

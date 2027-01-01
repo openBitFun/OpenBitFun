@@ -73,6 +73,19 @@ impl Default for FileReadTool {
     }
 }
 
+/// Arguments of [`FileReadTool::read_document_window`].
+#[cfg(feature = "document-read")]
+struct ReadDocumentWindowParams<'a> {
+    resolved_path: &'a str,
+    logical_path: &'a str,
+    start_line: usize,
+    limit: usize,
+    tail: bool,
+    pages: Option<DocumentPageSelection>,
+    filesystem: &'a dyn crate::agentic::workspace::WorkspaceFileSystem,
+    context: &'a ToolUseContext,
+}
+
 impl FileReadTool {
     pub fn new() -> Self {
         Self {
@@ -223,15 +236,18 @@ impl FileReadTool {
     #[cfg(feature = "document-read")]
     async fn read_document_window(
         &self,
-        resolved_path: &str,
-        logical_path: &str,
-        start_line: usize,
-        limit: usize,
-        tail: bool,
-        pages: Option<DocumentPageSelection>,
-        filesystem: &dyn crate::agentic::workspace::WorkspaceFileSystem,
-        context: &ToolUseContext,
+        params: ReadDocumentWindowParams<'_>,
     ) -> OpenBitFunResult<(ReadFileResult, DocumentReadMetadata)> {
+        let ReadDocumentWindowParams {
+            resolved_path,
+            logical_path,
+            start_line,
+            limit,
+            tail,
+            pages,
+            filesystem,
+            context,
+        } = params;
         let bytes = filesystem
             .read_file_bounded(resolved_path, MAX_DOCUMENT_INPUT_BYTES)
             .await
@@ -777,16 +793,16 @@ Returns numbered lines (`line\\ttext`). Omit `limit` to read up to {max_lines} l
         #[cfg(feature = "document-read")]
         let document_read = if reads_document_representation {
             Some(
-                self.read_document_window(
-                    &resolved.resolved_path,
-                    &resolved.logical_path,
+                self.read_document_window(ReadDocumentWindowParams {
+                    resolved_path: &resolved.resolved_path,
+                    logical_path: &resolved.logical_path,
                     start_line,
                     limit,
                     tail,
                     pages,
-                    filesystem.as_ref(),
+                    filesystem: filesystem.as_ref(),
                     context,
-                )
+                })
                 .await?,
             )
         } else {

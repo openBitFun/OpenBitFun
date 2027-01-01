@@ -2,7 +2,7 @@ import { Canvas, signal, Text, View } from "nsh";
 import type { SnapshotStorageOverview } from "../api";
 import { formatBytes, formatCount, formatDate, formatPercent } from "../format";
 import { tr } from "../i18n";
-import { palette, radii, space, textSize, textStyle, uiFontWeight } from "../theme";
+import { palette, radii, skinRadius, space, textSize, textStyle, uiFontWeight } from "../theme";
 import { Icon } from "../ui/icons";
 import { ConfigFormCompactContext, focusRingStyle, InlineBanner } from "../ui/primitives";
 
@@ -83,10 +83,10 @@ function SnapshotUsage(props: { bytes: number; total: number }) {
   return (
     <View style={{ width: numericWidth(), alignItems: "flex-end", gap: space.xs }}>
       <Text style={textStyle("label", { tabular: true })}>{formatBytes(props.bytes)}</Text>
-      <View style={{ width: space.x6l, height: space.xs, borderRadius: radii.pill,
+      <View style={{ width: space.x6l, height: space.xs, borderRadius: skinRadius(radii.pill),
         overflow: "hidden", backgroundColor: palette().borderSubtle }}>
         <View style={{ width: `${props.total ? Math.min(100, props.bytes / props.total * 100) : 0}%`,
-          height: "100%", borderRadius: radii.pill, backgroundColor: palette().textSecondary }} />
+          height: "100%", borderRadius: skinRadius(radii.pill), backgroundColor: palette().textSecondary }} />
       </View>
     </View>
   );

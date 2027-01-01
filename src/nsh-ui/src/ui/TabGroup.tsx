@@ -1,9 +1,10 @@
 import { signal, type JSX } from "nsh";
 import { UiTheme } from "../../../../design-system/packages/nsh-ui/src/appearance";
 import { TabGroup as LibraryTabGroup } from "../../../../design-system/packages/nsh-ui/src/controls";
-import { compactLayout, componentAppearance, designControlColors, layout, palette, radii, space } from "../theme";
+import { compactLayout, componentAppearance, designControlColors, layout, palette, radii, skinRegion, space } from "../theme";
 import { designTokens } from "../generated/designTokens";
 import { SelectionCapsule, type CapsuleFrame } from "./motion";
+import { paneSelectionFill, paneSelectionText, skinPaint } from "./skinStyle";
 
 export function TabGroup<T extends string>(props: {
   items: ReadonlyArray<{ value: T; label: string; accessibilityLabel?: string; badge?: string | number; disabled?: boolean; testID?: string; icon?: JSX.Element }>;
@@ -24,7 +25,18 @@ export function TabGroup<T extends string>(props: {
     if (old && old.x === frame.x && old.y === frame.y && old.width === frame.width && old.height === frame.height) return;
     frames.update(current => ({ ...current, [value]: frame }));
   };
-  return <UiTheme.Provider value={UiTheme() ?? componentAppearance()}>
+  // Quiet tabs use primary ink for the selection and secondary ink for every other item.
+  const toolTabs = () => quiet() && skinRegion() === "auxiliary";
+  const appearance = () => {
+    const base = UiTheme() ?? componentAppearance();
+    const fill = paneSelectionFill(toolTabs());
+    const ink = paneSelectionText(toolTabs());
+    return fill && ink ? { ...base, tokens: { ...base.tokens,
+      "color.content.primary": ink,
+      "color.action.neutral.surfaceHover": fill,
+    } } : base;
+  };
+  return <UiTheme.Provider value={appearance()}>
     <LibraryTabGroup items={props.items} value={props.value} onChange={props.onChange}
       label={props.accessibilityLabel} size={props.size} wrap={props.wrap}
       variant={quiet() ? "quiet" : "surface"}
@@ -37,6 +49,7 @@ export function TabGroup<T extends string>(props: {
           borderRadius: quiet() ? radii.md : designTokens.metrics.tabGroup.radius,
           borderCurve: "continuous",
           backgroundColor: designControlColors()?.rowSelection ?? palette().panelHover,
+          ...skinPaint("tab", { selected: true }).style,
         })} />,
       }}
       minimumItemHeight={compactLayout() ? layout.touchTarget : undefined} />

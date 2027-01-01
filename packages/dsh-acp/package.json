@@ -111,6 +111,7 @@
     "@deepseek-ai/schemastery": "3.18.1",
     "tsx": "4.20.3",
     "typescript": "5.9.2",
-    "vitest": "3.2.4"
+    "vitest": "3.2.4",
+    "yaml": "2.9.0"
   }
 }

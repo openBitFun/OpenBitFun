@@ -29,7 +29,7 @@ Rules:
    `OPENBITFUN_E2E_USER_ROOT`, `OPENBITFUN_E2E_HOME`, `OPENBITFUN_E2E_LOG_DIR`, an
    isolated `HOME` (NSH UI storage) and a free `OPENBITFUN_OBP_PORT`; assert that the
    owner token and `hello.backend.dataDir` lie inside the temporary root.
-3. Child processes set `windowsHide: true`; on failure kill the app and print the log tails.
+3. Set `windowsHide: true` on child processes. Stop the app on failure and print log tails.
 4. Pick commands from `src/apps/desktop/src/backend_protocol/dispatch_generated.rs` and
    confirm request shapes in the handlers; assert result shapes, not just success.
 
@@ -50,10 +50,9 @@ Run the smoke test against the build you changed. Runner, backend library and NS
 bundle must come from the same revision: an older piece fails loudly with
 `unsupported_in_native_host`.
 
-CI: `Native Desktop UI` in `ci.yml` runs `nsh check` and `nsh test .`; the macOS
-package jobs of `desktop-package.yml` and `nightly-artifacts.yml` run the smoke test
-against the release-layout `OpenBitFun.app` (`--app`).
+The `Native Desktop UI` job runs `nsh check`, `nsh test .` and the desktop copy-focus suite.
+The macOS jobs in `desktop-package.yml` and `nightly-artifacts.yml` run the smoke test
+against the release-layout `OpenBitFun.app`. See [the suite guide](README.md) for coverage.
 
-The smoke test is local-only. It does not cover remote workspaces, remote control
-(mobile web, IM bots), Peer Device Mode, Detached Dispatch, the LAN or mesh
-listeners, or live model providers.
+The smoke test does not exercise real remote workspaces, browser, phone or IM control,
+fleet routing, Detached Dispatch, LAN or mesh listeners, or live model providers.

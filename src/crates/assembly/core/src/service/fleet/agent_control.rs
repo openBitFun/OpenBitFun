@@ -1086,17 +1086,31 @@ struct PolledSessionView {
     summary_json: Value,
 }
 
-async fn poll_session_view(
-    host: &dyn FleetControlHost,
-    nav: &FleetNavigator,
-    local_device_id: Option<&str>,
-    target: Option<&str>,
-    session_id: &str,
+/// Arguments of [`poll_session_view`].
+struct PollSessionViewParams<'a> {
+    host: &'a dyn FleetControlHost,
+    nav: &'a FleetNavigator,
+    local_device_id: Option<&'a str>,
+    target: Option<&'a str>,
+    session_id: &'a str,
     workspace_id: Option<String>,
     workspace_path: Option<String>,
     tail_turn_count: usize,
-    expected_turn_id: Option<&str>,
-) -> anyhow::Result<PolledSessionView> {
+    expected_turn_id: Option<&'a str>,
+}
+
+async fn poll_session_view(params: PollSessionViewParams<'_>) -> anyhow::Result<PolledSessionView> {
+    let PollSessionViewParams {
+        host,
+        nav,
+        local_device_id,
+        target,
+        session_id,
+        workspace_id,
+        workspace_path,
+        tail_turn_count,
+        expected_turn_id,
+    } = params;
     let resolved = resolve_target_device(nav, local_device_id, target, true)?;
     let nav_ctx = find_session_context_in_navigator(nav, &resolved.device_id, session_id);
     let resolved_ws_id = workspace_id
@@ -1248,17 +1262,33 @@ async fn poll_session_view(
     })
 }
 
-async fn start_session_turn(
-    host: &dyn FleetControlHost,
-    nav: &FleetNavigator,
-    resolved: &ResolvedDevice,
-    session_id: &str,
-    message: &str,
+/// Arguments of [`start_session_turn`].
+struct StartSessionTurnParams<'a> {
+    host: &'a dyn FleetControlHost,
+    nav: &'a FleetNavigator,
+    resolved: &'a ResolvedDevice,
+    session_id: &'a str,
+    message: &'a str,
     workspace_id: Option<String>,
     workspace_path: Option<String>,
     agent_type: Option<String>,
-    model_id: Option<String>,
+    model_update: Option<&'a str>,
+}
+
+async fn start_session_turn(
+    params: StartSessionTurnParams<'_>,
 ) -> anyhow::Result<(String, String, Value)> {
+    let StartSessionTurnParams {
+        host,
+        nav,
+        resolved,
+        session_id,
+        message,
+        workspace_id,
+        workspace_path,
+        agent_type,
+        model_update,
+    } = params;
     let nav_ctx = find_session_context_in_navigator(nav, &resolved.device_id, session_id);
     let resolved_ws_id = workspace_id
         .filter(|v| !v.trim().is_empty())
@@ -1278,26 +1308,30 @@ async fn start_session_turn(
         .map(|agent| openbitfun_core_types::agent_identity::canonical_agent_id(agent).to_string())
         .or_else(|| nav_ctx.as_ref().and_then(|(_, _, agent)| agent.clone()))
         .unwrap_or_else(|| "Standard".to_string());
-    let turn_id = uuid::Uuid::new_v4().to_string();
-    let mut req = json!({
-        "sessionId": session_id,
-        "userInput": message,
-        "agentType": resolved_agent,
-        "turnId": turn_id,
-    });
+    let mut req = json!({ "sessionId": session_id });
     if let Some(id) = &resolved_ws_id {
         req["workspaceId"] = Value::String(id.clone());
     }
     if let Some(path) = &resolved_ws_path {
         req["workspacePath"] = Value::String(path.clone());
     }
-    if let Some(model) = model_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        req["execution"] = json!({ "modelId": model });
+    // Models belong to the session. Create already set config.modelName;
+    // only an explicit send override needs a separate update on the same peer.
+    if let Some(model) = model_update {
+        let mut update = req.clone();
+        update["modelName"] = json!(model);
+        host.fleet_call(
+            &resolved.device_id,
+            "update_session_model",
+            json!({ "request": update }),
+        )
+        .await?;
     }
+    // Omit execution to select the SDK's standard turn on existing peers.
+    let turn_id = uuid::Uuid::new_v4().to_string();
+    req["userInput"] = json!(message);
+    req["agentType"] = json!(resolved_agent);
+    req["turnId"] = json!(turn_id);
     let response = host
         .fleet_call(
             &resolved.device_id,
@@ -1308,16 +1342,29 @@ async fn start_session_turn(
     Ok((turn_id, resolved_agent, response))
 }
 
-async fn wait_for_sessions(
-    host: &dyn FleetControlHost,
-    nav: &FleetNavigator,
-    local_device_id: Option<&str>,
-    targets: &[FleetSessionTargetRef],
-    expected_turn_id: Option<&str>,
+/// Arguments of [`wait_for_sessions`].
+struct WaitForSessionsParams<'a> {
+    host: &'a dyn FleetControlHost,
+    nav: &'a FleetNavigator,
+    local_device_id: Option<&'a str>,
+    targets: &'a [FleetSessionTargetRef],
+    expected_turn_id: Option<&'a str>,
     until: FleetWaitUntil,
     timeout_seconds: u64,
     tail_turn_count: usize,
-) -> anyhow::Result<Value> {
+}
+
+async fn wait_for_sessions(params: WaitForSessionsParams<'_>) -> anyhow::Result<Value> {
+    let WaitForSessionsParams {
+        host,
+        nav,
+        local_device_id,
+        targets,
+        expected_turn_id,
+        until,
+        timeout_seconds,
+        tail_turn_count,
+    } = params;
     let started = Instant::now();
     let deadline = started + Duration::from_secs(timeout_seconds.clamp(1, MAX_FLEET_WAIT_SECONDS));
     let mut initial_fingerprints: Option<Vec<(String, String, String, usize)>> = None;
@@ -1327,17 +1374,17 @@ async fn wait_for_sessions(
         let polled = futures::future::join_all(targets.iter().map(|target_ref| async move {
             (
                 target_ref,
-                poll_session_view(
+                poll_session_view(PollSessionViewParams {
                     host,
                     nav,
                     local_device_id,
-                    target_ref.target.as_deref(),
-                    &target_ref.session_id,
-                    target_ref.workspace_id.clone(),
-                    target_ref.workspace_path.clone(),
+                    target: target_ref.target.as_deref(),
+                    session_id: &target_ref.session_id,
+                    workspace_id: target_ref.workspace_id.clone(),
+                    workspace_path: target_ref.workspace_path.clone(),
                     tail_turn_count,
                     expected_turn_id,
-                )
+                })
                 .await,
             )
         }))
@@ -1597,16 +1644,29 @@ fn extract_git_file_paths(value: &Value, key: &str) -> (usize, Vec<String>) {
     (total, paths)
 }
 
-async fn inspect_workspace_git(
-    host: &dyn FleetControlHost,
-    device_id: &str,
-    workspace_id: Option<&str>,
-    workspace_name: &str,
-    root_path: &str,
+/// Arguments of [`inspect_workspace_git`].
+struct InspectWorkspaceGitParams<'a> {
+    host: &'a dyn FleetControlHost,
+    device_id: &'a str,
+    workspace_id: Option<&'a str>,
+    workspace_name: &'a str,
+    root_path: &'a str,
     include_branches: bool,
     include_diff: bool,
     max_commits: usize,
-) -> Value {
+}
+
+async fn inspect_workspace_git(params: InspectWorkspaceGitParams<'_>) -> Value {
+    let InspectWorkspaceGitParams {
+        host,
+        device_id,
+        workspace_id,
+        workspace_name,
+        root_path,
+        include_branches,
+        include_diff,
+        max_commits,
+    } = params;
     let mut base_req = json!({ "repositoryPath": root_path });
     if let Some(ws_id) = workspace_id.filter(|v| !v.trim().is_empty()) {
         base_req["workspaceId"] = Value::String(ws_id.to_string());
@@ -2138,16 +2198,16 @@ pub async fn execute_fleet_control(
                             .collect();
                         let repositories: Vec<Value> = futures::future::join_all(
                             selected.iter().map(|(ws_id, ws_name, root)| {
-                                inspect_workspace_git(
+                                inspect_workspace_git(InspectWorkspaceGitParams {
                                     host,
-                                    &device.device_id,
-                                    ws_id.as_deref(),
-                                    ws_name,
-                                    root,
+                                    device_id: &device.device_id,
+                                    workspace_id: ws_id.as_deref(),
+                                    workspace_name: ws_name,
+                                    root_path: root,
                                     include_branches,
                                     include_diff,
                                     max_commits,
-                                )
+                                })
                             }),
                         )
                         .await;
@@ -3183,17 +3243,17 @@ pub async fn execute_fleet_control(
                     .filter(|v| !v.trim().is_empty())
                     .ok_or_else(|| anyhow!("inspect-sessions action=read requires sessionId"))?;
                 let nav = host.navigator().await?;
-                let polled = poll_session_view(
+                let polled = poll_session_view(PollSessionViewParams {
                     host,
-                    &nav,
-                    local_device_id.as_deref(),
-                    target.as_deref(),
-                    &sid,
+                    nav: &nav,
+                    local_device_id: local_device_id.as_deref(),
+                    target: target.as_deref(),
+                    session_id: &sid,
                     workspace_id,
                     workspace_path,
-                    tail_turn_count.unwrap_or(4),
-                    None,
-                )
+                    tail_turn_count: tail_turn_count.unwrap_or(4),
+                    expected_turn_id: None,
+                })
                 .await?;
                 Ok(polled.summary_json)
             }
@@ -3402,18 +3462,19 @@ pub async fn execute_fleet_control(
                                         "create_session succeeded but did not return sessionId for initial message"
                                     )
                                 })?;
-                        let (turn_id, used_agent, turn_response) = start_session_turn(
-                            host,
-                            &nav,
-                            &resolved,
-                            &created_session_id,
-                            &initial_message,
-                            resolved_ws_id.clone(),
-                            resolved_ws_path_opt.clone(),
-                            Some(canonical_agent),
-                            resolved_model.as_ref().map(|(m, _)| m.clone()),
-                        )
-                        .await?;
+                        let (turn_id, used_agent, turn_response) =
+                            start_session_turn(StartSessionTurnParams {
+                                host,
+                                nav: &nav,
+                                resolved: &resolved,
+                                session_id: &created_session_id,
+                                message: &initial_message,
+                                workspace_id: resolved_ws_id.clone(),
+                                workspace_path: resolved_ws_path_opt.clone(),
+                                agent_type: Some(canonical_agent),
+                                model_update: None,
+                            })
+                            .await?;
                         out["sessionId"] = Value::String(created_session_id.clone());
                         out["turnId"] = Value::String(turn_id.clone());
                         out["agentType"] = Value::String(used_agent);
@@ -3426,16 +3487,16 @@ pub async fn execute_fleet_control(
                                 workspace_id: resolved_ws_id,
                                 workspace_path: resolved_ws_path_opt,
                             }];
-                            let waited = wait_for_sessions(
+                            let waited = wait_for_sessions(WaitForSessionsParams {
                                 host,
-                                &nav,
-                                local_device_id.as_deref(),
-                                &watch,
-                                Some(&turn_id),
-                                FleetWaitUntil::AllDone,
-                                secs,
-                                4,
-                            )
+                                nav: &nav,
+                                local_device_id: local_device_id.as_deref(),
+                                targets: &watch,
+                                expected_turn_id: Some(&turn_id),
+                                until: FleetWaitUntil::AllDone,
+                                timeout_seconds: secs,
+                                tail_turn_count: 4,
+                            })
                             .await?;
                             out["wait"] = waited;
                         } else {
@@ -3464,18 +3525,19 @@ pub async fn execute_fleet_control(
                         false,
                     )
                     .await;
-                    let (turn_id, resolved_agent, response) = start_session_turn(
-                        host,
-                        &nav,
-                        &resolved,
-                        &session_id,
-                        &message,
-                        workspace_id.clone(),
-                        workspace_path.clone(),
-                        agent_type,
-                        resolved_model.as_ref().map(|(m, _)| m.clone()),
-                    )
-                    .await?;
+                    let (turn_id, resolved_agent, response) =
+                        start_session_turn(StartSessionTurnParams {
+                            host,
+                            nav: &nav,
+                            resolved: &resolved,
+                            session_id: &session_id,
+                            message: &message,
+                            workspace_id: workspace_id.clone(),
+                            workspace_path: workspace_path.clone(),
+                            agent_type,
+                            model_update: resolved_model.as_ref().map(|(model, _)| model.as_str()),
+                        })
+                        .await?;
 
                     let mut out = json!({
                         "action": "send",
@@ -3500,16 +3562,16 @@ pub async fn execute_fleet_control(
                             workspace_id,
                             workspace_path,
                         }];
-                        let waited = wait_for_sessions(
+                        let waited = wait_for_sessions(WaitForSessionsParams {
                             host,
-                            &nav,
-                            local_device_id.as_deref(),
-                            &watch,
-                            Some(&turn_id),
-                            FleetWaitUntil::AllDone,
-                            secs,
-                            4,
-                        )
+                            nav: &nav,
+                            local_device_id: local_device_id.as_deref(),
+                            targets: &watch,
+                            expected_turn_id: Some(&turn_id),
+                            until: FleetWaitUntil::AllDone,
+                            timeout_seconds: secs,
+                            tail_turn_count: 4,
+                        })
                         .await?;
                         out["wait"] = waited;
                     } else {
@@ -3565,16 +3627,16 @@ pub async fn execute_fleet_control(
                 );
             }
             let nav = host.navigator().await?;
-            wait_for_sessions(
+            wait_for_sessions(WaitForSessionsParams {
                 host,
-                &nav,
-                local_device_id.as_deref(),
-                &sessions,
-                None,
+                nav: &nav,
+                local_device_id: local_device_id.as_deref(),
+                targets: &sessions,
+                expected_turn_id: None,
                 until,
-                timeout_seconds.unwrap_or(DEFAULT_FLEET_WAIT_SECONDS),
-                tail_turn_count.unwrap_or(4),
-            )
+                timeout_seconds: timeout_seconds.unwrap_or(DEFAULT_FLEET_WAIT_SECONDS),
+                tail_turn_count: tail_turn_count.unwrap_or(4),
+            })
             .await
         }
         FleetControlRequest::TransferFile {
@@ -4341,6 +4403,7 @@ mod tests {
         FleetInboxActionKind, FleetInspectFileAction, FleetInspectSessionAction,
         FleetMutateFileAction, FleetRemoteSessionAction, FleetTransferDirection,
     };
+    use openbitfun_runtime_ports::AgentDialogTurnExecution;
     use openbitfun_services_core::session::types::{
         DialogTurnData, ModelRoundData, TextItemData, ToolCallData, ToolItemData, ToolResultData,
         TurnStatus, UserMessageData,
@@ -4358,6 +4421,7 @@ mod tests {
         execute_tool_response_override: Mutex<Option<Value>>,
         restore_polls: AtomicUsize,
         complete_after_polls: usize,
+        reject_model_update: bool,
     }
 
     #[async_trait]
@@ -4459,17 +4523,44 @@ mod tests {
             ));
             match command {
                 "create_session" => Ok(json!({ "sessionId": "new-sess-1" })),
-                "start_dialog_turn" => Ok(json!({ "success": true })),
+                "update_session_model" if self.reject_model_update => bail!("model unavailable"),
+                "update_session_model" => Ok(Value::Null),
+                "start_dialog_turn" => {
+                    // Mirror the required Fleet fields and deserialize execution
+                    // with the same SDK type and default as Desktop.
+                    #[derive(serde::Deserialize)]
+                    #[serde(rename_all = "camelCase")]
+                    struct TurnRequest {
+                        session_id: String,
+                        turn_id: String,
+                        user_input: String,
+                        agent_type: String,
+                        #[serde(default)]
+                        execution: AgentDialogTurnExecution,
+                    }
+                    let turn: TurnRequest = serde_json::from_value(args["request"].clone())?;
+                    assert!(!turn.session_id.is_empty());
+                    assert!(!turn.turn_id.is_empty());
+                    assert!(!turn.user_input.is_empty());
+                    assert!(!turn.agent_type.is_empty());
+                    assert_eq!(turn.execution, AgentDialogTurnExecution::Standard);
+                    Ok(json!({ "success": true }))
+                }
                 "restore_session_view" => {
                     let poll_num = self.restore_polls.fetch_add(1, Ordering::SeqCst) + 1;
                     let completed = poll_num >= self.complete_after_polls;
+                    let session_id = args["request"]["sessionId"].as_str().unwrap();
                     let turn_id = self
                         .calls
                         .lock()
                         .unwrap()
                         .iter()
                         .rev()
-                        .find(|(_, cmd, _)| cmd == "start_dialog_turn")
+                        .find(|(device, cmd, call)| {
+                            device == target_device_id
+                                && cmd == "start_dialog_turn"
+                                && call["request"]["sessionId"] == session_id
+                        })
                         .and_then(|(_, _, a)| a.pointer("/request/turnId").and_then(Value::as_str))
                         .unwrap_or("t1")
                         .to_string();
@@ -4477,7 +4568,7 @@ mod tests {
                     let real_turn = DialogTurnData {
                         turn_id: turn_id.clone(),
                         turn_index: 0,
-                        session_id: "sess-mac".into(),
+                        session_id: session_id.into(),
                         timestamp: 1_700_000_000,
                         kind: Default::default(),
                         agent_type: Some("Standard".into()),
@@ -4587,14 +4678,14 @@ mod tests {
 
                     Ok(json!({
                         "session": {
-                            "sessionId": "sess-mac",
+                            "sessionId": session_id,
                             "sessionName": "Mac Build",
                             "state": if completed { "Idle" } else { "Processing" },
                         },
                         "totalTurnCount": 1,
                         "turns": [serde_json::to_value(real_turn).unwrap()],
                         "interactionSnapshot": {
-                            "sessionId": "sess-mac",
+                            "sessionId": session_id,
                             "permissions": { "requests": [] },
                             "userQuestions": { "questions": [] }
                         }
@@ -4863,6 +4954,7 @@ mod tests {
             execute_tool_response_override: Mutex::new(None),
             restore_polls: AtomicUsize::new(0),
             complete_after_polls: 1,
+            reject_model_update: false,
         }
     }
 
@@ -5547,12 +5639,17 @@ mod tests {
         assert_eq!(created_peer["deviceId"], "win-peer");
         assert_eq!(created_peer["isCurrentDevice"], false);
         assert_eq!(created_peer["wait"]["satisfied"], true);
+        assert_eq!(created_peer["wait"]["reason"], "all_done");
+        let session = &created_peer["wait"]["sessions"][0];
+        assert_eq!(session["session"]["sessionId"], "new-sess-1");
+        assert_eq!(session["turns"][0]["turnId"], created_peer["turnId"]);
+        assert_eq!(host.restore_polls.load(Ordering::SeqCst), 2);
         assert_eq!(
-            created_peer["wait"]["sessions"][0]["turns"][0]["assistantText"],
+            session["turns"][0]["assistantText"],
             "Done: target/release/app"
         );
         assert_eq!(
-            created_peer["wait"]["sessions"][0]["turns"][0]["toolCalls"][0]["toolName"],
+            session["turns"][0]["toolCalls"][0]["toolName"],
             "ExecCommand"
         );
 
@@ -5816,28 +5913,19 @@ mod tests {
             "controller_session_fleet_relay"
         );
         let calls = host.calls.lock().unwrap().clone();
-        let create_call = calls
-            .iter()
-            .find(|(_, c, _)| c == "create_session")
-            .unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].1, "create_session");
         assert_eq!(
-            create_call
-                .2
-                .pointer("/request/config/modelName")
-                .and_then(Value::as_str),
-            Some("fleet:mac-local/gpt-5-cfg")
+            calls[0].2["request"]["config"]["modelName"],
+            "fleet:mac-local/gpt-5-cfg"
         );
-        let turn_call = calls
-            .iter()
-            .find(|(_, c, _)| c == "start_dialog_turn")
-            .unwrap();
-        assert_eq!(
-            turn_call
-                .2
-                .pointer("/request/execution/modelId")
-                .and_then(Value::as_str),
-            Some("fleet:mac-local/gpt-5-cfg")
-        );
+        assert_eq!(calls[1].1, "start_dialog_turn");
+        let turn = &calls[1].2["request"];
+        assert!(turn.get("execution").is_none());
+        assert_eq!(turn["sessionId"], created["sessionId"]);
+        assert_eq!(turn["userInput"], "run cargo check");
+        assert_eq!(turn["workspaceId"], "ws-win");
+        assert_eq!(turn["agentType"], "Standard");
 
         // 2. Passing `modelName: "target-default"` opts out of auto-inheritance.
         let opted_out = execute_fleet_control(
@@ -5852,13 +5940,19 @@ mod tests {
                 agent_type: None,
                 model_name: Some("target-default".into()),
                 model_id: None,
-                message: None,
+                message: Some("use peer default".into()),
                 wait_seconds: None,
             },
         )
         .await
         .unwrap();
         assert!(opted_out.get("resolvedModel").is_none());
+        {
+            let calls = host.calls.lock().unwrap();
+            assert_eq!(calls[2].1, "create_session");
+            assert!(calls[2].2["request"].get("config").is_none());
+            assert_eq!(calls[3].1, "start_dialog_turn");
+        }
 
         // 3. `remote-session` action=send with `modelId: "controller"` routes through controller's primary/active model.
         let sent = execute_fleet_control(
@@ -5883,6 +5977,58 @@ mod tests {
             sent["resolvedModel"]["modelRef"],
             "fleet:mac-local/claude-sonnet-cfg"
         );
+        let calls = host.calls.lock().unwrap();
+        let (device, command, args) = &calls[4];
+        assert_eq!(device, "win-peer");
+        assert_eq!(command, "update_session_model");
+        assert_eq!(
+            args["request"],
+            json!({
+                "sessionId": "new-sess-1",
+                "workspaceId": "ws-win",
+                "workspacePath": "C:/dev/OpenBitFun",
+                "modelName": "fleet:mac-local/claude-sonnet-cfg",
+            })
+        );
+        assert_eq!(calls[5].1, "start_dialog_turn");
+        assert!(calls[5].2["request"].get("execution").is_none());
+    }
+
+    #[tokio::test]
+    async fn remote_session_keeps_explicit_model_until_a_successful_update() {
+        let mut host = sample_host();
+        let create = serde_json::from_value(json!({
+            "operation": "remote-session", "action": "create", "target": "Win Desktop",
+            "sessionName": "Explicit model", "workspaceId": "ws-win",
+            "modelName": "fleet:win-peer/local-model", "message": "first",
+        }))
+        .unwrap();
+        let created = execute_fleet_control(&host, create).await.unwrap();
+        let mut send = json!({
+            "operation": "remote-session", "action": "send", "target": "Win Desktop",
+            "sessionId": created["sessionId"], "workspaceId": "ws-win", "message": "next",
+        });
+        execute_fleet_control(&host, serde_json::from_value(send.clone()).unwrap())
+            .await
+            .unwrap();
+        {
+            let calls = host.calls.lock().unwrap();
+            assert_eq!(calls[0].2["request"]["config"]["modelName"], "local-model");
+            assert_eq!(calls[1].1, "start_dialog_turn");
+            assert_eq!(calls[2].1, "start_dialog_turn");
+            assert_eq!(calls[2].2["request"]["userInput"], "next");
+        }
+
+        host.reject_model_update = true;
+        send["modelId"] = json!("other-model");
+        let err = execute_fleet_control(&host, serde_json::from_value(send).unwrap())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("model unavailable"));
+        let calls = host.calls.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[3].1, "update_session_model");
+        assert_eq!(calls[3].2["request"]["modelName"], "other-model");
     }
 
     struct TransferScenarioHost {
@@ -5935,7 +6081,7 @@ mod tests {
                     if offset > 0
                         && self
                             .fail_chunk_calls
-                            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                             .is_ok()
                     {
                         bail!("fleet_device_offline: {target_device_id} (link_failed)");

@@ -204,8 +204,8 @@ pub(super) fn grep(args: &[String]) -> (bool, CommandReads) {
                     _ => return (false, vec![]),
                 }
             } else {
-                let mut options = arg[1..].char_indices().peekable();
-                while let Some((offset, option)) = options.next() {
+                let options = arg[1..].char_indices().peekable();
+                for (offset, option) in options {
                     if "efmABC".contains(option) {
                         let rest = &arg[1 + offset + option.len_utf8()..];
                         let value = if rest.is_empty() {

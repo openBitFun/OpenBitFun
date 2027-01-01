@@ -337,9 +337,12 @@ pub fn schedule_renewal_checks<F, Fut>(
     });
 }
 
+/// Token, user id, master key and relay URL of the stored session.
+pub type StoredSession = (String, String, [u8; 32], String);
+
 /// Load and decrypt the session from disk.
 /// Returns `Ok(None)` if the file doesn't exist (not an error).
-pub fn load_session() -> Result<Option<(String, String, [u8; 32], String)>> {
+pub fn load_session() -> Result<Option<StoredSession>> {
     Ok(load_session_detailed()?.map(|s| (s.token, s.user_id, s.master_key, s.relay_url)))
 }
 

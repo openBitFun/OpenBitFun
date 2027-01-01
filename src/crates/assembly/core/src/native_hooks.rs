@@ -237,18 +237,35 @@ pub(crate) async fn dispatch_plugin_tool_before(
     plugin_tool_before_output(result)
 }
 
+/// Arguments of [`dispatch_plugin_tool_after`].
+#[cfg(feature = "opencode-plugin-host")]
+pub(crate) struct DispatchPluginToolAfterParams<'a> {
+    pub(crate) workspace_scope: &'a str,
+    pub(crate) tool_name: &'a str,
+    pub(crate) session_id: Option<&'a str>,
+    pub(crate) call_id: Option<&'a str>,
+    pub(crate) runtime_agent_key: Option<&'a str>,
+    pub(crate) args: Value,
+    pub(crate) title: String,
+    pub(crate) output: String,
+    pub(crate) metadata: Value,
+}
+
 #[cfg(feature = "opencode-plugin-host")]
 pub(crate) async fn dispatch_plugin_tool_after(
-    workspace_scope: &str,
-    tool_name: &str,
-    session_id: Option<&str>,
-    call_id: Option<&str>,
-    runtime_agent_key: Option<&str>,
-    args: Value,
-    title: String,
-    output: String,
-    metadata: Value,
+    params: DispatchPluginToolAfterParams<'_>,
 ) -> Result<Option<PluginToolAfterOutput>, String> {
+    let DispatchPluginToolAfterParams {
+        workspace_scope,
+        tool_name,
+        session_id,
+        call_id,
+        runtime_agent_key,
+        args,
+        title,
+        output,
+        metadata,
+    } = params;
     let generation = match runtime_agent_key {
         Some(runtime_agent_key) => {
             let generation = crate::plugin_host::plugin_hook_generation_for_agent(

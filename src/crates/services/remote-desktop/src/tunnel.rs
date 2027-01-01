@@ -5,7 +5,7 @@
 //!   over [`openbitfun_link::LinkUdpSocket`] so WAN packet loss is recovered by RustDesk's
 //!   native KCP + EasyTier UDP FEC without userspace-TCP head-of-line blocking.
 //! - [`HostViewerTcpTunnel`]: forwards the host Web Viewer HTTP+WS TCP stream (used by
-//!   mobile and browser controllers) untouched over OpenBitFun Link.
+//!   phones and desktops without the native client) untouched over OpenBitFun Link.
 
 use std::collections::HashMap;
 use std::future::Future;

@@ -11,6 +11,7 @@ import { localTimeZone, readUsageActivity, USAGE_ACTIVITY_COMMAND, USAGE_ACTIVIT
 export interface UsageEntry {
   key: string;
   name: string;
+  modelName?: string;
   providerName: string | null;
   requests: number;
   tokens: number;
@@ -109,6 +110,7 @@ function readEntry(record: Record<string, unknown>): UsageEntry {
   return {
     key: String(record.key ?? ""),
     name: String(record.name ?? record.key ?? ""),
+    modelName: typeof record.modelName === "string" ? record.modelName : undefined,
     providerName: typeof record.providerName === "string" ? record.providerName : null,
     requests: number(record.requests),
     tokens: number(record.tokens),

@@ -13,7 +13,7 @@
 //! This module binds the replica to the host's config:
 //!
 //! - **What syncs** is [`SYNCED_SETTINGS`], a fixed list of config paths
-//!   (record id = config path). Models, credentials, device switches
+//!   (record id = config path). Themes, models, credentials, device switches
 //!   (`superagent.*`), paths and hardware choices stay on the device.
 //! - **Local edits** (a config value that differs from what this device last
 //!   wrote or applied) become replica writes.
@@ -37,12 +37,11 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
+pub use openbitfun_product_domains::fleet::account_records::SETTINGS_COLLECTION;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{watch, Mutex};
 
-/// The replica collection of the synced settings.
-pub const SETTINGS_COLLECTION: &str = "settings";
 /// Quiet time after the last local change before it is written.
 pub const LOCAL_DEBOUNCE: Duration = Duration::from_millis(500);
 /// How often the binder checks replica delivery state while an exchange is
@@ -81,10 +80,10 @@ const fn permission(key: &'static str) -> SyncedSetting {
 /// Everything that syncs. Preferences are the Settings › Preferences pages
 /// (General, Appearance, Input, Shortcuts) minus what belongs to the machine
 /// (keeping it awake, the microphone); permissions are the mode and rules.
+/// Theme selection and custom themes stay with their media on the device.
 /// The Super Agent device switches stay per device.
 pub const SYNCED_SETTINGS: &[SyncedSetting] = &[
     preference("app.language"),
-    preference("appearance.selection"),
     preference("appearance.content_width"),
     preference("appearance.sidebar_pinned_items"),
     preference("font"),
@@ -347,11 +346,27 @@ pub struct SyncStatus {
     /// Whether the "Synced with your account" caption applies (the backend
     /// decides): sync is on and the device takes part.
     pub active: bool,
+    /// Older hosts omit this flag and may still sync the theme catalog.
+    pub themes_device_local: bool,
     /// The groups that sync.
     pub groups: Vec<SyncedGroup>,
 }
 
 impl SyncStatus {
+    /// Before the host starts its settings binder, no group is active.
+    pub fn inactive(enabled: bool) -> Self {
+        let phase = if enabled {
+            SyncPhase::Offline
+        } else {
+            SyncPhase::Off
+        };
+        Self {
+            active: false,
+            groups: Vec::new(),
+            ..Self::of(enabled, phase, None)
+        }
+    }
+
     fn of(enabled: bool, phase: SyncPhase, replica: Option<&ReplicaState>) -> Self {
         let replica = replica.cloned().unwrap_or_default();
         Self {
@@ -361,6 +376,7 @@ impl SyncStatus {
             last_synced_at_ms: replica.last_exchange_ms,
             peers: replica.peers,
             peers_online: replica.peers_online,
+            themes_device_local: true,
             active: enabled
                 && matches!(
                     phase,
@@ -474,6 +490,10 @@ impl SettingsSync {
     /// Offers this device's non-default values once per account.
     async fn seed(&self, replica: &dyn SettingsReplica, state: &mut SyncState) {
         for setting in SYNCED_SETTINGS {
+            // An older build may have persisted a partially seeded account.
+            if state.keys.contains_key(setting.key) {
+                continue;
+            }
             let current = self.local_value(setting.key).await;
             if let Some(value) = current.as_ref() {
                 let default = self.local.default_value(setting.key).await;
@@ -528,6 +548,8 @@ impl SettingsSync {
         }
         let state = slot.as_mut().expect("state was just set");
         let before = state.clone();
+        // Keep old local digests. An older host reusing this profile would
+        // otherwise publish an unchanged setting as a new edit on downgrade.
         if !state.seeded {
             self.seed(replica.as_ref(), state).await;
         }
@@ -569,10 +591,12 @@ impl SettingsSync {
                         .keys
                         .insert(setting.key.to_string(), KeyState { stamp, digest });
                 }
-                Err(error) => log::warn!(
-                    "Synced setting not written: key={}, error={error:#}",
-                    setting.key
-                ),
+                Err(error) => {
+                    log::warn!(
+                        "Synced setting not written: key={}, error={error:#}",
+                        setting.key
+                    );
+                }
             }
         }
 

@@ -4,7 +4,7 @@ import type { SessionSummary } from "../api";
 import { revealPath } from "../fileStore";
 import { bindShortcutById } from "../shortcutsStore";
 import { isRemoteWorkspace, resolveWorkspaceMarkdownLink } from "../shared/workspaceUtils";
-import { activeWorkspace, navigateScene } from "../state";
+import { activeWorkspace, assistantSetupRequest, navigateScene } from "../state";
 import {
   ASSISTANT_EMOJI_PRESETS,
   PERSONA_FILES,
@@ -25,18 +25,19 @@ import {
   avatarCustomInput,
   avatarPickerOpen,
   beginAssistantNameEdit,
-  cancelAssistantConfirm,
   cancelAssistantNameEdit,
+  cancelAssistantSetup,
+  cancelPersonaReset,
   chatWithAssistant,
   chooseAvatarEmoji,
   chooseAvatarPreset,
   closeNewAssistantModal,
   commitAssistantNameEdit,
-  confirmingAssistantAction,
+  confirmingAssistantReset,
   confirmingPersonaReset,
   createAssistant,
   editingAssistantName,
-  executeAssistantConfirm,
+  executeAssistantAction,
   galleryAssistants,
   identitySaveError,
   identitySaveStatus,
@@ -59,7 +60,7 @@ import {
   personaReloadToken,
   personaSaving,
   primaryAssistantId,
-  requestAssistantConfirm,
+  requestPersonaReset,
   resetSelectedPersonaFiles,
   savePersonaFile,
   selectPersonaFile,
@@ -67,6 +68,7 @@ import {
   selectedAssistantId,
   selectedAssistantRoot,
   sendQuickPromptToAssistant,
+  setAssistantQuickPrompt,
   setPersonaDraftText,
   setPrimaryAssistant,
   submitCustomAvatar,
@@ -116,6 +118,7 @@ import {
 } from "../ui/studio";
 import {
   LibraryActionButton,
+  useLibraryNotice,
   LibraryDetailHeader,
   LibraryModalField,
   LibraryRefreshButton,
@@ -155,6 +158,7 @@ import {
   resolveTooltip,
   Button,
   IconButton,
+  InlineBanner,
   InlineConfirmBar,
   InputBox,
   SearchField,
@@ -257,7 +261,7 @@ function buildAssistantMenuItems(assistant: AssistantWorkspaceView): DropdownMen
       accessibilityLabel: "persona-reset-files",
       onSelect: () => {
         studioTab.set("persona");
-        confirmingPersonaReset.set(true);
+        requestPersonaReset(assistant);
       },
     },
     {
@@ -266,9 +270,7 @@ function buildAssistantMenuItems(assistant: AssistantWorkspaceView): DropdownMen
       icon: "undo",
       disabled: assistantsBusy(),
       accessibilityLabel: `assistant-reset-${assistant.id}`,
-      onSelect: () => {
-        requestAssistantConfirm(assistant.id, "reset");
-      },
+      onSelect: () => confirmingAssistantReset.set(assistant.id),
     },
     {
       id: "delete",
@@ -276,13 +278,11 @@ function buildAssistantMenuItems(assistant: AssistantWorkspaceView): DropdownMen
       icon: "trash",
       danger: true,
       confirmDelete: true,
+      confirmLabel: tr("assistants.deleteAssistant"),
       confirmAccessibilityLabel: `assistant-delete-confirm-${assistant.id}`,
       disabled: isPrimary || assistantsBusy(),
       accessibilityLabel: `assistant-delete-${assistant.id}`,
-      onSelect: () => {
-        requestAssistantConfirm(assistant.id, "delete");
-        void executeAssistantConfirm();
-      },
+      onSelect: () => void executeAssistantAction(assistant.id, "delete"),
     },
   ];
 }
@@ -340,7 +340,6 @@ function AssistantRow(props: { item: AssistantWorkspaceView; artwork: ArtworkFli
               emoji={props.item.identity.emoji}
               name={props.item.name}
               size={size}
-              active={selectedAssistantId() === props.item.id}
               accessibilityLabel={`assistant-avatar-${props.item.id}`}
             />
           )}
@@ -442,7 +441,6 @@ function CompanionsRail(props: { enter: ReturnType<typeof createGroupEntrance>; 
         minHeight: 0,
         borderRightWidth: studioCompact() ? 0 : 1,
         borderColor: palette().borderSubtle,
-        backgroundColor: palette().canvas,
       }}
     >
       <View
@@ -503,11 +501,6 @@ function CompanionsRail(props: { enter: ReturnType<typeof createGroupEntrance>; 
           />
         </View>
 
-        <If when={assistantsNotice()}>
-          {notice => (
-            <FloatingNotice tone="success" message={notice()} />
-          )}
-        </If>
         <If when={assistantsError() && assistants().length > 0 ? assistantsError() : ""}>
           {err => (
             <FloatingNotice tone="danger" message={localizeHostError(err())} />
@@ -606,16 +599,6 @@ function AssistantLibraryList(props: { enter: ReturnType<typeof createGroupEntra
         }
       />
       <View style={libraryBodyStyle()}>
-        <If when={assistantsNotice()}>
-          {notice => (
-            <FloatingNotice
-              tone="neutral"
-              icon="check-circle"
-              message={notice()}
-              onDismiss={() => assistantsNotice.set("")}
-            />
-          )}
-        </If>
         <If when={assistantsError() && assistants().length > 0 ? assistantsError() : ""}>
           {err => <FloatingNotice tone="danger" message={localizeHostError(err())} />}
         </If>
@@ -1087,10 +1070,6 @@ function AssistantSessionsPane(props: { assistant: AssistantWorkspaceView }) {
   );
 }
 
-function personaNoticeTone(notice: string): "info" | "success" {
-  return notice === tr("assistants.store.personaReset") ? "success" : "info";
-}
-
 function personaImageWorkspace(assistant: AssistantWorkspaceView): MarkdownImageWorkspace {
   return { deviceId: deviceContext(), workspaceId: assistant.id, workspacePath: assistant.rootPath, remote: false };
 }
@@ -1102,7 +1081,7 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
     { value: "source" as MarkdownDocumentMode, label: tr("doc.source"), accessibilityLabel: "persona-source" },
   ];
   return (
-    <View style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: palette().canvas }}>
+    <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
       <If
         when={selectedAssistant()}
         else={
@@ -1136,7 +1115,7 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
                 <View style={{ flexDirection: "row", alignItems: "center", minWidth: 0, gap: space.sm }}>
                   <AssistantNameEditor assistant={assistant()} />
                   <If when={primaryAssistantId() === assistant().id && !editingAssistantName()}>
-                    <Badge label={tr("common.primary")} size="xs" tone="accent" pill />
+                    <Badge label={tr("common.primary")} size="xs" tone="accent" />
                   </If>
                 </View>
               }
@@ -1200,38 +1179,18 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
               }
               extra={
                 <View style={{ gap: space.sm }}>
-                  <If when={listDetailFlow() ? assistantsNotice() : ""}>
-                    {notice => <FloatingNotice tone="success" message={notice()} />}
-                  </If>
                   <If when={listDetailFlow() ? assistantsError() : ""}>
                     {err => (
                       <FloatingNotice tone="danger" message={localizeHostError(err())} />
                     )}
                   </If>
-                  <If
-                    when={
-                      confirmingAssistantAction()?.id === assistant().id
-                        ? confirmingAssistantAction()
-                        : null
-                    }
-                  >
-                    {confirm => (
-                      <InlineConfirmBar
-                        message={
-                          confirm().kind === "delete"
-                            ? tr("assistants.deleteConfirmMessage", { name: assistant().name })
-                            : tr("assistants.resetConfirmMessage", { name: assistant().name })
-                        }
-                        confirmLabel={
-                          confirm().kind === "delete"
-                            ? tr("common.confirmDelete")
-                            : tr("assistants.confirmReset")
-                        }
-                        danger={confirm().kind === "delete"}
-                        onCancel={cancelAssistantConfirm}
-                        onConfirm={() => void executeAssistantConfirm()}
-                      />
-                    )}
+                  <If when={confirmingAssistantReset() === assistant().id}>
+                    <InlineConfirmBar
+                      message={tr("assistants.resetConfirmMessage", { name: assistant().name })}
+                      confirmLabel={tr("assistants.confirmReset")}
+                      onCancel={() => confirmingAssistantReset.set(null)}
+                      onConfirm={() => void executeAssistantAction(assistant().id, "reset")}
+                    />
                   </If>
                 </View>
               }
@@ -1248,7 +1207,6 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
                         paddingHorizontal: studioGutter(),
                         paddingTop: space.lg,
                         paddingBottom: space.sm,
-                        backgroundColor: palette().canvas,
                         alignItems: "center",
                       }}
                     >
@@ -1342,7 +1300,6 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
                         style={{
                           paddingHorizontal: studioGutter(),
                           paddingBottom: space.sm,
-                          backgroundColor: palette().canvas,
                           alignItems: "center",
                         }}
                       >
@@ -1350,9 +1307,7 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
                           <InlineConfirmBar
                             message={tr("assistants.resetFilesConfirmMessage")}
                             confirmLabel={tr("assistants.confirmResetFiles")}
-                            onCancel={() => {
-                              confirmingPersonaReset.set(false);
-                            }}
+                            onCancel={cancelPersonaReset}
                             onConfirm={() => {
                               void resetSelectedPersonaFiles();
                             }}
@@ -1363,23 +1318,14 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
 
                     <If when={personaNotice()}>
                       {notice => (
-                        <FloatingNotice
-                          tone={personaNoticeTone(notice())}
-                          message={notice()}
-                        />
+                        <If when={notice() === tr("assistants.store.personaReset")}
+                          else={<InlineBanner tone="neutral" message={notice()} />}>
+                          <FloatingNotice tone="success" message={notice()} />
+                        </If>
                       )}
                     </If>
-                    <If when={personaError()}>
-                      {err => (
-                        <FloatingNotice
-                          tone="danger"
-                          message={localizeHostError(err())}
-                        />
-                      )}
-                    </If>
-
                     {/* Flush-aligned Editor & Preview Canvas */}
-                    <View style={{ flex: 1, minHeight: 0, backgroundColor: palette().canvas }}>
+                    <View style={{ flex: 1, minHeight: 0 }}>
                       <If
                         when={personaDocumentMode() === "preview"}
                         else={
@@ -1523,6 +1469,9 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
               <AssistantSessionsPane assistant={assistant()} />
             </If>
 
+            <If when={personaError()}>
+              {err => <FloatingNotice tone="danger" message={localizeHostError(err())} />}
+            </If>
             {/* Quick message: one quiet field on the canvas. */}
             <View
               style={{
@@ -1568,7 +1517,7 @@ function PersonaStudioPane(props: { artwork: ArtworkFlight }) {
                     fontSize: compactLayout() ? Math.max(16, textSize(14)) : textSize(14),
                     lineHeight: textLineHeight(14, 1.45),
                   }}
-                  onChange={event => assistantQuickPrompt.set(event.value)}
+                  onChange={event => setAssistantQuickPrompt(event.value)}
                   onSubmit={() => void sendQuickPromptToAssistant()}
                 />
                 <LibraryActionButton
@@ -1639,6 +1588,7 @@ function NewAssistantModal() {
 }
 
 export function AssistantsScene(props: { embedded?: boolean; artwork: ArtworkFlight }) {
+  useLibraryNotice(assistantsNotice, () => assistantsNotice.set(""));
   assistantsEmbedded.set(Boolean(props.embedded));
   cleanup(() => assistantsEmbedded.set(false));
   bindShortcutById(
@@ -1656,17 +1606,25 @@ export function AssistantsScene(props: { embedded?: boolean; artwork: ArtworkFli
   personaSourceMode.set(false);
   personaPreview.set(false);
   const enterRow = createGroupEntrance();
-  let initialMount = true;
-  let lastDevice = untracked(() => deviceContext());
+  let lastDevice: string | undefined;
+  cleanup(cancelAssistantSetup);
   effect(() => {
     // A new device context (the Library's scope chip) reads that device's assistants.
     const device = deviceContext();
-    const force = initialMount || device !== lastDevice;
+    const request = assistantSetupRequest();
+    const refresh = device !== lastDevice;
     lastDevice = device;
-    initialMount = false;
     untracked(() => {
-      studioMenuOpen.set(false);
-      syncAssistantsScope(force);
+      if (request) assistantSetupRequest.set(null);
+      if (refresh || request?.deviceId === device) props.artwork.cancel();
+      if (request?.deviceId === device) {
+        studioMenuOpen.set(false);
+        assistantSearch.set("");
+        void loadAssistants(request.id);
+      } else if (refresh) {
+        studioMenuOpen.set(false);
+        syncAssistantsScope(true);
+      }
     });
   });
 
@@ -1675,7 +1633,7 @@ export function AssistantsScene(props: { embedded?: boolean; artwork: ArtworkFli
     const rootPath = selectedAssistantRoot();
     const fileName = activePersonaFile();
     void personaReloadToken();
-    if (!id) return;
+    if (!id || assistantCatalogDevice() !== deviceContext()) return;
     untracked(() => {
       const assistant = selectedAssistant();
       if (assistant && assistant.id === id && assistant.rootPath === rootPath) {
@@ -1697,8 +1655,9 @@ export function AssistantsScene(props: { embedded?: boolean; artwork: ArtworkFli
 
   return (
     <View
+      testID="assistants-scene"
       onLayout={trackStudioWidth}
-      style={{ flex: 1, minHeight: 0, flexDirection: "row", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minHeight: 0, flexDirection: "row" }}
     >
       {/* Regular: list rail beside the studio. Compact: the list is the landing, the studio replaces it. */}
       <If when={!listDetailFlow() || !compactDetailOpen() || !selectedAssistant()}>

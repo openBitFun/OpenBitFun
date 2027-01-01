@@ -4,12 +4,15 @@
 // `request` object, sessions use `workspace_id`, workspace and file commands use
 // `workspaceId`. Keep those names as they are; they are the host contract.
 
+import { Buffer } from "buffer";
+import type { SkinMediaRegion } from "./theme";
 import {
   backendConnection,
   entryDeviceId,
   fleetActive,
   invokeCommand,
   invokeDesktopPaste,
+  invokeLocalThemeMedia,
   invokeRawCommand,
   settleFleetHandshake,
   type InvokeCommandOptions,
@@ -26,15 +29,26 @@ export interface WorkspaceRecord {
   connectionName?: string;
   sshHost?: string;
   iconGlyph?: string;
-  identity?: { avatar?: string | null } | null;
+  identity?: { name?: string | null; avatar?: string | null } | null;
   directoryUnavailable?: boolean;
   lastAccessed?: number;
+}
+
+export interface MiniAppSessionBindingMetadata {
+  appId: string;
+  scopeId?: string;
+  title?: string;
+  workspaceSubdir?: string;
 }
 
 export interface SessionSummary {
   sessionId: string;
   sessionName: string;
-  customMetadata?: { importedFrom?: string; externalHistoryMode?: string };
+  customMetadata?: {
+    importedFrom?: string;
+    externalHistoryMode?: string;
+    miniappBinding?: MiniAppSessionBindingMetadata;
+  };
   createdAt?: number;
   /** Real Rust `SessionMetadata.lastActiveAt` timestamp (ms). */
   lastActiveAt?: number;
@@ -554,10 +568,13 @@ export const testImageGenerationService = (service: ImageServiceConfig, route?: 
     error_kind?: string | null;
   }>("test_image_generation_service", { service }, route);
 
-async function withEntryConfig(readOrWrite: (route?: InvokeCommandOptions) => Promise<unknown>): Promise<unknown> {
+async function withEntryConfig<T>(readOrWrite: (route?: InvokeCommandOptions) => Promise<T>): Promise<T> {
   const connection = backendConnection();
+  const entry = entryDeviceId();
   await settleFleetHandshake();
-  if (backendConnection() !== connection) throw new Error("The settings connection changed.");
+  if (backendConnection() !== connection || (entry && entryDeviceId() !== entry)) {
+    throw new Error("The settings connection changed.");
+  }
   if (!fleetActive()) return readOrWrite();
   const target = entryDeviceId();
   if (!target) throw new Error("The connection has no entry device for preferences.");
@@ -571,6 +588,98 @@ export function getEntryConfig(path: string): Promise<unknown> {
 
 export function setEntryConfig(path: string, value: unknown): Promise<unknown> {
   return withEntryConfig(route => setConfig(path, value, route));
+}
+
+export function deleteEntryTheme(id: string) {
+  return withEntryConfig(route => invokeCommand<{
+    configured: boolean; effectiveValue?: { id: string; deletedId: string };
+  }>("product_control_invoke", {
+    action: "configure", capabilityId: "setting.application.appearance",
+    optionId: "delete-custom-theme", value: id, source: "gui",
+  }, route));
+}
+
+const localMediaOwners = new Map<string, ReturnType<typeof backendConnection>>();
+
+export async function localSkinMediaUrl(src: string): Promise<string> {
+  const connection = backendConnection();
+  const url = await invokeLocalThemeMedia<string>(connection, { action: "open", src });
+  if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) throw new Error("Invalid local media origin");
+  localMediaOwners.set(url, connection);
+  return url;
+}
+
+export function releaseLocalSkinMediaUrl(url: string): void {
+  const connection = localMediaOwners.get(url);
+  if (!connection) return;
+  localMediaOwners.delete(url);
+  void invokeLocalThemeMedia(connection, { action: "release", url }).catch(() => {});
+}
+
+export function readThemeMedia(src: string, offset: number) {
+  return withEntryConfig(route => invokeCommand<{
+    mime: "video/mp4" | "video/webm" | "image/png" | "image/jpeg" | "image/webp";
+    contentBase64: string; nextOffset: number | null; totalBytes?: number;
+  }>("theme_media_transfer", { action: "read", src, offset }, route));
+}
+
+interface ThemeMedia {
+  kind: "image" | "video";
+  src: string;
+}
+
+// Keep every slice on the confirmed settings entry, even if the user
+// switches the workspace device while uploading. Never send a path or name.
+export function setEntryThemeMedia(
+  id: string, region: SkinMediaRegion, source: File | { localPath: string } | ThemeMedia | null,
+  sameHost: () => boolean, progress?: (fraction: number) => void,
+) {
+  return withEntryConfig(async route => {
+    const assertHost = () => {
+      if (!sameHost()) throw new Error("The settings connection changed.");
+    };
+    const transfer = <T>(request: Record<string, unknown>) => {
+      assertHost();
+      return invokeCommand<T>("theme_media_transfer", request, route);
+    };
+    let media: ThemeMedia | undefined;
+    if (source && "localPath" in source) {
+      assertHost();
+      media = await invokeLocalThemeMedia<ThemeMedia>(backendConnection(), { action: "import", path: source.localPath });
+      if (!media?.src) throw new Error("The desktop did not return a media reference.");
+    } else if (source && "src" in source) {
+      media = source;
+    } else if (source) {
+      const file = source;
+      const { uploadId } = await transfer<{ uploadId: string }>({ action: "begin", totalBytes: file.size });
+      try {
+        let offset = 0;
+        while (offset < file.size) {
+          assertHost();
+          const end = Math.min(file.size, offset + 384 * 1024);
+          const bytes = await file.slice(offset, end).arrayBuffer();
+          const result = await transfer<{ offset: number }>({
+            action: "append", uploadId, offset, contentBase64: Buffer.from(bytes).toString("base64"),
+          });
+          if (result.offset !== end) throw new Error("The settings host returned an unexpected upload offset.");
+          offset = end;
+          progress?.(offset / file.size);
+        }
+        media = await transfer<ThemeMedia>({ action: "finish", uploadId });
+        if (!media?.src) throw new Error("The settings host did not return a media reference.");
+      } catch (error) {
+        if (sameHost()) await transfer({ action: "cancel", uploadId }).catch(() => {});
+        throw error;
+      }
+    }
+    assertHost();
+    return invokeCommand<{
+      configured: boolean; effectiveValue?: { id: string; themeId: string };
+    }>("product_control_invoke", {
+      action: "configure", capabilityId: "setting.application.appearance", optionId: "theme-media",
+      value: media ? { id, region, media } : { id, region, clear: true }, source: "gui",
+    }, route);
+  });
 }
 
 export const getFileTree = (workspaceId: string, path: string, maxDepth: number, route?: InvokeCommandOptions) =>
@@ -712,6 +821,8 @@ export const searchWorkspaceFiles = (
   pattern: string,
   options: {
     searchContent?: boolean;
+    includeDirectories?: boolean;
+    searchId?: string;
     caseSensitive?: boolean;
     useRegex?: boolean;
     wholeWord?: boolean;
@@ -723,7 +834,8 @@ export const searchWorkspaceFiles = (
     workspaceId,
     pattern,
     searchContent: options.searchContent === true,
-    searchId: `nsh-files-${Date.now()}`,
+    ...(options.includeDirectories !== undefined ? { includeDirectories: options.includeDirectories } : {}),
+    searchId: options.searchId ?? `nsh-files-${Date.now()}`,
     caseSensitive: options.caseSensitive === true,
     useRegex: options.useRegex === true,
     wholeWord: options.wholeWord === true,
@@ -731,11 +843,22 @@ export const searchWorkspaceFiles = (
   }, route);
 
 
-export const readFileContent = (workspaceId: string, filePath: string, encoding?: string, route?: InvokeCommandOptions) =>
+/** Keep metadata and follow-up reads on the same connection across a reconnect. */
+export function pinnedFileRoute(options?: InvokeCommandOptions): InvokeCommandOptions {
+  const connection = backendConnection();
+  const viaFleet = fleetActive();
+  return {
+    ...options,
+    isCurrent: () => connection === backendConnection() && viaFleet === fleetActive() && (options?.isCurrent?.() ?? true),
+  };
+}
+
+/** Text only. Binary previews and exports use workspaceBinaryFile's range reader. */
+export const readFileContent = (workspaceId: string, filePath: string, maxBytes?: number, route?: InvokeCommandOptions) =>
   invokeCommand<string>("read_file_content", {
     ...(workspaceId ? { workspaceId } : {}),
     filePath,
-    ...(encoding ? { encoding } : {}),
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
   }, route);
 
 export interface GitFileStatus {
@@ -1252,6 +1375,23 @@ export interface AcpSessionModelOption {
   providerName?: string;
   description?: string;
 }
+
+export interface AcpDelegationModels {
+  clientId: string;
+  defaultModelId?: string | null;
+  currentModelId?: string | null;
+  availableModels: AcpSessionModelOption[];
+  supportsThoughtLevelQuery?: boolean;
+  thoughtLevel?: Extract<AcpSessionConfigOption, { type: "select" }>;
+}
+
+/** Explicit discovery only. Opening a settings page or mention catalog must not start every agent. */
+export const getAcpDelegationModels = (request: {
+  clientId: string;
+  modelId?: string;
+  workspaceId?: string;
+}, route?: InvokeCommandOptions) =>
+  invokeCommand<AcpDelegationModels>("get_acp_delegation_models", request, route);
 
 export interface AcpSessionConfigSelectOption {
   value: string;

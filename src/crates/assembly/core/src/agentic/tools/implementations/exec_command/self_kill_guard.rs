@@ -383,10 +383,10 @@ fn analyze_pgrep_or_pkill(
                     });
                 }
                 "queue" | "group" | "older" | "terminal" | "euid" | "uid" | "runstates"
-                | "cgroup" | "ns" | "nslist" | "delimiter" => {
-                    if attached_value.is_none() {
-                        idx += 1;
-                    }
+                | "cgroup" | "ns" | "nslist" | "delimiter"
+                    if attached_value.is_none() =>
+                {
+                    idx += 1;
                 }
                 _ => {}
             }
@@ -436,8 +436,8 @@ fn analyze_pgrep_or_pkill(
                 }
             }
 
-            let mut iter = short_cluster[chars_start..].char_indices();
-            while let Some((char_idx, ch)) = iter.next() {
+            let iter = short_cluster[chars_start..].char_indices();
+            for (char_idx, ch) in iter {
                 let rest = &short_cluster[chars_start + char_idx + ch.len_utf8()..];
                 match ch {
                     'h' | 'V' => return None,
@@ -676,10 +676,8 @@ fn check_killall(args: &[ShellWord], host: &HostProcessIdentity) -> Option<SelfK
                         signal_is_zero = true;
                     }
                 }
-                "user" | "older-than" | "younger-than" | "ns" | "context" => {
-                    if attached.is_none() {
-                        idx += 1;
-                    }
+                "user" | "older-than" | "younger-than" | "ns" | "context" if attached.is_none() => {
+                    idx += 1;
                 }
                 _ => {}
             }
@@ -698,8 +696,8 @@ fn check_killall(args: &[ShellWord], host: &HostProcessIdentity) -> Option<SelfK
                 idx += 1;
                 continue;
             }
-            let mut iter = short.char_indices();
-            while let Some((char_idx, ch)) = iter.next() {
+            let iter = short.char_indices();
+            for (char_idx, ch) in iter {
                 let rest = &short[char_idx + ch.len_utf8()..];
                 match ch {
                     'h' | 'V' | 'l' => return None,
@@ -931,10 +929,10 @@ fn xargs_invokes_lethal_kill(stage: &[ShellWord]) -> bool {
                 "no-run-if-empty" | "null" | "verbose" | "interactive" | "exit" | "open-tty"
                 | "show-limits" => {}
                 "replace" | "max-args" | "max-procs" | "max-lines" | "max-chars" | "delimiter"
-                | "arg-file" | "eof" | "process-slot-var" => {
-                    if attached.is_none() {
-                        idx += 1;
-                    }
+                | "arg-file" | "eof" | "process-slot-var"
+                    if attached.is_none() =>
+                {
+                    idx += 1;
                 }
                 _ => {}
             }
@@ -945,8 +943,8 @@ fn xargs_invokes_lethal_kill(stage: &[ShellWord]) -> bool {
             if short.is_empty() {
                 break;
             }
-            let mut iter = short.char_indices();
-            while let Some((char_idx, ch)) = iter.next() {
+            let iter = short.char_indices();
+            for (char_idx, ch) in iter {
                 let rest = &short[char_idx + ch.len_utf8()..];
                 match ch {
                     '0' | 'r' | 't' | 'p' | 'o' | 'x' => {}

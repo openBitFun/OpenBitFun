@@ -114,6 +114,32 @@ pub async fn paste_entry(
     Ok(path)
 }
 
+fn paste_names(name: &str) -> impl Iterator<Item = String> + '_ {
+    let (stem, suffix) = name
+        .rfind('.')
+        .filter(|&i| i != 0)
+        .map_or((name, ""), |i| name.split_at(i));
+    std::iter::once(name.to_owned()).chain((1u64..).map(move |i| format!("{stem} ({i}){suffix}")))
+}
+
+/// Pick the same numbered name as clipboard publication. This is a suggestion:
+/// the upload still requires an absent destination when it commits.
+pub async fn upload_copy_target(
+    fs: &dyn WorkspaceFileSystem,
+    parent: &str,
+    name: &str,
+    remote: bool,
+) -> Result<String> {
+    validate_paste_name(name, remote)?;
+    for child in paste_names(name) {
+        let path = fs.join_path(parent, &[&child]);
+        if fs.path_kind_no_follow(&path).await?.is_none() {
+            return Ok(path);
+        }
+    }
+    bail!("Upload copy name exhausted")
+}
+
 /// Publish a completed tree or file in one no-replace move. Only the private
 /// stage is modified while negotiating a numbered copy with concurrent writers.
 pub async fn publish_paste(
@@ -132,16 +158,7 @@ pub async fn publish_paste(
     let lock = write_guard(format!("clipboard-publish:{parent}"));
     let _guard = lock.lock().await;
     let mut staged = fs.join_path(stage, &["item"]);
-    let (stem, suffix) = name
-        .rfind('.')
-        .filter(|&i| i != 0)
-        .map_or((name, ""), |i| name.split_at(i));
-    for index in 0u64.. {
-        let child = if index == 0 {
-            name.to_owned()
-        } else {
-            format!("{stem} ({index}){suffix}")
-        };
+    for child in paste_names(name) {
         let destination = fs.join_path(parent, &[&child]);
         if fs.path_kind_no_follow(&destination).await?.is_some() {
             continue;
@@ -172,6 +189,17 @@ fn valid_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Arguments of [`UploadTransfers::begin_inner`].
+struct BeginInnerParams {
+    id: String,
+    scope: TransferScope,
+    target: UploadTarget,
+    total_bytes: u64,
+    final_hash: String,
+    expected_hash: Option<String>,
+    epoch: u64,
+}
+
 impl UploadTransfers {
     /// Accepted filesystem mutations finish under the runtime owner even if the RPC observer disconnects.
     pub async fn begin(
@@ -192,7 +220,7 @@ impl UploadTransfers {
         let owner = self.clone();
         tokio::spawn(async move {
             owner
-                .begin_inner(
+                .begin_inner(BeginInnerParams {
                     id,
                     scope,
                     target,
@@ -200,7 +228,7 @@ impl UploadTransfers {
                     final_hash,
                     expected_hash,
                     epoch,
-                )
+                })
                 .await
         })
         .await?
@@ -227,16 +255,16 @@ impl UploadTransfers {
         let id = id.to_owned();
         tokio::spawn(async move { owner.finish_inner(&scope, &id).await }).await?
     }
-    async fn begin_inner(
-        &self,
-        id: String,
-        scope: TransferScope,
-        mut target: UploadTarget,
-        total_bytes: u64,
-        final_hash: String,
-        expected_hash: Option<String>,
-        epoch: u64,
-    ) -> Result<UploadStatus> {
+    async fn begin_inner(&self, params: BeginInnerParams) -> Result<UploadStatus> {
+        let BeginInnerParams {
+            id,
+            scope,
+            mut target,
+            total_bytes,
+            final_hash,
+            expected_hash,
+            epoch,
+        } = params;
         if scope.account_id.is_empty() || scope.target_id.is_empty() {
             bail!("Upload requires an authenticated runtime and target scope");
         }
@@ -610,6 +638,25 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn upload_copy_names_skip_files_and_directories_and_preserve_extensions() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let fs = crate::workspace::LocalWorkspaceFs;
+        std::fs::write(root.join("a.b.txt"), b"original").unwrap();
+        std::fs::create_dir(root.join("a.b (1).txt")).unwrap();
+        let target = upload_copy_target(&fs, root.to_str().unwrap(), "a.b.txt", false)
+            .await
+            .unwrap();
+        assert_eq!(std::path::Path::new(&target), root.join("a.b (2).txt"));
+        assert!(!std::path::Path::new(&target).exists());
+        assert!(
+            upload_copy_target(&fs, root.to_str().unwrap(), "../a", false)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn upload_resume_duplicate_scope_and_atomic_publication() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file.bin");
@@ -729,15 +776,15 @@ mod tests {
         transfers.retire_account(&owner.account_id).await.unwrap();
         let id = "d".repeat(64);
         assert!(transfers
-            .begin_inner(
-                id.clone(),
-                owner.clone(),
-                target(&root.path().join("file")),
-                0,
-                hex(&Sha256::digest([])),
-                None,
-                0
-            )
+            .begin_inner(BeginInnerParams {
+                id: id.clone(),
+                scope: owner.clone(),
+                target: target(&root.path().join("file")),
+                total_bytes: 0,
+                final_hash: hex(&Sha256::digest([])),
+                expected_hash: None,
+                epoch: 0
+            })
             .await
             .unwrap_err()
             .to_string()

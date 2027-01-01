@@ -228,6 +228,98 @@ test("BTW never falls back to another session when its parent is deleted", async
   expect(composerValue(app)).toBe("Other draft");
 });
 
+test("a parent /btw command leaves the side question composer untouched", async () => {
+  const { backend, requests } = btwBackend();
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.type("composer", "/btw");
+  await app.press("Send");
+  await app.type("side-question-input", "Unsent side draft");
+  await app.paste("side-question-input", { uris: ["file:///tmp/later.txt"] });
+  await app.waitFor("btw-file-attachment-later.txt");
+  await app.type("composer", "/btw From the main chat");
+  await app.press("label:Send");
+  await app.waitUntil(() => requests.length === 1);
+  expect(requests[0]?.question).toBe("From the main chat");
+  expect(composerValue(app, "side-question-input")).toBe("Unsent side draft");
+  expect(app.shows("btw-file-attachment-later.txt")).toBe(true);
+});
+
+test("a refused stop and competing /btw commands preserve the unsent draft in each pane", async () => {
+  const { backend, requests } = btwBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  let stops = 0;
+  let stopped!: () => void;
+  let release!: () => void;
+  const stopping = new Promise<void>(resolve => { stopped = resolve; });
+  backend.handlers["openbitfun.invoke"] = data => {
+    if ((data as { action?: string }).action !== "btw_cancel") return invoke(data);
+    if (++stops === 1) return { ok: false, error: "Stop denied" };
+    return new Promise(resolve => {
+      release = () => resolve({ ok: true, value: null });
+      stopped();
+    });
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, clock: {}, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.type("composer", "/btw First");
+  await app.press("Send");
+  await app.waitFor("side-question-stop");
+  await app.type("side-question-input", "Side draft");
+  await app.paste("side-question-input", { uris: ["file:///tmp/keep.txt"] });
+  await app.type("composer", "/btw Second");
+  await app.press("label:Send");
+  await app.waitFor("Could not stop the side conversation: Stop denied");
+  expect(composerValue(app)).toBe("/btw Second");
+  expect(requests).toHaveLength(1);
+
+  const retry = app.press("label:Send");
+  await Promise.race([stopping, retry]);
+  expect(stops).toBe(2);
+  await app.clear("composer");
+  await app.type("composer", "/btw Third");
+  await app.press("label:Send");
+  release();
+  await retry;
+  await app.waitUntil(() => requests.length === 2);
+  expect(requests.map(request => request.question)).toEqual(["First", "Second"]);
+  expect(composerValue(app)).toBe("/btw Third");
+  expect(composerValue(app, "side-question-input")).toBe("Side draft");
+  expect(app.shows("btw-file-attachment-keep.txt")).toBe(true);
+});
+
+test("retrying a side question never sends or clears the next draft's attachments", async () => {
+  const { backend, requests } = btwBackend();
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSession(app, "NSH skeleton");
+  await app.type("composer", "/btw");
+  await app.press("Send");
+  await app.type("side-question-input", "Retry only this");
+  await app.paste("side-question-input", { uris: ["file:///tmp/original.png", "file:///tmp/original.txt"] });
+  await app.waitFor("btw-file-attachment-original.txt");
+  await app.press("side-question-ask");
+  await app.waitUntil(() => requests.length === 1);
+  const first = requests[0]!;
+  expect(first.question).toContain("original.txt");
+  expect(first.imageContexts).toMatchObject([{ image_name: "original.png" }]);
+  expect(app.shows("id:btw-attachment-image-preview")).toBe(false);
+  const turnId = `btw-turn-${first.requestId}`;
+  await app.host.send("openbitfun.event", { event: "agentic://dialog-turn-failed",
+    payload: { sessionId: first.childSessionId, turnId, error: "provider timeout" } });
+  await app.waitFor(`btw-retry-turn-${turnId}`);
+  await app.type("side-question-input", "Unsent next question");
+  await app.paste("side-question-input", { uris: ["file:///tmp/later.txt", "file:///tmp/later.png"] });
+  await app.waitFor("btw-file-attachment-later.txt");
+  await app.press(`btw-retry-turn-${turnId}`);
+  await app.waitUntil(() => requests.length === 2);
+  expect(requests[1]?.question).toBe(first.question);
+  expect(requests[1]?.imageContexts).toHaveLength(1);
+  expect(requests[1]?.imageContexts).toMatchObject([{ image_name: "original.png" }]);
+  expect(composerValue(app, "side-question-input")).toBe("Unsent next question");
+  expect(app.shows("btw-file-attachment-later.txt")).toBe(true);
+  expect(app.shows("id:btw-attachment-image-preview")).toBe(true);
+});
+
 test("BTW hides insertion for failed, cancelled and empty replies", async () => {
   const fixture = btwBackend();
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: fixture.backend.handlers } });

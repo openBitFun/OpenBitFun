@@ -52,13 +52,16 @@ pub(super) enum MigrationFaultPoint {
 }
 
 #[cfg(test)]
-#[derive(Default)]
 pub(super) struct MigrationFaultHook {
     point: Option<MigrationFaultPoint>,
 }
 
 #[cfg(test)]
 impl MigrationFaultHook {
+    pub(super) fn none() -> Self {
+        Self { point: None }
+    }
+
     pub(super) fn trigger_once(point: MigrationFaultPoint) -> Self {
         Self { point: Some(point) }
     }
@@ -75,8 +78,14 @@ impl MigrationFaultHook {
 }
 
 #[cfg(not(test))]
-#[derive(Default)]
 pub(super) struct MigrationFaultHook;
+
+#[cfg(not(test))]
+impl MigrationFaultHook {
+    pub(super) fn none() -> Self {
+        Self
+    }
+}
 
 enum NonSessionsPlan {
     Rename {
@@ -912,19 +921,15 @@ fn is_symlink_or_reparse(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        return meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
     }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    meta.file_type().is_symlink()
 }
 
 #[cfg(test)]

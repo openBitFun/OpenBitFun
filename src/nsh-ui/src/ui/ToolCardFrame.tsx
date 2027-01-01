@@ -13,6 +13,7 @@ import {
   rotatingChevronStyle,
 } from "./motion";
 import { resolveTooltip, focusRingStyle } from "./primitives";
+import { skinSurfaceStyle } from "./skinStyle";
 
 export const toolCardMetrics = designTokens.metrics.toolCard;
 const metrics = toolCardMetrics;
@@ -58,7 +59,7 @@ export function ToolCardFrame(props: {
         open={expanded}
         contentGap={space.sm}
         content={() => (
-          <ToolCardDetails>{props.body()}</ToolCardDetails>
+          <ToolCardDetails style={skinSurfaceStyle("card")}>{props.body()}</ToolCardDetails>
         )}
       >
         <View onContextMenu={props.onHeaderContextMenu} style={{

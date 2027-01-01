@@ -124,7 +124,7 @@ pub fn set_miniapp_web_host(host: Arc<dyn MiniAppWebHost>) {
 /// ones in sibling modules, so this lives at module level instead of inside the
 /// test module that happened to need it first.
 #[cfg(test)]
-pub(crate) static HOST_SLOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static HOST_SLOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub fn miniapp_web_host_available() -> bool {
     read_lock(host_slot()).is_some()
@@ -426,20 +426,18 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Page url, page title, node tree, node count reported by the page, and whether the tree was cut.
+pub type InspectedPage = (
+    Option<String>,
+    Option<String>,
+    Vec<MiniAppWebNode>,
+    usize,
+    bool,
+);
+
 /// Parse the `inspect` payload returned by the surface runtime. The tree is
 /// re-sanitized here because the frontend is not a trust boundary.
-pub fn parse_inspect_payload(
-    payload: &Value,
-) -> Result<
-    (
-        Option<String>,
-        Option<String>,
-        Vec<MiniAppWebNode>,
-        usize,
-        bool,
-    ),
-    MiniAppWebErrorCode,
-> {
+pub fn parse_inspect_payload(payload: &Value) -> Result<InspectedPage, MiniAppWebErrorCode> {
     let nodes: Vec<MiniAppWebNode> = payload
         .get("tree")
         .cloned()
@@ -689,9 +687,7 @@ mod tests {
 
     #[tokio::test]
     async fn unsupported_surface_methods_are_refused_before_the_host() {
-        let _guard = HOST_SLOT_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = HOST_SLOT_LOCK.lock().await;
         let host = Arc::new(RecordingHost::new(surface("demo")));
         set_miniapp_web_host(host.clone());
         let error = execute_surface(MiniAppWebCommand::new(
@@ -714,9 +710,7 @@ mod tests {
 
     #[tokio::test]
     async fn hosts_that_cannot_enumerate_apps_refuse_instead_of_reporting_none() {
-        let _guard = HOST_SLOT_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = HOST_SLOT_LOCK.lock().await;
         set_miniapp_web_host(Arc::new(RecordingHost::new(surface("demo"))));
         let error = list_installed_apps()
             .await
@@ -726,9 +720,7 @@ mod tests {
 
     #[tokio::test]
     async fn bridge_responses_are_bounded_at_the_rust_boundary() {
-        let _guard = HOST_SLOT_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = HOST_SLOT_LOCK.lock().await;
         let mut host = RecordingHost::new(surface("demo"));
         host.response = Some(json!({"state": "界".repeat(12 * 1024)}));
         set_miniapp_web_host(Arc::new(host));

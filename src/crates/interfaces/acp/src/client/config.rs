@@ -21,6 +21,9 @@ pub struct AcpClientSubagentConfig {
     /// Omitted: discover eligible peers. An explicit empty list disables outgoing tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegate_to: Option<Vec<String>>,
+    /// Applies only to delegated prompts. Direct sessions keep their own selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model_id: Option<String>,
 }
 
 impl Default for AcpClientSubagentConfig {
@@ -30,11 +33,12 @@ impl Default for AcpClientSubagentConfig {
             description: None,
             best_for: None,
             delegate_to: None,
+            default_model_id: None,
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpClientConfig {
     #[serde(default)]
@@ -54,6 +58,12 @@ pub struct AcpClientConfig {
     pub permission_mode: AcpClientPermissionMode,
 }
 
+impl AcpClientConfig {
+    pub(super) fn can_query_delegation_models(&self) -> bool {
+        self.enabled && self.subagent.enabled && !self.command.trim().is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AcpClientPermissionMode {
@@ -66,6 +76,11 @@ pub enum AcpClientPermissionMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpClientInfo {
+    #[serde(default)]
+    pub supports_model_selection: bool,
+    /// A saved override can be cleared even if this client no longer accepts tasks.
+    #[serde(default)]
+    pub can_clear_default_model: bool,
     pub id: String,
     pub name: String,
     pub command: String,
@@ -86,6 +101,9 @@ pub struct AcpClientRequirementProbe {
     pub preset_name: Option<String>,
     #[serde(default)]
     pub cli_installable: bool,
+    /// Minimum supported CLI version, present only for a known outdated tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_required: Option<String>,
     pub id: String,
     pub tool: AcpRequirementProbeItem,
     #[serde(default)]

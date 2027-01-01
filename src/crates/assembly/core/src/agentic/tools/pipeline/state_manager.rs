@@ -118,7 +118,7 @@ impl ToolStateManager {
         }
 
         // Keep the newest (MAX_RETAINED_TERMINAL_TASKS - 1) plus `keep_tool_id`.
-        terminal.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+        terminal.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.1));
         for (stale_id, _) in terminal.into_iter().skip(MAX_RETAINED_TERMINAL_TASKS - 1) {
             self.tasks.remove(&stale_id);
         }

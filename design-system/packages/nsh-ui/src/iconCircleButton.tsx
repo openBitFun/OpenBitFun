@@ -1,5 +1,5 @@
 import { View, computed, type JSX, type StyleProp, type ViewStyle } from "nsh";
-import { focusPaint, sizeToken, token } from "./appearance";
+import { focusPaint, shapeStyle, sizeToken, token } from "./appearance";
 import { Icon } from "./icon";
 import { MOTION_DURATION, pressTransition, tactileActiveStyle } from "./motion";
 import { resolveTooltipElement } from "./tooltipBubble";
@@ -101,6 +101,7 @@ export function IconCircleButton(props: IconCircleButtonProps) {
           height: props.size ?? 30,
           flexShrink: 0,
           borderRadius: sizeToken("radius.pill"),
+          ...shapeStyle("icon", props.style),
           borderWidth: 1,
           borderColor: paint().border,
           backgroundColor: paint().background,

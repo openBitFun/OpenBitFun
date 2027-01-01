@@ -457,8 +457,10 @@ mod tests {
 
     #[tokio::test]
     async fn unavailable_provider_fails_loudly_without_fallback() {
-        let mut config = WebSearchConfig::default();
-        config.provider = "future_search".to_string();
+        let config = WebSearchConfig {
+            provider: "future_search".to_string(),
+            ..WebSearchConfig::default()
+        };
 
         let provider = resolve_provider(&config).await;
         let error = provider

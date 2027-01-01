@@ -1,3 +1,6 @@
+use super::deep_review::{
+    EmitDeepReviewQueueStateParams, WaitForDeepReviewProviderCapacityRetryParams,
+};
 use super::*;
 use crate::agentic::agents::is_swarm_delegate_agent_type;
 use crate::agentic::core::{SessionContinuationPolicy, SessionModelBindingPolicy};
@@ -1178,18 +1181,18 @@ impl AgentExecutionTool {
                                         .and_then(Value::as_u64)
                                         .and_then(|value| usize::try_from(value).ok());
                                     LaunchReviewAgentTool::emit_deep_review_queue_state(
-                                        &session_id,
-                                        &dialog_turn_id,
-                                        &tool_call_id,
-                                        deep_review_subagent_id,
-                                        DeepReviewQueueStatus::CapacitySkipped,
-                                        Some(reason),
-                                        0,
-                                        deep_review_active_reviewer_count(&dialog_turn_id),
-                                        deep_review_is_optional_reviewer.then_some(1),
+                                        EmitDeepReviewQueueStateParams { session_id: &session_id,
+                                        dialog_turn_id: &dialog_turn_id,
+                                        tool_id: &tool_call_id,
+                                        subagent_type: deep_review_subagent_id,
+                                        status: DeepReviewQueueStatus::CapacitySkipped,
+                                        reason: Some(reason),
+                                        queued_reviewer_count: 0,
+                                        active_reviewer_count: deep_review_active_reviewer_count(&dialog_turn_id),
+                                        optional_reviewer_count: deep_review_is_optional_reviewer.then_some(1),
                                         effective_parallel_instances,
                                         queue_elapsed_ms,
-                                        conc_policy.max_queue_wait_seconds,
+                                        max_queue_wait_seconds: conc_policy.max_queue_wait_seconds },
                                     )
                                     .await;
                                     return Ok(vec![ToolResult::Result {
@@ -1204,14 +1207,14 @@ impl AgentExecutionTool {
                                 } => {
                                     drop(deep_review_active_guard.take());
                                     match LaunchReviewAgentTool::wait_for_deep_review_provider_capacity_retry(
-                                        &session_id,
-                                        &dialog_turn_id,
-                                        &tool_call_id,
-                                        deep_review_subagent_id,
+                                        WaitForDeepReviewProviderCapacityRetryParams { session_id: &session_id,
+                                        dialog_turn_id: &dialog_turn_id,
+                                        tool_id: &tool_call_id,
+                                        subagent_type: deep_review_subagent_id,
                                         conc_policy,
                                         reason,
                                         max_wait_seconds,
-                                        deep_review_is_optional_reviewer,
+                                        is_optional_reviewer: deep_review_is_optional_reviewer },
                                     )
                                     .await
                                     {

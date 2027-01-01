@@ -32,8 +32,8 @@
 
 1. `hello {protocol: 1, client: 'e2e-smoke', ack: true}`。`ack: true` 时后端启用信用流控，
    客户端需对每个 `event` 帧回复 `{method: 'ack', params: {seq}}`。
-2. 每个步骤发送 `call {command, args}`。参数采用 Tauri 形式：带结构化请求的命令使用
-   `{request: {...}}`。
+2. 每个步骤发送 `call {command, args}`。带结构化请求的命令将 `{request: {...}}`
+   作为 `args` 传入。具体结构以生成的分发器和处理函数为准。
 3. `quit_app`：回复可能与进程退出竞争；连接关闭视为已送达，随后进程须在 30 秒内以退出码
    0 结束。
 

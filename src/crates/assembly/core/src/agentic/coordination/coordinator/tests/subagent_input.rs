@@ -459,17 +459,19 @@ fn context_estimate_subagent_inputs(
 }
 
 fn context_estimate_ai_config() -> AIConfig {
-    let mut config = AIConfig::default();
-    config.models = [("parent-model", 64_000), ("child-model", 256_000)]
-        .into_iter()
-        .map(|(id, context_window)| AIModelConfig {
-            id: id.into(),
-            model_name: id.into(),
-            enabled: true,
-            context_window: Some(context_window),
-            ..Default::default()
-        })
-        .collect();
+    let mut config = AIConfig {
+        models: [("parent-model", 64_000), ("child-model", 256_000)]
+            .into_iter()
+            .map(|(id, context_window)| AIModelConfig {
+                id: id.into(),
+                model_name: id.into(),
+                enabled: true,
+                context_window: Some(context_window),
+                ..Default::default()
+            })
+            .collect(),
+        ..AIConfig::default()
+    };
     config.default_models.primary = Some("parent-model".into());
     config
 }
@@ -498,15 +500,17 @@ async fn reused_subagent_send_input_updates_requested_and_inherited_model() {
 async fn reused_subagent_legacy_smart_keeps_target_until_explicit_model_replacement() {
     // Typed target replacement validates the selected configured model.
     // Supply the same host-owned configuration a real runtime has loaded.
-    let mut config = AIConfig::default();
-    config.models = ["main-model", "worker-model", "parent-model"]
-        .into_iter()
-        .map(|id| AIModelConfig {
-            id: id.into(),
-            enabled: true,
-            ..Default::default()
-        })
-        .collect();
+    let mut config = AIConfig {
+        models: ["main-model", "worker-model", "parent-model"]
+            .into_iter()
+            .map(|id| AIModelConfig {
+                id: id.into(),
+                enabled: true,
+                ..Default::default()
+            })
+            .collect(),
+        ..AIConfig::default()
+    };
     config.default_models.primary = Some("main-model".into());
     config.default_models.fast = Some("worker-model".into());
     TEST_MODEL_RESOLUTION_AI_CONFIG

@@ -25,6 +25,7 @@ use openbitfun_core::service::remote_connect::{
 use openbitfun_services_integrations::remote_connect::account::{
     error_indicates_expired_token, validate_relay_base_url, DEVICE_KIND_DESKTOP,
 };
+use openbitfun_services_integrations::remote_connect::PublishPageContentOnRelayParams;
 use openbitfun_services_integrations::remote_connect::{
     deploy_page_version_on_relay, join_relay_url, list_pages_from_relay,
     publish_page_content_on_relay,
@@ -321,17 +322,17 @@ fn register_page_publish_host() {
         Box::pin(async move {
             let generation = account_context_generation();
             let (session, relay_url) = read_account_context_for_generation(generation).await?;
-            let result = publish_page_content_on_relay(
-                &relay_url,
-                &session.token,
-                &request.slug,
-                &request.visibility,
-                request.title.as_deref(),
-                request.note.as_deref(),
-                request.deploy,
-                request.directory.as_deref(),
-                request.files.as_ref(),
-            )
+            let result = publish_page_content_on_relay(PublishPageContentOnRelayParams {
+                relay_url: &relay_url,
+                token: &session.token,
+                slug: &request.slug,
+                visibility: &request.visibility,
+                title: request.title.as_deref(),
+                note: request.note.as_deref(),
+                deploy: request.deploy,
+                directory: request.directory.as_deref(),
+                files: request.files.as_ref(),
+            })
             .await
             .map_err(|e| e.to_string())?;
             if !account_context_is_current(generation) {

@@ -37,6 +37,7 @@ use openbitfun_obp::server::{
     DEFAULT_LOOPBACK_PORT,
 };
 use openbitfun_obp::EventHub;
+use openbitfun_product_domains::fleet::FLEET_ACP;
 use openbitfun_remote_desktop::host::RemoteDesktopHostManager;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -105,9 +106,10 @@ fn env_port(name: &str, default: u16) -> u16 {
         .unwrap_or(default)
 }
 
-fn build_cli_obp_server(
-    dir: &std::path::Path,
-) -> Result<(Arc<EventHub>, Arc<dyn ObpBackend>, Arc<ObpServer>), String> {
+/// The event hub, the backend publishing to it, and the server in front of both.
+type CliObpParts = (Arc<EventHub>, Arc<dyn ObpBackend>, Arc<ObpServer>);
+
+fn build_cli_obp_server(dir: &std::path::Path) -> Result<CliObpParts, String> {
     let hub = EventHub::new(openbitfun_obp::DEFAULT_EVENT_REPLAY_CAPACITY);
     let backend = Arc::new(CliObpBackend {
         hub: Arc::clone(&hub),
@@ -521,6 +523,14 @@ impl ObpBackend for CliObpBackend {
         if command == OBP_REMOTE_COMMAND {
             return Box::pin(remote_command(args));
         }
+        if command == FLEET_ACP {
+            return Box::pin(async move {
+                crate::peer_host::acp_service()
+                    .await?
+                    .handle_fleet_acp(args)
+                    .await
+            });
+        }
         // The model relay for the account's cloud agent (the OBP scope admits
         // it for `cloud-agent` connections only).
         if superagent_relay::is_fleet_model_command(&command) {
@@ -575,6 +585,7 @@ impl ObpBackend for CliObpBackend {
 
     fn is_account_device_host_verb(&self, command: &str) -> bool {
         command == OBP_REMOTE_COMMAND
+            || command == FLEET_ACP
             || crate::peer_host::is_dispatch_target_command(command)
             || superagent_relay::is_fleet_model_command(command)
             || openbitfun_obp::fleet::host::is_fleet_owner_verb(command)
@@ -629,13 +640,16 @@ impl ObpBackend for CliObpBackend {
     }
 }
 
+#[cfg(test)]
+type InstanceSetter = Box<dyn Fn(&str) + Send + Sync>;
+
 /// This host's OBP backend over `hub` (tests of other modules), and a setter
 /// for the server instance once the server exists.
 #[cfg(test)]
 pub(crate) fn test_backend(
     hub: Arc<EventHub>,
     data_dir: String,
-) -> (Arc<dyn ObpBackend>, Box<dyn Fn(&str) + Send + Sync>) {
+) -> (Arc<dyn ObpBackend>, InstanceSetter) {
     let backend = Arc::new(CliObpBackend {
         hub,
         data_dir,
@@ -1183,6 +1197,7 @@ mod tests {
         };
         assert_eq!(backend.host_kind(), PeerHostKind::Cli);
         assert!(backend.is_account_device_host_verb("obp_remote_command"));
+        assert!(backend.is_account_device_host_verb(FLEET_ACP));
         assert!(backend.is_account_device_host_verb("dispatch_target_probe"));
         assert!(!backend.is_account_device_host_verb("peer_mode_ping"));
         assert!(!backend.is_account_device_host_verb("open_workspace"));

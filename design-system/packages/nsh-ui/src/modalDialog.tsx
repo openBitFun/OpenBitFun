@@ -3,7 +3,7 @@ import {
   type JSX, type StyleProp, type ViewProps, type ViewStyle,
 } from "nsh";
 import { Dialog } from "nsh/base";
-import { sizeToken, space, textRecipe, token, useAppearance } from "./appearance";
+import { sizeToken, space, SurfaceInk, surfacePaint, textRecipe, token, useAppearance } from "./appearance";
 import {
   DialogBody, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogHeaderActions, DialogHeaderLeading,
   DialogHeading, DialogTitle,
@@ -52,7 +52,7 @@ export function ModalHeader(props: ModalHeaderProps) {
       <If when={props.right != null}><DialogHeaderActions>{props.right}</DialogHeaderActions></If>
       <If when={props.onClose}>
         <DialogClose label="modal-close" onPress={() => props.onClose?.()} size={sizeToken("control.height.sm")} iconSize={15}
-          iconColor={token("color.content.muted")} hitSlop={props.closeHitSlop}
+          iconColor={surfacePaint("dialog").ink ?? token("color.content.muted")} hitSlop={props.closeHitSlop}
           style={{ marginTop: hasSubtitle() ? -2 : 0, marginRight: -space(1), flexShrink: 0 }} />
       </If>
   </DialogHeader>;
@@ -110,7 +110,7 @@ export function ModalFooter(props: ModalFooterProps) {
         paddingBottom: props.compact ? space(3) + safeArea().bottom : dialogSize("footerPaddingBlockEnd"),
         borderTopWidth: 1,
         borderColor: token("color.border.subtle"),
-        backgroundColor: token("color.surface.raised"),
+        backgroundColor: surfacePaint("dialog").style?.backgroundColor ? "transparent" : token("color.surface.raised"),
       }}
     >
       {props.children}
@@ -121,7 +121,7 @@ export function ModalFooter(props: ModalFooterProps) {
 export interface ModalDialogProps extends Pick<ModalHeaderProps, "compact" | "closeHitSlop" | "titleSize"> {
   instantMotion?: boolean;
   labels?: { scrollbar: string; confirmDiscard: string };
-  notificationOptions?: Pick<ToastHostProps, "copyLabel" | "copiedLabel" | "onCopy" | "surfaceColor">;
+  notificationOptions?: Pick<ToastHostProps, "copyLabel" | "copiedLabel" | "onCopy" | "surfaceColor" | "bottomOffset">;
   open: boolean;
   title?: string;
   subtitle?: string;
@@ -197,6 +197,7 @@ function ModalCard(props: ModalDialogProps & {
         pointerEvents: props.open ? "auto" : "none",
       }}
     >
+      <SurfaceInk.Provider value={() => surfacePaint("dialog").ink}>
       <View {...(props.compact ? props.sheet.panHandlers : {})} style={{ flexShrink: 0 }}>
         <If when={props.compact}>
           <View
@@ -245,7 +246,7 @@ function ModalCard(props: ModalDialogProps & {
             alignSelf: "center",
             paddingHorizontal: space(4),
             paddingTop: space(2),
-            color: token("color.content.muted"),
+            color: surfacePaint("dialog").ink ?? token("color.content.muted"),
             fontSize: (useAppearance().scaleText?.(12) ?? 12),
             lineHeight: Math.round((useAppearance().scaleText?.(12) ?? 12) * 1.4),
             textAlign: "center",
@@ -257,13 +258,16 @@ function ModalCard(props: ModalDialogProps & {
       <If when={Boolean(props.footer)}>
         <ModalFooter compact={props.compact} onHeightChange={props.onFooterHeight}>{props.footer}</ModalFooter>
       </If>
+      </SurfaceInk.Provider>
     </View>
   );
 }
 
 export function ModalDialog(props: ModalDialogProps) {
   const footerHeight = signal(0);
-  const toastOffset = () => props.compact && props.footer ? Math.max(0, footerHeight() - safeArea().bottom) : 0;
+  const toastOffset = () => props.compact && props.footer
+    ? Math.max(0, footerHeight() - safeArea().bottom)
+    : (props.notificationOptions?.bottomOffset ?? 0);
   const sheetHeight = signal(0);
   // Once someone typed into the dialog, a click on the backdrop no longer closes it,
   // and Escape asks to be pressed a second time before it throws the input away.

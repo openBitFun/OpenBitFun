@@ -76,6 +76,10 @@ function scoreTerm(term: string, field: ReturnType<typeof fieldsFor>[number]): n
   return term.length > 1 && field.initials.includes(term) ? 66 : 0;
 }
 
+function stripInlineCode(text: string): string {
+  return text.replace(/`([^`]+)`/g, "$1");
+}
+
 function scoreFields(query: string, tokens: string[], fields: ReturnType<typeof fieldsFor>): number {
   let exact = 0;
   for (const field of fields) exact = Math.max(exact, scoreTerm(query, field));
@@ -84,7 +88,11 @@ function scoreFields(query: string, tokens: string[], fields: ReturnType<typeof 
   if (tokens.every(token => fields.some(field => field.text.includes(token)))) return Math.max(exact, 72);
   const ranks = tokens.map(token => fields.reduce((best, field) => Math.max(best, scoreTerm(token, field)), 0))
     .filter(score => score > 0);
-  return ranks.length ? Math.max(exact, Math.round(38 + ranks.length / tokens.length * 28 + Math.max(...ranks) * 0.08)) : exact;
+  // Prevent a single incidental short token (e.g. "no" in "zzz_no_match_99999")
+  // from flooding results with unrelated capabilities on unmatched queries.
+  const minMatchedTokens = Math.max(2, Math.ceil(tokens.length * 0.6));
+  if (ranks.length < minMatchedTokens) return exact;
+  return Math.max(exact, Math.round(38 + ranks.length / tokens.length * 28 + Math.max(...ranks) * 0.08));
 }
 
 export function capabilitySearchItems(
@@ -128,7 +136,7 @@ export function capabilitySearchItems(
         id: `capability:${entry.id}`,
         kind: entry.kind === "setting" ? "setting" : "capability",
         label: title(entry),
-        detail: best ? title(best) : hasRetiredOptions ? "" : chinese ? entry.summaryZh : entry.summaryEn,
+        detail: stripInlineCode(best ? title(best) : hasRetiredOptions ? "" : chinese ? entry.summaryZh : entry.summaryEn),
         target: entry.id,
         controlDestination: destination,
       },

@@ -473,6 +473,28 @@ impl TelegramBotApi {
     }
 }
 
+// https://core.telegram.org/bots/api#sendphoto — larger/unusual images retain
+// original bytes as documents, including SVG and animated GIF artifacts.
+fn telegram_photo_eligible(content: &super::WorkspaceFileContent) -> bool {
+    if !matches!(content.mime_type, "image/png" | "image/jpeg")
+        || content.bytes.len() > 10 * 1024 * 1024
+    {
+        return false;
+    }
+    let Ok(reader) =
+        image::ImageReader::new(std::io::Cursor::new(&content.bytes)).with_guessed_format()
+    else {
+        return false;
+    };
+    let Ok((width, height)) = reader.into_dimensions() else {
+        return false;
+    };
+    width > 0
+        && height > 0
+        && u64::from(width) + u64::from(height) <= 10000
+        && u64::from(width.max(height)) <= 20 * u64::from(width.min(height))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{chunk_text_for_telegram, TelegramApiError};
@@ -559,26 +581,4 @@ mod tests {
         assert_eq!(chunks[0].len(), 4000);
         assert_eq!(chunks[1], "a");
     }
-}
-
-// https://core.telegram.org/bots/api#sendphoto — larger/unusual images retain
-// original bytes as documents, including SVG and animated GIF artifacts.
-fn telegram_photo_eligible(content: &super::WorkspaceFileContent) -> bool {
-    if !matches!(content.mime_type, "image/png" | "image/jpeg")
-        || content.bytes.len() > 10 * 1024 * 1024
-    {
-        return false;
-    }
-    let Ok(reader) =
-        image::ImageReader::new(std::io::Cursor::new(&content.bytes)).with_guessed_format()
-    else {
-        return false;
-    };
-    let Ok((width, height)) = reader.into_dimensions() else {
-        return false;
-    };
-    width > 0
-        && height > 0
-        && u64::from(width) + u64::from(height) <= 10000
-        && u64::from(width.max(height)) <= 20 * u64::from(width.min(height))
 }

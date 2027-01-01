@@ -1,5 +1,5 @@
-import { context, Text, View, type JSX, type StyleProp, type ViewRef, type ViewStyle } from "nsh";
-import { focusPaint, Glyph, selectedRowFontWeight, sizeToken, space, textRecipe, token, useAppearance, type GlyphArtwork } from "./appearance";
+import { context, signal, Text, View, type JSX, type StyleProp, type ViewRef, type ViewStyle } from "nsh";
+import { focusPaint, Glyph, selectedRowFontWeight, shapeStyle, sizeToken, space, surfacePaint, textRecipe, token, useAppearance, type GlyphArtwork } from "./appearance";
 import { controlPaintTransition } from "./controlPaint";
 import { tactileActiveStyle } from "./motion";
 
@@ -84,6 +84,7 @@ export function FormSection(props: FormSectionProps) {
     {props.notice}
     <View style={[{ minWidth: 0, padding: inset(),
       borderRadius: props.inline ? undefined : sizeToken("layout.fieldGroup.radius"), borderCurve: "continuous",
+      ...(props.inline ? undefined : shapeStyle("card", props.bodyStyle)),
       backgroundColor: props.inline ? undefined : token("color.field.groupBackground"),
       overflow: props.inline ? undefined : "hidden" }, props.bodyStyle]}>
       <FieldGroupInset.Provider value={inset()}>
@@ -108,15 +109,18 @@ export function FieldChoiceRow(props: {
   const labelStyle = () => textRecipe("type.body.md");
   const lineHeight = () => labelStyle().lineHeight;
   const iconSize = () => space(4);
+  const hovered = signal(false);
+  const paint = (over = hovered()) => surfacePaint("pickerItem", { selected: props.selected, disabled: props.disabled, hovered: over });
   return <View role="button" accessibilityLabel={props.accessibilityLabel ?? props.label}
     accessibilityState={{ selected: props.selected, disabled: props.disabled }}
     disabled={props.disabled} onPress={props.onPress} focusVisibleStyle={focusPaint(-2)}
-    hoverStyle={props.disabled ? undefined : { backgroundColor: token("color.action.neutral.surfaceHover") }}
+    onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}
+    hoverStyle={props.disabled ? undefined : { backgroundColor: token("color.action.neutral.surfaceHover"), ...paint(true).style }}
     activeStyle={props.disabled ? undefined : tactileActiveStyle(0.985)}
     style={{ ...fieldInlineRowStyle, position: "relative", minHeight: space(12),
       paddingHorizontal: space(4), paddingVertical: props.description ? space(3) : space(1),
       opacity: props.disabled ? 0.5 : 1, cursor: props.disabled ? undefined : "pointer",
-      userSelect: "none", ...controlPaintTransition() }}>
+      userSelect: "none", ...controlPaintTransition(), ...paint(false).style }}>
     <If when={props.divider}>
       <View style={{ position: "absolute", top: 0, right: 0, left: space(4) + (props.icon ? iconSize() + space(3) : 0),
         height: sizeToken("border.width.default"), backgroundColor: token("color.border.subtle"), pointerEvents: "none" }} />
@@ -124,18 +128,18 @@ export function FieldChoiceRow(props: {
     <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "flex-start", gap: space(3) }}>
       <If when={props.icon}>{icon =>
         <View style={{ height: lineHeight(), flexShrink: 0, justifyContent: "center" }}>
-          <Glyph paths={icon()} size={iconSize()} tone="muted" />
+          <Glyph paths={icon()} size={iconSize()} tone="muted" color={paint().ink} />
         </View>
       }</If>
       <View style={{ flex: 1, minWidth: 0, gap: sizeToken("border.width.default") * 2 }}>
-        <Text style={{ ...labelStyle(), color: token("color.content.primary"), fontWeight: props.selected ? selectedRowFontWeight() : "400" }}>{props.label}</Text>
+        <Text style={{ ...labelStyle(), color: paint().ink ?? token("color.content.primary"), fontWeight: props.selected ? selectedRowFontWeight() : "400" }}>{props.label}</Text>
         <If when={props.description}>{description =>
           <Text style={{ ...textRecipe("type.label.sm", "type.body.md.lineHeight"),
-            color: token("color.content.muted"), fontWeight: "400" }}>{description()}</Text>
+            color: paint().ink ?? token("color.content.muted"), fontWeight: "400" }}>{description()}</Text>
         }</If>
       </View>
       <View style={{ width: iconSize(), height: lineHeight(), alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-        <If when={props.selected}><Glyph paths="check" size={sizeToken("control.icon.sizeSm")} tone="accent" /></If>
+        <If when={props.selected}><Glyph paths="check" size={sizeToken("control.icon.sizeSm")} tone="accent" color={paint().ink} /></If>
       </View>
     </View>
   </View>;

@@ -13,7 +13,7 @@ import { palette, space, textStyle } from "../theme";
 import { PdfDocumentViewer, type PdfCopyBlock, type PdfCopyFactory } from "./PdfDocumentViewer";
 import { FloatingNotice, DropdownMenu, ModalDialog, pushToast } from "./overlays";
 import { Button, IconButton, InlineConfirmBar, InputBox, SegmentedTabs } from "./primitives";
-import { Toolbar } from "./Toolbar";
+import { Toolbar, toolbarTextStyle } from "./Toolbar";
 import { createSceneWidth } from "./workbenchLayout";
 import { desktopWheelLineHeight } from "./motion";
 
@@ -205,7 +205,7 @@ export function PdfReviewWorkspace(props: { path: string; name: string; base64: 
           reviewOpen.set(!reviewOpen());
         }} />}
       trailing={<If when={snapshot().saving || snapshot().dirty}>
-        <Text style={textStyle("caption", { color: palette().textMuted })}>
+        <Text style={toolbarTextStyle("caption", { color: palette().textMuted })}>
           {tr(snapshot().saving ? "common.saving" : "pdfReview.unsaved")}
         </Text>
       </If>} />

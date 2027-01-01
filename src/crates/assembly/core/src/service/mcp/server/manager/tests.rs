@@ -420,3 +420,273 @@ async fn oauth_credentials_follow_the_manager_injected_data_dir() {
         .expect("load credentials after clear")
         .is_none());
 }
+
+#[test]
+fn mcp_manager_crash_loop_fixture_child() {
+    let Some(counter_file) = std::env::var_os("OPENBITFUN_MCP_MANAGER_CRASH_COUNTER_FILE") else {
+        return;
+    };
+    use std::io::{BufRead, Write};
+
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&counter_file)
+    {
+        let _ = writeln!(file, "spawn");
+    }
+
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(msg) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            continue;
+        };
+        let Some(id) = msg.get("id").cloned() else {
+            continue;
+        };
+        let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
+        match method {
+            "initialize" => {
+                let response = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": { "tools": { "listChanged": false } },
+                        "serverInfo": { "name": "crash-loop-fixture", "version": "1.0.0" }
+                    }
+                });
+                let _ = writeln!(stdout, "{response}");
+                let _ = stdout.flush();
+            }
+            "tools/list" => {
+                let response = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "tools": [] }
+                });
+                let _ = writeln!(stdout, "{response}");
+                let _ = stdout.flush();
+                // Simulate a server that crashes right after startup/catalog warmup.
+                break;
+            }
+            _ => {
+                let response = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {}
+                });
+                let _ = writeln!(stdout, "{response}");
+                let _ = stdout.flush();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn crash_looping_server_preserves_backoff_instead_of_respawning_immediately() {
+    use crate::service::mcp::MCPServerStatus;
+
+    let (root, manager, config_service) = persisted_test_manager().await;
+    let counter_file = root.path().join("spawns.log");
+    let mut config = persisted_local_config("crash-loop-server");
+    config.auto_start = true;
+    config.command = Some(
+        std::env::current_exe()
+            .expect("current test exe")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    config.args = vec![
+        "--exact".to_string(),
+        "service::mcp::server::manager::tests::mcp_manager_crash_loop_fixture_child".to_string(),
+        "--nocapture".to_string(),
+    ];
+    config.env.insert(
+        "OPENBITFUN_MCP_MANAGER_CRASH_COUNTER_FILE".to_string(),
+        counter_file.to_string_lossy().into_owned(),
+    );
+    config_service
+        .save_server_config(&config)
+        .await
+        .expect("save config");
+
+    manager.runtime.register(&config).await.expect("register");
+    manager
+        .start_server("crash-loop-server")
+        .await
+        .expect("initial start succeeds before fixture exits");
+
+    // Fixture exits immediately after tools/list; health monitor should detect Closed -> Reconnecting.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if manager.get_server_status("crash-loop-server").await.ok()
+                == Some(MCPServerStatus::Reconnecting)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("exited server should transition to Reconnecting");
+
+    // First reconnect attempt runs and succeeds briefly before crashing again.
+    manager
+        .reconnect_once()
+        .await
+        .expect("first reconnect tick");
+    assert_eq!(
+        manager
+            .runtime
+            .reconnect_attempt_count("crash-loop-server")
+            .await,
+        1,
+        "automated reconnect must NOT immediately clear backoff attempts on brief startup"
+    );
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if manager.get_server_status("crash-loop-server").await.ok()
+                == Some(MCPServerStatus::Reconnecting)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("reconnected server should transition back to Reconnecting after exit");
+
+    // Subsequent immediate reconnect ticks must be throttled by exponential backoff (2s),
+    // instead of spawning new processes on every tick.
+    for _ in 0..5 {
+        manager
+            .reconnect_once()
+            .await
+            .expect("throttled reconnect tick");
+    }
+    let spawns = std::fs::read_to_string(&counter_file)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    assert_eq!(
+        spawns, 2,
+        "expected exactly 1 initial start + 1 backed-off reconnect attempt, got {spawns}"
+    );
+    assert_eq!(
+        manager
+            .runtime
+            .reconnect_attempt_count("crash-loop-server")
+            .await,
+        1
+    );
+
+    manager.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn reconnect_stops_immediately_for_unavailable_command_and_resets_on_manual_start() {
+    let (root, manager, config_service) = persisted_test_manager().await;
+    let mut config = persisted_local_config("missing-binary");
+    config.auto_start = true;
+    config.command = Some(
+        root.path()
+            .join("definitely-missing-mcp-bin")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    config_service
+        .save_server_config(&config)
+        .await
+        .expect("save config");
+
+    manager.initialize_all().await.expect("initialize");
+    assert!(
+        manager
+            .runtime
+            .is_reconnect_exhausted("missing-binary")
+            .await,
+        "non-transient CommandUnavailable startup failure must mark auto-reconnect exhausted"
+    );
+    assert!(
+        !manager.runtime.has_pending_reconnects().await,
+        "exhausted server must not schedule infinite reconnect retries"
+    );
+
+    // Running reconnect ticks must not issue repeated attempts.
+    for _ in 0..5 {
+        manager.reconnect_once().await.expect("reconnect tick");
+    }
+    assert_eq!(
+        manager
+            .runtime
+            .reconnect_attempt_count("missing-binary")
+            .await,
+        0
+    );
+
+    manager.shutdown().await.expect("shutdown");
+    assert!(
+        !manager
+            .reconnect_monitor_started
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "shutdown must stop the background reconnect monitor"
+    );
+}
+
+#[tokio::test]
+async fn reconnect_exhaustion_transitions_reconnecting_server_to_failed_without_looping() {
+    use crate::service::mcp::MCPServerStatus;
+
+    let (root, manager, config_service) = persisted_test_manager().await;
+    let mut config = persisted_local_config("exhausted-server");
+    config.auto_start = true;
+    config.command = Some(
+        root.path()
+            .join("still-missing-mcp-bin")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    config_service
+        .save_server_config(&config)
+        .await
+        .expect("save config");
+
+    manager.runtime.register(&config).await.expect("register");
+    manager
+        .runtime
+        .mark_reconnect_exhausted("exhausted-server")
+        .await;
+    manager.reconnect_once().await.expect("reconnect tick");
+    assert_eq!(
+        manager
+            .runtime
+            .reconnect_attempt_count("exhausted-server")
+            .await,
+        0,
+        "exhausted server must not attempt further reconnects"
+    );
+
+    // Clearing reconnect state (as explicit restart/start does) re-enables recovery.
+    manager.clear_reconnect_state("exhausted-server").await;
+    assert!(
+        !manager
+            .runtime
+            .is_reconnect_exhausted("exhausted-server")
+            .await
+    );
+    assert_eq!(
+        manager.get_server_status("exhausted-server").await.unwrap(),
+        MCPServerStatus::Uninitialized
+    );
+    manager.shutdown().await.expect("shutdown");
+}

@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use openbitfun_core::service::remote_connect::settings_sync::{
     self, ApplyFn, ReplicaEntry, ReplicaProvider, ReplicaState, SettingsReplica, SyncObserver,
-    SyncPhase, SyncStatus, SETTINGS_APPLIED_EVENT, SETTINGS_COLLECTION, SYNC_STATE_EVENT,
+    SyncStatus, SETTINGS_APPLIED_EVENT, SETTINGS_COLLECTION, SYNC_STATE_EVENT,
 };
 use openbitfun_obp::fleet::replica::{replica_path, AccountReplica};
 use serde::Deserialize;
@@ -240,20 +240,7 @@ pub struct AccountSettingsSyncSetRequest {
 }
 
 fn current_status(enabled: bool) -> SyncStatus {
-    settings_sync::status().unwrap_or(SyncStatus {
-        enabled,
-        phase: if enabled {
-            SyncPhase::Offline
-        } else {
-            SyncPhase::Off
-        },
-        pending: 0,
-        last_synced_at_ms: None,
-        peers: 0,
-        peers_online: 0,
-        active: false,
-        groups: Vec::new(),
-    })
+    settings_sync::status().unwrap_or_else(|| SyncStatus::inactive(enabled))
 }
 
 async fn switch_value(state: &AppState) -> bool {

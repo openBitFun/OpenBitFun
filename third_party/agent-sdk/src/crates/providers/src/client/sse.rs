@@ -58,8 +58,10 @@ async fn send_stream_request(
     raw_tool_args: Option<&crate::providers::shared::RawToolArgsIndex>,
     ttft_timeout: Option<Duration>,
 ) -> StreamSendOutcome {
-    let ordered_body =
-        crate::providers::shared::OrderedRequestBody::with_raw_tool_args(request_body, raw_tool_args);
+    let ordered_body = crate::providers::shared::OrderedRequestBody::with_raw_tool_args(
+        request_body,
+        raw_tool_args,
+    );
     match ttft_timeout {
         Some(timeout) => {
             match tokio::time::timeout(timeout, request.json(&ordered_body).send()).await {
@@ -931,6 +933,8 @@ mod tests {
             "partial",
             "late-error",
             "output-limit",
+            "content-filtered",
+            "failed",
             "unknown",
             "panic",
             "unconsumed",
@@ -947,15 +951,18 @@ mod tests {
                     ..Default::default()
                 })],
                 "late-error" => vec![normal_terminal(), Err(anyhow!("fixture stream timeout"))],
-                "output-limit" | "unknown" => vec![Ok(UnifiedResponse {
-                    finish_reason: Some(case.to_string()),
-                    tool_call_completion: Some(if case == "output-limit" {
-                        ToolCallCompletion::OutputLimit
-                    } else {
-                        ToolCallCompletion::Unknown
-                    }),
-                    ..Default::default()
-                })],
+                "output-limit" | "content-filtered" | "failed" | "unknown" => {
+                    vec![Ok(UnifiedResponse {
+                        finish_reason: Some(case.to_string()),
+                        tool_call_completion: Some(match case {
+                            "output-limit" => ToolCallCompletion::OutputLimit,
+                            "content-filtered" => ToolCallCompletion::ContentFiltered,
+                            "failed" => ToolCallCompletion::Failed,
+                            _ => ToolCallCompletion::Unknown,
+                        }),
+                        ..Default::default()
+                    })]
+                }
                 _ => vec![normal_terminal()],
             };
             let mut stream = response_fixture(&scope, chunks, case == "panic").await;

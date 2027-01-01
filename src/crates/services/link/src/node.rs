@@ -584,8 +584,8 @@ impl LinkNode {
 
     /// Binds a virtual UDP socket on the first free port in `[first, last]` (inclusive).
     ///
-    /// Use this with [`crate::MESH_SUNSHINE_PORT_FIRST`]..=[`crate::MESH_SUNSHINE_PORT_LAST`]
-    /// so packets stay within Link's `udp_whitelist`.
+    /// For remote desktop, bind within [`crate::MESH_REMOTE_DESKTOP_PORT_FIRST`]
+    /// through [`crate::MESH_REMOTE_DESKTOP_PORT_LAST`] so Link admits UDP replies.
     pub async fn bind_udp_in_range(
         &self,
         first: u16,

@@ -182,51 +182,6 @@ fn unedited_prefix(
     Ok(true)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::super::tests::fixture;
-    use super::*;
-    use crate::external_session_import::auto_discovery::tests::{candidate, document};
-
-    #[tokio::test]
-    async fn legacy_mode_comparison_preserves_history_and_detects_real_edits() {
-        let (_temp, workspace, _root, _manager) = fixture();
-        for ecosystem in ["codex", "zcode"] {
-            let source = document(candidate(ecosystem, "source-1", &workspace.root_path));
-            let convert = |mode| {
-                convert_document(
-                    "legacy",
-                    &workspace,
-                    &workspace,
-                    mode,
-                    "Old import",
-                    &source,
-                    true,
-                    true,
-                )
-                .unwrap()
-            };
-            let before = convert("primary");
-            let after = convert("Standard");
-            let original = serde_json::to_value(&before).unwrap();
-            assert!(unedited_prefix(&before, &after).unwrap());
-            assert_eq!(serde_json::to_value(&before).unwrap(), original);
-
-            let mut edited = before.clone();
-            edited.turns[0].agent_type = Some("Creative".into());
-            assert!(!unedited_prefix(&edited, &after).unwrap());
-
-            let mut edited = before.clone();
-            edited.turns[0].user_message.content = "Local prompt edit".into();
-            assert!(!unedited_prefix(&edited, &after).unwrap());
-
-            let mut unknown = before;
-            unknown.metadata.custom_metadata = None;
-            assert!(!unedited_prefix(&unknown, &after).unwrap());
-        }
-    }
-}
-
 /// Called only when opening one source, never while discovering/listing it.
 pub(super) async fn validate_native(
     root: &Path,
@@ -341,4 +296,49 @@ pub(crate) async fn has_native_view(root: &Path, id: &str) -> OpenBitFunResult<b
         .await?
         .as_ref()
         .is_some_and(follows_native))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::fixture;
+    use super::*;
+    use crate::external_session_import::auto_discovery::tests::{candidate, document};
+
+    #[tokio::test]
+    async fn legacy_mode_comparison_preserves_history_and_detects_real_edits() {
+        let (_temp, workspace, _root, _manager) = fixture();
+        for ecosystem in ["codex", "zcode"] {
+            let source = document(candidate(ecosystem, "source-1", &workspace.root_path));
+            let convert = |mode| {
+                convert_document(ConvertDocumentParams {
+                    session_id: "legacy",
+                    workspace: &workspace,
+                    project: &workspace,
+                    agent_id: mode,
+                    session_name: "Old import",
+                    document: &source,
+                    include_tool_history: true,
+                    include_thinking: true,
+                })
+                .unwrap()
+            };
+            let before = convert("primary");
+            let after = convert("Standard");
+            let original = serde_json::to_value(&before).unwrap();
+            assert!(unedited_prefix(&before, &after).unwrap());
+            assert_eq!(serde_json::to_value(&before).unwrap(), original);
+
+            let mut edited = before.clone();
+            edited.turns[0].agent_type = Some("Creative".into());
+            assert!(!unedited_prefix(&edited, &after).unwrap());
+
+            let mut edited = before.clone();
+            edited.turns[0].user_message.content = "Local prompt edit".into();
+            assert!(!unedited_prefix(&edited, &after).unwrap());
+
+            let mut unknown = before;
+            unknown.metadata.custom_metadata = None;
+            assert!(!unedited_prefix(&unknown, &after).unwrap());
+        }
+    }
 }

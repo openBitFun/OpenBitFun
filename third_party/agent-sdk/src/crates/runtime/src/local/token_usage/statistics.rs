@@ -61,6 +61,8 @@ pub enum UsageAttributionStatus {
 /// Stable aggregation identity plus display metadata for one usage dimension.
 #[derive(Debug, Clone)]
 pub struct UsageDimensionAttribution {
+    /// Display context for unresolved endpoints. Does not affect grouping.
+    pub model_name: Option<String>,
     pub key: String,
     pub name: String,
     pub provider_name: Option<String>,
@@ -71,6 +73,8 @@ pub struct UsageDimensionAttribution {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageStatisticsEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
     pub key: String,
     pub name: String,
     pub provider_name: Option<String>,
@@ -93,6 +97,7 @@ pub struct UsageStatisticsEntry {
 impl UsageStatisticsEntry {
     fn new(attribution: UsageDimensionAttribution) -> Self {
         Self {
+            model_name: attribution.model_name,
             key: attribution.key,
             name: attribution.name,
             provider_name: attribution.provider_name,
@@ -251,6 +256,7 @@ where
             .as_ref()
             .and_then(|request| request.channel.as_ref())
             .map(|channel| UsageDimensionAttribution {
+                model_name: None,
                 key: format!(
                     "channel:{}:{}",
                     channel.model_config_id, channel.binding_fingerprint
@@ -260,6 +266,7 @@ where
                 attribution_status: UsageAttributionStatus::Resolved,
             })
             .unwrap_or_else(|| UsageDimensionAttribution {
+                model_name: None,
                 key: "legacy_unknown_channel".into(),
                 name: record.effective_model_name.clone(),
                 provider_name: None,
@@ -636,6 +643,7 @@ mod tests {
         provider_name: Option<String>,
     ) -> UsageDimensionAttribution {
         UsageDimensionAttribution {
+            model_name: None,
             key: key.into(),
             name: name.into(),
             provider_name,

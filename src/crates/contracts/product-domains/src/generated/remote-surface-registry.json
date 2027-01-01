@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "fnv1a64:23a5104eeefd8b3e",
+  "digest": "fnv1a64:d7aa57340dc49d12",
   "capabilities": {
     "ids": [
       "model_routing_v1",
@@ -21,6 +21,7 @@
       "control_conversation_reset_v1",
       "targeted_session_rollback",
       "token_usage_statistics",
+      "editor_ai_usage_v1",
       "model_channel_routing_v1",
       "responses_websocket_v1",
       "miniapp_agent_context_files_v1",
@@ -56,6 +57,8 @@
       "session_trajectory_v1",
       "session_reference_browse_v1",
       "acp_client_host_v1",
+      "fleet_acp_v1",
+      "ssh_acp_delegation_v1",
       "user_question_response",
       "user_question_interaction_v1",
       "ssh_none_auth_v1",
@@ -88,6 +91,7 @@
       "control_conversation_reset_v1",
       "targeted_session_rollback",
       "token_usage_statistics",
+      "editor_ai_usage_v1",
       "model_channel_routing_v1",
       "responses_websocket_v1",
       "miniapp_agent_context_files_v1",
@@ -123,6 +127,8 @@
       "session_trajectory_v1",
       "session_reference_browse_v1",
       "acp_client_host_v1",
+      "fleet_acp_v1",
+      "ssh_acp_delegation_v1",
       "user_question_response",
       "user_question_interaction_v1",
       "ssh_none_auth_v1",
@@ -154,6 +160,7 @@
       "btw_model_defaults_v1",
       "targeted_session_rollback",
       "token_usage_statistics",
+      "editor_ai_usage_v1",
       "model_channel_routing_v1",
       "responses_websocket_v1",
       "product_control_v1",
@@ -169,6 +176,8 @@
       "session_trajectory_v1",
       "session_reference_browse_v1",
       "acp_client_host_v1",
+      "fleet_acp_v1",
+      "ssh_acp_delegation_v1",
       "chat_mcp_catalog_v1",
       "workspace_icon_v1",
       "workspace_id_references_v1",
@@ -886,6 +895,17 @@
       }
     },
     {
+      "id": "build_search_tree",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
       "id": "cancel_acp_dialog_turn",
       "surface": "tauri_command",
       "remoteWorkspace": "LegacyUnaudited",
@@ -1424,7 +1444,7 @@
     {
       "id": "create_acp_flow_session",
       "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
+      "remoteWorkspace": "RemoteRouted",
       "peer": {
         "kind": "proxied"
       },
@@ -2396,6 +2416,18 @@
       }
     },
     {
+      "id": "fleet_acp",
+      "surface": "host_invoke_only",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "operator_only"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
       "id": "fleet_apply_update",
       "surface": "host_invoke_only",
       "remoteWorkspace": "WorkspaceAgnostic",
@@ -2812,7 +2844,18 @@
     {
       "id": "get_acp_clients",
       "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "get_acp_delegation_models",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
       "peer": {
         "kind": "proxied"
       },
@@ -2823,7 +2866,7 @@
     {
       "id": "get_acp_session_commands",
       "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
+      "remoteWorkspace": "RemoteRouted",
       "peer": {
         "kind": "proxied"
       },
@@ -2834,7 +2877,7 @@
     {
       "id": "get_acp_session_options",
       "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
+      "remoteWorkspace": "RemoteRouted",
       "peer": {
         "kind": "proxied"
       },
@@ -3076,6 +3119,17 @@
       }
     },
     {
+      "id": "get_directory_chains",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
       "id": "get_directory_children",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
@@ -3090,6 +3144,17 @@
       "id": "get_directory_children_paginated",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "get_document_outline",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
         "kind": "proxied"
       },
@@ -4121,6 +4186,17 @@
       }
     },
     {
+      "id": "git_commit_and_push",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
       "id": "git_create_branch",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
@@ -4155,6 +4231,17 @@
     },
     {
       "id": "git_get_branches",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "git_get_change_overview",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
       "peer": {
@@ -4264,6 +4351,17 @@
       }
     },
     {
+      "id": "git_get_stash_files",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
       "id": "git_get_status",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
@@ -4287,6 +4385,17 @@
     },
     {
       "id": "git_is_repository",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "git_list_stashes",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
       "peer": {
@@ -4375,6 +4484,50 @@
     },
     {
       "id": "git_resolve_revision",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "git_stage_lines",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "git_stash_apply",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "git_stash_drop",
+      "surface": "tauri_command",
+      "remoteWorkspace": "RemoteRouted",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "git_stash_push",
       "surface": "tauri_command",
       "remoteWorkspace": "RemoteRouted",
       "peer": {
@@ -4712,7 +4865,7 @@
     {
       "id": "install_acp_client_cli",
       "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
+      "remoteWorkspace": "RemoteRouted",
       "peer": {
         "kind": "proxied"
       },
@@ -6083,7 +6236,7 @@
     {
       "id": "probe_acp_client_requirements",
       "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
+      "remoteWorkspace": "RemoteRouted",
       "peer": {
         "kind": "proxied"
       },
@@ -6573,18 +6726,6 @@
       }
     },
     {
-      "id": "remote_desktop_local_prepare_paste",
-      "surface": "retired",
-      "remoteWorkspace": "RemoteUnsupported",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "Command removed"
-      }
-    },
-    {
       "id": "remote_desktop_local_setup",
       "surface": "tauri_command",
       "remoteWorkspace": "WorkspaceAgnostic",
@@ -6594,18 +6735,6 @@
       "cliPeer": {
         "kind": "unsupported",
         "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
-      }
-    },
-    {
-      "id": "remote_desktop_local_transfer",
-      "surface": "retired",
-      "remoteWorkspace": "RemoteUnsupported",
-      "peer": {
-        "kind": "proxied"
-      },
-      "cliPeer": {
-        "kind": "unsupported",
-        "reason": "Command removed"
       }
     },
     {
@@ -7683,6 +7812,17 @@
       }
     },
     {
+      "id": "set_acp_client_default_model",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
       "id": "set_acp_client_permission_mode",
       "surface": "tauri_command",
       "remoteWorkspace": "WorkspaceAgnostic",
@@ -7707,7 +7847,7 @@
     {
       "id": "set_acp_session_model",
       "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
+      "remoteWorkspace": "RemoteRouted",
       "peer": {
         "kind": "proxied"
       },
@@ -8439,7 +8579,7 @@
     {
       "id": "start_acp_dialog_turn",
       "surface": "tauri_command",
-      "remoteWorkspace": "LegacyUnaudited",
+      "remoteWorkspace": "RemoteRouted",
       "peer": {
         "kind": "proxied"
       },
@@ -9016,6 +9156,29 @@
     },
     {
       "id": "test_image_generation_service",
+      "surface": "tauri_command",
+      "remoteWorkspace": "WorkspaceAgnostic",
+      "peer": {
+        "kind": "proxied"
+      },
+      "cliPeer": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "theme_media_local",
+      "surface": "tauri_command",
+      "remoteWorkspace": "LocalOnly",
+      "peer": {
+        "kind": "controller_local"
+      },
+      "cliPeer": {
+        "kind": "unsupported",
+        "reason": "the controller keeps this command; peer hosts refuse it before dispatch"
+      }
+    },
+    {
+      "id": "theme_media_transfer",
       "surface": "tauri_command",
       "remoteWorkspace": "WorkspaceAgnostic",
       "peer": {
@@ -9859,6 +10022,12 @@
       }
     },
     {
+      "id": "build_search_tree",
+      "route": {
+        "kind": "by_target"
+      }
+    },
+    {
       "id": "cancel_acp_dialog_turn",
       "route": {
         "kind": "by_owner",
@@ -10666,7 +10835,17 @@
     {
       "id": "get_acp_clients",
       "route": {
-        "kind": "by_target"
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "get_acp_delegation_models",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
       }
     },
     {
@@ -10822,6 +11001,14 @@
       }
     },
     {
+      "id": "get_directory_chains",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
       "id": "get_directory_children",
       "route": {
         "kind": "by_owner",
@@ -10835,6 +11022,12 @@
         "kind": "by_owner",
         "entity": "workspace",
         "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "get_document_outline",
+      "route": {
+        "kind": "by_target"
       }
     },
     {
@@ -11474,6 +11667,14 @@
       }
     },
     {
+      "id": "git_commit_and_push",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
       "id": "git_create_branch",
       "route": {
         "kind": "by_owner",
@@ -11499,6 +11700,14 @@
     },
     {
       "id": "git_get_branches",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "git_get_change_overview",
       "route": {
         "kind": "by_owner",
         "entity": "workspace",
@@ -11578,6 +11787,14 @@
       }
     },
     {
+      "id": "git_get_stash_files",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
       "id": "git_get_status",
       "route": {
         "kind": "by_owner",
@@ -11595,6 +11812,14 @@
     },
     {
       "id": "git_is_repository",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "git_list_stashes",
       "route": {
         "kind": "by_owner",
         "entity": "workspace",
@@ -11659,6 +11884,38 @@
     },
     {
       "id": "git_resolve_revision",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "git_stage_lines",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "git_stash_apply",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "git_stash_drop",
+      "route": {
+        "kind": "by_owner",
+        "entity": "workspace",
+        "path": "request.workspaceId"
+      }
+    },
+    {
+      "id": "git_stash_push",
       "route": {
         "kind": "by_owner",
         "entity": "workspace",
@@ -13526,6 +13783,12 @@
       }
     },
     {
+      "id": "set_acp_client_default_model",
+      "route": {
+        "kind": "by_target"
+      }
+    },
+    {
       "id": "set_acp_client_permission_mode",
       "route": {
         "kind": "by_target"
@@ -14285,6 +14548,18 @@
     },
     {
       "id": "test_image_generation_service",
+      "route": {
+        "kind": "by_target"
+      }
+    },
+    {
+      "id": "theme_media_local",
+      "route": {
+        "kind": "entry_local"
+      }
+    },
+    {
+      "id": "theme_media_transfer",
       "route": {
         "kind": "by_target"
       }

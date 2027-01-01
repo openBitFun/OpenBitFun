@@ -35,35 +35,37 @@ fn configured(id: &str, name: &str, provider: &str, caps: Vec<ModelCapability>) 
 
 #[test]
 fn a_device_publishes_its_enabled_chat_models_without_relay_entries_or_secrets() {
-    let mut ai = ConfigAIConfig::default();
-    ai.models = vec![
-        configured(
-            "m-chat",
-            "GPT",
-            "openai",
-            vec![
-                ModelCapability::TextChat,
-                ModelCapability::ImageUnderstanding,
-            ],
-        ),
-        configured(
-            "m-embed",
-            "Embed",
-            "openai",
-            vec![ModelCapability::Embedding],
-        ),
-        configured(
-            "fleet:desk-2/x",
-            "Remote",
-            FLEET_RELAY_PROVIDER,
-            vec![ModelCapability::TextChat],
-        ),
-        AIModelConfig {
-            enabled: false,
-            ..configured("m-off", "Off", "anthropic", vec![ModelCapability::TextChat])
-        },
-        configured("m-fast", "", "anthropic", vec![ModelCapability::TextChat]),
-    ];
+    let mut ai = ConfigAIConfig {
+        models: vec![
+            configured(
+                "m-chat",
+                "GPT",
+                "openai",
+                vec![
+                    ModelCapability::TextChat,
+                    ModelCapability::ImageUnderstanding,
+                ],
+            ),
+            configured(
+                "m-embed",
+                "Embed",
+                "openai",
+                vec![ModelCapability::Embedding],
+            ),
+            configured(
+                "fleet:desk-2/x",
+                "Remote",
+                FLEET_RELAY_PROVIDER,
+                vec![ModelCapability::TextChat],
+            ),
+            AIModelConfig {
+                enabled: false,
+                ..configured("m-off", "Off", "anthropic", vec![ModelCapability::TextChat])
+            },
+            configured("m-fast", "", "anthropic", vec![ModelCapability::TextChat]),
+        ],
+        ..ConfigAIConfig::default()
+    };
     ai.default_models.primary = Some("m-fast".into());
     let catalog = catalog_of(&ai);
     let ids: Vec<&str> = catalog.iter().map(|m| m.model_id.as_str()).collect();
@@ -92,23 +94,25 @@ fn a_device_publishes_its_enabled_chat_models_without_relay_entries_or_secrets()
 
 #[test]
 fn a_model_an_image_service_generates_with_is_not_published_as_a_chat_model() {
-    let mut ai = ConfigAIConfig::default();
-    ai.models = vec![
-        AIModelConfig {
-            model_name: "gemini-nano-banana-2.1".into(),
-            base_url: "https://generativelanguage.googleapis.com".into(),
-            ..configured(
-                "m-image",
-                "Gemini",
-                "gemini",
-                vec![ModelCapability::TextChat],
-            )
-        },
-        AIModelConfig {
-            model_name: "gpt-5".into(),
-            ..configured("m-chat", "GPT", "openai", vec![ModelCapability::TextChat])
-        },
-    ];
+    let mut ai = ConfigAIConfig {
+        models: vec![
+            AIModelConfig {
+                model_name: "gemini-nano-banana-2.1".into(),
+                base_url: "https://generativelanguage.googleapis.com".into(),
+                ..configured(
+                    "m-image",
+                    "Gemini",
+                    "gemini",
+                    vec![ModelCapability::TextChat],
+                )
+            },
+            AIModelConfig {
+                model_name: "gpt-5".into(),
+                ..configured("m-chat", "GPT", "openai", vec![ModelCapability::TextChat])
+            },
+        ],
+        ..ConfigAIConfig::default()
+    };
     assert_eq!(catalog_of(&ai).len(), 2);
     let media: crate::service::config::types::MediaConfig =
         serde_json::from_value(serde_json::json!({

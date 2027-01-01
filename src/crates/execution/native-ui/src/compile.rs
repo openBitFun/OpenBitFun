@@ -123,13 +123,15 @@ fn strip_types(source: &str) -> Result<String, CompileError> {
         .build(&program)
         .semantic
         .into_scoping();
-    let mut options = TransformOptions::default();
-    options.jsx = JsxOptions {
-        jsx_plugin: false,
-        display_name_plugin: false,
-        jsx_self_plugin: false,
-        jsx_source_plugin: false,
-        ..JsxOptions::default()
+    let mut options = TransformOptions {
+        jsx: JsxOptions {
+            jsx_plugin: false,
+            display_name_plugin: false,
+            jsx_self_plugin: false,
+            jsx_source_plugin: false,
+            ..JsxOptions::default()
+        },
+        ..TransformOptions::default()
     };
     // Keep every value import: JSX references the components by name.
     options.typescript.only_remove_type_imports = true;

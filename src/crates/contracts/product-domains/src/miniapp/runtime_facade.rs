@@ -47,6 +47,17 @@ pub struct MiniAppRuntimeFacade<'a> {
     storage: &'a dyn MiniAppStoragePort,
 }
 
+/// Arguments of [`MiniAppRuntimeFacade::install_strict_package`].
+struct InstallStrictPackageParams {
+    id: String,
+    package_meta: MarketPackageMeta,
+    source: MiniAppSource,
+    origin_kind: MiniAppCustomizationOriginKind,
+    market_origin: Option<InstalledMarketOrigin>,
+    compiled_html: String,
+    now: i64,
+}
+
 impl<'a> MiniAppRuntimeFacade<'a> {
     pub fn new(storage: &'a dyn MiniAppStoragePort) -> Self {
         Self { storage }
@@ -123,15 +134,15 @@ impl<'a> MiniAppRuntimeFacade<'a> {
         compiled_html: String,
         now: i64,
     ) -> MiniAppPortResult<MiniApp> {
-        self.install_strict_package(
+        self.install_strict_package(InstallStrictPackageParams {
             id,
             package_meta,
             source,
-            MiniAppCustomizationOriginKind::Market,
-            Some(origin),
+            origin_kind: MiniAppCustomizationOriginKind::Market,
+            market_origin: Some(origin),
             compiled_html,
             now,
-        )
+        })
         .await
     }
 
@@ -143,15 +154,15 @@ impl<'a> MiniAppRuntimeFacade<'a> {
         compiled_html: String,
         now: i64,
     ) -> MiniAppPortResult<MiniApp> {
-        self.install_strict_package(
+        self.install_strict_package(InstallStrictPackageParams {
             id,
             package_meta,
             source,
-            MiniAppCustomizationOriginKind::Imported,
-            None,
+            origin_kind: MiniAppCustomizationOriginKind::Imported,
+            market_origin: None,
             compiled_html,
             now,
-        )
+        })
         .await
     }
 
@@ -235,14 +246,17 @@ impl<'a> MiniAppRuntimeFacade<'a> {
 
     async fn install_strict_package(
         &self,
-        id: String,
-        package_meta: MarketPackageMeta,
-        source: MiniAppSource,
-        origin_kind: MiniAppCustomizationOriginKind,
-        market_origin: Option<InstalledMarketOrigin>,
-        compiled_html: String,
-        now: i64,
+        params: InstallStrictPackageParams,
     ) -> MiniAppPortResult<MiniApp> {
+        let InstallStrictPackageParams {
+            id,
+            package_meta,
+            source,
+            origin_kind,
+            market_origin,
+            compiled_html,
+            now,
+        } = params;
         let MarketPackageMeta {
             chrome,
             name,

@@ -493,7 +493,7 @@ pub fn transcript_text(status: &Value, max: usize) -> String {
             _ => continue,
         };
         if out.len() + line.len() + 1 > max {
-            out.push_str("…");
+            out.push('…');
             break;
         }
         out.push_str(&line);

@@ -3,6 +3,7 @@ pub mod agent_identity_migration;
 pub mod btw;
 pub mod channel_routing;
 pub mod conversion;
+pub mod custom_theme;
 pub mod model_pool;
 pub mod normalization;
 pub mod project_defaults;

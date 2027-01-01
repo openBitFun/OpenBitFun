@@ -29,6 +29,8 @@ import {
 
 export const EVENTS_DROPPED_EVENT = "backend://events-dropped";
 export const OBP_PROTOCOL_VERSION = 1;
+export const SESSION_REQUIRED = "This page has no session with the backend. Open it again from OpenBitFun (Devices) or pair this device.";
+export const PAIRING_REVOKED = "This device's pairing was revoked on the desktop. Pair it again to reconnect.";
 
 /** The part of the WebSocket API this connection uses (browsers, NSH, test fakes). */
 export interface ObpSocket {
@@ -130,6 +132,7 @@ export function createWebSocketConnection(options: WebSocketConnectionOptions): 
   const subscribers = new Set<(events: readonly BackendEvent[]) => void>();
 
   let socket: ObpSocket | null = null;
+  let attempt = 0;
   let open = false;
   let closedByUser = false;
   let nextId = 1;
@@ -344,12 +347,14 @@ export function createWebSocketConnection(options: WebSocketConnectionOptions): 
     }
   }
 
-  async function explainRefusal(): Promise<void> {
+  async function explainRefusal(refusedAttempt: number): Promise<void> {
     if (!options.probeSession) return;
     try {
       const session = await options.probeSession();
-      if (session && session.authorized === false && !open) {
-        error.set("This page has no session with the backend. Open it again from OpenBitFun (Devices) or pair this device.");
+      // A retry may already have connected and closed with a different cause.
+      if (closedByUser || refusedAttempt !== attempt) return;
+      if (session?.authorized === false) {
+        error.set(SESSION_REQUIRED);
         state.set("failed");
       }
     } catch {
@@ -369,6 +374,7 @@ export function createWebSocketConnection(options: WebSocketConnectionOptions): 
 
   function connect(): void {
     if (closedByUser || fatal !== null) return;
+    const currentAttempt = ++attempt;
     let next: ObpSocket;
     try {
       next = createSocket(options.url);
@@ -421,13 +427,13 @@ export function createWebSocketConnection(options: WebSocketConnectionOptions): 
         return;
       }
       if (event?.code === 4003) {
-        error.set("This device's pairing was revoked on the desktop. Pair it again to reconnect.");
+        error.set(PAIRING_REVOKED);
         state.set("failed");
         return;
       }
       if (!error() || wasOpen) error.set(`The backend connection ${reason}`);
       if (state() !== "failed") state.set("reconnecting");
-      if (!helloSent) void explainRefusal();
+      if (!helloSent) void explainRefusal(currentAttempt);
       console.warn(`Backend socket closed: ${reason}`);
       scheduleReconnect();
     };

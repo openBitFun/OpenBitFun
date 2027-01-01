@@ -5,6 +5,7 @@ use crate::agentic::coordination::{
 use crate::agentic::tools::framework::{
     PermissionIntent, Tool, ToolRenderOptions, ToolResult, ToolUseContext, ValidationResult,
 };
+use crate::agentic::WaitForBackgroundSubagentOutcomesWithSelectionParams;
 use crate::util::errors::{OpenBitFunError, OpenBitFunResult};
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -297,14 +298,16 @@ impl Tool for AgentWaitTool {
         }
         let result = coordinator
             .wait_for_background_subagent_outcomes_with_selection(
-                session_id,
-                &request.bg_task_ids,
-                request.select_all,
-                BackgroundSubagentWaitMode::All,
-                Duration::from_secs(request.timeout_seconds),
-                dialog_turn_id,
-                context.cancellation_token(),
-                context.round_injection_preemption_token(),
+                WaitForBackgroundSubagentOutcomesWithSelectionParams {
+                    parent_session_id: session_id,
+                    bg_task_ids: &request.bg_task_ids,
+                    select_all_when_empty: request.select_all,
+                    wait_mode: BackgroundSubagentWaitMode::All,
+                    timeout: Duration::from_secs(request.timeout_seconds),
+                    delivered_parent_dialog_turn_id: dialog_turn_id,
+                    cancellation_token: context.cancellation_token(),
+                    round_injection_preemption_token: context.round_injection_preemption_token(),
+                },
             )
             .await?;
         let assistant_text = Self::assistant_result(&result, &request.invalid_bg_task_inputs);

@@ -290,7 +290,7 @@ mod tests {
         async fn call(&self, command: &str, args: Value) -> Result<Value, MeshCallError> {
             if self
                 .transport_failures
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                     left.checked_sub(1)
                 })
                 .is_ok()

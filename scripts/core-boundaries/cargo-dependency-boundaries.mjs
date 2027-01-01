@@ -61,8 +61,6 @@ const EMBEDDED_SDK_NAMES = new Set(Array.from(EMBEDDED_SDK_PACKAGES.values(), (p
 
 const VENDORED_EXTERNAL_PACKAGES = new Map([
   ...EMBEDDED_SDK_PACKAGES,
-  // NSH desktop's temporary RSA compatibility patch. See OPENBITFUN-PATCH.md.
-  ['third_party/quickjs-jit-stdlib/Cargo.toml', { name: 'quickjs-jit-stdlib', version: '0.15.3' }],
   ['third_party/screenshots/Cargo.toml', { name: 'screenshots', version: '0.8.10' }],
   // OpenBitFun Link: the modified EasyTier v2.7.2 library crates (LGPL-3.0;
   // see third_party/easytier/OPENBITFUN-PATCH.md) and their protobuf codegen tool.
@@ -626,6 +624,7 @@ const THIRD_PARTY_CAPABILITY_PROFILES = new Map([
         useDefaultFeatures: false,
         ownerFeatureCapabilities: new Map([
           ['pet-packages', ['gif', 'jpeg', 'png', 'webp']],
+          ['skin-icons', ['ico', 'png']],
           ['workspace-icons', ['jpeg', 'png', 'webp']],
         ]),
       })],
@@ -959,7 +958,7 @@ const RESOLVED_THIRD_PARTY_CAPABILITY_POLICIES = new Map([
     ignoredVersionPrefixes: ['0.24.'],
     // macOS clipboard support currently adds TIFF through arboard. The other
     // formats are the codecs selected by reviewed OpenBitFun owners.
-    allowedFeatures: new Set(['bmp', 'gif', 'jpeg', 'png', 'tiff', 'webp']),
+    allowedFeatures: new Set(['bmp', 'gif', 'ico', 'jpeg', 'png', 'tiff', 'webp']),
   }],
 ]);
 

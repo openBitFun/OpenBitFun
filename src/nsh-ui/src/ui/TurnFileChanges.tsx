@@ -22,6 +22,7 @@ import {
   tactileActiveStyle,
   desktopWheelLineHeight,
 } from "./motion";
+import { skinSurfaceStyle } from "./skinStyle";
 import {
   compactLayout,
   concentricRadius,
@@ -129,6 +130,7 @@ export function TurnFileChangesCard(props: {
         borderColor: palette().borderSubtle,
         backgroundColor: palette().surfaceSubtle,
         overflow: "hidden",
+        ...skinSurfaceStyle("card", { quiet: true }),
       }}
     >
       <SmoothDisclosure
@@ -257,6 +259,7 @@ export function TurnFileChangesCard(props: {
               cursor: "pointer",
               userSelect: "none",
               ...pressTransition(MOTION_DURATION.fast),
+              ...skinSurfaceStyle("button", { quiet: true }),
             }}
             activeStyle={tactileActiveStyle(0.99)}
             focusVisibleStyle={focusRingStyle()}
@@ -304,6 +307,7 @@ export function TurnFileChangesCard(props: {
               cursor: "pointer",
               userSelect: "none",
               ...pressTransition(MOTION_DURATION.fast),
+              ...skinSurfaceStyle("button", { quiet: true }),
             }}
             hoverStyle={{
               backgroundColor: palette().panelHover,
@@ -459,6 +463,7 @@ export function TurnChangesDiffModal(props: {
                       cursor: "pointer",
                       userSelect: "none",
                       ...pressTransition(MOTION_DURATION.fast),
+                      ...skinSurfaceStyle("button", { quiet: true }),
                     }}
                     hoverStyle={{ backgroundColor: active() ? palette().accentSoft : palette().panelHover }}
                   >
@@ -471,6 +476,7 @@ export function TurnChangesDiffModal(props: {
             </List>
 
             <View
+              testID="turn-changes-diff-frame"
               style={{
                 flex: 1,
                 minHeight: 0,
@@ -479,6 +485,7 @@ export function TurnChangesDiffModal(props: {
                 borderColor: palette().borderSubtle,
                 backgroundColor: palette().panelRaised,
                 overflow: "hidden",
+                ...skinSurfaceStyle("card", { quiet: true }),
               }}
             >
               <If when={loading()}>

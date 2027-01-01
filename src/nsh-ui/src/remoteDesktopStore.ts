@@ -1,12 +1,9 @@
 // Display state for RustDesk Remote Desktop over OpenBitFun Link.
 //
-// Desktop controllers launch the native `openbitfun-rd` Flutter Desktop Client
-// window directly over a Link TCP tunnel (`nativeWindow: true`, zero WebView,
-// zero custom desktop toolbar or JS rendering). If the native client is not
-// staged locally, desktop falls back to the host's in-process Web Viewer.
-// Mobile controllers connect over a Link TCP tunnel to the host's in-process
-// RustDesk Web Viewer (virtual mouse/keyboard, FileManager drawer, and mobile
-// clipboard relay). The backend owns session authority, permissions, and unlock.
+// Desktop controllers launch the native RustDesk client over KCP through a
+// Link UDP tunnel. Phones and desktops without the native client connect to
+// the host's RustDesk Web Viewer through a Link TCP tunnel. The backend owns
+// session authority, permissions, and lock state.
 
 import { cleanup, Clipboard, computed, effect, lifecycle, platform, signal, untracked } from "nsh";
 import {
@@ -18,11 +15,11 @@ import { controllerAccount } from "./controller/controllerStore";
 import { EVENTS_DROPPED_EVENT, type FleetEventsDropped } from "./fleetTypes";
 import { currentLocale, localizeHostError, tr } from "./i18n";
 import { resolvedScheme } from "./theme";
-import { pushToast } from "./ui/overlays";
+import { dismissToast, pushToast } from "./ui/overlays";
 
 export type RemoteDesktopCodec = "h264" | "hevc" | "vp9" | "vp8" | "av1" | "jpeg";
 export type RemoteDesktopCodecChoice = "auto" | RemoteDesktopCodec;
-export type RemoteDesktopTransportMode = "sunshine_moonlight" | "glass_link" | "rustdesk_link";
+export type RemoteDesktopTransportMode = "rustdesk_link";
 export type RemoteDesktopRouteTier =
   | "direct_lan"
   | "direct_wan"
@@ -33,7 +30,7 @@ export type RemoteDesktopRouteTier =
 export type RemoteDesktopResolution = "auto" | "720p" | "1080p" | "1440p" | "4k";
 export type RemoteDesktopFps = 0 | 15 | 30 | 60 | 120;
 export type RemoteDesktopBitrateKbps = 0 | 2000 | 4000 | 8000 | 15000 | 30000;
-export type RemoteDesktopTouchMode = "pointAndDrag" | "mouseRelative" | "touch" | "localCursor" | "tablet";
+export type RemoteDesktopTouchMode = "pointAndDrag" | "mouseRelative" | "tablet";
 export type RemoteDesktopShortcutId =
   | "ctrl_alt_del"
   | "win"
@@ -91,7 +88,7 @@ export interface RemoteDesktopHostSessionInfo {
   sessionId: string;
   controllerName: string;
   controllerDeviceId?: string | null;
-  viewOnly?: boolean | null;
+  viewOnly: boolean;
   startedAtMs: number;
   displayName: string;
   transportMode: RemoteDesktopTransportMode;
@@ -101,7 +98,6 @@ export interface RemoteDesktopHostSessionInfo {
 
 export interface RemoteDesktopUnlockStatus {
   enabled: boolean;
-  hasPassword: boolean;
   supported: boolean;
   helperReady: boolean;
   /** The installed Windows service still works, but is older than this app. */
@@ -117,7 +113,6 @@ interface HostCapabilities {
   supportsRustdeskLink?: boolean;
   supportsFileTransfer?: boolean;
   supportsLockAndDisconnect?: boolean;
-  allowUnlockDevice?: boolean;
   screenLocked?: boolean;
   codecs?: RemoteDesktopCodec[];
 }
@@ -127,7 +122,6 @@ interface RemoteOpenResponse {
   transportMode: RemoteDesktopTransportMode;
   hostViewerPort?: number | null;
   hostViewerPath?: string | null;
-  unlockedAutomatically?: boolean;
   routeTier: RemoteDesktopRouteTier;
   codec: RemoteDesktopCodec;
   chroma444: boolean;
@@ -147,11 +141,8 @@ interface LocalViewerOpenResponse {
   chroma444: boolean;
   activeDisplay?: RemoteDesktopDisplayInfo | null;
   displays?: RemoteDesktopDisplayInfo[];
-  unlockedAutomatically?: boolean;
   /** The host was at its lock screen when the session opened. */
   screenLocked?: boolean;
-  allowUnlockDevice?: boolean;
-  clipboardChannelConnected?: boolean;
   supportsFileTransfer?: boolean;
   supportsLockAndDisconnect?: boolean;
 }
@@ -218,14 +209,11 @@ export const remoteDesktopAudio = signal(true);
 export const remoteDesktopReconnecting = signal(false);
 export const remoteDesktopPlatform = signal("");
 export const remoteDesktopRouteTier = signal<RemoteDesktopRouteTier>("unknown");
-export const remoteDesktopTransportMode = signal<RemoteDesktopTransportMode>("rustdesk_link");
 export const remoteDesktopCodec = signal<RemoteDesktopCodec>("hevc");
 export const remoteDesktopPreferredCodec = signal<RemoteDesktopCodecChoice>("auto");
 export const remoteDesktopAvailableCodecs = signal<RemoteDesktopCodec[]>(["hevc", "h264", "vp9", "vp8", "av1", "jpeg"]);
 export const remoteDesktopStats = signal<RemoteDesktopStats | null>(null);
-export const remoteDesktopHostAllowUnlock = signal(false);
 export const remoteDesktopHostScreenLocked = signal(false);
-export const remoteDesktopUnlocking = signal(false);
 export const remoteDesktopLocking = signal(false);
 const lockSupported = signal(false);
 const filesSupported = signal(false);
@@ -292,6 +280,92 @@ let desktopOpeningDeviceId: string | null = null;
 let pendingClosePromise: Promise<void> | null = null;
 let unlockSource: ReturnType<typeof backendConnection> | null = null;
 let unlockRead = 0;
+
+const REMOTE_DESKTOP_LAUNCH_TOAST_GROUP = "remote-desktop-launch";
+const DESKTOP_LAUNCH_TOAST_DELAY_MS = 150;
+const NATIVE_VIEWER_LAUNCH_TOAST_HOLD_MS = 3000;
+let launchToastSeq = 0;
+let launchToastId: string | null = null;
+let launchToastShowTimer: ReturnType<typeof setTimeout> | null = null;
+let launchToastHideTimer: ReturnType<typeof setTimeout> | null = null;
+
+function formatConnectingNotice(deviceName: string): string {
+  const clean = deviceName.trim();
+  return clean
+    ? tr("remoteDesktop.connectingToast", { device: clean })
+    : tr("remoteDesktop.connectingToastGeneric");
+}
+
+function clearLaunchToastTimers(): void {
+  if (launchToastShowTimer !== null) {
+    clearTimeout(launchToastShowTimer);
+    launchToastShowTimer = null;
+  }
+  if (launchToastHideTimer !== null) {
+    clearTimeout(launchToastHideTimer);
+    launchToastHideTimer = null;
+  }
+}
+
+function clearLaunchToast(seq?: number): void {
+  if (seq !== undefined && seq !== launchToastSeq) return;
+  clearLaunchToastTimers();
+  const id = launchToastId;
+  launchToastId = null;
+  if (id) dismissToast(id);
+}
+
+function showLaunchToastNow(seq: number, deviceName: string): void {
+  if (seq !== openSeq) return;
+  clearLaunchToastTimers();
+  if (launchToastSeq === seq && launchToastId !== null) return;
+  if (launchToastId !== null) {
+    const prev = launchToastId;
+    launchToastId = null;
+    dismissToast(prev);
+  }
+  launchToastSeq = seq;
+  let toastId = "";
+  toastId = pushToast({
+    message: formatConnectingNotice(deviceName),
+    tone: "info",
+    icon: "monitor",
+    persistent: true,
+    group: REMOTE_DESKTOP_LAUNCH_TOAST_GROUP,
+    testID: "remote-desktop-connecting-toast",
+    onDismiss: () => {
+      if (launchToastId === toastId) {
+        launchToastId = null;
+        clearLaunchToastTimers();
+      }
+    },
+  });
+  launchToastId = toastId || null;
+}
+
+function scheduleLaunchToast(seq: number, deviceName: string): void {
+  clearLaunchToast();
+  launchToastSeq = seq;
+  launchToastShowTimer = setTimeout(() => {
+    launchToastShowTimer = null;
+    showLaunchToastNow(seq, deviceName);
+  }, DESKTOP_LAUNCH_TOAST_DELAY_MS);
+}
+
+function holdNativeViewerLaunchToast(seq: number, deviceName: string): void {
+  if (seq !== openSeq) return;
+  // The native `openbitfun-rd` Flutter client is spawned as a separate process,
+  // so keep the connecting notice briefly until its OS window appears.
+  if (launchToastShowTimer !== null) {
+    showLaunchToastNow(seq, deviceName);
+  }
+  if (!launchToastId || launchToastSeq !== seq) return;
+  if (launchToastHideTimer !== null) clearTimeout(launchToastHideTimer);
+  launchToastHideTimer = setTimeout(() => {
+    launchToastHideTimer = null;
+    clearLaunchToast(seq);
+  }, NATIVE_VIEWER_LAUNCH_TOAST_HOLD_MS);
+}
 
 export function installRemoteDesktopClipboardAdapter(adapter: RemoteDesktopClipboardAdapter | null): void {
   clipboardAdapter = adapter ?? defaultClipboardAdapter;
@@ -504,33 +578,10 @@ export async function lockAndDisconnect(sessionId: string): Promise<void> {
   }
 }
 
-export async function unlockRemoteDesktop(): Promise<void> {
-  const target = remoteDesktopTarget();
-  const sessionId = remoteDesktopSessionId();
-  if (!target || !sessionId || remoteDesktopUnlocking() || remoteDesktopViewOnly()) return;
-  remoteDesktopUnlocking.set(true);
-  try {
-    await invokeCommand<ControlResponse>(
-      "remote_desktop_control",
-      { sessionId, control: { action: "unlock" } },
-      desktopRoute(target.deviceId, target.requireFleet),
-    );
-    if (remoteDesktopSessionId() === sessionId) {
-      remoteDesktopHostScreenLocked.set(false);
-      pushToast(tr("remoteDesktop.unlockedToast"), "success");
-    }
-  } catch (error) {
-    pushToast(formatRemoteDesktopError(error), "error");
-  } finally {
-    remoteDesktopUnlocking.set(false);
-  }
-}
-
 function normalizeUnlockStatus(value: RemoteDesktopUnlockStatus): RemoteDesktopUnlockStatus {
   if (typeof value?.enabled !== "boolean") throw new Error("unlock_status_unavailable");
   return {
     enabled: value.enabled,
-    hasPassword: value.hasPassword === true,
     supported: value.supported !== false,
     helperReady: value.helperReady === true,
     updateAvailable: value.updateAvailable === true,
@@ -607,8 +658,6 @@ function inputUnavailable(error: unknown): boolean {
 /** Human-readable error mapping for explicit host refusal, sidecar, unlock, and permission codes. */
 export function formatRemoteDesktopError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error ?? "");
-  if (raw.includes("view_only_unsupported")) return tr("remoteDesktop.error.viewOnlyUnsupported");
-  if (raw.includes("remote_desktop_access_disabled")) return tr("remoteDesktop.error.accessDisabled");
   if (raw.includes("remote_desktop_locked_view_only")) return tr("remoteDesktop.error.lockedViewOnly");
   if (raw.includes("remote_desktop_lock_screen_unreachable")) return tr("remoteDesktop.error.lockScreenUnreachable");
   if (raw.includes("remote_desktop_screen_in_use")) return tr("remoteDesktop.error.screenInUse");
@@ -621,12 +670,7 @@ export function formatRemoteDesktopError(error: unknown): string {
   ) {
     return tr("remoteDesktop.error.streamStart");
   }
-  if (
-    raw.includes("rustdesk_not_installed") ||
-    raw.includes("rustdesk_protocol_mismatch") ||
-    raw.includes("remote_desktop_upgrade_required") ||
-    raw.includes("unsupported_protocol")
-  ) {
+  if (/\b(rustdesk_not_installed|rustdesk_protocol_mismatch|rustdesk_udp_unavailable)\b/.test(raw)) {
     return tr("remoteDesktop.error.streamMissing");
   }
   if (/permission_(request|guide)_unsupported/.test(raw)) return tr("devices.screenAccessUnavailable");
@@ -640,6 +684,7 @@ export function formatRemoteDesktopError(error: unknown): string {
   if (raw.includes("no_first_frame") || raw.includes("decoder_unavailable")) {
     return tr("remoteDesktop.error.noPicture");
   }
+  if (raw.includes("unsupported_protocol")) return tr("remoteDesktop.error.invalidSession");
   if (raw.includes("viewer_disconnected") || raw.includes("link_unavailable") || raw.includes("viewer_load_failed")) {
     return tr("remoteDesktop.error.connection");
   }
@@ -650,12 +695,8 @@ export function formatRemoteDesktopError(error: unknown): string {
   if (raw.includes("lock_session_busy")) return tr("remoteDesktop.error.lockBusy");
   if (/\b(lock_unsupported|lock_failed|lock_not_confirmed)\b/.test(raw)) return tr("remoteDesktop.error.lockFailed");
   if (raw.includes("unlock_invalid_username")) return tr("remoteDesktop.error.unlockWrongAccount");
-  // Hosts that still unlock with a stored password say why they could not.
-  if (/\bunlock_(credential_unreadable|reconfirmation_required|still_locked|macos_[a-z_]+)\b/.test(raw)) {
-    return tr("remoteDesktop.error.unlockOlderHost");
-  }
   if (raw.includes("remote_control_disabled")) return tr("remoteDesktop.error.controlDisabled");
-  if (raw.includes("mobile_unsupported") || raw.includes("unsupported_controller")) {
+  if (raw.includes("unsupported_controller")) {
     return tr("remoteDesktop.error.desktopControllerRequired");
   }
   if (raw.includes("unlock_password_required")) return tr("remoteDesktop.error.unlockPasswordRequired");
@@ -670,9 +711,10 @@ export function formatRemoteDesktopError(error: unknown): string {
   if (raw.includes("unlock_windows_setup_required")) return tr("remoteDesktop.error.unlockWindowsSetup");
   if (raw.includes("unlock_linux_loginctl_required")) return tr("remoteDesktop.error.unlockLinuxLoginctl");
   if (raw.includes("unlock_auth_failed")) return tr("remoteDesktop.error.unlockAuthFailed");
-  if (raw.includes("unlock_disabled")) return tr("remoteDesktop.error.unlockDisabled");
+  if (raw.includes("remote_desktop_access_disabled") || raw.includes("unlock_disabled")) {
+    return tr("remoteDesktop.error.accessDisabled");
+  }
   if (raw.includes("unlock_unsupported_platform")) return tr("remoteDesktop.error.unlockUnsupported");
-  if (raw.includes("windows_secure_desktop_active")) return tr("remoteDesktop.error.secureDesktop");
   if (raw.includes("linux_headless_no_display")) return tr("remoteDesktop.error.headlessNoDisplay");
   return localizeHostError(error);
 }
@@ -710,7 +752,7 @@ function waitForPicture(sessionId: string, reconnecting: boolean): void {
 }
 
 function mountViewer(deviceId: string, sessionId: string, url: string): void {
-  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/#(?:v2\.)?[\da-f]{64}$/i.test(url)) {
+  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/#v2\.[\da-fA-F]{64}$/.test(url)) {
     throw new Error("unsupported_protocol");
   }
   startStatsPolling(deviceId, sessionId);
@@ -927,7 +969,11 @@ export async function openRemoteDesktop(
 ): Promise<void> {
   if (!deviceId) return;
   if (!canOpenRemoteDesktop()) {
-    pushToast(tr("remoteDesktop.error.desktopControllerRequired"), "info");
+    pushToast({
+      message: tr("remoteDesktop.error.desktopControllerRequired"),
+      tone: "info",
+      group: REMOTE_DESKTOP_LAUNCH_TOAST_GROUP,
+    });
     return;
   }
   const port = controllerPort();
@@ -948,6 +994,7 @@ export async function openRemoteDesktop(
     return;
   }
   if (!port && !options?.forceReconnect && desktopOpeningDeviceId === deviceId) {
+    showLaunchToastNow(openSeq, deviceName);
     return;
   }
   const viewOnly =
@@ -973,7 +1020,6 @@ export async function openRemoteDesktop(
   remoteDesktopViewerUrl.set(null);
   remoteDesktopStats.set(null);
   remoteDesktopRouteTier.set("unknown");
-  remoteDesktopHostAllowUnlock.set(false);
   remoteDesktopHostScreenLocked.set(false);
   lockSupported.set(false);
   filesSupported.set(false);
@@ -990,6 +1036,7 @@ export async function openRemoteDesktop(
     } else {
       remoteDesktopOpen.set(false);
       remoteDesktopPhase.set("idle");
+      scheduleLaunchToast(seq, deviceName);
     }
   }
 
@@ -1023,7 +1070,6 @@ export async function openRemoteDesktop(
           controllerName: mobileName,
           controllerDeviceId: controllerAccount()?.deviceId ?? null,
           hostViewer: true,
-          offerRustdeskLink: true,
           config: defaultSessionConfig(),
         },
         { ...route, isCurrent },
@@ -1043,14 +1089,14 @@ export async function openRemoteDesktop(
         !opened.sessionId ||
         !opened.hostViewerPort ||
         !opened.hostViewerPath ||
-        !/^\/#(?:v2\.)?[\da-f]{64}$/i.test(opened.hostViewerPath)
+        !/^\/#v2\.[\da-fA-F]{64}$/.test(opened.hostViewerPath)
       ) {
         void invokeCommand(
           "remote_desktop_close",
           { sessionId: opened.sessionId, reason: "host_viewer_unavailable" },
           route,
         ).catch(() => undefined);
-        throw new Error("remote_desktop_upgrade_required");
+        throw new Error("unsupported_protocol");
       }
 
       const tunnel = await port.remoteDesktopTunnel.open(deviceId, opened.hostViewerPort).catch((error) => {
@@ -1071,20 +1117,16 @@ export async function openRemoteDesktop(
       activeMobileTunnel = { id: tunnel.tunnelId, owner: port.remoteDesktopTunnel };
       remoteDesktopViewerId.set(null);
       remoteDesktopSessionId.set(opened.sessionId);
-      remoteDesktopTransportMode.set(opened.transportMode);
       remoteDesktopRouteTier.set(opened.routeTier);
       remoteDesktopCodec.set(opened.codec);
       if (opened.capabilities?.codecs?.length) remoteDesktopAvailableCodecs.set(opened.capabilities.codecs);
       remoteDesktopDisplays.set(opened.displays ?? []);
-      remoteDesktopHostAllowUnlock.set(Boolean(opened.capabilities?.allowUnlockDevice));
       lockSupported.set(opened.capabilities?.supportsLockAndDisconnect === true);
-      filesSupported.set(!viewOnly && opened.capabilities?.supportsFileTransfer !== false);
+      filesSupported.set(!viewOnly && opened.capabilities?.supportsFileTransfer === true);
       remoteDesktopHostScreenLocked.set(Boolean(opened.capabilities?.screenLocked));
       mountViewer(deviceId, opened.sessionId, `http://127.0.0.1:${tunnel.localPort}${opened.hostViewerPath}`);
 
-      if (opened.unlockedAutomatically) {
-        pushToast(tr("remoteDesktop.unlockedAutomatically"), "success");
-      } else if (opened.capabilities?.screenLocked) {
+      if (opened.capabilities?.screenLocked) {
         pushToast(tr("remoteDesktop.lockedHint"), "info");
       }
       return;
@@ -1095,7 +1137,6 @@ export async function openRemoteDesktop(
     const res = await invokeLocalViewer<LocalViewerOpenResponse>(connection, "remote_desktop_local_viewer_open", {
       targetDeviceId: deviceId,
       targetDeviceName: deviceName,
-      offerRustdeskLink: true,
       config: defaultSessionConfig(),
       theme: resolvedScheme(),
       locale: currentLocale(),
@@ -1112,13 +1153,12 @@ export async function openRemoteDesktop(
     viewerConnection = connection;
     remoteDesktopViewerId.set(res.viewerId);
     remoteDesktopSessionId.set(res.sessionId);
-    remoteDesktopTransportMode.set(res.transportMode);
     remoteDesktopRouteTier.set(res.routeTier);
     remoteDesktopCodec.set(res.codec);
     remoteDesktopDisplays.set(res.displays ?? []);
-    remoteDesktopHostAllowUnlock.set(Boolean(res.allowUnlockDevice));
+    remoteDesktopHostScreenLocked.set(Boolean(res.screenLocked));
     lockSupported.set(res.supportsLockAndDisconnect === true);
-    filesSupported.set(!viewOnly && res.supportsFileTransfer !== false);
+    filesSupported.set(!viewOnly && res.supportsFileTransfer === true);
 
     if (res.nativeWindow === true) {
       // Native RustDesk Flutter OS window owns its own UI, cursor, keyboard, audio,
@@ -1140,6 +1180,7 @@ export async function openRemoteDesktop(
           if (meta.origin && meta.origin !== entryDeviceId()) return;
           if (payload?.viewerId !== res.viewerId) return;
           stopNativeViewerListener();
+          clearLaunchToast(seq);
           if (remoteDesktopNativeSession()?.viewerId === res.viewerId) {
             remoteDesktopNativeSession.set(null);
           }
@@ -1150,27 +1191,36 @@ export async function openRemoteDesktop(
           }
         },
       );
-      if (res.unlockedAutomatically) {
-        pushToast(tr("remoteDesktop.unlockedAutomatically"), "success");
-      } else if (res.screenLocked) {
-        pushToast(tr("remoteDesktop.lockedHint"), "info");
+      if (res.screenLocked) {
+        clearLaunchToast(seq);
+        pushToast({
+          message: tr("remoteDesktop.lockedHint"),
+          tone: "info",
+          group: REMOTE_DESKTOP_LAUNCH_TOAST_GROUP,
+        });
+      } else {
+        holdNativeViewerLaunchToast(seq, deviceName);
       }
       return;
     }
 
+    clearLaunchToast(seq);
     remoteDesktopOpen.set(true);
     remoteDesktopWindowHost()?.open(formatWindowTitle(deviceName));
     mountViewer(deviceId, res.sessionId, res.viewerUrl);
 
-    if (res.unlockedAutomatically) {
-      pushToast(tr("remoteDesktop.unlockedAutomatically"), "success");
-    } else if (res.screenLocked) {
-      pushToast(tr("remoteDesktop.lockedHint"), "info");
+    if (res.screenLocked) {
+      pushToast({
+        message: tr("remoteDesktop.lockedHint"),
+        tone: "info",
+        group: REMOTE_DESKTOP_LAUNCH_TOAST_GROUP,
+      });
     }
   } catch (error) {
     if (!port && desktopOpeningDeviceId === deviceId) desktopOpeningDeviceId = null;
     if (seq !== openSeq) return;
     if (!port && !remoteDesktopOpen()) {
+      clearLaunchToast(seq);
       if (inputUnavailable(error) && !viewOnly) {
         remoteDesktopOpen.set(true);
         remoteDesktopWindowHost()?.open(formatWindowTitle(deviceName));
@@ -1178,7 +1228,11 @@ export async function openRemoteDesktop(
       } else {
         remoteDesktopPhase.set("idle");
         remoteDesktopError.set(formatRemoteDesktopError(error));
-        pushToast(formatRemoteDesktopError(error), "error");
+        pushToast({
+          message: formatRemoteDesktopError(error),
+          tone: "error",
+          group: REMOTE_DESKTOP_LAUNCH_TOAST_GROUP,
+        });
       }
       return;
     }
@@ -1188,6 +1242,7 @@ export async function openRemoteDesktop(
 
 export async function closeRemoteDesktop(options?: { keepWindow?: boolean; error?: string }): Promise<void> {
   openSeq++;
+  clearLaunchToast();
   desktopOpeningDeviceId = null;
   const connection = viewerConnection;
   viewerConnection = null;
@@ -1213,14 +1268,12 @@ export async function closeRemoteDesktop(options?: { keepWindow?: boolean; error
   remoteDesktopViewerId.set(null);
   remoteDesktopNativeSession.set(null);
   remoteDesktopSessionId.set(null);
-  remoteDesktopUnlocking.set(false);
   remoteDesktopLocking.set(false);
   lockSupported.set(false);
   filesSupported.set(false);
   remoteDesktopNativeTouch.set(false);
   if (remoteDesktopTouchMode() === "tablet") remoteDesktopTouchMode.set("pointAndDrag");
   remoteDesktopStats.set(null);
-  remoteDesktopHostAllowUnlock.set(false);
   remoteDesktopHostScreenLocked.set(false);
 
   if (!options?.keepWindow) {

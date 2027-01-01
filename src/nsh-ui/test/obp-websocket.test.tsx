@@ -8,6 +8,7 @@ import { expect, open, test } from "nsh/test";
 import { endpointUrl, missingServedBackendReason, servedBackendParams } from "../src/servedBackend";
 import { createWebSocketConnection, type ObpSocket } from "../src/webSocketConnection";
 import { commandUnknownToHostVersion } from "../src/hostCommands";
+import { currentLocale, localizeConnectionError, tr } from "../src/i18n";
 import type { BackendEvent } from "../src/backendConnection";
 import { showAllSessions, openSession, createBackend, createDeviceBackend } from "./support";
 
@@ -180,6 +181,7 @@ test("refusals are final: protocol mismatch, revoked pairing", async () => {
   let readyError = "";
   await old.ready().catch(error => (readyError = (error as Error).message));
   expect(readyError).toBe("this backend speaks OBP version 2");
+  expect(localizeConnectionError(old.error())).toBe(readyError);
   expect(old.state()).toBe("failed");
   let invokeError = "";
   await old.invoke("get_config", {}).catch(error => (invokeError = (error as Error).message));
@@ -195,6 +197,7 @@ test("refusals are final: protocol mismatch, revoked pairing", async () => {
   revoked.sockets[0].drop(4003, "credential revoked");
   expect(phone.state()).toBe("failed");
   expect(phone.error()).toContain("revoked");
+  expect(localizeConnectionError(phone.error())).toBe(tr("shell.backend.pairingRevoked"));
   await tick(30);
   expect(revoked.sockets.length).toBe(1);
 });
@@ -211,7 +214,40 @@ test("a refused upgrade asks the session endpoint and says the page has no sessi
   await tick(5);
   expect(connection.state()).toBe("failed");
   expect(connection.error()).toContain("no session");
-  connection.close();
+  const initial = currentLocale();
+  try {
+    for (const locale of ["zh-CN", "zh-TW", "en-US"] as const) {
+      currentLocale.set(locale);
+      expect(localizeConnectionError(connection.error())).toContain(tr("devices.obp.openBrowser"));
+    }
+  } finally {
+    currentLocale.set(initial);
+    connection.close();
+  }
+});
+
+test("an old session probe cannot replace the pairing failure of a retried connection", async () => {
+  const { sockets, factory } = fakeSockets();
+  let finishProbe!: (result: { authorized: boolean }) => void;
+  const connection = createWebSocketConnection({
+    url: "ws://backend/obp",
+    createSocket: factory,
+    minBackoffMs: 5000,
+    probeSession: () => new Promise(resolve => { finishProbe = resolve; }),
+  });
+  try {
+    sockets[0].drop();
+    connection.retry?.();
+    sockets[1].accept();
+    sockets[1].push(helloResult({ scope: "paired-client" }));
+    sockets[1].drop(4003, "credential revoked");
+    finishProbe({ authorized: false });
+    await tick();
+    expect(connection.state()).toBe("failed");
+    expect(connection.error()).toContain("revoked");
+  } finally {
+    connection.close();
+  }
 });
 
 test("the served page's parameters name the endpoint", () => {

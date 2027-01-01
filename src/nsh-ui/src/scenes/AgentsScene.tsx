@@ -7,7 +7,6 @@ import {
   agentSearchQuery,
   agentSourceFilter,
   agentsCatalogError,
-  agentsLoadedKey,
   agentsLoading,
   agentsNotice,
   allCatalogAgents,
@@ -64,7 +63,8 @@ import { formatCount, formatPlural } from "../format";
 import { localizeHostError, tr } from "../i18n";
 import { loadModels, modelOptionText, storedModels } from "../modelSettingsStore";
 import { ensurePools, pools } from "../poolStore";
-import { activeWorkspace, activeWorkspaceId, deviceContext } from "../state";
+import { watchLibraryCatalogScope } from "../skillsCatalogStore";
+import { activeWorkspaceId, deviceContext } from "../state";
 import {
   compactLayout,
   layout,
@@ -77,6 +77,7 @@ import {
 } from "../theme";
 import {
   LibraryActionButton,
+  useLibraryNotice,
   LibraryCard,
   LibraryFilterBar,
   LibraryModalDivider,
@@ -233,6 +234,7 @@ function botMenuItems(item: AgentCatalogItem): DropdownMenuItem[] {
       danger: true,
       separator: true,
       confirmDelete: true,
+      confirmLabel: tr("agents.deleteBot"),
       confirmAccessibilityLabel: "agent-delete-confirm",
       cancelAccessibilityLabel: "agent-delete-cancel",
       disabled: !agentCanDelete(item),
@@ -263,7 +265,7 @@ function AgentRow(props: { item: AgentCatalogItem }) {
               accessibilityLabel={`agent-start-thread-${props.item.id}`}
               size={compactLayout() ? "lg" : "sm"}
               boxSize={compactLayout() ? layout.touchTarget : undefined}
-              onPress={() => startThreadWithMode(props.item.id)}
+              onPress={() => startThreadWithMode(props.item)}
             />
           </If>
           <MoreMenu
@@ -634,29 +636,34 @@ function AgentBuilderModal() {
                       </LibraryModalField>
                     </If>
 
-                    <LibraryModalField label={tr("agents.botId")}>
-                      <InputBox
-                        size="md"
-                        variant="soft"
-                        value={builderDraft().id}
-                        placeholder={tr("agents.botIdPlaceholder")}
-                        accessibilityLabel="builder-id-input"
-                        onChange={id => updateBuilderDraft({ id })}
-                      />
-                    </LibraryModalField>
+                    <If when={builderDraft().kind === "mode"}>
+                      <LibraryModalField label={tr("agents.botId")}>
+                        <InputBox
+                          size="md"
+                          variant="soft"
+                          value={builderDraft().id}
+                          placeholder={tr("agents.botIdPlaceholder")}
+                          accessibilityLabel="builder-id-input"
+                          onChange={id => updateBuilderDraft({ id })}
+                        />
+                      </LibraryModalField>
+                    </If>
                   </View>
                   <LibraryModalDivider />
                 </If>
 
                 <View style={{ gap: space.md }}>
-                  <LibraryModalField label={tr("common.name")}>
+                  <LibraryModalField label={tr("common.name")}
+                    hint={builderDraft().mode === "create" && builderDraft().kind === "subagent"
+                      ? tr("agents.subagentIdHint", { id: builderDraft().name.trim().toLowerCase() || "qa-bot" }) : undefined}>
                     <InputBox
                       size="md"
                       variant="soft"
                       value={builderDraft().name}
-                      placeholder={tr(builderDraft().mode === "create"
+                      placeholder={tr(builderDraft().mode === "create" && builderDraft().kind === "mode"
                         ? "agents.createDisplayNamePlaceholder"
                         : "agents.displayNamePlaceholder")}
+                      disabled={builderDraft().mode === "edit-custom" && builderDraft().kind === "subagent"}
                       accessibilityLabel="builder-name-input"
                       onChange={name => updateBuilderDraft({ name })}
                     />
@@ -1032,6 +1039,7 @@ const filteredModeAgents = computed(() => filteredAgents().filter(item => item.k
 const filteredSubagentAgents = computed(() => filteredAgents().filter(item => item.kind === "subagent"));
 
 export function AgentsScene(props: { embedded?: boolean }) {
+  useLibraryNotice(agentsNotice, () => agentsNotice.set(null));
   effect(() => {
     deviceContext();
     untracked(() => {
@@ -1039,26 +1047,14 @@ export function AgentsScene(props: { embedded?: boolean }) {
       ensurePools();
     });
   });
-  let enteredScene = false;
-  effect(() => {
-    const device = deviceContext();
-    const workspace = activeWorkspace();
-    const key = `${device || "local"}:${workspace?.id ?? "none"}:${workspace?.rootPath ?? ""}`;
-    if (!enteredScene || untracked(() => agentsLoadedKey()) !== key) {
-      enteredScene = true;
-      void loadAgentsCatalog(key);
-    }
-  });
+  watchLibraryCatalogScope(() => void loadAgentsCatalog());
   let lastLifecycle = untracked(() => lifecycle());
   effect(() => {
     const state = lifecycle();
     const regained = state === "active" && lastLifecycle !== "active";
     lastLifecycle = state;
     if (!regained) return;
-    const device = untracked(() => deviceContext());
-    const workspace = untracked(() => activeWorkspace());
-    const key = `${device || "local"}:${workspace?.id ?? "none"}:${workspace?.rootPath ?? ""}`;
-    void loadAgentsCatalog(key);
+    untracked(() => { void loadAgentsCatalog(); });
   });
 
   const openCreate = () => {
@@ -1151,8 +1147,9 @@ export function AgentsScene(props: { embedded?: boolean }) {
 
   return (
     <View
+      testID="agents-scene"
       onLayout={trackStudioWidth}
-      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}
     >
       <Scroll wheelLineHeight={desktopWheelLineHeight()} smoothWheel style={{ flex: 1, minHeight: 0 }}>
         <If
@@ -1197,26 +1194,16 @@ export function AgentsScene(props: { embedded?: boolean }) {
             {err => <FloatingNotice tone="danger" message={localizeHostError(err())} />}
           </If>
 
-          <If when={agentsNotice() ?? ""}>
-            {notice => (
-              <FloatingNotice
-                tone="neutral"
-                icon="check-circle"
-                message={localizeHostError(notice())}
-                onDismiss={() => agentsNotice.set(null)}
-              />
-            )}
-          </If>
-
           <If when={agentsLoading() && allCatalogAgents().length === 0}>
             <LoadingSpinner />
           </If>
 
-          <If when={!agentsLoading() && filteredAgents().length === 0}>
+          <If when={!agentsLoading() && !agentsCatalogError() && filteredAgents().length === 0}>
             <StudioEmpty
               icon="agent"
               message={hasActiveFilter() ? tr("agents.emptyFilteredTitle") : tr("agents.emptyTitle")}
-              detail={hasActiveFilter() ? tr("agents.emptyFilteredSubtitle") : tr("agents.emptySubtitle")}
+              detail={agentSourceFilter() !== "all" ? tr("agents.emptySourceSubtitle")
+                : hasActiveFilter() ? tr("agents.emptyFilteredSubtitle") : tr("agents.emptySubtitle")}
               action={
                 hasActiveFilter() ? (
                   <Button

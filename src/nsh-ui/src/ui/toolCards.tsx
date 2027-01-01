@@ -42,7 +42,7 @@ import { addReviewNote, editingReviewNote, patchLineNumber, removeReviewNote, re
 import { openSessionFileLink } from "../fileOpenAction";
 import { activeSessionDevice, activeSessionId, activeSessionKey, activeWorkspace, deviceContext, selectSession, sessionKey } from "../state";
 import { FlowDisclosureRow, FlowRowIconSlot, flowTranscriptRowStyle } from "../../../../design-system/packages/nsh-ui/src/conversation";
-import { compactLayout, controlHeight, designControlColors, fontMono, layout, palette, radii, space, textLineHeight, textSize, tintedInk, uiFontWeight } from "../theme";
+import { compactLayout, controlHeight, designControlColors, fontMono, layout, palette, radii, skinRadius, space, textLineHeight, textSize, tintedInk, uiFontWeight } from "../theme";
 import { normalizeToolName, toolAwaitsApproval, toolInputRecord } from "../toolPresentation";
 import { ToolCardFrame, toolCardHeaderHeight, toolCardMetrics } from "./ToolCardFrame";
 import { CodeReviewReport } from "./CodeReviewReport";
@@ -75,6 +75,7 @@ import {
   tactileActiveStyle,
   desktopWheelLineHeight,
 } from "./motion";
+import { skinSurfaceStyle } from "./skinStyle";
 import { resolveTooltip, Button, IconButton, InlineBanner, InputBox, StatusDot, focusRingStyle } from "./primitives";
 
 export type ToolRunState = "completed" | "running" | "failed" | "cancelled" | "confirmation";
@@ -589,6 +590,7 @@ function MonoBlock(props: { copyKey: string; label: string; text: string; displa
           borderCurve: "continuous",
           backgroundColor: palette().surfaceTertiary,
           overflow: "hidden",
+          ...skinSurfaceStyle("card", { quiet: true }),
         }}
       >
         <Scroll
@@ -639,10 +641,11 @@ function ChecklistBody(props: { call: ToolCallView }) {
     <View style={{ gap: space.sm }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         <View
+          testID="tool-checklist-progress"
           style={{
             flex: 1,
             height: space.xs,
-            borderRadius: radii.pill,
+            borderRadius: skinRadius(radii.pill),
             backgroundColor: palette().surfaceSubtle,
             overflow: "hidden",
           }}
@@ -650,7 +653,7 @@ function ChecklistBody(props: { call: ToolCallView }) {
           <View
             style={{
               height: space.xs,
-              borderRadius: radii.pill,
+              borderRadius: skinRadius(radii.pill),
               backgroundColor: done() === todos().length ? stateColor("done") : stateColor("working"),
               width: `${Math.round((done() / Math.max(1, todos().length)) * 100)}%`,
             }}
@@ -713,6 +716,7 @@ function ReviewNoteView(props: { note: ReviewNote }) {
         borderWidth: 1,
         borderColor: palette().borderSubtle,
         backgroundColor: palette().canvas,
+        ...skinSurfaceStyle("card", { quiet: true }),
       }}
     >
       <If
@@ -826,11 +830,13 @@ function DiffBody(props: { call: ToolCallView; kind: ToolKind; owner?: Attachmen
     }>
       {value => (
         <View
+          testID="tool-diff-surface"
           style={{
             borderRadius: radii.md,
             borderCurve: "continuous",
             overflow: "hidden",
             backgroundColor: palette().surfaceTertiary,
+            ...skinSurfaceStyle("card", { quiet: true }),
           }}
         >
           <View testID="tool-diff-preview" style={{ height: viewportHeight() }}>
@@ -889,6 +895,7 @@ function DiffBody(props: { call: ToolCallView; kind: ToolKind; owner?: Attachmen
                     justifyContent: "center",
                     borderRadius: radii.xs,
                     backgroundColor: palette().accentSoft,
+                    ...skinSurfaceStyle("button", { quiet: true }),
                     cursor: "pointer",
                     userSelect: "none",
                     ...pressTransition(MOTION_DURATION.fast),
@@ -1538,6 +1545,7 @@ function ToolBody(props: { subagentHeaderAction?: boolean; call: ToolCallView; c
                   borderWidth: 1,
                   borderColor: palette().borderSubtle,
                   backgroundColor: palette().surfaceTertiary,
+                  ...skinSurfaceStyle("card", { quiet: true }),
                 }}
               >
                 <Icon name="sparkles" size={14} color={palette().accent} />
@@ -1692,7 +1700,11 @@ export function transcriptRowMinHeight(): number {
 }
 
 export function transcriptRowStyle(interactive: boolean): ViewStyle {
-  return { ...flowTranscriptRowStyle(transcriptRowMinHeight(), interactive), ...pressTransition(MOTION_DURATION.fast) };
+  return {
+    ...flowTranscriptRowStyle(transcriptRowMinHeight(), interactive),
+    ...pressTransition(MOTION_DURATION.fast),
+    ...skinSurfaceStyle("button", { quiet: true }),
+  };
 }
 
 /** Fixed 16×16 centered leading icon/spinner slot so SVGs and matrix spinners never drift. */

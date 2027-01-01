@@ -445,7 +445,8 @@ export default function kit() {
           minHeight: 20,
           maxWidth: "100%",
           justifyContent: "center",
-          borderRadius: 999,
+          borderRadius: 6,
+          borderCurve: "continuous",
           backgroundColor: toneColor(props.tone).bg,
         }}
       >

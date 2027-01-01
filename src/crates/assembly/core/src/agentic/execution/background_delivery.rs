@@ -133,16 +133,31 @@ async fn classify_legacy(
     Some((report, usage))
 }
 
+/// Arguments of [`finalize_background_delivery`].
+pub(crate) struct FinalizeBackgroundDeliveryParams<'a> {
+    pub(crate) session_manager: &'a SessionManager,
+    pub(crate) session_id: &'a str,
+    pub(crate) turn_id: &'a str,
+    pub(crate) initial: BackgroundDelivery,
+    pub(crate) success: bool,
+    pub(crate) finish_reason: &'a str,
+    pub(crate) final_message: &'a Message,
+    pub(crate) messages: &'a [Message],
+}
+
 pub(crate) async fn finalize_background_delivery(
-    session_manager: &SessionManager,
-    session_id: &str,
-    turn_id: &str,
-    initial: BackgroundDelivery,
-    success: bool,
-    finish_reason: &str,
-    final_message: &Message,
-    messages: &[Message],
+    params: FinalizeBackgroundDeliveryParams<'_>,
 ) -> BackgroundDelivery {
+    let FinalizeBackgroundDeliveryParams {
+        session_manager,
+        session_id,
+        turn_id,
+        initial,
+        success,
+        finish_reason,
+        final_message,
+        messages,
+    } = params;
     let current = session_manager
         .background_delivery_for_turn(session_id, turn_id)
         .await

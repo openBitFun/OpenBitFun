@@ -455,7 +455,7 @@ fn map_invocation_error(
         PluginHostError::RequestTimeout { .. } => PortErrorKind::Timeout,
         PluginHostError::ShuttingDown => PortErrorKind::CleanupRequired,
         PluginHostError::ConnectionClosed(_) => PortErrorKind::OutcomeUnknown,
-        PluginHostError::Rpc { code, .. } if code == -32003 => PortErrorKind::PermissionDenied,
+        PluginHostError::Rpc { code: -32003, .. } => PortErrorKind::PermissionDenied,
         PluginHostError::Rpc { .. } => PortErrorKind::Backend,
         _ => PortErrorKind::Backend,
     };

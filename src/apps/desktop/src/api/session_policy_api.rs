@@ -14,6 +14,7 @@ use crate::api::app_state::AppState;
 use crate::host::{HostHandle, State};
 use crate::runtime::DesktopRuntimeContext;
 use log::{error, warn};
+use openbitfun_acp::client::SteerIfRunningParams;
 use openbitfun_agent_runtime::sdk::{
     AgentDialogTurnExecution, AgentDialogTurnRequest, AgentSubmissionSource,
     AgentTurnCancellationRequest, AgentTurnInterruptionRequest,
@@ -236,15 +237,15 @@ pub async fn submit_user_message(
                     .as_ref()
                     .is_some_and(|m| m.get("acpHandoff").is_some());
             if let Some((running, event)) = service
-                .steer_if_running(
-                    &session_id,
-                    &client_id,
-                    &turn_id,
-                    &request.text,
-                    display_text.as_deref(),
-                    request.send_during_turn,
+                .steer_if_running(SteerIfRunningParams {
+                    session: &session_id,
+                    client: &client_id,
+                    id: &turn_id,
+                    text: &request.text,
+                    display: display_text.as_deref(),
+                    policy: request.send_during_turn,
                     has_context,
-                )
+                })
                 .await?
             {
                 if let Some(event) = event {
@@ -480,8 +481,8 @@ pub async fn get_session_mode_catalog(
     let remote_connection_id = request.remote_connection_id;
     let remote_ssh_host = request.remote_ssh_host;
     let modes = crate::api::agentic_api::get_available_modes(
-        state.clone(),
-        runtime.clone(),
+        state,
+        runtime,
         startup_trace,
         Some(crate::api::agentic_api::GetAvailableModesRequest {
             include_subagent_counts: None,
@@ -555,11 +556,13 @@ pub async fn get_session_mode_catalog(
         remote_ssh_host.as_deref(),
     )
     .await;
+    let mut catalog_workspace = workspace_id.clone();
     if !is_assistant {
         if let Some(session) = session_id
             .as_deref()
             .and_then(|sid| coordinator.get_session_manager().get_session(sid))
         {
+            catalog_workspace = catalog_workspace.or_else(|| session.config.workspace_id.clone());
             is_assistant = is_assistant_workspace(
                 &state.workspace_service,
                 session.config.workspace_id.as_deref(),
@@ -569,6 +572,7 @@ pub async fn get_session_mode_catalog(
             )
             .await;
         } else if let Some(metadata) = persisted_metadata.as_ref() {
+            catalog_workspace = catalog_workspace.or_else(|| metadata.workspace_id.clone());
             is_assistant = is_assistant_workspace(
                 &state.workspace_service,
                 metadata.workspace_id.as_deref(),
@@ -581,22 +585,21 @@ pub async fn get_session_mode_catalog(
     }
     if !is_assistant {
         if let Some(acp_service) = state.acp_client_service.as_ref() {
-            let mut effective_remote_conn = remote_connection_id.clone();
-            if effective_remote_conn.is_none() {
-                if let Some(wid) = workspace_id.as_deref() {
-                    if let Some(ws) = state.workspace_service.get_workspace(wid).await {
-                        if ws.workspace_kind == WorkspaceKind::Remote {
-                            effective_remote_conn =
-                                ws.remote_ssh_connection_id().map(str::to_owned);
-                        }
-                    }
-                }
+            match openbitfun_acp::AcpClientService::catalog_connection(
+                &state.workspace_service,
+                catalog_workspace.as_deref(),
+                remote_connection_id.as_deref(),
+                remote_ssh_host.as_deref(),
+            )
+            .await
+            {
+                Ok(connection) => rows.extend(
+                    acp_service
+                        .mode_catalog_sources(connection.as_deref())
+                        .await,
+                ),
+                Err(error) => warn!("ACP modes unavailable for this workspace: {error}"),
             }
-            rows.extend(
-                acp_service
-                    .mode_catalog_sources(effective_remote_conn.as_deref())
-                    .await,
-            );
         }
     }
     let preference = flow_chat_preference(&state).await;
@@ -757,10 +760,7 @@ pub async fn stop_dialog_turn(
         .ok_or_else(|| format!("No running turn to stop for session: {session_id}"))?;
 
     if let Some(acp_client_service) = app_state.acp_client_service.as_ref() {
-        match acp_client_service
-            .cancel_openbitfun_session(&session_id)
-            .await
-        {
+        match acp_client_service.cancel_admitted_dialog_turn(&session_id, &turn_id) {
             Ok(true) => {
                 return Ok(StopDialogTurnResponse {
                     turn_id,

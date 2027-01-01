@@ -8,7 +8,7 @@ import { computed, effect, Notifications, platform, signal, type ImageAsset } fr
 import { Application, isAvailable, Menu, Tray, Window, windows, type MenuItem, type WindowAttributes, type WindowRef } from "nsh/desktop";
 import { CARD_WINDOW_PREFIX, PET_WINDOW_ID, startDesktopPresence } from "./desktopPresence";
 import { startMiniAppWindows } from "./miniAppWindows";
-import { COMPACT_CHAT_WINDOW_ID, startCompactChatWindow } from "./compactChatWindow";
+import { COMPACT_CHAT_WINDOW_ID, startCompactChatWindow, startMiniAppCompanionWindow } from "./compactChatWindow";
 import { startPermissionGuideWindow } from "./permissionGuideWindow";
 import { remoteDesktopWindowFocused, startRemoteDesktopWindow } from "./remoteDesktopWindow";
 import { compactChatMode, compactChatOpen } from "./miniAppChatBridge";
@@ -30,6 +30,8 @@ export interface NshDesktopShellDeps {
    * standalone desktop MiniApp windows.
    */
   pickFileDialog?: (options: FileDialogOptions) => Promise<string | string[] | null>;
+  /** Silent in-process PNG capture of the visible main desktop window. */
+  captureWindow?: WindowShell["captureWindow"];
   /**
    * The menu-bar / tray icon (a template image). It is an asset of the app that
    * packages the shell (NSH keeps assets inside the app's directory), so the
@@ -375,6 +377,7 @@ export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShe
       if (!deps.pickFileDialog) throw new Error("unsupported_in_native_host: pickFileDialog");
       return deps.pickFileDialog(options);
     },
+    captureWindow: deps.captureWindow,
     textFileExport: deps.saveTextFile && { kind: "save", run: deps.saveTextFile },
     streamFileExport: deps.saveFileStream && (async ({ title, fileName, size, read }) => {
       const send = (message: object) => deps.saveFileStream!(JSON.stringify(message));
@@ -440,6 +443,9 @@ export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShe
         hideMain: () => hideMainWindow(),
         mainWindowBounds: () => mainWindow()?.state()?.bounds ?? null,
       });
+      const stopCompanionChat = startMiniAppCompanionWindow({
+        mainWindowBounds: () => mainWindow()?.state()?.bounds ?? null,
+      });
       const stopRemoteDesktopWindow = startRemoteDesktopWindow();
       const stopPermissionGuide = startPermissionGuideWindow();
       // In NSH window model v2, clicking the macOS Dock icon (or a second launch
@@ -452,6 +458,7 @@ export function createNshDesktopShell(deps: NshDesktopShellDeps = {}): WindowShe
       const stopQuit = Application.on("quit", () => {
         stopPermissionGuide();
         stopRemoteDesktopWindow();
+        stopCompanionChat();
         stopCompactChat();
         stopMiniAppWindows();
       });

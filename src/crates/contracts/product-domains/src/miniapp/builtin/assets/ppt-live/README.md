@@ -2,43 +2,42 @@
 
 PPT Live 是 OpenBitFun 的内置 MiniApp，用于 AI 驱动的 PPT 生成、编辑和导出。
 
-## Agentic MiniApp 样板间：复用悬浮会话气泡
+## Agentic MiniApp 样板间：2.0 普通会话协同与独立悬浮伴生窗
 
-PPT Live 同时是 OpenBitFun **Agentic MiniApp** 的样板间：它自己**没有输入框，也没有
-过程显示**——右侧栏只有样式设置和一张引导卡。用户在右下角的悬浮会话气泡里描述
-需求，链路如下：
+PPT Live 是 OpenBitFun **Agentic MiniApp** 的样板间：它自己**没有输入框，也没有
+过程显示**——右侧栏只有样式设置和一张引导卡。在 OpenBitFun 2.0 中，PPT Live 直接与
+宿主的**普通可见会话**协同（同时保持对 1.x 旧宿主的兼容）：
 
 ```
-用户在悬浮气泡输入
-  → PPT Live 初始化/新建/恢复主题时先用 app.agent.ensureSession
-    为该主题创建或重新绑定专属隐藏会话
-  → app.chat.focusSession 将主题会话绑定到当前 composer claim
-  → FloatingMiniChat 把 claim 注册为共享 ChatInput 的内容与提交路由
-    （不会替换或复制 ChatInput）
-  → window CustomEvent 'miniapp-composer-message'
-  → useMiniAppBridge 转成 iframe 事件 'chat:userMessage'
-  → ui.js submitInstruction(text, displayText)：把原始用户文案作为 displayText，
-    同时包装独立的 ppt-design 内部协议 prompt，走原有
-    app.agent.run 在该主题的隐藏会话中执行（生成与后续编辑复用同一 sessionId）
-  → executeBackendTurn 用返回的 sessionId 再确认气泡绑定
-  → 气泡的 ChatPane 切到该会话——agent 的执行过程直接显示在气泡里
+独立模式（SpacePage / 独立窗口）
+  → 切换或打开主题时调用 app.chat.bind({ scopeId, sessionId?, workspaceSubdir, title, composer, welcome })
+  → 宿主后端 chat.resolveSession 校验普通会话（不为空白主题预建垃圾会话；删除或 1.x 旧隐藏会话返回 missing 而不报错）
+  → 独立悬浮伴生会话窗（Pane 2）展示该主题的普通会话，不隐藏主窗口、不改动主窗口当前工作区与会话
+  → 用户发送首条消息时懒创建可见 Standard 普通会话并持久化 customMetadata.miniappBinding
+  → 宿主发出 chat:userMessage 后走短握手（MiniApp 调起 chat.submitTurn 即完成交接，不等待长耗时回合，避免超时重发）
+  → Rust 后端 chat.submitTurn 先注册回合事件追踪再提交普通会话，实时推送 agent:event 与进度
   → agent 按文件协议写 project.json / slides/*.html，PPT Live 渐进式读文件上屏
+  → 支持真实停止（chat.cancelTurn）、断线兜底查询（chat.getTurnText）以及从普通会话卡片一键跳回对应主题（chat:openScope）
+
+侧栏停靠模式（auxPane）
+  → 停靠在主窗口 Pane 0 或 Pane 1 旁时，直接附着当前正在打开的普通会话，不强切工作区
+  → 若当前会话位于远端 SSH/Docker 工作区或其他 Fleet 设备，显式提示不兼容并提供“打开悬浮会话”一键入口
 ```
 
-涉及的 `app.chat.*` API（`bridge_builder.rs` 生成，宿主端在 MiniApp Shell
-`src/apps/miniapp-shell/src/shell.html`，需要
-`permissions.agent.enabled = true`）：
+涉及的核心 `app.chat.*` 2.0 API（`bridge_builder.rs` 生成，宿主端由 `spaceFrame.ts` / `miniAppChatBridge.ts` 与 Rust `miniapp_desktop/chat.rs` 协同，需要 `permissions.agent.enabled = true` 或 `permissions.host.chat_composer = true`）：
 
 | API | 作用 |
 |-----|------|
-| `app.agent.ensureSession(options)` | 在主题打开时创建或重新绑定专属隐藏会话；PPT Live 用 `agentSession.id` 恢复老主题，用新的 appdata 工作目录初始化新主题 |
-| `app.agent.run(prompt, options)` | `prompt` 承载 MiniApp 内部任务协议；`options.displayText` 单独承载会话框中显示的用户原始输入，避免把内部 prompt 或通用占位文案展示给用户 |
-| `app.chat.claimComposer(options)` | 注册到标准气泡聊天窗；本应用 tab 激活时用户输入改送本应用。可声明 `title`、`composer.placeholder` 与 `welcome`（标题、说明、工作区标签、示例 prompt），由宿主在共享组件内按主题安全渲染。不能修改面板尺寸、输入器布局或控件。幂等 upsert，locale 变更时重调可更新文案 |
-| `app.chat.onUserMessage(fn)` | 接收共享 ChatInput 或实时语音的提交，payload 至少含 `{ text }`，并可包含 `displayText`、`contexts`、`imageContexts`、`composerPresentation`、`sessionId`、`workspacePath`、`requestId` 与 `source`。回调应返回覆盖完整处理周期的 Promise，宿主据此等待 MiniApp 后处理完成 |
-| `app.chat.focusSession(sessionId)` | 把经校验的本应用 Agent 会话绑定到气泡；气泡打开时临时展示该会话，关闭后恢复用户原来的普通会话 |
-| `app.chat.clearSession()` | 新建或切换主题时先清除旧绑定，避免准备新会话期间短暂显示上一个主题 |
-| `app.chat.setComposerDraft(text)` | 展开气泡并预填输入框，**不发送**——欢迎页的示例 prompt 用它，用户仍可编辑后再发 |
-| `app.chat.releaseComposer()` | 主动释放；iframe 卸载时宿主自动释放 |
+| `app.chat.bind(options)` | 注册当前主题 `scopeId`、已保存 `sessionId`、`workspaceSubdir`、`title`、输入框占位符与欢迎页推荐提示；后端解析会话状态（`found` / `unbound` / `missing`） |
+| `app.chat.submitTurn(options)` | `prompt` 承载 MiniApp 内部任务协议，`displayText` 承载会话中展示的用户原始输入；后端懒建会话、先注册事件追踪再提交回合 |
+| `app.chat.cancelTurn(sessionId, turnId?)` | 真实中断/停止进行中的普通会话回合 |
+| `app.chat.getTurnText(sessionId, turnId)` | 读取回合持久化助手文本及 `terminalStatus`，在流式事件缺失时安全兜底 |
+| `app.chat.onSessionBound(fn)` | 懒创建普通会话后通知 MiniApp 持久化对应主题的 `sessionId` |
+| `app.chat.onOpenScope(fn)` | 用户从主窗口普通会话点击“打开 PPT 工作台”时恢复对应 `scopeId` 的历史主题 |
+| `app.chat.onUserMessage(fn)` | 接收共享输入器提交，payload 含 `{ requestId, text, displayText, sessionId, workspaceId, workspacePath, imageContexts }` |
+| `app.chat.open(options?) / toggle / close` | 唤起或收起独立悬浮伴生会话窗（侧栏停靠模式下自动聚焦当前普通会话输入器） |
+| `app.chat.clearSession()` | 切换/新建主题时先重置伴生窗为待绑状态，避免切换期间串入旧主题 |
+| `app.agent.ensureSession / run` + `app.chat.focusSession` | 1.x 旧宿主兼容回退路径，保持旧版与 `topic-sessions.test.mjs` 回归用例兼容 |
 
 每个主题各自保存 `agentSession.id` 和工作目录。初始化按主题合并并发请求；“新主题”先解除旧绑定，
 一次创建一个新会话，历史主题恢复原会话。切换期间暂停提交，旧主题的迟到初始化和消息不能绑定新主题。

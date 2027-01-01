@@ -667,6 +667,13 @@ function toValidDate(value?: number | Date): Date | null {
   return date;
 }
 
+/** Local wall time with the UTC offset in effect on this date, including DST. */
+export function formatTimestampWithOffset(value: number): string {
+  const offset = -new Date(value).getTimezoneOffset();
+  const digits = (n: number) => String(n).padStart(2, "0");
+  return `${formatTimestamp(value)} UTC${offset < 0 ? "-" : "+"}${digits(Math.floor(Math.abs(offset) / 60))}:${digits(Math.abs(offset) % 60)}`;
+}
+
 export function formatTimestamp(value?: number): string {
   if (!value || !Number.isFinite(value)) return "";
   const date = toValidDate(value);

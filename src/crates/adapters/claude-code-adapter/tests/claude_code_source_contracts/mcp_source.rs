@@ -271,7 +271,8 @@ fn safe_servers_have_a_native_import_projection_and_unsafe_fields_require_setup(
         assert_eq!(values.values().next().unwrap(), "secret");
         assert!(!format!("{prepared:?}").contains("secret"));
     }
-    for name in ["query"] {
+    {
+        let name = "query";
         let server = snapshot
             .servers
             .iter()

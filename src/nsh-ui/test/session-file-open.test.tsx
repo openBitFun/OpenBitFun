@@ -482,6 +482,9 @@ test("older host without resolve_file_open_action degrades cleanly to inline pre
     if (args.action === "resolve_file_open_action") {
       return { ok: false, error: "unknown command: resolve_file_open_action", transport: "dev" };
     }
+    if (args.action === "get_file_metadata") {
+      return { ok: false, error: "unknown command: get_file_metadata", transport: "dev" };
+    }
     return baseInvoke(data);
   };
 
@@ -494,6 +497,7 @@ test("older host without resolve_file_open_action degrades cleanly to inline pre
     backend.calls.some(
       call =>
         call.action === "read_file_content" &&
+        (call.request as Record<string, unknown> | undefined)?.maxBytes === 10 * 1024 * 1024 &&
         (call.request as Record<string, unknown> | undefined)?.filePath === "/repo/notes.md",
     ),
   );
@@ -521,6 +525,7 @@ test("FilesScene skips read_file_content for oversized text files and offers Ope
 
   await app.press("huge.log");
   await app.waitFor("25 MB is too large to preview here: open it in an external app.");
+  expect(app.shows("file-encoding-menu")).toBe(false);
   expect(
     backend.calls.some(
       call =>
@@ -535,6 +540,58 @@ test("FilesScene skips read_file_content for oversized text files and offers Ope
   await app.press("file-open-external");
   await app.waitFor("Opened huge.log in the default app.");
   expect(openedExternal).toEqual(["/repo/huge.log"]);
+});
+
+test("text size without mtime overrides a stale listing on open and encoding changes", async () => {
+  const path = "/repo/output.txt";
+  const backend = createBackend({
+    files: [{ name: "output.txt", path, isDirectory: false, size: 4 }],
+    fileContent: { [path]: "tiny" },
+  });
+  const invoke = backend.handlers["openbitfun.invoke"];
+  let size = 4;
+  backend.handlers["openbitfun.invoke"] = data => {
+    const { action, request } = data as { action: string; request: { path?: string } };
+    if (action === "get_file_metadata" && request?.path === path) {
+      return { ok: true, value: { size }, transport: "dev" };
+    }
+    return invoke(data);
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openToolScene(app, "files");
+  await app.press("output.txt");
+  await app.waitFor("file-editor");
+  size = 64 * 1024 * 1024;
+  await app.press("file-encoding-menu");
+  await app.press("file-encoding-utf16le");
+  await app.waitFor("64 MB is too large to preview here: open it in an external app.");
+  expect(app.value("file-editor")).toBe("tiny");
+  await app.hover("file-tab-output.txt");
+  await app.press("close-file-tab-output.txt");
+  await app.waitUntil(() => !app.shows("file-tab-output.txt"));
+  await app.press("output.txt");
+  await app.waitFor("file-open-external");
+  expect(app.shows("file-encoding-menu")).toBe(false);
+  expect(backend.calls.filter(call => call.action === "read_file_content")).toHaveLength(1);
+});
+
+test("an old owner refusing an oversized text response leaves a usable file preview fallback", async () => {
+  const backend = createBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  backend.handlers["openbitfun.invoke"] = data => {
+    const { action } = data as { action: string };
+    if (action === "read_file_content") {
+      return { ok: false, error: "response_too_large: backend command `read_file_content` returned 88055846 bytes, exceeding OBP's 33554432 byte message limit", transport: "dev" };
+    }
+    return invoke(data);
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openToolScene(app, "files");
+  await app.press("main.rs");
+  await app.waitFor("This file is too large to preview. Download it or open it in another app.");
+  expect(app.shows("file-open-external")).toBe(true);
+  expect(app.shows("file-encoding-menu")).toBe(false);
+  expect(app.texts().some(text => text.includes("response_too_large"))).toBe(false);
 });
 
 test("file menus distinguish the link from its resolved path and bypass the preview policy", async () => {

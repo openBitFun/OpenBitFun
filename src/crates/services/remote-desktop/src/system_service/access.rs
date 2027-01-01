@@ -45,6 +45,10 @@ pub(super) fn is_authorized(dir: &Path, sid: &str) -> bool {
     valid_sid(sid) && read(dir).is_ok_and(|users| users.iter().any(|user| user == sid))
 }
 
+pub(super) fn has_authorizations(dir: &Path) -> bool {
+    read(dir).is_ok_and(|users| !users.is_empty())
+}
+
 pub(super) fn authorize(dir: &Path, sid: &str) -> std::io::Result<()> {
     if !valid_sid(sid) {
         return Err(std::io::Error::new(
@@ -78,6 +82,7 @@ mod tests {
     fn accounts_are_approved_and_withdrawn_independently() {
         let dir = tempfile::tempdir().unwrap();
         let (alice, bob) = ("S-1-5-21-1-2-3-1001", "S-1-12-1-9-8-7-6");
+        assert!(!has_authorizations(dir.path()));
         assert!(!is_authorized(dir.path(), alice));
         revoke(dir.path(), alice).unwrap();
         authorize(dir.path(), alice).unwrap();
@@ -88,6 +93,9 @@ mod tests {
         revoke(dir.path(), alice).unwrap();
         assert!(!is_authorized(dir.path(), alice));
         assert!(is_authorized(dir.path(), bob));
+        assert!(has_authorizations(dir.path()));
+        revoke(dir.path(), bob).unwrap();
+        assert!(!has_authorizations(dir.path()));
     }
 
     #[test]
@@ -105,6 +113,7 @@ mod tests {
             assert!(authorize(dir.path(), sid).is_err());
         }
         std::fs::write(dir.path().join(FILE_NAME), "garbage\n\n").unwrap();
+        assert!(!has_authorizations(dir.path()));
         assert!(!is_authorized(dir.path(), "garbage"));
         assert!(!is_authorized(dir.path(), ""));
     }

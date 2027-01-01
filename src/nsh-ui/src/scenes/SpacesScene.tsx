@@ -23,6 +23,7 @@ import {
   selectedSpaceSourceCode,
   selectedSpaceVersions,
   spaceInspectorBusy,
+  spaceInspectorError,
   spaces,
   spacesBusy,
   spacesCatalogDevice,
@@ -345,11 +346,19 @@ function spaceMenuItems(space: SpaceMeta, running: boolean, onManage?: () => voi
       danger: true,
       disabled: spacesBusy() || systemAppBusy === space.id,
       confirmDelete: true,
+      confirmLabel: tr("spaces.deleteSpace"),
       confirmAccessibilityLabel: `space-delete-confirm-${space.id}`,
       accessibilityLabel: `space-menu-delete-${space.id}`,
       onSelect: () => void deleteSpaceAndUpdateListing(space.id),
     },
   ];
+}
+
+function installedVersionText(app: SpaceMeta): string {
+  const origin = Object.values(marketOrigins()).find(value => value.appId === app.id);
+  return origin
+    ? tr("spaces.marketVersion", { n: origin.releaseNumber })
+    : tr("spaces.localRevision", { n: app.version });
 }
 
 function InstalledSpaceRow(props: {
@@ -376,7 +385,7 @@ function InstalledSpaceRow(props: {
       onOpen={props.onDetails}
       metadata={
         <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 1, minWidth: 0, gap: space.xs }}>
-          <Text style={{ ...textStyle("caption", { tabular: true }), numberOfLines: 1 }}>{`v${app().version}`}</Text>
+          <Text style={{ ...textStyle("caption", { tabular: true }), numberOfLines: 1 }}>{installedVersionText(app())}</Text>
           <If when={running()}>
             <View accessibilityLabel={`space-running-${app().id}`} accessibilityDescription={tr("spaces.workerRunning")}
               style={{ flexDirection: "row", gap: space.xs, alignItems: "center", minWidth: 0, flexShrink: 1 }}>
@@ -434,7 +443,7 @@ function InstalledSpaceDetails(props: {
   return (
     <View
       accessibilityLabel="space-installed-details"
-      style={{ flex: 1, minHeight: 0, flexDirection: "column", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minHeight: 0, flexDirection: "column" }}
     >
       <LibraryDetailHeader
         showDeviceScope
@@ -452,7 +461,7 @@ function InstalledSpaceDetails(props: {
         subtitle={
           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.xs }}>
             <Text style={textStyle("caption", { color: palette().textMuted, tabular: true })}>
-              {`${source()} · ${version()}`}
+              {origin() ? installedVersionText(app()) : `${source()} · ${installedVersionText(app())}`}
             </Text>
             <Each of={tags()} key={tag => tag}>
               {tag => <Badge tone="neutral" label={tag()} />}
@@ -596,8 +605,8 @@ function SpaceInspectorModal() {
       title={copy()?.name ?? tr("spaces.inspectTitle")}
       subtitle={
         selectedSpaceDetail()
-          ? `${selectedSpaceDetail()!.category} · v${selectedSpaceDetail()!.version} · ${selectedSpaceDetail()!.runtimeProfile}`
-          : tr("spaces.loadingMeta")
+          ? `${selectedSpaceDetail()!.category} · ${tr("spaces.localRevision", { n: selectedSpaceDetail()!.version })} · ${selectedSpaceDetail()!.runtimeProfile}`
+          : spaceInspectorBusy() ? tr("spaces.loadingMeta") : undefined
       }
       size="lg"
       onClose={() => closeSpaceInspector()}
@@ -674,6 +683,19 @@ function SpaceInspectorModal() {
       }
     >
       <View style={{ gap: space.lg }}>
+        <If when={spaceInspectorError()}>
+          {error => (
+            <InlineBanner
+              tone="danger"
+              message={localizeHostError(error())}
+              actionLabel={tr("common.retry")}
+              onAction={() => {
+                const id = selectedSpaceId();
+                if (id) void inspectSpace(id);
+              }}
+            />
+          )}
+        </If>
         <If when={spaceInspectorBusy()}>
           <View style={{ padding: space.xxl, alignItems: "center", gap: space.sm }}>
             <Spinner size={18} />
@@ -1059,8 +1081,9 @@ export function SpacesScene(props: { embedded?: boolean; artwork: ArtworkFlight 
 
   return (
     <View
+      testID="spaces-scene"
       onLayout={trackStudioWidth}
-      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column", backgroundColor: palette().canvas }}
+      style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}
     >
       <If when={spacePageOpen()}>
         <SpacePage permissionLabel={localizePermission} />

@@ -146,7 +146,7 @@ fn non_empty_string_field<'a>(mapping: &'a Mapping, field: &str) -> Option<&'a s
 }
 
 fn mapping_field<'a>(mapping: &'a Mapping, field: &str) -> Option<&'a Value> {
-    mapping.get(&Value::String(field.to_string()))
+    mapping.get(Value::String(field.to_string()))
 }
 
 fn is_kebab_case(value: &str) -> bool {

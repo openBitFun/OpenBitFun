@@ -6,7 +6,7 @@ import { backendConnection, fleetActive, invokeCommand } from "../bridge";
 import { forgetComposerDraft } from "../composerDraftStore";
 import { refreshLoadedWorkspacePage } from "../deviceTree";
 import { refreshFleetNavigator } from "../fleetStore";
-import { formatRelativeTime } from "../format";
+import { formatCount, formatRelativeTime } from "../format";
 import { localizeHostError, tr } from "../i18n";
 import {
   activeWorkspaceId, applySessionArchive, refreshSessionsSilently, removeSessionFromEvent, sessionKey,
@@ -207,6 +207,7 @@ export function WorkspaceSessionBatchDialog(): JSX.Element {
           />
           <InlineDeleteConfirm
             label={tr("sessionBatch.delete")} variant="danger"
+            confirmLabel={tr("sessionBatch.deleteCount", { count: formatCount(selected().size) })}
             size="sm"
             accessibilityLabel="session-batch-delete"
             confirmAccessibilityLabel="session-batch-delete-confirm"

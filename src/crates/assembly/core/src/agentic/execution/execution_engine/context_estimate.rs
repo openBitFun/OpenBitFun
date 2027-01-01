@@ -1,6 +1,7 @@
 //! On-demand inspection uses the request projection, without model execution or writes.
 use super::*;
 use crate::agentic::session::session_manager::ContextEstimateInputs;
+use crate::agentic::tools::tool_context_runtime::BuildToolDescriptionContextParams;
 use openbitfun_core_types::{UsageContextEstimate, UsageContextEstimateRequest};
 
 impl ExecutionEngine {
@@ -133,15 +134,17 @@ impl ExecutionEngine {
         tool_context_runtime::set_tool_presentation_context(&mut vars, mode);
 
         let tool_context = tool_context_runtime::build_tool_description_context(
-            &session.agent_type,
-            Some(&workspace),
-            workspace_services.as_ref(),
-            Some(&session.session_id),
-            terminal_port,
-            remote_exec_port,
-            Some(&model_facts),
-            &vars,
-            &restrictions,
+            BuildToolDescriptionContextParams {
+                agent_type: &session.agent_type,
+                workspace: Some(&workspace),
+                workspace_services: workspace_services.as_ref(),
+                session_id: Some(&session.session_id),
+                terminal_port,
+                remote_exec_port,
+                primary_model_facts: Some(&model_facts),
+                context_vars: &vars,
+                runtime_tool_restrictions: &restrictions,
+            },
         );
         let manifest = if session.config.enable_tools {
             Some(

@@ -98,17 +98,14 @@ mod tests {
     }
 
     #[test]
-    fn rejects_ports_outside_remote_desktop_range() {
+    fn accepts_only_rustdesk_viewer_ports_on_valid_devices() {
         let valid_id = "0123456789abcdef0123456789abcdef";
-        assert!(ViewerTunnel::validate_target(valid_id, 47991).is_ok());
-        assert!(ViewerTunnel::validate_target(valid_id, 48031).is_ok());
-        assert!(ViewerTunnel::validate_target(valid_id, 48011).is_ok());
-        assert!(ViewerTunnel::validate_target(valid_id, 48171).is_ok());
-        assert!(ViewerTunnel::validate_target(valid_id, 48012).is_err());
-        assert!(ViewerTunnel::validate_target(valid_id, 47990).is_err());
-        assert!(ViewerTunnel::validate_target(valid_id, 22).is_err());
-        assert!(ViewerTunnel::validate_target(valid_id, 80).is_err());
-        assert!(ViewerTunnel::validate_target(valid_id, 50000).is_err());
-        assert!(ViewerTunnel::validate_target("bad id!", 47991).is_err());
+        for port in [48011, 48051, 48091, 48131, 48171] {
+            assert!(ViewerTunnel::validate_target(valid_id, port).is_ok());
+        }
+        for port in [22, 80, 47990, 47991, 48012, 48031, 50000] {
+            assert!(ViewerTunnel::validate_target(valid_id, port).is_err());
+        }
+        assert!(ViewerTunnel::validate_target("bad id!", 48011).is_err());
     }
 }

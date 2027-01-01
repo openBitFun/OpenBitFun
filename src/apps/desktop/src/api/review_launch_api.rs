@@ -252,12 +252,12 @@ struct PostFixReviewChild {
 )]
 pub enum LaunchReviewRemediationResponse {
     Prepared {
-        plan: ReviewRemediationPlan,
+        plan: Box<ReviewRemediationPlan>,
         progress: ReviewRemediationProgress,
         post_fix_review: PostFixReviewState,
     },
     Review {
-        review: LaunchReviewResponse,
+        review: Box<LaunchReviewResponse>,
         workspace_fallback: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         scope_fingerprint: Option<String>,
@@ -1419,7 +1419,7 @@ pub async fn launch_review_remediation(
             PostFixReviewState::default()
         };
         return Ok(LaunchReviewRemediationResponse::Prepared {
-            plan,
+            plan: Box::new(plan),
             progress,
             post_fix_review,
         });
@@ -1733,7 +1733,7 @@ async fn start_workspace_post_fix_review(
         // A second controller or a lost acknowledgement must reopen the
         // already reserved child, including a metadata-only pending revision.
         return Ok(LaunchReviewRemediationResponse::Review {
-            review: LaunchReviewResponse {
+            review: Box::new(LaunchReviewResponse {
                 status: if existing.phase == ReviewRunPhase::Pending {
                     "uncertain"
                 } else {
@@ -1745,7 +1745,7 @@ async fn start_workspace_post_fix_review(
                 child_session_id: Some(existing.session_id.clone()),
                 child_session_name: Some(existing.session_name.clone()),
                 ..Default::default()
-            },
+            }),
             workspace_fallback: false,
             scope_fingerprint: None,
         });
@@ -1780,7 +1780,7 @@ async fn start_workspace_post_fix_review(
         Ok(plan) => plan,
         Err(review) => {
             return Ok(LaunchReviewRemediationResponse::Review {
-                review,
+                review: Box::new(review),
                 workspace_fallback,
                 scope_fingerprint: None,
             })
@@ -1793,18 +1793,18 @@ async fn start_workspace_post_fix_review(
     ]));
     let Some(approved_scope) = request.scope_fingerprint.as_deref() else {
         return Ok(LaunchReviewRemediationResponse::Review {
-            review: prepared_response(&plan),
+            review: Box::new(prepared_response(&plan)),
             workspace_fallback,
             scope_fingerprint: Some(scope_fingerprint),
         });
     };
     if approved_scope != scope_fingerprint {
         return Ok(LaunchReviewRemediationResponse::Review {
-            review: refused(
+            review: Box::new(refused(
                 intent,
                 "review_post_fix_scope_changed",
                 "The workspace diff changed. Review the updated scope before continuing.",
-            ),
+            )),
             workspace_fallback,
             scope_fingerprint: None,
         });
@@ -1860,7 +1860,7 @@ async fn start_workspace_post_fix_review(
     )
     .await?;
     Ok(LaunchReviewRemediationResponse::Review {
-        review,
+        review: Box::new(review),
         workspace_fallback,
         scope_fingerprint: None,
     })

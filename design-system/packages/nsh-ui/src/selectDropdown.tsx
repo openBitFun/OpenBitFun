@@ -2,13 +2,14 @@ import {
   List, Scroll, Text, View, cleanup, computed, effect, keymap, signal, untracked,
   type Align, type InputRef, type KeyEvent, type ListRef, type Placement, type StyleProp, type ViewProps, type ViewRef, type ViewStyle,
 } from "nsh";
-import { ListRowContent, listRowHoverBg, menuSurfaceStyle, popoverWidth } from "./anchoredMenu";
-import { focusPaint, lineBoxHeight, selectedRowFontWeight, sizeToken, space, textRecipe, token, useAppearance } from "./appearance";
+import { ListRowContent, listRowHoverBg, popoverWidth } from "./anchoredMenu";
+import { focusPaint, lineBoxHeight, selectedRowFontWeight, sizeToken, space, SurfaceInk, surfacePaint, textRecipe, token, useAppearance } from "./appearance";
 import { SelectTrigger } from "./controls";
-import { FieldInput } from "./fieldSurface";
+import { createFieldPaint, fieldInk, FieldInk, FieldInput } from "./fieldSurface";
 import { useFieldSurface } from "./formLayout";
 import { Icon, type LibraryIconName } from "./icon";
-import { ListboxEmpty, ListboxGroup, ListboxOption, MenuSeparator } from "./menu";
+import { ListboxEmpty, ListboxGroup, ListboxOption, MenuSeparator, popupRowInk } from "./menu";
+import { overlayFrameStyle } from "./surfaces";
 import {
   MOTION_DURATION, MOTION_EASE_OUT, SlidingRowHighlight, createRowMetrics,
   motionReduced, paintTransition, popoverOrigin, popupMenuTransform, pressTransition, tactileActiveStyle,
@@ -86,6 +87,7 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
   const open = usePopupOpen();
   let searchInput: InputRef | undefined;
   const queryFocused = signal(false);
+  const searchPaint = createFieldPaint();
   const composing = signal(false);
   effect(() => open() ? registerEscapeDismiss(() => props.onClose(true)) : undefined);
 
@@ -233,6 +235,8 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
           disabled={opt().disabled}
           label={opt().accessibilityLabel ?? opt().label}
           selected={opt().value === props.value}
+          highlighted={highlighted() === opt().value}
+          sliding={!recycled && !!activeHighlightRect()}
           onPress={() => {
             if (opt().disabled) return;
             props.onSelect(opt().value);
@@ -266,7 +270,7 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
             subtitle={opt().description}
             trailing={
               opt().value === props.value ? (
-                <Icon name="check" size={13} tint={token("color.accent.default")} />
+                <Icon name="check" size={13} tint={popupRowInk() ?? token("color.accent.default")} />
               ) : undefined
             }
           />
@@ -280,9 +284,10 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
 
   return (
     <View
+      testID="select-dropdown-surface"
       style={[
         {
-          ...menuSurfaceStyle(),
+          ...overlayFrameStyle("picker"),
           // A virtual list has no intrinsic width before its first viewport.
           ...(fixedWidth || virtual() ? { width: popoverWidth().maxWidth } : popoverWidth()),
           maxHeight: props.maxHeight,
@@ -293,8 +298,10 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
         },
       ]}
     >
+      <SurfaceInk.Provider value={() => surfacePaint("picker").ink}>
       <If when={Boolean(props.searchable)}>
         <View
+          onMouseEnter={searchPaint.enter} onMouseLeave={searchPaint.leave}
           style={{
             boxSizing: "border-box",
             height: searchHeight(),
@@ -309,6 +316,7 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
             borderWidth: 1,
             borderColor: token("color.border.default"),
             backgroundColor: token("color.field.background"),
+            ...searchPaint.paint().style,
             ...paintTransition(MOTION_DURATION.fast),
           }}
           focusWithinStyle={{
@@ -316,8 +324,8 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
             boxShadow: `0 0 0 2px ${token("color.accent.surfaceSubtle")}`,
           }}
         >
-          <Icon name="search" size={13} tint={token("color.field.placeholder")} />
-          <FieldInput
+          <Icon name="search" size={13} tint={searchPaint.ink() ?? token("color.field.placeholder")} />
+          <FieldInk.Provider value={searchPaint.ink}><FieldInput
             ref={node => { searchInput = node; node?.focus(); }}
             value={props.query}
             placeholder={props.searchPlaceholder ?? props.labels.filterPlaceholder}
@@ -342,7 +350,7 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
             onKeyPress={e => {
               if (e.key === "Escape") props.onClose(true);
             }}
-          />
+          /></FieldInk.Provider>
         </View>
       </If>
       <If when={virtual()} else={
@@ -353,6 +361,7 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
               activeRect={activeHighlightRect}
               instant={props.instantMotion}
               backgroundColor={listRowHoverBg}
+              style={surfacePaint("pickerItem", { hovered: true, selected: highlighted() === props.value }).style}
               radius={menuSize("itemRadius")}
             />
             <Each of={props.options} key={opt => opt.value}>
@@ -379,6 +388,7 @@ function SelectPopoverSurface<T extends string>(props: Pick<SelectDropdownProps<
           {opt => renderOption(opt, true)}
         </List>
       </If>
+      </SurfaceInk.Provider>
     </View>
   );
 }
@@ -520,7 +530,7 @@ export function SelectDropdown<T extends string = string>(props: SelectDropdownP
           style={{
             ...textRecipe("type.label.md"),
             color: props.disabled ? token("color.content.disabled")
-              : selectedOption() ? token("color.content.primary") : placeholderColor(),
+              : fieldInk() ?? (selectedOption() ? token("color.content.primary") : placeholderColor()),
             flexGrow: ghost() ? 0 : 1,
             flexBasis: ghost() || props.surfaceHeight ? "auto" : 0,
             flexShrink: 1,
@@ -543,7 +553,7 @@ export function SelectDropdown<T extends string = string>(props: SelectDropdownP
           <Icon
             name="chevron-down"
             size={sizeToken("control.icon.sizeSm")}
-            tint={placeholderColor()}
+            tint={fieldInk() ?? placeholderColor()}
           />
         </View>
       </SelectTrigger>

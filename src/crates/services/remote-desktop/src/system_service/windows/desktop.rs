@@ -619,39 +619,49 @@ pub(crate) async fn revoke() -> Result<(), String> {
 
 type FileStamp = (u64, Option<SystemTime>);
 
-/// The protected copy is only replaced with an administrator's consent, so it
-/// can be older than the one shipped with this version of the application.
+type Comparison = Mutex<Option<(FileStamp, FileStamp, bool)>>;
+
+/// Settings and the manual installer must also detect a skipped service-only
+/// update. The current process here can be the desktop app or the CLI.
+pub(crate) fn package_outdated() -> bool {
+    static SERVICE: Comparison = Mutex::new(None);
+    host_outdated()
+        || super::find_service_binary()
+            .is_some_and(|packaged| differs(&packaged, &super::installed_service_exe(), &SERVICE))
+}
+
 pub(crate) fn host_outdated() -> bool {
-    static LAST: Mutex<Option<(FileStamp, FileStamp, bool)>> = Mutex::new(None);
+    static HOST: Comparison = Mutex::new(None);
+    packaged_rustdesk_binary()
+        .is_some_and(|packaged| differs(&packaged.executable, &installed_host(), &HOST))
+}
+
+fn differs(packaged: &Path, installed: &Path, cache: &Comparison) -> bool {
     let stamp = |path: &Path| {
         std::fs::metadata(path)
             .ok()
             .map(|meta| (meta.len(), meta.modified().ok()))
     };
-    let Some(packaged) = packaged_rustdesk_binary() else {
-        return false;
-    };
-    let installed = installed_host();
-    let (Some(new), Some(old)) = (stamp(&packaged.executable), stamp(&installed)) else {
+    let (Some(new), Some(old)) = (stamp(packaged), stamp(installed)) else {
         return false;
     };
     if new.0 != old.0 {
         return true;
     }
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut last = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((a, b, outdated)) = *last {
         if a == new && b == old {
             return outdated;
         }
     }
-    let Ok(same) = same_contents(&packaged.executable, &installed) else {
+    let Ok(same) = same_contents(packaged, installed) else {
         return false;
     };
     *last = Some((new, old, !same));
     !same
 }
 
-fn same_contents(a: &Path, b: &Path) -> std::io::Result<bool> {
+pub(super) fn same_contents(a: &Path, b: &Path) -> std::io::Result<bool> {
     use std::io::Read;
     let (mut a, mut b) = (File::open(a)?, File::open(b)?);
     let (mut left, mut right) = (vec![0; 1 << 16], vec![0; 1 << 16]);

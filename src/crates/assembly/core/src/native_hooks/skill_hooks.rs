@@ -114,8 +114,10 @@ mod tests {
             Some("w"),
             "skill-session"
         ));
-        let mut config = AgentHooksConfig::default();
-        config.enabled = false;
+        let mut config = AgentHooksConfig {
+            enabled: false,
+            ..AgentHooksConfig::default()
+        };
         assert!(activate(&registry, &config, &skill, &context).is_err());
         config.enabled = true;
         skill.location = SkillLocation::Project;

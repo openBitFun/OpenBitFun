@@ -26,7 +26,7 @@ pub enum RuntimeIpcFrame {
     },
     Response {
         request_id: u64,
-        result: RuntimeIpcOperationResult,
+        result: Box<RuntimeIpcOperationResult>,
     },
     Error {
         request_id: Option<u64>,

@@ -582,8 +582,7 @@ async fn complete_handshake(
     }
     let max_frame_bytes = requested_frame_bytes
         .unwrap_or(DEFAULT_MAX_FRAME_BYTES)
-        .max(MIN_NEGOTIATED_FRAME_BYTES)
-        .min(MAX_FRAME_BYTES);
+        .clamp(MIN_NEGOTIATED_FRAME_BYTES, MAX_FRAME_BYTES);
     let negotiated = [
         CONFIG_CONTRIBUTORS_V1,
         CONFIG_CONTRIBUTIONS_V2,

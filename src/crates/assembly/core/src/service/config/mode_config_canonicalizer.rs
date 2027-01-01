@@ -187,16 +187,31 @@ pub fn resolve_effective_tools(
     effective
 }
 
-fn stored_agent_profile_from_tool_selection(
-    agent_id: &str,
+/// Arguments of [`stored_agent_profile_from_tool_selection`].
+struct StoredAgentProfileFromToolSelectionParams<'a> {
+    agent_id: &'a str,
     enabled_tools: Vec<String>,
     disabled_user_skills: Vec<String>,
     enabled_user_skills: Vec<String>,
     subagent_overrides: ParentSubagentOverrideConfig,
     tool_permission_rules: Vec<PermissionRule>,
-    default_tools: &[String],
-    valid_tools: &HashSet<String>,
+    default_tools: &'a [String],
+    valid_tools: &'a HashSet<String>,
+}
+
+fn stored_agent_profile_from_tool_selection(
+    params: StoredAgentProfileFromToolSelectionParams<'_>,
 ) -> Option<AgentProfileConfig> {
+    let StoredAgentProfileFromToolSelectionParams {
+        agent_id,
+        enabled_tools,
+        disabled_user_skills,
+        enabled_user_skills,
+        subagent_overrides,
+        tool_permission_rules,
+        default_tools,
+        valid_tools,
+    } = params;
     let default_tools = normalize_tools(default_tools.to_vec(), valid_tools);
     let enabled_tools = normalize_tools(enabled_tools, valid_tools);
     let enabled_set: HashSet<String> = enabled_tools.iter().cloned().collect();
@@ -594,14 +609,16 @@ pub async fn persist_agent_profile_from_value(
                     .map(|config| config.extensions.clone())
                     .unwrap_or_default();
                 let canonical = stored_agent_profile_from_tool_selection(
-                    agent_id,
-                    enabled_tools,
-                    disabled_user_skills,
-                    enabled_user_skills,
-                    subagent_overrides,
-                    tool_permission_rules,
-                    default_tools,
-                    &valid_tools,
+                    StoredAgentProfileFromToolSelectionParams {
+                        agent_id,
+                        enabled_tools,
+                        disabled_user_skills,
+                        enabled_user_skills,
+                        subagent_overrides,
+                        tool_permission_rules,
+                        default_tools,
+                        valid_tools: &valid_tools,
+                    },
                 );
                 if let Some(canonical) =
                     retain_profile_extensions(&profile_id, canonical, extensions)

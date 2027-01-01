@@ -44,6 +44,30 @@ test("swapping loaded split panes performs zero transcript or mailbox reloads an
   expect(backend.calls.filter(c => c.action === "get_session_interaction_mailbox").length).toBe(mailboxCallsBefore);
 });
 
+for (const transfer of ["swap", "promote"]) {
+  test(`an unfinished rename follows its session and device on a split pane ${transfer}`, async () => {
+    const { app, host } = await openFleetSplit();
+    await app.press("secondary-thread-actions-trigger");
+    await app.press("Rename");
+    await app.clear("secondary-session-rename");
+    await app.type("secondary-session-rename", "Updated B");
+    if (transfer === "swap") {
+      await app.hover("id:split-divider-proximity-left");
+      await app.press("split-divider-swap");
+    } else {
+      await app.press("session-pane-close-0");
+    }
+    await app.waitFor(`${PRIMARY} >> text:Owner history reply.`);
+    await app.press("Save");
+    const sent = () => host.fleetCalls.filter(call => call.command === "update_session_title");
+    await app.waitUntil(() => sent().length > 0);
+    expect(sent()).toEqual([{
+      target: "dev-b", command: "update_session_title",
+      args: { request: { sessionId: "s-b1", title: "Updated B", workspaceId: "ws-b" } },
+    }]);
+  });
+}
+
 test("closing the left split pane promotes the right pane in place without reloading", async () => {
   const backend = createBackend();
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
@@ -129,6 +153,25 @@ async function openFleetSplit() {
     ]);
   return { app, host, emit, turnsBySession };
 }
+
+test("single-turn session handles stay clear of both split divider targets", async () => {
+  const { app } = await openFleetSplit();
+  await app.setViewport(1925, DESKTOP.height);
+  const innerLeft = "id:primary-session-pane-width-right";
+  const innerRight = "id:secondary-session-pane-width-left";
+  await app.waitFor(innerLeft);
+  await app.waitFor(innerRight);
+  const leftTarget = app.layout("id:split-divider-proximity-left")!;
+  const rightTarget = app.layout("id:split-divider-proximity-right")!;
+  const leftHandle = app.layout(innerLeft)!;
+  const rightHandle = app.layout(innerRight)!;
+  expect(leftHandle.x + leftHandle.width).toBeLessThanOrEqual(leftTarget.x);
+  expect(rightHandle.x).toBeGreaterThanOrEqual(rightTarget.x + rightTarget.width);
+  await app.drag(innerLeft, { x: -30 });
+  await app.waitUntil(() => app.layout(innerRight)!.x === rightHandle.x + 30);
+  await app.hover("id:split-divider-proximity-left");
+  await app.waitFor("split-divider-swap");
+});
 
 test("typing and Escape target only the active peer session while both panes are running", async () => {
   const { app, host, emit } = await openFleetSplit();

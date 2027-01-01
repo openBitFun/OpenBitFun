@@ -107,6 +107,7 @@ import {
   uiFontWeight,
 } from "../theme";
 import { BrandSpinner, MOTION_DURATION, paintTransition, pressTransition, tactileActiveStyle, desktopWheelLineHeight } from "./motion";
+import { skinSurfaceStyle } from "./skinStyle";
 import {
   FloatingNotice,
   DropdownMenu,
@@ -364,6 +365,7 @@ export function GoalStrip(props: { target?: () => GoalTarget | null; prefix?: st
                 alignItems: "center",
                 gap: space.sm,
                 borderRadius: radii.sm,
+                ...skinSurfaceStyle("button", { quiet: true }),
                 cursor: "pointer",
                 userSelect: "none",
               }}
@@ -533,7 +535,8 @@ function GoalDialog(): JSX.Element {
                     style={{
                       paddingHorizontal: space.sm,
                       paddingVertical: space.xs + 1,
-                      borderRadius: radii.pill,
+                      borderRadius: radii.sm,
+                      ...skinSurfaceStyle("button", { quiet: true }),
                       borderCurve: "continuous",
                       backgroundColor: palette().surfaceTertiary,
                       cursor: "pointer",
@@ -674,6 +677,7 @@ function BackgroundCommandRow(props: { command: BackgroundCommand; target: Backg
         cursor: "pointer",
         userSelect: "none",
         ...pressTransition(MOTION_DURATION.fast),
+        ...skinSurfaceStyle("button", { quiet: true }),
       }}
       hoverStyle={{ backgroundColor: palette().panelHover }}
       activeStyle={tactileActiveStyle(0.985)}
@@ -828,6 +832,7 @@ function BackgroundCommandsDialog(): JSX.Element {
                 minHeight: 0,
                 borderRadius: radii.md,
                 backgroundColor: palette().surfaceTertiary,
+                ...skinSurfaceStyle("card", { quiet: true }),
               }}
               scrollbar={true}
             >
@@ -1078,6 +1083,7 @@ function McpAppPanel(): JSX.Element {
                 backgroundColor: palette().canvas,
                 borderRadius: radii.md,
                 overflow: "hidden",
+                ...skinSurfaceStyle("card", { quiet: true }),
               }}
             />
           )}
@@ -1103,7 +1109,11 @@ export function SessionExtrasDialogs(): JSX.Element {
  * `/goal <objective>` and `/btw <question>` typed in the composer; the host's
  * own session commands come first, so these run only when it offers neither.
  */
-export function runExtrasCommand(text: string, target: (GoalTarget & { workspacePath?: string | null }) | null = goalTarget()): boolean {
+export function runExtrasCommand(
+  text: string,
+  target: (GoalTarget & { workspacePath?: string | null }) | null = goalTarget(),
+  onBtwOpen?: () => void,
+): boolean {
   const match = /^\/(goal|btw)(?:\s+([\s\S]+))?$/i.exec(text.trim());
   if (!match || !target) return false;
   const cmd = match[1]!.toLowerCase();
@@ -1123,6 +1133,6 @@ export function runExtrasCommand(text: string, target: (GoalTarget & { workspace
     return true;
   }
   const parent = { ...target, workspacePath: target.workspacePath ?? (activeWorkspaceRoot() || null) };
-  openSideQuestion(parent, body);
+  openSideQuestion(parent, body, onBtwOpen);
   return true;
 }

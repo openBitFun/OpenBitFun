@@ -514,7 +514,9 @@ impl RuntimeIpcRequestHandler for SharedRuntimeHandler {
                 .runtime
                 .generate_session_usage(request)
                 .await
-                .map(|usage| RuntimeIpcOperationResult::SessionUsage { usage })
+                .map(|usage| RuntimeIpcOperationResult::SessionUsage {
+                    usage: Box::new(usage),
+                })
                 .map_err(runtime_ipc_error),
             RuntimeIpcOperation::WaitForSettlement { request } => {
                 self.runtime
@@ -1351,6 +1353,8 @@ fn configure_detached_process(command: &mut Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        // SAFETY: the child only calls `setsid` and reads `errno` between fork and exec; both are
+        // async-signal-safe and allocate nothing.
         unsafe {
             command.pre_exec(|| {
                 if libc::setsid() == -1 {

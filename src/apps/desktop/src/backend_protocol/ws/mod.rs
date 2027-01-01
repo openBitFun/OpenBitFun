@@ -32,6 +32,18 @@ use super::{BackendService, EventHub};
 
 impl ObpBackend for BackendService {
     fn dispatch(&self, command: String, args: Value) -> ObpDispatchFuture {
+        if command == openbitfun_product_domains::fleet::FLEET_ACP {
+            let service = self
+                .host()
+                .try_state::<crate::api::AppState>()
+                .and_then(|state| state.acp_client_service.clone());
+            return Box::pin(async move {
+                service
+                    .ok_or("ACP client service not initialized")?
+                    .handle_fleet_acp(args)
+                    .await
+            });
+        }
         // Same-account host verbs (dispatch targets, the bot lane); the
         // scope check admits them for `account-device` (and the owner) only.
         if mesh_verbs::is_account_device_host_verb(&command) {
@@ -67,7 +79,8 @@ impl ObpBackend for BackendService {
     }
 
     fn is_account_device_host_verb(&self, command: &str) -> bool {
-        mesh_verbs::is_account_device_host_verb(command)
+        command == openbitfun_product_domains::fleet::FLEET_ACP
+            || mesh_verbs::is_account_device_host_verb(command)
     }
 
     fn mesh_capabilities(&self) -> Vec<&'static str> {

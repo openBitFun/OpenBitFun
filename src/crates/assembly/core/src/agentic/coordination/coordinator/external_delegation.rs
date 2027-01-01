@@ -3,7 +3,10 @@
 use super::*;
 use crate::agentic::execution::FinishReason;
 use crate::agentic::tools::framework::ToolUseContext;
+use crate::service::remote_ssh::normalize_remote_workspace_path;
 use std::collections::HashSet;
+
+mod workspace;
 
 #[async_trait::async_trait]
 pub trait ExternalSubagentExecutor: Send + Sync + std::fmt::Debug {
@@ -15,6 +18,21 @@ pub trait ExternalSubagentExecutor: Send + Sync + std::fmt::Debug {
         prompt: String,
         cancellation: CancellationToken,
     ) -> OpenBitFunResult<String>;
+
+    /// A local-only executor must never interpret a POSIX path on this host.
+    async fn execute_remote(
+        &self,
+        _child_session: String,
+        _child_turn: String,
+        _workspace: String,
+        _prompt: String,
+        _cancellation: CancellationToken,
+        _remote_connection_id: String,
+    ) -> OpenBitFunResult<String> {
+        Err(OpenBitFunError::tool(
+            "This external agent cannot run in an SSH workspace",
+        ))
+    }
 }
 
 /// One admitted parent turn. Never construct the parent identity from tool arguments.
@@ -23,6 +41,8 @@ pub struct ExternalDelegationTurn {
     parent: String,
     turn: String,
     workspace: String,
+    remote_connection_id: Option<String>,
+    workspace_guard: Arc<workspace::WorkspaceGuard>,
     depth: u8,
     cancellation: CancellationToken,
     tasks: std::sync::Mutex<HashSet<String>>,
@@ -43,25 +63,87 @@ impl ConversationCoordinator {
         depth: u8,
         cancellation: CancellationToken,
     ) -> OpenBitFunResult<ExternalDelegationTurn> {
-        if parent.is_empty()
-            || turn.is_empty()
-            || !Path::new(&workspace).is_absolute()
-            || depth >= 2
-        {
+        self.external_delegation_turn_for_workspace(
+            parent,
+            turn,
+            workspace,
+            None,
+            depth,
+            cancellation,
+        )
+    }
+
+    pub fn external_delegation_turn_for_workspace(
+        self: &Arc<Self>,
+        parent: String,
+        turn: String,
+        workspace: String,
+        remote_connection_id: Option<String>,
+        depth: u8,
+        cancellation: CancellationToken,
+    ) -> OpenBitFunResult<ExternalDelegationTurn> {
+        let valid_root = match remote_connection_id.as_deref() {
+            Some(id) => {
+                !id.trim().is_empty()
+                    && workspace.starts_with('/')
+                    && !workspace.contains('\\')
+                    && !workspace.split('/').any(|s| matches!(s, "." | ".."))
+            }
+            None => Path::new(&workspace).is_absolute(),
+        };
+        if parent.is_empty() || turn.is_empty() || !valid_root || depth >= 2 {
             return Err(OpenBitFunError::validation(
                 "Invalid external delegation scope".to_string(),
             ));
         }
-        self.ensure_runtime_ownership(Path::new(&workspace), None, None)?;
+        if let Some(binding) = self.session_manager.session_workspace_binding(&parent) {
+            if binding.remote_connection_id != remote_connection_id
+                || (remote_connection_id.is_none() && binding.remote_ssh_host.is_some())
+            {
+                return Err(OpenBitFunError::validation(
+                    "External workspace does not match its session",
+                ));
+            }
+        }
+        // An external session can have only a persisted record. Verify its SSH
+        // scope asynchronously before every workspace call and child admission.
+        if remote_connection_id.is_none() {
+            self.ensure_runtime_ownership(Path::new(&workspace), None, None)?;
+        }
         Ok(ExternalDelegationTurn {
             coordinator: self.clone(),
             parent,
             turn,
             workspace,
+            remote_connection_id,
+            workspace_guard: Default::default(),
             depth,
             cancellation,
             tasks: Default::default(),
         })
+    }
+
+    /// A direct external tool reuses its own protocol session, so it does
+    /// not pass through the hidden-child scheduler that normally takes a slot.
+    pub async fn acquire_direct_external_slot(
+        &self,
+        context: &ToolUseContext,
+        agent: &str,
+        timeout_seconds: Option<u64>,
+    ) -> OpenBitFunResult<impl Drop + Send> {
+        let deadline = timeout_seconds
+            .filter(|seconds| *seconds > 0)
+            .and_then(|seconds| Instant::now().checked_add(Duration::from_secs(seconds)));
+        let (permits, _) = if context.delegation_policy().nesting_depth > 0 {
+            self.try_nested_external_permit().await?
+        } else {
+            self.acquire_subagent_concurrency_permit(agent, context.cancellation_token(), deadline)
+                .await?
+        };
+        Ok(SubagentConcurrencyPermitGuard::new(
+            permits,
+            agent.to_owned(),
+        ))
     }
 
     pub(super) async fn try_nested_external_permit(
@@ -79,7 +161,51 @@ impl ConversationCoordinator {
 }
 
 impl ExternalDelegationTurn {
-    fn request(
+    async fn admitted_workspace(&self) -> OpenBitFunResult<WorkspaceBinding> {
+        let manager = &self.coordinator.session_manager;
+        let mismatch =
+            || OpenBitFunError::validation("External workspace does not match its session");
+        // A resumed ACP turn may have only metadata on disk. Check that
+        // record even when an older caller supplied no SSH connection ID.
+        let Some(binding) = manager
+            .resolve_session_workspace_binding(&self.parent)
+            .await
+        else {
+            if self.remote_connection_id.is_some()
+                || manager
+                    .committed_session_storage_path_for(&self.parent)
+                    .is_some()
+                || manager.session_workspace_binding(&self.parent).is_some()
+            {
+                return Err(OpenBitFunError::service(
+                    "External session workspace is unavailable",
+                ));
+            }
+            // A standalone, local external client can have no native record.
+            return Ok(WorkspaceBinding::new(None, PathBuf::from(&self.workspace)));
+        };
+        if binding.connection_id() != self.remote_connection_id.as_deref() {
+            return Err(mismatch());
+        }
+        if let Some(connection) = binding.connection_id() {
+            if binding.session_identity.logical_workspace_path()
+                != normalize_remote_workspace_path(&self.workspace)
+            {
+                return Err(mismatch());
+            }
+            self.coordinator
+                .ensure_verified_remote_workspace_runtime_ownership(
+                    binding.root_path(),
+                    connection,
+                    Some(&binding.session_identity.hostname),
+                )?;
+        } else if binding.root_path() != Path::new(&self.workspace) {
+            return Err(mismatch());
+        }
+        Ok(binding)
+    }
+
+    async fn request(
         &self,
         agent_id: String,
         agent_type: String,
@@ -93,8 +219,16 @@ impl ExternalDelegationTurn {
                 "Missing task or expired parent turn".to_string(),
             ));
         }
+        let binding = runtime_session_workspace_binding(self.admitted_workspace().await?);
         let config = SessionConfig {
-            workspace_path: Some(self.workspace.clone()),
+            workspace_path: Some(binding.workspace_path),
+            workspace_id: binding.workspace_id,
+            workspace_kind: binding.workspace_kind,
+            project_workspace_id: binding.project_workspace_id,
+            project_workspace_path: binding.project_workspace_path,
+            execution_target: binding.execution_target,
+            remote_connection_id: binding.remote_connection_id,
+            remote_ssh_host: binding.remote_ssh_host,
             continuation_policy: SessionContinuationPolicy::FreshOnly,
             ..Default::default()
         };
@@ -144,7 +278,6 @@ impl ExternalDelegationTurn {
         executor: Arc<dyn ExternalSubagentExecutor>,
     ) -> OpenBitFunResult<String> {
         if context.delegation_policy() != DelegationPolicy::top_level()
-            || context.is_remote()
             || context.runtime_tool_restrictions != ToolRuntimeRestrictions::default()
         {
             return Err(OpenBitFunError::tool(
@@ -158,16 +291,21 @@ impl ExternalDelegationTurn {
             context.workspace_root(),
         ) else {
             return Err(OpenBitFunError::tool(
-                "ACP delegation requires an active local tool call".to_string(),
+                "ACP delegation requires an active tool call".to_string(),
             ));
         };
         let coordinator = get_global_coordinator().ok_or_else(|| {
             OpenBitFunError::service("Delegation runtime unavailable".to_string())
         })?;
-        let scope = coordinator.external_delegation_turn(
+        let scope = coordinator.external_delegation_turn_for_workspace(
             parent.clone(),
             turn.clone(),
             workspace.to_string_lossy().into_owned(),
+            context
+                .workspace
+                .as_ref()
+                .and_then(|w| w.connection_id())
+                .map(str::to_owned),
             0,
             context
                 .cancellation_token()
@@ -175,7 +313,9 @@ impl ExternalDelegationTurn {
                 .unwrap_or_default(),
         )?;
         let id = external_delegation_agent_id(&agent_type, &uuid::Uuid::new_v4());
-        let request = scope.request(id, agent_type, prompt, executor, Some(call.clone()))?;
+        let request = scope
+            .request(id, agent_type, prompt, executor, Some(call.clone()))
+            .await?;
         let result = coordinator
             .execute_hidden_subagent_internal(request, Some(&scope.cancellation), timeout_seconds)
             .await?;
@@ -196,7 +336,9 @@ impl ExternalDelegationTurn {
         prompt: String,
         executor: Arc<dyn ExternalSubagentExecutor>,
     ) -> OpenBitFunResult<BackgroundSubagentStartResult> {
-        let request = self.request(agent_id, agent_type, prompt, executor, None)?;
+        let request = self
+            .request(agent_id, agent_type, prompt, executor, None)
+            .await?;
         let started = self
             .coordinator
             .start_hidden_background_task(request, None, Some(self.cancellation.child_token()))
@@ -224,14 +366,16 @@ impl ExternalDelegationTurn {
         let result = self
             .coordinator
             .wait_for_background_subagent_outcomes_with_selection(
-                &self.parent,
-                ids,
-                false,
-                BackgroundSubagentWaitMode::All,
-                timeout,
-                &self.turn,
-                Some(&self.cancellation),
-                None,
+                WaitForBackgroundSubagentOutcomesWithSelectionParams {
+                    parent_session_id: &self.parent,
+                    bg_task_ids: ids,
+                    select_all_when_empty: false,
+                    wait_mode: BackgroundSubagentWaitMode::All,
+                    timeout,
+                    delivered_parent_dialog_turn_id: &self.turn,
+                    cancellation_token: Some(&self.cancellation),
+                    round_injection_preemption_token: None,
+                },
             )
             .await?;
         Ok(serde_json::json!({
@@ -252,13 +396,16 @@ pub(super) async fn execute(
     context: ExecutionContext,
     messages: Vec<Message>,
     cancellation: CancellationToken,
+    expected_connection: Option<String>,
 ) -> OpenBitFunResult<ExecutionResult> {
-    let workspace = context
-        .workspace
-        .filter(|w| !w.is_remote())
-        .ok_or_else(|| {
-            OpenBitFunError::tool("External delegation requires a local workspace".to_string())
-        })?;
+    let workspace = context.workspace.ok_or_else(|| {
+        OpenBitFunError::tool("External delegation requires a workspace".to_string())
+    })?;
+    if workspace.connection_id() != expected_connection.as_deref() {
+        return Err(OpenBitFunError::validation(
+            "The external session workspace connection changed before dispatch",
+        ));
+    }
     let prompt = messages
         .into_iter()
         .filter_map(|message| match message.content {
@@ -268,15 +415,28 @@ pub(super) async fn execute(
         .collect::<Vec<_>>()
         .join("\n\n");
     let start = Instant::now();
-    let text = executor
-        .execute(
-            context.session_id,
-            context.dialog_turn_id,
-            workspace.root_path_string(),
-            prompt,
-            cancellation,
-        )
-        .await?;
+    let text = if let Some(connection) = workspace.connection_id() {
+        executor
+            .execute_remote(
+                context.session_id,
+                context.dialog_turn_id,
+                workspace.root_path_string(),
+                prompt,
+                cancellation,
+                connection.to_owned(),
+            )
+            .await?
+    } else {
+        executor
+            .execute(
+                context.session_id,
+                context.dialog_turn_id,
+                workspace.root_path_string(),
+                prompt,
+                cancellation,
+            )
+            .await?
+    };
     if text.trim().is_empty() {
         return Err(OpenBitFunError::tool(
             "External subagent produced no answer".to_string(),
@@ -324,6 +484,28 @@ mod tests {
         let child = cancel.child_token();
         drop(turn);
         assert!(child.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn direct_external_tools_share_and_release_the_subagent_limit() {
+        let coordinator = test_support::test_coordinator().0;
+        let limiter = coordinator.get_subagent_concurrency_limiter().await;
+        let slots = limiter.semaphore.available_permits();
+        let held = limiter
+            .semaphore
+            .clone()
+            .try_acquire_many_owned(slots as u32)
+            .unwrap();
+        let context = ToolUseContext::for_direct_execution(None, None, None, None);
+        let slot = coordinator.acquire_direct_external_slot(&context, "acp:demo", None);
+        tokio::pin!(slot);
+        let mut task = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(slot.as_mut(), &mut task).is_pending());
+        drop(held);
+        let permit = slot.await.unwrap();
+        assert_eq!(limiter.semaphore.available_permits(), slots - 1);
+        drop(permit);
+        assert_eq!(limiter.semaphore.available_permits(), slots);
     }
 
     #[tokio::test]

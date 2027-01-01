@@ -210,7 +210,9 @@ function createWorkbenchBackend(
         let draft: unknown;
         if (schedule) {
           draft =
-            schedule.kind === "cron" && String(schedule.expr ?? "").includes("bad")
+            schedule.kind === "at" && schedule.at === "2000-01-01T00:00:00Z"
+              ? { valid: false, issue: { field: "schedule", code: "expired_timestamp" }, occurrences: [], truncated: false }
+            : schedule.kind === "cron" && String(schedule.expr ?? "").includes("bad")
               ? { valid: false, issue: { field: "schedule", code: "invalid_cron", message: "Invalid cron expression" }, occurrences: [], truncated: false }
               : { valid: true, occurrences: [fromMs + 3_600_000, fromMs + 7_200_000], truncated: false };
         }
@@ -991,11 +993,9 @@ test("routines: loads schedules, renders 24h & calendar, creates/edits/toggles/d
       c.action === "update_cron_job" &&
       (c.request as Record<string, unknown>)?.jobId === "cron-session-1",
   );
-  expect(updateSessionCall?.request).toMatchObject({
-    jobId: "cron-session-1",
-    name: "Session Watcher Updated",
-    target: { kind: "session", sessionId: "session-1" },
-  });
+  expect(updateSessionCall?.request).toMatchObject({ jobId: "cron-session-1", name: "Session Watcher Updated" });
+  expect(Object.hasOwn(updateSessionCall!.request as object, "target")).toBe(false);
+  await app.waitFor("· Session session-1");
 
   // Toggle enabled switch on Daily PR Triage
   await app.press("label:routine-toggle-cron-1");
@@ -1192,7 +1192,7 @@ test("git: working copy stage/unstage/discard/AI commit, branches, worktrees, hi
     force: false,
   });
 
-  // Worktrees tab: list, add via ModalDialog, remove via InlineConfirmBar
+  // Worktrees tab: list, add via ModalDialog, remove via InlineDeleteConfirm
   await app.press("Worktrees");
   await app.waitFor("hotfix/login");
   expect(backend.actions()).toContain("git_list_worktrees");
@@ -1210,6 +1210,9 @@ test("git: working copy stage/unstage/discard/AI commit, branches, worktrees, hi
 
   await app.press("label:git-remove-worktree-/repo-wt-hotfix");
   await app.waitFor("label:git-remove-worktree-confirm-/repo-wt-hotfix");
+  expect(app.texts()).toContain("/repo-wt-hotfix");
+  expect(app.texts()).not.toContain("Remove the worktree directory “/repo-wt-hotfix” and its files?");
+  expect(backend.actions()).not.toContain("git_remove_worktree");
   await app.press("label:git-remove-worktree-confirm-/repo-wt-hotfix");
   expect(backend.calls.find(c => c.action === "git_remove_worktree")?.request).toMatchObject({
     workspaceId: "workspace-1",
@@ -1250,6 +1253,29 @@ test("git: working copy stage/unstage/discard/AI commit, branches, worktrees, hi
   await app.waitFor("label:git-branch-switcher");
   expect(app.texts()).toContain("Changes");
   expect(app.texts()).toContain("Worktrees");
+});
+
+test("spaces: a failed source read leaves the inspector out of its loading state", async () => {
+  const backend = createWorkbenchBackend();
+  const invoke = backend.handlers["openbitfun.invoke"];
+  let reads = 0;
+  backend.handlers["openbitfun.invoke"] = data => {
+    if ((data as { action: string }).action === "get_miniapp" && ++reads === 1) {
+      return { ok: false, error: "Source bundle unavailable", transport: "dev" };
+    }
+    return invoke(data);
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openSpaces(app);
+  await app.press("space-more-space-board");
+  await app.press("space-menu-inspect-space-board");
+  await app.waitFor("Source bundle unavailable");
+  expect(app.shows("Loading Space metadata and source bundles…")).toBe(false);
+  expect(app.shows("Loading Space source and version history…")).toBe(false);
+  await app.press("Retry");
+  await app.waitFor("Create a release readiness tracker Space.");
+  expect(app.shows("Source bundle unavailable")).toBe(false);
+  expect(reads).toBe(2);
 });
 
 test("spaces: lists miniapps, inspects details/versions/source in ModalDialog, stops worker, deletes via DropdownMenu, and launches a Creative agent", async () => {
@@ -1610,6 +1636,209 @@ test("the assistant page manages scheduled sessions on the assistant workspace",
   expect(backend.calls.filter(call => call.action === "list_cron_jobs").at(-1)?.request).toEqual({});
 });
 
+test("routines: renaming a job leaves its closed SSH workspace and launch model intact", async () => {
+  const target = {
+    kind: "workspace",
+    workspace: {
+      workspaceId: "closed-workspace", workspacePath: "/srv/ops",
+      remoteConnectionId: "ssh-ops", remoteSshHost: "ops",
+    },
+    launch: { agentType: "Standard", modelId: "ops-model" },
+  };
+  const backend = createWorkbenchBackend({}, { cronJobs: [{
+    id: "cron-ops", name: "Daily checks", target,
+    schedule: { kind: "every", everyMs: 900_000 }, payload: { text: "Check system health." },
+  }] });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await app.press("nav-task-board");
+  await app.press("routine-more-cron-ops");
+  await app.press("routine-edit-cron-ops");
+  expect(app.texts()).toContain("/srv/ops");
+  await app.clear("routine-name-input");
+  await app.type("routine-name-input", "Renamed checks");
+  await app.press("routine-save");
+  await app.waitFor("Renamed checks");
+  const update = backend.calls.find(call => call.action === "update_cron_job")?.request as Record<string, unknown>;
+  expect(update.name).toBe("Renamed checks");
+  expect(Object.hasOwn(update, "target")).toBe(false);
+  await app.press("routine-toggle-cron-ops");
+  const toggle = backend.calls.filter(call => call.action === "update_cron_job")[1].request as Record<string, unknown>;
+  expect(toggle.enabled).toBe(false);
+  expect(Object.hasOwn(toggle, "target")).toBe(false);
+  await app.waitFor("· ops / Standard");
+});
+
+test("routines: a legacy SSH path matching a local root changes only on explicit selection and supports retry", async () => {
+  const backend = createWorkbenchBackend({}, { cronJobs: [{
+    id: "legacy", name: "Weekly report", schedule: { kind: "every", everyMs: 900_000 },
+    payload: { text: "Summarize issues." },
+    target: {
+      kind: "workspace", workspace: { workspace_path: "/repo", remote_connection_id: "old-ssh" },
+      launch: { agent_type: "Standard", model_id: "report-model" },
+    },
+  }] });
+  const invoke = backend.handlers["openbitfun.invoke"];
+  let refused = false;
+  backend.handlers["openbitfun.invoke"] = data => {
+    const { action, request } = data as { action: string; request?: { target?: unknown } };
+    if (action === "update_cron_job" && request?.target && !refused) {
+      refused = true;
+      return { ok: false, error: "Workspace is offline", transport: "dev" };
+    }
+    return invoke(data);
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await app.press("nav-task-board");
+  await app.press("routine-more-legacy");
+  await app.press("routine-edit-legacy");
+  expect(app.texts()).toContain("/repo");
+  await app.press("routine-save");
+  await app.waitFor("routine-name-input", { state: "gone" });
+  expect(refused).toBe(false);
+  await app.press("routine-more-legacy");
+  await app.press("routine-edit-legacy");
+  await app.press("routine-workspace-select");
+  await app.press("routine-workspace-option-workspace-1");
+  await app.press("routine-save");
+  await app.waitFor("Workspace is offline");
+  expect(app.value("routine-name-input")).toBe("Weekly report");
+  await app.press("routine-save");
+  await app.waitFor("routine-name-input", { state: "gone" });
+  const updates = backend.calls.filter(call => call.action === "update_cron_job");
+  expect(updates).toHaveLength(2);
+  expect((updates[1].request as Record<string, unknown>).target).toEqual({
+    kind: "workspace", workspace: { workspaceId: "workspace-1", workspacePath: "/repo" },
+    launch: { agentType: "Standard", modelId: "report-model" },
+  });
+});
+
+test("routines: switching workspaces clears the previously selected session", async () => {
+  const backend = createWorkbenchBackend({
+    sessions: [{ sessionId: "session-standup", sessionName: "Standup thread", messageCount: 3, workspaceId: "workspace-1" }],
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await app.press("nav-task-board");
+  await app.press("routines-new");
+  await app.type("routine-name-input", "Standup nudge");
+  await app.type("routine-prompt-input", "Post the summary.");
+  await app.press("routine-target-session");
+  await app.press("routine-session-select");
+  await app.press("routine-session-option-session-standup");
+  await app.press("routine-workspace-select");
+  await app.press("routine-workspace-option-workspace-2");
+  await app.press("routine-save");
+  expect(backend.calls.find(call => call.action === "create_cron_job")?.request).toBe(undefined);
+  await app.waitFor("Choose the session this routine runs in.");
+});
+
+test("routines: edits made during creation update the created job on the next save", async () => {
+  const backend = createWorkbenchBackend();
+  const host = fleetObpHost(backend, { fleet: null });
+  const send = host.handlers["openbitfun.obpSend"]!;
+  const delayed: string[] = [];
+  host.handlers["openbitfun.obpSend"] = data => {
+    const { params } = JSON.parse((data as { frame: string }).frame);
+    if (params?.command !== "create_cron_job" || delayed.length) return send(data);
+    delayed.push(...send(data) as string[]);
+    return [];
+  };
+  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+  await app.press("nav-task-board");
+  await app.press("routines-new");
+  await app.type("routine-name-input", "Daily report");
+  await app.type("routine-prompt-input", "Run daily");
+  await app.press("routine-save");
+  expect(delayed).toHaveLength(1);
+  await app.type("routine-name-input", " v2");
+  // The host publishes this event before the create call returns.
+  await app.host.send("openbitfun.obpFrames", [JSON.stringify({
+    jsonrpc: "2.0", method: "event",
+    params: { seq: 1, event: "cron://jobs-changed", payload: { reason: "created", jobId: "cron-created-2" } },
+  })]);
+  await app.waitFor("routine-open-cron-created-2");
+  expect(app.enabled("routine-save")).toBe(false);
+  await app.host.send("openbitfun.obpFrames", delayed);
+  await app.waitUntil(() => app.enabled("routine-save"));
+  expect(app.count("routine-open-cron-created-2")).toBe(1);
+  expect(app.value("routine-name-input")).toBe("Daily report v2");
+  await app.press("routine-save");
+  await app.waitFor("routine-name-input", { state: "gone" });
+  expect(backend.calls.filter(call => call.action === "create_cron_job")).toHaveLength(1);
+  expect(backend.calls.find(call => call.action === "update_cron_job")?.request).toMatchObject({
+    jobId: "cron-created-2", name: "Daily report v2",
+  });
+});
+
+test("routines: editing during save retains the newer draft and reports the write failure", async () => {
+  const backend = createWorkbenchBackend();
+  const host = fleetObpHost(backend, { fleet: null });
+  const send = host.handlers["openbitfun.obpSend"]!;
+  let requestId: number | undefined;
+  host.handlers["openbitfun.obpSend"] = data => {
+    const { params, id } = JSON.parse((data as { frame: string }).frame);
+    if (params?.command !== "update_cron_job" || requestId !== undefined) return send(data);
+    requestId = id;
+    return [];
+  };
+  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+  await app.press("nav-task-board");
+  await app.press("routine-open-cron-1");
+  await app.clear("routine-name-input");
+  await app.type("routine-name-input", "Active draft");
+  await app.press("routine-save");
+  expect(requestId).not.toBe(undefined);
+  await app.type("routine-name-input", " v2");
+  await app.host.send("openbitfun.obpFrames", [JSON.stringify({
+    jsonrpc: "2.0", id: requestId, error: { code: -32000, message: "Workspace storage is read-only" },
+  })]);
+  await app.waitUntil(() => app.enabled("routine-save"));
+  expect(app.value("routine-name-input")).toBe("Active draft v2");
+  expect(app.shows("Workspace storage is read-only")).toBe(true);
+  await app.press("routine-save");
+  await app.waitFor("routine-name-input", { state: "gone" });
+  expect(backend.calls.find(call => call.action === "update_cron_job")?.request).toMatchObject({
+    jobId: "cron-1", name: "Active draft v2",
+  });
+});
+
+test("routines: cancel discards target changes and a delayed save failure stays out of the next editor", async () => {
+  const backend = createWorkbenchBackend({
+    sessions: [{ sessionId: "standup", sessionName: "Standup thread", workspaceId: "workspace-1" }],
+  });
+  const host = fleetObpHost(backend, { fleet: null });
+  const send = host.handlers["openbitfun.obpSend"]!;
+  let requestId: number | undefined;
+  host.handlers["openbitfun.obpSend"] = data => {
+    const { params, id } = JSON.parse((data as { frame: string }).frame);
+    if (params?.command !== "update_cron_job") return send(data);
+    requestId = id;
+    return [];
+  };
+  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+  await app.press("nav-task-board");
+  await app.press("routine-open-cron-1");
+  await app.press("routine-target-session");
+  await app.press("routine-session-select");
+  await app.press("routine-session-option-standup");
+  await app.press("routine-workspace-select");
+  await app.press("routine-workspace-option-workspace-2");
+  await app.press("routine-cancel");
+  await app.press("routine-open-cron-1");
+  expect(app.shows("routine-session-select")).toBe(false);
+  expect(app.shows("routine-workspace-select >> text:OpenBitFun")).toBe(true);
+  await app.press("routine-save");
+  expect(requestId).not.toBe(undefined);
+  await app.press("routine-cancel");
+  await app.press("routine-open-cron-session-1");
+  await app.waitFor("Pinned Session Target Preserved");
+  await app.host.send("openbitfun.obpFrames", [JSON.stringify({
+    jsonrpc: "2.0", id: requestId, error: { code: -32000, message: "Previous target offline" },
+  })]);
+  await app.waitUntil(() => app.enabled("routine-save"));
+  expect(app.value("routine-name-input")).toBe("Session Watcher");
+  expect(app.shows("Previous target offline")).toBe(false);
+});
+
 test("routines: selecting an assistant workspace enforces Claw agent mode and restores Standard for project workspaces", async () => {
   const assistant = { id: "assistant-1", name: "Colombia", rootPath: "/assistants/colombia", workspaceKind: "assistant" };
   const project = { id: "workspace-1", name: "OpenBitFun", rootPath: "/repo", workspaceKind: "normal" };
@@ -1769,6 +1998,20 @@ test("studio polish: Routines, Spaces and Devices lay out at phone width with th
   expect(app.shows("sidebar-new-workspace")).toBe(true);
 });
 
+test("routines: expired one-time previews offer a usable future example", async () => {
+  const backend = createWorkbenchBackend({}, {});
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await app.press("nav-task-board");
+  await app.waitFor("Daily PR Triage");
+  await app.press("label:routines-new");
+  await app.press("label:routine-schedule-kind-at");
+  await app.clear("label:routine-at-iso");
+  await app.type("label:routine-at-iso", "2000-01-01T00:00:00Z");
+  await app.waitFor("This time has passed. Choose a future time before saving or resuming.");
+  await app.press("label:routine-at-example");
+  expect(Date.parse(app.value("label:routine-at-iso")!)).toBeGreaterThan(Date.now());
+});
+
 test("routines: the editor previews and validates through the host scheduler", async () => {
   const backend = createWorkbenchBackend({}, {});
   const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
@@ -1798,6 +2041,7 @@ test("routines: the editor previews and validates through the host scheduler", a
   await app.clear("label:routine-cron-expr");
   await app.type("label:routine-cron-expr", "0 9 * * 1-5");
   await app.waitUntil(() => app.texts().some(text => text.includes("Next:")));
+  expect(app.texts().some(text => text.includes("(local time)") && /UTC[+-]\d\d:\d\d/.test(text))).toBe(true);
   await app.press("label:routine-save");
   await app.waitFor("Broken");
   expect(backend.calls.find(c => c.action === "create_cron_job")?.request).toMatchObject({

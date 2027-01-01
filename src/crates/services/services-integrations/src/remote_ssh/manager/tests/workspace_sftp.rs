@@ -1443,10 +1443,75 @@ async fn openssh_clipboard_folder_publication_preserves_existing_destination() {
         f.manager.as_ref().clone(),
     ))));
     let root = f._dir.path().canonicalize().unwrap();
+    let source = root.join("source");
+    let existing = root.join("existing");
+    std::fs::write(&source, b"source").unwrap();
+    std::fs::write(&existing, b"target").unwrap();
+    let create = fs
+        .create_empty_file("sftp-test", existing.to_str().unwrap())
+        .await
+        .unwrap_err();
+    assert!(create.to_string().contains("FILE_ALREADY_EXISTS"));
+    let rename = fs
+        .rename_new(
+            "sftp-test",
+            source.to_str().unwrap(),
+            existing.to_str().unwrap(),
+        )
+        .await
+        .unwrap_err();
+    assert!(rename.to_string().contains("FILE_ALREADY_EXISTS"));
+    assert_eq!(std::fs::read(source).unwrap(), b"source");
+    assert_eq!(std::fs::read(&existing).unwrap(), b"target");
+    let fresh = root.join("fresh.txt");
+    fs.create_empty_file("sftp-test", fresh.to_str().unwrap())
+        .await
+        .unwrap();
+    assert!(std::fs::read(fresh).unwrap().is_empty());
+
     let staged = root.join(".staged");
     let target = root.join("folder");
     std::fs::create_dir(&staged).unwrap();
     std::fs::create_dir(&target).unwrap();
+    let directory = fs
+        .create_dir("sftp-test", target.to_str().unwrap())
+        .await
+        .unwrap_err();
+    assert!(
+        directory.to_string().contains("FILE_ALREADY_EXISTS"),
+        "{directory}"
+    );
+    let directory = fs
+        .create_dir("sftp-test", existing.to_str().unwrap())
+        .await
+        .unwrap_err();
+    assert!(
+        directory.to_string().contains("FILE_ALREADY_EXISTS"),
+        "{directory}"
+    );
+    let nested = root.join("missing-parent/child");
+    assert!(fs
+        .create_dir("sftp-test", nested.to_str().unwrap())
+        .await
+        .is_err());
+    assert!(!root.join("missing-parent").exists());
+    fs.create_dir_with_parents("sftp-test", nested.to_str().unwrap())
+        .await
+        .unwrap();
+    assert!(nested.is_dir());
+    let collision = fs
+        .create_dir_with_parents("sftp-test", nested.to_str().unwrap())
+        .await
+        .unwrap_err();
+    assert!(
+        collision.to_string().contains("FILE_ALREADY_EXISTS"),
+        "{collision}"
+    );
+    let fresh_dir = root.join("fresh-dir");
+    fs.create_dir("sftp-test", fresh_dir.to_str().unwrap())
+        .await
+        .unwrap();
+    assert!(fresh_dir.is_dir());
     std::fs::create_dir(staged.join("empty")).unwrap();
     std::fs::write(staged.join("bytes"), [0, 255]).unwrap();
     assert!(fs

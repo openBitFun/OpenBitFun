@@ -228,6 +228,56 @@ pub(crate) async fn get_directory_children(
     Ok(json!(directory_nodes_to_json(nodes)))
 }
 
+pub(crate) async fn get_directory_chains(
+    files: &FileSystemService,
+    workspaces: &WorkspaceService,
+    args: &Value,
+) -> Result<Value, String> {
+    let request = request_value(args);
+    let workspace_id = get_string(request, "workspaceId")?;
+    let paths: Vec<String> =
+        serde_json::from_value(request.get("paths").cloned().unwrap_or_default())
+            .map_err(|error| format!("Invalid paths: {error}"))?;
+    let record = workspaces
+        .require_workspace(&workspace_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let chains = files
+        .get_directory_chains_on_connection(paths, record.filesystem_connection_id()?)
+        .await
+        .map_err(|error| format!("Failed to read directory chains: {error}"))?;
+    serde_json::to_value(chains).map_err(|error| error.to_string())
+}
+
+/// Reads the text of the request, not the file: it may hold unsaved edits.
+pub(crate) async fn get_document_outline(args: &Value) -> Result<Value, String> {
+    let request = request_value(args);
+    let path = get_string(request, "path")?;
+    let content = request
+        .get("content")
+        .and_then(Value::as_str)
+        .ok_or("Missing content")?
+        .to_owned();
+    let outline = tokio::task::spawn_blocking(move || {
+        openbitfun_core::service::filesystem::document_outline(&path, &content)
+    })
+    .await
+    .map_err(|error| format!("Failed to read the document outline: {error}"))?;
+    serde_json::to_value(outline).map_err(|error| error.to_string())
+}
+
+pub(crate) async fn build_search_tree(args: &Value) -> Result<Value, String> {
+    let request = request_value(args);
+    let root = get_string(request, "root")?;
+    let files: Vec<openbitfun_core::service::filesystem::SearchTreeFile> =
+        serde_json::from_value(request.get("files").cloned().unwrap_or_default())
+            .map_err(|error| format!("Invalid files: {error}"))?;
+    serde_json::to_value(openbitfun_core::service::filesystem::build_search_tree(
+        &root, &files,
+    ))
+    .map_err(|error| error.to_string())
+}
+
 pub(crate) async fn get_directory_children_paginated(
     files: &FileSystemService,
     workspaces: &WorkspaceService,
@@ -474,29 +524,42 @@ async fn read_file_content_with(
     let request = request_value(args);
     let path = get_string(request, "filePath")?;
     let (resolved, hint) = resolve_peer_file_target(workspaces, request, &path).await?;
-    if let Some(codec) = request.get("textEncoding").filter(|value| !value.is_null()) {
-        let codec: openbitfun_services_core::file_text_encoding::TextFileEncoding =
-            serde_json::from_value(codec.clone()).map_err(|error| error.to_string())?;
-        let bytes = openbitfun_core::service::filesystem::path_operations::read_bytes(
-            files,
-            &resolved,
-            hint.as_deref(),
-        )
-        .await?;
-        return serde_json::to_value(codec.decode(&bytes)?).map_err(|error| error.to_string());
+    let codec: Option<openbitfun_services_core::file_text_encoding::TextFileEncoding> = request
+        .get("textEncoding")
+        .filter(|v| !v.is_null())
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let max_bytes = request
+        .get("maxBytes")
+        .filter(|v| !v.is_null())
+        .map(|v| v.as_u64().ok_or("Invalid maxBytes"))
+        .transpose()?;
+    let base64 = match optional_string(request, "encoding") {
+        _ if codec.is_some() => false,
+        None => false,
+        Some(e) if e.eq_ignore_ascii_case("base64") => true,
+        Some(e) if e.eq_ignore_ascii_case("utf-8") || e.eq_ignore_ascii_case("utf8") => false,
+        Some(e) => return Err(format!("Unsupported text encoding: {e}")),
+    };
+    let budget = path_operations::FileContentBudget::new(
+        openbitfun_obp::OBP_MAX_MESSAGE_BYTES,
+        base64,
+        max_bytes,
+    );
+    let bytes =
+        path_operations::read_content_bytes(files, &resolved, hint.as_deref(), budget).await?;
+    if let Some(codec) = codec {
+        let decoded = codec.decode(&bytes)?;
+        budget.check_text(&decoded.content)?;
+        return serde_json::to_value(decoded).map_err(|error| error.to_string());
     }
-    if let Some(encoding) = optional_string(request, "encoding") {
-        if encoding.eq_ignore_ascii_case("base64") {
-            let bytes = path_operations::read_bytes(files, &resolved, hint.as_deref()).await?;
-            return Ok(Value::String(BASE64.encode(bytes)));
-        }
-        if !encoding.eq_ignore_ascii_case("utf-8") && !encoding.eq_ignore_ascii_case("utf8") {
-            return Err(format!("Unsupported text encoding: {encoding}"));
-        }
+    if base64 {
+        return Ok(Value::String(BASE64.encode(bytes)));
     }
-    path_operations::read_text(files, &resolved, hint.as_deref())
-        .await
-        .map(Value::String)
+    let text = String::from_utf8(bytes).map_err(|_| "File is not UTF-8 text".to_string())?;
+    budget.check_text(&text)?;
+    Ok(Value::String(text))
 }
 
 /// A readable Markdown preview of an Office (or other) document in a workspace.
@@ -749,6 +812,25 @@ mod tests {
         assert!(children
             .iter()
             .any(|node| node["name"] == "zeta.html" && node["isDirectory"] == false));
+        let chains = get_directory_chains(
+            &files,
+            &workspaces,
+            &json!({"request": {
+                "workspaceId": workspace.id,
+                "paths": [root, temporary.path()],
+            }}),
+        )
+        .await
+        .unwrap();
+        // The workspace holds files beside its only directory.
+        assert_eq!(chains[0]["directories"], json!([]));
+        assert!(get_directory_chains(
+            &files,
+            &workspaces,
+            &json!({"request": {"workspaceId": "missing", "paths": [root]}}),
+        )
+        .await
+        .is_err());
         let mut paginated = args.clone();
         paginated["request"]["offset"] = json!(1);
         paginated["request"]["limit"] = json!(1);
@@ -809,6 +891,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn outline_and_search_tree_answer_from_the_request_alone() {
+        let outline = get_document_outline(&json!({"request": {
+            "path": "/not/on/this/host/a.rs",
+            "content": "struct A;\nimpl A {\n    fn run() {}\n}\n",
+        }}))
+        .await
+        .unwrap();
+        assert_eq!(outline["symbols"][2]["name"], "run");
+        assert_eq!(outline["symbols"][2]["kind"], "method");
+        assert_eq!(outline["symbols"][2]["line"], 3);
+        assert_eq!(outline["symbols"][2]["container"], "A");
+        assert!(get_document_outline(&json!({"request": {"path": "a.rs"}}))
+            .await
+            .is_err());
+
+        let tree = build_search_tree(&json!({"request": {
+            "root": "/work",
+            "files": [{"path": "/work/src/ui/a.ts", "matches": 2}],
+        }}))
+        .await
+        .unwrap();
+        assert_eq!(tree[0]["label"], "src/ui");
+        assert_eq!(tree[0]["matches"], 2);
+        assert!(tree[0].get("file").is_none());
+        assert_eq!(tree[1]["file"], 0);
+    }
+
+    #[tokio::test]
     async fn read_file_content_supports_base64_and_utf8_encodings() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("workspace");
@@ -852,6 +962,104 @@ mod tests {
         )
         .await;
         assert!(bad.is_err());
+    }
+
+    #[tokio::test]
+    async fn read_file_content_preserves_legacy_replies_and_honors_smaller_preview_limits() {
+        let temporary = tempfile::tempdir().unwrap();
+        let workspaces =
+            WorkspaceService::new_isolated_for_tests(temporary.path().join("user")).await;
+        let files = FileSystemService::default();
+        let path = temporary.path().join("text.txt");
+        std::fs::write(&path, "文").unwrap();
+        for mut request in [
+            json!({}),
+            json!({"textEncoding":"utf8"}),
+            json!({"encoding":"base64"}),
+        ] {
+            request["filePath"] = json!(path);
+            request["remoteConnectionId"] = json!("");
+            let legacy = read_file_content_with(&files, &workspaces, &json!({"request":request}))
+                .await
+                .unwrap();
+            request["maxBytes"] = json!(3);
+            let exact = read_file_content_with(&files, &workspaces, &json!({"request":request}))
+                .await
+                .unwrap();
+            assert_eq!(exact, legacy);
+            request["maxBytes"] = json!(2);
+            let error = read_file_content_with(&files, &workspaces, &json!({"request":request}))
+                .await
+                .unwrap_err();
+            assert!(error.contains("FILE_CONTENT_TOO_LARGE"), "{error}");
+        }
+        // A legacy non-editor reader can still open a file larger than the editor cap.
+        let budget = path_operations::FileContentBudget::new(
+            openbitfun_obp::OBP_MAX_MESSAGE_BYTES,
+            false,
+            None,
+        );
+        assert!(budget.input_bytes > 10 * 1024 * 1024);
+        let binary = path_operations::FileContentBudget::new(
+            openbitfun_obp::OBP_MAX_MESSAGE_BYTES,
+            true,
+            Some(u64::MAX),
+        );
+        assert!(binary.input_bytes.div_ceil(3) * 4 < openbitfun_obp::OBP_MAX_MESSAGE_BYTES as u64);
+    }
+
+    #[tokio::test]
+    async fn oversized_single_replies_are_refused_but_downloads_still_stream() {
+        let temporary = tempfile::tempdir().unwrap();
+        let workspaces =
+            WorkspaceService::new_isolated_for_tests(temporary.path().join("user")).await;
+        let files = FileSystemService::default();
+        let path = temporary.path().join("large.bin");
+        // A sparse file in the size range of a formerly single-reply download.
+        let size = 63 * 1024 * 1024;
+        std::fs::File::create(&path).unwrap().set_len(size).unwrap();
+        for mut request in [
+            json!({}),
+            json!({"encoding":"base64"}),
+            json!({"textEncoding":"utf8"}),
+        ] {
+            request["filePath"] = json!(path);
+            request["remoteConnectionId"] = json!("");
+            let error = read_file_content_with(&files, &workspaces, &json!({"request":request}))
+                .await
+                .unwrap_err();
+            assert!(error.contains("FILE_CONTENT_TOO_LARGE"), "{error}");
+        }
+        let chunk = read_file_chunk_with(
+            &files,
+            &workspaces,
+            &json!({"request":{
+                "filePath":path, "remoteConnectionId":"", "offset":size - 3, "limit":3
+            }}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(chunk["totalSize"], size);
+        assert_eq!(chunk["contentBase64"], "AAAA");
+        assert_eq!(chunk["eof"], true);
+
+        // Valid UTF-8 NULs fit the editor's raw budget but exceed 32 MiB as JSON.
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(6 * 1024 * 1024)
+            .unwrap();
+        for codec in [Value::Null, json!("utf8")] {
+            let error = read_file_content_with(
+                &files,
+                &workspaces,
+                &json!({"request":{
+                    "filePath":path, "remoteConnectionId":"", "textEncoding":codec
+                }}),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("FILE_CONTENT_TOO_LARGE"), "{error}");
+        }
     }
 
     #[tokio::test]

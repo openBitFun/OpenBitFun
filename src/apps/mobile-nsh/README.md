@@ -75,10 +75,9 @@ The native module is a transport and identity adapter, not a product backend:
   connection, the phone repeats just the read-only lookup once after 300 ms,
   with a one-second timeout. Older modules keep the separate list and ranking
   calls.
-- `tcp_tunnel.rs` connects the phone's loopback WebView to the selected
-  desktop over OpenBitFun Link. An interactive session can also bind a
-  file transfer to the same device and session. `desktop_picker.rs` accepts
-  an app-owned copy from the iOS or Android system file picker.
+- `tcp_tunnel.rs` connects the phone's loopback WebView to the RustDesk Web
+  Viewer on the selected computer over OpenBitFun Link. RustDesk handles
+  clipboard and file transfers within the session.
 - `share_file.rs` writes incoming file chunks to a private directory on
   the phone. The system share sheet receives the file only after the last
   byte is written. Cancelled shares are removed immediately. Successful
@@ -101,11 +100,10 @@ UI maps codes to copy. Device commands keep the device backend's own errors.
 ## Remote desktop on a phone
 
 Open a connected computer's device menu and choose **Remote desktop**.
-The phone shows the first frame from the computer’s RustDesk viewer
-over OpenBitFun Link. **Quality & display** lets you choose a monitor, resolution,
-frame rate and bitrate. **Fit window** follows the viewer size as you
-rotate the phone. **Controls & shortcuts** shows the current connection
-route and whether you can control the computer or only view it.
+The phone connects to the computer's RustDesk Web Viewer over OpenBitFun
+Link. In **Quality & display**, choose a monitor and adjust the frame rate
+and bitrate. **Controls & shortcuts** shows the connection route and whether
+you can control the computer or only view it.
 
 In **Controls & shortcuts**, choose a touch mode.
 
@@ -119,8 +117,7 @@ In **Controls & shortcuts**, choose a touch mode.
   buttons. Choose **Reset zoom** to return to the full desktop.
 - **Windows multi-touch** passes up to ten contacts to a supported Windows
   host. Use this for Windows touch gestures. Switch back to **Tap & drag**
-  to zoom or pan the viewer itself. If Windows stops accepting touch,
-  the phone switches back to **Tap & drag** and shows a message.
+  to zoom or pan the viewer itself.
 
 ### Keyboard
 
@@ -138,22 +135,19 @@ Tap **×** to dismiss the panel and restore the original position.
   Turn on **Hold keys** to reuse the selection for several shortcuts.
   Tap a highlighted modifier to deselect it.
 - Tap **Fn** or swipe left for F1–F12, symbols, arrows and navigation keys.
-  Tap **ABC** or swipe right to go back. Older viewers keep their scrolling
-  key row.
+  Tap **ABC** or swipe right to go back.
 - Use **Send shortcut** for combinations the phone reserves. The copy and
   paste buttons follow the host's shortcuts.
 
-If the remote computer denies keyboard or mouse access, choose **View only** on
-the error screen. Older computers that cannot enforce view-only access require
-an update.
+If the computer denies keyboard or mouse access, choose **View only** on the
+error screen. You can also switch to **View only** in **Controls & shortcuts**.
+This reconnects without keyboard, mouse, clipboard sync or file transfer.
+You can still toggle the performance overlay and reconnect.
 
-**View only** in **Controls & shortcuts** reconnects without keyboard, mouse,
-unlock, clipboard sync or file transfer. The toolbar shows **View only**. You can still toggle the
-performance overlay and reconnect from **Controls & shortcuts**.
-A computer accepts remote desktop only after you turn on **Allow remote desktop
-control** in its settings and enter its login password there. It can then unlock
-its screen when a control session starts. Reconnect in control mode to unlock a
-computer that was locked during a view-only session.
+Enable **Allow remote desktop control** on the computer before connecting.
+If the computer is locked, open a control session and type your password
+on its lock screen. A view-only session cannot open a locked desktop.
+On Wayland, unlock the computer locally first.
 
 If **Lock and disconnect** appears, finish pending transfers and confirm
 the remote computer's name before locking it. Close any other sessions
@@ -162,28 +156,11 @@ An ordinary disconnect leaves lock behavior to the computer.
 
 ### Clipboard and files
 
-Turn on **Sync clipboard** for text and supported images. Allow clipboard
-access when prompted. The phone keeps its first readable item private when
-you connect or grant access. To paste that item, choose **Controls &
-shortcuts** → **Send and paste phone clipboard**. Later copies sync
-automatically. Paste waits for the computer to confirm the update. Changing
-focus during that wait cancels the pending paste. If a photo exceeds the
-clipboard limit, send it as a file instead.
-
-File actions appear in **Controls & shortcuts** when both ends support
-transfers and the session allows control.
-
-- To send a file or photo, choose **Send files…** or **Send photo…** and
-  select one item. A completed upload appears in the computer's Downloads.
-- To receive files, copy them in the computer's file manager, then select
-  **Receive copied files** on the phone. Folders and multiple files arrive
-  as a ZIP archive. Choose where to save or share the result in the system
-  share sheet. On iOS, choose **Save to Files** and a destination, then
-  tap **Save**. Keep the same remote session open while choosing a file.
-  If you switch devices or sessions, select the file again.
-- Use the progress strip to pause, resume or cancel an active transfer.
-  The size limit depends on the devices and picker. Follow the message in
-  the app if a selection is too large.
+In a control session, open **Controls & shortcuts** and turn on **Sync
+clipboard** to share text. Allow clipboard access when prompted, then copy the
+text you want to send. Choose **Transfer files** to open the RustDesk file
+manager when the computer allows transfers. Keep the session open until the
+transfer finishes.
 
 ## Build and run
 
@@ -221,7 +198,7 @@ The package script attaches `android/res/xml/openbitfun_loopback.xml` before
 NSH signs the APK or App Bundle. It permits HTTP and WebSocket connections
 to `127.0.0.1` only. The temporary build directory links to the installed
 SDK and is removed after packaging. NSH's development host already allows
-loopback. A direct `nsh package` with NSH 0.11.1 skips this step and can
+loopback. A direct `nsh package` with NSH 0.12.0 skips this step and can
 produce `ERR_CLEARTEXT_NOT_PERMITTED` on the first frame.
 
 Standard Cargo builds keep the caller's `CARGO_TARGET_DIR`. With the
@@ -240,8 +217,8 @@ debug.openbitfun.mesh_disable_p2p 1` turns P2P off (relay only, like
 
 HarmonyOS packaging uses the community
 [`nsh-platform-harmonyos`](https://github.com/huacnlee/nsh-platform-harmonyos) module,
-pinned in `nsh.json` and `nsh.lock` to its NSH 0.10 release line.
-`patches/nsh-0.11.1/harmonyos.patch` ports that revision to NSH 0.11.1, so the
+pinned in `nsh.json` and `nsh.lock` to its NSH 0.11 release line.
+`patches/nsh-0.12.0/harmonyos.patch` ports that revision to NSH 0.12.0, so the
 adapter and OpenBitFun's own crates build against one NSH version. Always package
 through `pnpm run mobile-nsh:package:harmonyos`, which stages the patched
 adapter; a direct `nsh package` uses the unpatched one. Install the Rust target

@@ -1,3 +1,4 @@
+import { skinSurfaceStyle } from "./skinStyle";
 import { FloatingNotice } from "./overlays";
 import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
 import { createWorkspaceDirectory } from "../api";
@@ -56,7 +57,12 @@ async function copyRuntimePlan(owner: PlanArtifactOwner, from: string, to: strin
     throw new Error(tr("plan.invalidMetadata"));
   }
   const route = workspace.deviceId ? { target: workspace.deviceId } : undefined;
-  await createWorkspaceDirectory(workspace.workspaceId, dirnameOfPath(to, owner.remote), route);
+  try {
+    await createWorkspaceDirectory(workspace.workspaceId, dirnameOfPath(to, owner.remote), route);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/FILE_ALREADY_EXISTS|already exists/i.test(message)) throw error;
+  }
   try {
     await invokeCommand("write_file_content", { workspaceId: workspace.workspaceId, filePath: to, content: text, expectedHash: "" }, route);
   } catch (error) {
@@ -193,7 +199,8 @@ export function PlanArtifactCard(props: {
 
   return <View accessibilityLabel="transcript-plan" style={{ width: "100%", minWidth: 0,
     borderRadius: metrics.prominentRadius, borderCurve: "continuous", borderWidth: metrics.borderWidth,
-    borderColor: palette().border, backgroundColor: designControlColors()?.toolCardSurface ?? palette().panelRaised }}>
+    borderColor: palette().border, backgroundColor: designControlColors()?.toolCardSurface ?? palette().panelRaised,
+    ...skinSurfaceStyle("card") }}>
     <View style={{ ...inset, flexDirection: "row", alignItems: "center", gap: space.sm }}>
       <Icon name="file-text" size={metrics.iconSize} color={palette().textSecondary} />
       <View onContextMenu={event => showSessionFileMenu(event, planTarget())}

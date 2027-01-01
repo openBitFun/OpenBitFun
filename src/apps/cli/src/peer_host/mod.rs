@@ -17,6 +17,7 @@ mod state;
 mod workspace_dto;
 
 pub(crate) use bootstrap::ensure_peer_host_ready;
+pub(crate) use commands::acp::acp_service;
 pub(crate) use dispatch::{handle_obp_call, is_dispatch_target_command};
 // The fleet digest reads the core owners through this state (`fleet_host`).
 pub(crate) use state::try_peer_host_state;

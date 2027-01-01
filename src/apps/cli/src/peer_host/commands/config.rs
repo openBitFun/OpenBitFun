@@ -9,7 +9,6 @@ use openbitfun_core::service::config::get_global_config_service;
 use openbitfun_core::util::errors::OpenBitFunError;
 
 use crate::peer_host::args::{optional_bool, request_value};
-use crate::peer_host::state::PeerHostState;
 
 fn is_expected_config_path_not_found(error: &OpenBitFunError, path: Option<&str>) -> bool {
     match (error, path) {
@@ -18,6 +17,16 @@ fn is_expected_config_path_not_found(error: &OpenBitFunError, path: Option<&str>
         }
         _ => false,
     }
+}
+
+pub(crate) async fn theme_media_transfer(args: &Value) -> Result<Value, String> {
+    let request = serde_json::from_value(request_value(args).clone()).map_err(|e| e.to_string())?;
+    get_global_config_service()
+        .await
+        .map_err(|e| e.to_string())?
+        .skin_media_transfer(request)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) async fn get_config(args: &Value) -> Result<Value, String> {
@@ -107,7 +116,7 @@ pub(crate) async fn test_image_generation_service(args: &Value) -> Result<Value,
     serde_json::to_value(result).map_err(|error| error.to_string())
 }
 
-pub(crate) async fn set_config(state: &PeerHostState, args: &Value) -> Result<Value, String> {
+pub(crate) async fn set_config(args: &Value) -> Result<Value, String> {
     let request = request_value(args);
     let path = request
         .get("path")

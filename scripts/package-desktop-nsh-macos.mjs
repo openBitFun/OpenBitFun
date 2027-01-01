@@ -113,9 +113,8 @@ copyResources(
 
 const helpersDir = join(contents, "Helpers");
 if (remoteDesktop) {
-  const [rdRoot] = remoteDesktop;
-  const rdSrc = join(rdRoot, "rustdesk");
-  const noticesDst = join(contents, "Resources", "remote-desktop", "rustdesk");
+  const [rdSrc, rdDest] = remoteDesktop;
+  const noticesDst = join(contents, "Resources", rdDest);
   mkdirSync(helpersDir, { recursive: true });
   mkdirSync(noticesDst, { recursive: true });
   const helperBinDst = join(helpersDir, "openbitfun-rustdesk");

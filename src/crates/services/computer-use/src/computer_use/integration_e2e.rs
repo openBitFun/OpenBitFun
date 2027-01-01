@@ -20,6 +20,8 @@
 mod tests {
     // ── 1. SkyLight SPI bridge ───────────────────────────────────────────
 
+    use crate::computer_use::macos_bg_input::BgClickChromiumParams;
+    use crate::computer_use::macos_bg_input::BgDragParams;
     #[test]
     fn skylight_availability_check_does_not_panic() {
         // is_available() resolves SLEventPostToPid via dlopen+dlsym.
@@ -62,14 +64,16 @@ mod tests {
         // and the function is callable with dummy args (it will fail early
         // because click_count=0 is a no-op).
         let result = super::super::macos_bg_input::bg_click_chromium(
-            0, // pid (invalid — but click_count=0 short-circuits)
-            0.0,
-            0.0, // screen coords
-            0.0,
-            0.0, // window-local coords
-            0,   // window id
-            0,   // click_count = 0 → no-op
-            &[], // modifiers
+            BgClickChromiumParams {
+                pid: 0, // pid (invalid — but click_count=0 short-circuits)
+                screen_x: 0.0,
+                screen_y: 0.0, // screen coords
+                win_local_x: 0.0,
+                win_local_y: 0.0, // window-local coords
+                wid: 0,           // window id
+                click_count: 0,   // click_count = 0 → no-op
+                modifiers: &[],
+            }, // modifiers
         );
         assert!(
             result.is_ok(),
@@ -82,20 +86,20 @@ mod tests {
         // Verify bg_drag exists with the correct signature. Use 0 steps
         // (clamped to 1 internally) and an invalid pid — the function will
         // create a CGEventSource which may fail without AX permission.
-        let result = super::super::macos_bg_input::bg_drag(
-            0,
-            0.0,
-            0.0,
-            10.0,
-            10.0,
-            None,
-            None,
-            None,
-            0,
-            0,
-            &[],
-            super::super::macos_bg_input::BgDragButton::Left,
-        );
+        let result = super::super::macos_bg_input::bg_drag(BgDragParams {
+            pid: 0,
+            from_x: 0.0,
+            from_y: 0.0,
+            to_x: 10.0,
+            to_y: 10.0,
+            from_local: None,
+            to_local: None,
+            wid: None,
+            duration_ms: 0,
+            steps: 0,
+            modifiers: &[],
+            button: super::super::macos_bg_input::BgDragButton::Left,
+        });
         // Without AX permission this will error — that's expected.
         // We just verify the function is callable.
         let _ = result;

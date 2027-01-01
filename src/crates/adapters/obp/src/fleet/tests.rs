@@ -471,6 +471,43 @@ async fn wait_until(mut done: impl FnMut() -> bool) {
 // Tests
 // ---------------------------------------------------------------------------
 
+#[test]
+fn fleet_acp_requires_current_host_capabilities_after_reconnect() {
+    use openbitfun_product_domains::remote_surface::PeerHostCapability;
+
+    let index = FleetIndex::new("a".into(), None, None);
+    let mut b = presence("b", "Laptop", FleetHostKind::Cli);
+    let acp = PeerHostCapability::FleetAcpV1;
+    let peer = || index.runtime_peer("b", acp);
+    index.set_presence(std::slice::from_ref(&b));
+    let mut old = link("b-old");
+    old.host_capabilities
+        .push(PeerHostCapability::AcpClientHostV1.key().into());
+    old.capabilities.push(acp.key().into());
+    index.set_link("b", old.clone());
+    assert!(
+        peer().is_none(),
+        "local ACP or mesh capability alone is insufficient"
+    );
+
+    let mut new = link("b-new");
+    new.host_capabilities.push(acp.key().into());
+    index.set_link("b", new.clone());
+    assert_eq!(peer().unwrap().state, FleetDeviceState::Online);
+    b.online = false;
+    index.set_presence(std::slice::from_ref(&b));
+    assert_eq!(peer().unwrap().state, FleetDeviceState::Offline);
+    b.online = true;
+    index.set_presence(std::slice::from_ref(&b));
+    assert!(peer().is_none(), "no call on a cached hello");
+    index.set_link("b", old);
+    assert!(peer().is_none(), "the downgraded host does not accept ACP");
+    b.host_kind = FleetHostKind::Cloud;
+    index.set_presence(&[b]);
+    index.set_link("b", new);
+    assert!(peer().is_none(), "cloud agents are never ACP process hosts");
+}
+
 #[tokio::test]
 async fn deltas_then_full_resync_on_instance_change() {
     let fleet = fleet();

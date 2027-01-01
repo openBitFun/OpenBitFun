@@ -177,63 +177,41 @@ for privacy, service availability, and self-hosting requirements.
 
 ## Remote desktop
 
-On the computer you want to reach, sign in and turn on **Allow other devices
-to control this device** in **Devices**. In OpenBitFun Desktop or the
-[phone app](../mobile-nsh/README.md), sign in to the same account, select
-that computer and choose **Remote desktop**. The host needs an active
-graphical user session. Selecting an SSH workspace does not select a screen.
-The browser client cannot open the native Link tunnel.
+On the computer you want to reach, sign in and open **Devices**. Turn on
+**Allow other devices to control this device** and **Allow remote desktop
+control**. In OpenBitFun Desktop or the [phone app](../mobile-nsh/README.md),
+sign in to the same account, select the computer and choose **Remote desktop**.
+The host needs an active graphical session. Selecting an SSH workspace does
+not select a screen. The browser client cannot open the native Link tunnel.
 
-When both devices support it, the host starts an isolated Glass media
-process for this session over OpenBitFun Link. No second login or pairing
-code is needed. An interactive connection to an older 2.0 build may still
-need the Sunshine and Moonlight-Web components. Keep older configuration
-files in place. **View only** and the explicit transfer controls need the
-new path. View-only sessions cannot send input, unlock or access data.
-On a desktop host the session indicator shows who is connected and which
-sessions are view only. End the specific session you want to disconnect.
+OpenBitFun starts a separate RustDesk process on the host for each session
+over OpenBitFun Link. The desktop app opens the bundled RustDesk client.
+Phones and desktops without the native client use the host's RustDesk Web
+Viewer. No separate RustDesk account or pairing code is needed.
+
+Choose **View only** to see the screen without sending input, syncing the
+clipboard or transferring files. On the host, the session indicator shows
+who is connected and which sessions are view only. You can end individual
+sessions there.
 
 If macOS or iOS asks for local network access, allow it to reach nearby
 devices directly. You can review this choice in **Privacy & Security →
 Local Network**. A blocked LAN path may require a relay.
 
-- Use **Quality & display** to select a monitor and set limits. Resolution,
-  frame rate and bitrate adjust as the window and network change. Desktop
-  sessions aim for 60 fps, or 30 fps when the host has no hardware video
-  encoder. The host monitor keeps its original mode. HEVC requires compatible
-  hardware and playback support. AVC and a JPEG compatibility mode are also
-  available.
-  The viewer waits for a correctly sized picture before enabling control.
-  Windows can reserve three- and four-finger touch for system gestures.
-  Switch to mouse mode if the target app does not receive your touches.
+- Use the viewer's display controls to switch monitors or adjust quality.
+  Automatic settings adapt to the network without changing the host's display mode.
 - Use the viewer shortcut menu for key combinations reserved by the local
-  system. A lost connection releases held keys and mouse buttons. The viewer
-  can adapt letter shortcuts to a different host keyboard layout. Support
-  depends on the desktop sharing its layout. If a shortcut is unavailable,
-  use **Send shortcut**. For regular typing, choose the input method on the
-  remote computer or use clipboard paste.
-- With **Sync clipboard** enabled, copy after connecting. The new session
-  does not automatically share existing clipboard contents. Desktop clients
-  support text, images and files. On a phone you can explicitly send the
-  current item with **Send and paste phone clipboard**. Changing focus
-  while waiting for confirmation cancels the keystroke. Wait for large
-  copies to finish before retrying a paste.
-- Under **Transfer files**, choose **Send files** or **Send folder**.
-  To bring files back, copy them on the remote desktop, then choose
-  **Receive copied files**. Explicit transfers save in Downloads, preserve
-  existing names by choosing a new name and package directories as ZIPs.
-  Keep the session open until the transfer is confirmed. During a brief
-  network outage the viewer retries the current transfer from its last
-  acknowledged position. **Cancel** stops the transfer. Closing the session
-  ends it, so reconnecting in a new session requires selecting the files again.
+  system. For regular typing, choose the input method on the remote computer.
+- In a control session, use RustDesk's clipboard and file transfer controls.
+  On a phone, open **Controls & shortcuts** to toggle **Sync clipboard** or
+  choose **Transfer files**. Keep the session open until the transfer finishes.
 
 ### Host permissions and the lock screen
 
-Remote desktop is off until you turn on **Allow remote desktop control** under
-**Devices** on the host. It is the only switch for a session. On macOS and Linux
-turning it on asks for the login password of the current OS account, which only
-confirms that it is you: the password is checked once and not saved. Turning the
-switch off ends open sessions.
+**Allow remote desktop control** is off by default and applies to both control
+and view-only sessions. On macOS and Linux, enter the current OS account's
+password on the host to turn it on. OpenBitFun checks the password once and
+never saves it. Turning off either remote control switch ends open sessions.
 
 On macOS a small window then opens beside **System Settings**. Drag the shown
 application into the **Accessibility** list and then into **Screen & System
@@ -263,7 +241,9 @@ permission dialog may require someone at the host.
 
 For local source builds, run `pnpm run remote-desktop:install` to stage the
 prebuilt `openbitfun-rustdesk` sidecar and native desktop client into
-`~/.openbitfun/remote-desktop/rustdesk`.
+`~/.openbitfun/remote-desktop/rustdesk`. Desktop packages take remote desktop
+components only from this subdirectory. On macOS, executables go in
+`Contents/Helpers` and notices stay in `Contents/Resources/remote-desktop/rustdesk`.
 
 Windows hosts every session with a small system service. Turning the switch on
 asks for administrator approval instead of a password. Administrator windows,
@@ -272,11 +252,8 @@ switch is on, other programs of the same Windows account can reach the service
 as well. Uninstalling for the current user withdraws that account at the
 service. Uninstalling for all users removes the service.
 
-After upgrading from a version without this switch, turn it on once on each
-host. Hosts that already allowed automatic unlock stay on, and the saved
-password is deleted. On Windows, confirm the service update there. macOS and
-Linux no longer use a service. One installed by an earlier version stays idle
-and can be removed with administrator rights.
+If OpenBitFun offers a Windows service update, confirm it on the host.
+macOS and Linux run RustDesk as the signed-in user.
 
 An ordinary network interruption can reconnect within the same session.
 

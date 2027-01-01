@@ -143,6 +143,14 @@ const result = await build({
       plugin.onLoad({ filter: /excalidraw[\\/]dist[\\/]prod[\\/]locales[\\/][^\\/]+\.js$/ }, ({ path }) => {
         const name = path.split(/[\\/]/).pop() ?? '';
         const code = name.replace(/-[A-Z0-9]+\.js$/, '');
+        // Excalidraw 0.18.1 omits this hint in both shipped Chinese locales.
+        // Preserve the SDK's platform substitution for the CtrlOrCmd shortcut.
+        if (code === 'zh-CN' || code === 'zh-TW') {
+          const contents = readFileSync(path, 'utf8');
+          if (contents.includes('createFlowchart:')) return null;
+          const hint = code === 'zh-CN' ? '按住 CtrlOrCmd 并按方向键创建流程图' : '按住 CtrlOrCmd 並按方向鍵建立流程圖';
+          return { contents: contents.replace('bindTextToElement:', `createFlowchart:${JSON.stringify(hint)},bindTextToElement:`), loader: 'js' };
+        }
         if (KEEP_EXCALIDRAW_LOCALES.has(code)) return null;
         stubbedLocaleCount++;
         return { contents: 'export default {};\n', loader: 'js' };

@@ -4,11 +4,14 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex as StdMutex;
 
+/// Wall clock, counter and device of a write.
+type Hlc = (u64, u32, String);
+
 /// A device's replica: last writer wins per key by `(wall, counter, device)`,
 /// the order of the real replica (obp `fleet::replica`).
 struct FakeReplica {
     device: &'static str,
-    records: StdMutex<BTreeMap<String, (Option<Value>, (u64, u32, String))>>,
+    records: StdMutex<BTreeMap<String, (Option<Value>, Hlc)>>,
     clock: AtomicU64,
     changes: watch::Sender<u64>,
     online: AtomicBool,
@@ -16,7 +19,7 @@ struct FakeReplica {
     peers: usize,
 }
 
-fn stamp((wall, counter, device): &(u64, u32, String)) -> String {
+fn stamp((wall, counter, device): &Hlc) -> String {
     format!("{wall:016x}-{counter:08x}-{device}")
 }
 
@@ -33,7 +36,7 @@ impl FakeReplica {
         })
     }
 
-    fn write(&self, key: &str, value: Value, hlc: (u64, u32, String)) -> Option<String> {
+    fn write(&self, key: &str, value: Value, hlc: Hlc) -> Option<String> {
         let mut records = self.records.lock().unwrap();
         if records
             .get(key)
@@ -336,9 +339,7 @@ async fn two_devices_merge_their_edits() {
     let desktop = host("desktop", &[]);
     settle(&[&laptop, &desktop]).await;
 
-    laptop
-        .config
-        .set("appearance.selection", json!("openbitfun-dark"));
+    laptop.config.set("appearance.content_width", json!(880));
     desktop.config.set("app.language", json!("zh-TW"));
     desktop
         .config
@@ -346,8 +347,8 @@ async fn two_devices_merge_their_edits() {
     settle(&[&laptop, &desktop]).await;
     for host in [&laptop, &desktop] {
         assert_eq!(
-            host.config.get("appearance.selection"),
-            Some(json!("openbitfun-dark"))
+            host.config.get("appearance.content_width"),
+            Some(json!(880))
         );
         assert_eq!(host.config.get("app.language"), Some(json!("zh-TW")));
         assert_eq!(
@@ -368,6 +369,112 @@ async fn two_devices_merge_their_edits() {
     );
     assert_eq!(laptop.sync.status().phase, SyncPhase::Synced);
     assert!(laptop.sync.status().active);
+}
+
+const CATALOG: &str = "appearance.generated_themes";
+const SELECTION: &str = "appearance.selection";
+
+#[tokio::test]
+async fn separate_themes_survive_first_sync_offline_edits_and_deletion() {
+    let forest = json!([{"name":"Forest","skin":{"workspaceMedia":{"src":"skin-video:local"}}}]);
+    let ocean = json!([{"name":"Ocean","skin":{"icons":{"send":{"src":"skin-icon:local"}}}}]);
+    let laptop = host(
+        "laptop",
+        &[
+            (CATALOG, forest.clone()),
+            (SELECTION, json!("custom-forest")),
+        ],
+    );
+    let desktop = host(
+        "desktop",
+        &[(CATALOG, ocean.clone()), (SELECTION, json!("custom-ocean"))],
+    );
+    settle(&[&laptop, &desktop]).await;
+    for device in [&laptop, &desktop] {
+        assert!(device.replica.entries().is_empty());
+        assert!(device.sync.status().themes_device_local);
+    }
+    assert_eq!(laptop.config.get(CATALOG), Some(forest));
+    assert_eq!(desktop.config.get(CATALOG), Some(ocean.clone()));
+
+    laptop.replica.online.store(false, Ordering::SeqCst);
+    laptop.config.set(SELECTION, json!("openbitfun-dark"));
+    laptop.config.set(CATALOG, json!([]));
+    laptop.sync.round().await;
+    assert_eq!(laptop.sync.status().pending, 0);
+    let pins = "appearance.sidebar_pinned_items";
+    desktop.config.set(pins, json!(["library"]));
+    laptop.replica.online.store(true, Ordering::SeqCst);
+    settle(&[&laptop, &desktop]).await;
+    assert_eq!(laptop.config.get(pins), Some(json!(["library"])));
+    assert_eq!(laptop.config.get(SELECTION), Some(json!("openbitfun-dark")));
+    assert_eq!(laptop.config.get(CATALOG), Some(json!([])));
+    assert_eq!(desktop.config.get(SELECTION), Some(json!("custom-ocean")));
+    assert_eq!(desktop.config.get(CATALOG), Some(ocean));
+    for device in [&laptop, &desktop] {
+        assert_eq!(device.replica.value(CATALOG), None);
+        assert_eq!(device.replica.value(SELECTION), None);
+    }
+}
+
+#[tokio::test]
+async fn upgrade_ignores_legacy_themes_even_after_a_partial_seed() {
+    let themes = json!([{"name":"Local"}]);
+    let device = host(
+        "upgrading",
+        &[
+            (CATALOG, themes.clone()),
+            (SELECTION, json!("custom-local")),
+        ],
+    );
+    let legacy: SyncState = serde_json::from_value(json!({
+        "accountId": "acct", "seeded": false,
+        "keys": {
+            "appearance.generated_themes": {"stamp":"old", "digest":"old"},
+            "appearance.selection": {"stamp":"old", "digest":"old"},
+            "future.preference": {"stamp":"future"}
+        }
+    }))
+    .unwrap();
+    device.store.save(&legacy).await.unwrap();
+    let peer = FakeReplica::new("legacy", 1);
+    peer.put(CATALOG, json!([{"name":"Remote"}])).unwrap();
+    peer.put(SELECTION, json!("custom-remote")).unwrap();
+    peer.put("app.language", json!("zh-TW")).unwrap();
+    exchange(&peer, &device.replica);
+    device.sync.round().await;
+    peer.put(SELECTION, json!("system")).unwrap();
+    peer.put(CATALOG, json!([])).unwrap();
+    exchange(&peer, &device.replica);
+    device.sync.round().await;
+    assert_eq!(device.config.get(CATALOG), Some(themes));
+    assert_eq!(device.config.get(SELECTION), Some(json!("custom-local")));
+    assert_eq!(device.config.get("app.language"), Some(json!("zh-TW")));
+    assert_eq!(device.config.applies(), 1);
+    assert_eq!(device.replica.value(SELECTION), Some(json!("system")));
+    assert_eq!(device.replica.value(CATALOG), Some(json!([])));
+    let saved = device.store.load("acct").await.unwrap().unwrap();
+    assert!(saved.seeded);
+    assert_eq!(saved.keys[CATALOG], legacy.keys[CATALOG]);
+    assert_eq!(saved.keys[SELECTION], legacy.keys[SELECTION]);
+    assert_eq!(saved.keys["future.preference"].stamp, "future");
+}
+
+#[test]
+fn device_local_theme_scope_is_explicit_even_before_sync_starts() {
+    use openbitfun_product_domains::fleet::account_records::is_retired_record;
+
+    for setting in SYNCED_SETTINGS {
+        assert!(!is_retired_record(SETTINGS_COLLECTION, setting.key));
+    }
+    for key in [CATALOG, SELECTION, "appearance", "appearance.custom_themes"] {
+        assert!(!is_synced_key(key));
+    }
+    for enabled in [false, true] {
+        let status = serde_json::to_value(SyncStatus::inactive(enabled)).unwrap();
+        assert_eq!(status["themesDeviceLocal"], true);
+        assert_eq!(status["active"], false);
+    }
 }
 
 #[tokio::test]
@@ -484,7 +591,7 @@ async fn a_new_device_takes_the_account_values_from_a_peer() {
     assert_eq!(phone_host.config.get("app.language"), Some(json!("zh-TW")));
     assert_eq!(
         phone_host.config.get("appearance.selection"),
-        Some(json!("openbitfun-midnight"))
+        Some(json!("system"))
     );
     assert_eq!(
         phone_host.config.get("font"),

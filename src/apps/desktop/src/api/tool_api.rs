@@ -3,7 +3,9 @@
 use crate::host::State;
 use log::error;
 use openbitfun_agent_runtime::sdk::AgentUserAnswersRequest;
-use openbitfun_core::agentic::tools::product_runtime::{build_tool_info, ToolInfoDto};
+use openbitfun_core::agentic::tools::product_runtime::{
+    build_all_tools_info, build_tool_info, ToolInfoDto,
+};
 use openbitfun_core::agentic::{
     tools::framework::ToolUseContext,
     tools::{get_all_tools, get_readonly_tools},
@@ -224,15 +226,7 @@ fn ensure_workspace_requirement(
 
 // @backend-command
 pub async fn get_all_tools_info() -> Result<Vec<ToolInfo>, String> {
-    let tools = get_all_tools().await;
-
-    let mut tool_infos = Vec::new();
-
-    for tool in tools {
-        tool_infos.push(build_tool_info(&tool).await);
-    }
-
-    Ok(tool_infos)
+    Ok(build_all_tools_info().await)
 }
 
 // @backend-command

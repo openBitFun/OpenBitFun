@@ -9,6 +9,10 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+#[cfg(feature = "client")]
+mod workspace_stdio;
+#[cfg(feature = "client")]
+pub use workspace_stdio::{enable_workspace_stdio, serve_workspace_stdio, WORKSPACE_STDIO_COMMAND};
 #[cfg(feature = "server")]
 mod runtime;
 #[cfg(feature = "server")]
@@ -16,7 +20,7 @@ mod server;
 
 pub use agent_client_protocol as protocol;
 #[cfg(feature = "client")]
-pub use client::AcpClientService;
+pub use client::{AcpClientService, FleetAcpDevice, FleetAcpPeers};
 #[cfg(feature = "server")]
 pub use runtime::OpenBitFunAcpRuntime;
 #[cfg(feature = "server")]

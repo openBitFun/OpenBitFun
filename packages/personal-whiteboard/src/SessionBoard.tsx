@@ -48,6 +48,7 @@ let sessionEpoch = 0;
 let currentRequestId: number | undefined;
 const applied = new Set<string>();
 let applying = false;
+let waitingForSelection = false;
 installMermaidLoader(id => post("needMermaid", { id }));
 
 function snapshot(elements: readonly ExcalidrawElement[], files: BinaryFiles, background?: string): Scene {
@@ -105,6 +106,10 @@ function SessionEditor({ epoch, scene, lang, library }: {
       }}
       onChange={(elements, state, files) => {
         if (epoch !== sessionEpoch || state.isLoading) return;
+        if (waitingForSelection && Object.keys(state.selectedElementIds).length > 0) {
+          waitingForSelection = false;
+          post("selection");
+        }
         const version = getSceneVersion(elements);
         if (lastVersion === undefined) post("mounted", { epoch });
         if (
@@ -153,8 +158,10 @@ async function attach(scope: "selection" | "board") {
       chosen.map((el) => [el.id, [el.version, el.versionNonce]]),
     );
   if (!chosen.length) {
-    if (scope === "selection") post("empty");
-    else post("attachment", { scope, png: "", scene: JSON.stringify(scene, null, 2) });
+    if (scope === "selection") {
+      waitingForSelection = true;
+      post("empty");
+    } else post("attachment", { scope, png: "", scene: JSON.stringify(scene, null, 2) });
     return;
   }
   const blob = await exportToBlob({
@@ -204,6 +211,7 @@ function addNote() {
     captureUpdate: CaptureUpdateAction.IMMEDIATELY,
   });
   editor.scrollToContent(note);
+  window.focus();
   document.querySelector<HTMLElement>(".excalidraw")?.focus();
 }
 window.addEventListener("keydown", (event) => {
@@ -351,6 +359,7 @@ function resetSessionState() {
   lastBackground = undefined;
   previewId = undefined;
   applying = false;
+  waitingForSelection = false;
   applied.clear();
   library?.dispose();
   library = undefined;

@@ -3,7 +3,7 @@ import { computed, reduceMotion, Scroll, signal, View, type JSX, type StyleProp,
 import type { TextViewSelectionEvent } from "nsh/base";
 import { Button } from "./controls";
 import { OverflowText } from "./content";
-import { focusPaint, Glyph, sizeToken, space, TextLabel, token, useAppearance, type Tone } from "./appearance";
+import { focusPaint, Glyph, shapeStyle, sizeToken, space, TextLabel, token, useAppearance, type Tone } from "./appearance";
 import { Spinner } from "./spinner";
 import { desktopWheelLineHeight, MOTION_DURATION, MOTION_EASE_OUT } from "./motion";
 import { resolveTooltipElement } from "./tooltipBubble";
@@ -72,6 +72,7 @@ export function UserMessageSurface(props: {
     style={[{
       alignSelf: "flex-end", minWidth: 0, maxWidth: Number.isFinite(maxWidth()) ? maxWidth() : undefined,
       gap: sizeToken("space.1"), borderRadius: radius(), borderCurve: "continuous",
+      ...shapeStyle("control", props.style),
       paddingHorizontal: radius(), paddingVertical: flowSize("userMessagePaddingBlock"),
       backgroundColor: token("color.action.quiet.hover"),
     }, props.style]}>
@@ -273,6 +274,7 @@ export function ToolCardSurface(props: { children?: JSX.Element; mutedOpacity?: 
   return <View testID={props.testID} style={[{ width: "100%", minWidth: 0, borderCurve: "continuous",
     gap: flowSize(prominent() ? "cardGap" : "inlineGap"),
     borderRadius: prominent() ? flowSize("cardRadius") : sizeToken("radius.md"),
+    ...(prominent() ? shapeStyle("card", props.style) : undefined),
     borderWidth: prominent() ? 1 : undefined,
     borderColor: props.confirmation ? token("color.status.warning.border") : prominent() ? token("color.border.subtle") : "transparent",
     backgroundColor: prominent() ? token("color.surface.raised") : "transparent",

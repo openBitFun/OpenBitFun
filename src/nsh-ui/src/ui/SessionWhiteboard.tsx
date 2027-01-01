@@ -33,6 +33,7 @@ import {
 import { componentAppearance, palette, resolvedScheme, space } from "../theme";
 import { readMermaidScript, readWhiteboardScript, resolveBrowserAsset } from "./documentRendererAssets";
 import { Icon } from "./icons";
+import { SessionTypingTarget } from "./SessionKeyboard";
 import { toolBarStyle } from "./workbenchLayout";
 import { pushToast } from "./overlays";
 import { BoardProposalPreview, readBoardPreview, type BoardPreview } from "./BoardProposalPreview";
@@ -129,7 +130,8 @@ export function SessionWhiteboard(props: { onIdleEvicted?: () => void } = {}) {
   const html = signal("");
   const mounted = signal(false);
   const loadingStage = signal<"editor" | "scene" | "mounting">("editor");
-  const notice = signal("");
+  const typingTarget = SessionTypingTarget();
+  const notice = signal<string | null>("");
   const failed = signal(false);
   const busy = signal(false);
   const preview = signal<BoardPreview | null>(null);
@@ -214,7 +216,7 @@ export function SessionWhiteboard(props: { onIdleEvicted?: () => void } = {}) {
     return !disposed && ticket === opening;
   }
 
-  function reportError(message: string, ticket = opening) {
+  function reportError(message: string | null, ticket = opening) {
     if (isCurrent(ticket)) {
       notice.set(message);
       busy.set(false);
@@ -719,7 +721,9 @@ export function SessionWhiteboard(props: { onIdleEvicted?: () => void } = {}) {
         }
       }
     }
-    if (m.type === "empty") reportError(tr("board.empty"));
+    // A new selection only resolves the previous empty-selection warning.
+    if (m.type === "empty") reportError(null);
+    if (m.type === "selection" && notice() === null) notice.set("");
     if (m.type === "error") {
       if (m.id && inFlight?.reviewId === m.id) finishRequest(inFlight);
       reportError(tr("board.operationFailed"));
@@ -779,7 +783,11 @@ export function SessionWhiteboard(props: { onIdleEvicted?: () => void } = {}) {
                         style={{ paddingHorizontal: space.chip }}
                         label={tr("board.note")}
                         disabled={!mounted() || busy()}
-                        onPress={() => send("note")}
+                        onPress={() => {
+                          typingTarget?.()?.blur();
+                          frame?.focus();
+                          send("note");
+                        }}
                       />
                       <View style={{ flex: 1 }} />
                       <Button
@@ -819,10 +827,10 @@ export function SessionWhiteboard(props: { onIdleEvicted?: () => void } = {}) {
             </View>
           )}
         </If>
-        <If when={Boolean(activeOwner()) && (Boolean(notice()) || docState() === "error" || docState() === "conflict")}>
+        <If when={Boolean(activeOwner()) && (notice() !== "" || docState() === "error" || docState() === "conflict")}>
           <Alert
             tone={docState() === "conflict" ? "warning" : "danger"}
-            message={notice() || tr(docState() === "conflict" ? "board.conflict" : "board.saveFailed")}
+            message={notice() === null ? tr("board.empty") : notice() || tr(docState() === "conflict" ? "board.conflict" : "board.saveFailed")}
             style={{ marginHorizontal: space.sm }}
           />
         </If>

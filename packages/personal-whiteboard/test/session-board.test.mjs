@@ -384,6 +384,19 @@ test('Chinese diagrams preview with offline fonts and send SVG and PNG exports t
   }
 });
 
+test('an empty selection warning resolves on note creation and Enter edits the note', async t => {
+  const page = await board(t,null);
+  await send(page,'attach',{scope:'selection'});
+  await next(page,'empty');
+  await send(page,'note');
+  await next(page,'selection');
+  await page.getByText(/方向键创建流程图/).waitFor({timeout:3000});
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('QA-note');
+  const caption = page.locator('textarea.excalidraw-wysiwyg');
+  assert.equal(await caption.inputValue({timeout:3000}),'QA-note');
+});
+
 test('a sticky note keeps its editable bound text in a selection', async t => {
   const page = await board(t,null);
   await send(page,'note');

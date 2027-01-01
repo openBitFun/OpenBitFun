@@ -487,18 +487,32 @@ pub(crate) struct ExecMode {
     session_options: ExecSessionOptions,
 }
 
+/// Arguments of [`ExecMode::new`].
+pub(crate) struct ExecModeParams {
+    pub(crate) config: CliConfig,
+    pub(crate) message: String,
+    pub(crate) agent_type: String,
+    pub(crate) runtime: Arc<CliRuntimeContext>,
+    pub(crate) workspace_path: Option<PathBuf>,
+    pub(crate) output_patch: Option<String>,
+    pub(crate) verify_final_changes: bool,
+    pub(crate) output_format: ExecOutputFormat,
+    pub(crate) session_options: ExecSessionOptions,
+}
+
 impl ExecMode {
-    pub(crate) fn new(
-        config: CliConfig,
-        message: String,
-        agent_type: String,
-        runtime: Arc<CliRuntimeContext>,
-        workspace_path: Option<PathBuf>,
-        output_patch: Option<String>,
-        verify_final_changes: bool,
-        output_format: ExecOutputFormat,
-        session_options: ExecSessionOptions,
-    ) -> Self {
+    pub(crate) fn new(params: ExecModeParams) -> Self {
+        let ExecModeParams {
+            config,
+            message,
+            agent_type,
+            runtime,
+            workspace_path,
+            output_patch,
+            verify_final_changes,
+            output_format,
+            session_options,
+        } = params;
         let approval_mode = match runtime.approval_policy() {
             crate::runtime::approval::CliApprovalPolicy::ImmediateAllow => ExecApprovalMode::Auto,
             crate::runtime::approval::CliApprovalPolicy::Auto => ExecApprovalMode::Model,
@@ -1233,20 +1247,20 @@ impl ExecMode {
                         eprintln!("Asking the agent to repair the verified changes.");
                     });
 
-                    let mut retry = ExecMode::new(
-                        self.config.clone(),
-                        super::verification::build_retry_message(&verification),
-                        self.agent_type.clone(),
-                        self.runtime.clone(),
-                        self.workspace_path.clone(),
-                        self.output_patch.clone(),
-                        self.verify_final_changes,
-                        self.output_format,
-                        ExecSessionOptions {
+                    let mut retry = ExecMode::new(ExecModeParams {
+                        config: self.config.clone(),
+                        message: super::verification::build_retry_message(&verification),
+                        agent_type: self.agent_type.clone(),
+                        runtime: self.runtime.clone(),
+                        workspace_path: self.workspace_path.clone(),
+                        output_patch: self.output_patch.clone(),
+                        verify_final_changes: self.verify_final_changes,
+                        output_format: self.output_format,
+                        session_options: ExecSessionOptions {
                             resume: Some(session_id.clone()),
                             ..Default::default()
                         },
-                    );
+                    });
                     retry.initial_diff_base = self.initial_diff_base.clone();
                     retry.initial_untracked_files = self.initial_untracked_files.clone();
                     retry.verification_retries_used = self.verification_retries_used + 1;

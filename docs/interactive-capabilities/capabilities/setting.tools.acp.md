@@ -21,15 +21,15 @@ Connect external agents over ACP, manage their adapters and permissions, and sel
   - Running Claude Code, Codex, or OpenCode side-by-side inside OpenBitFun: enable the preset on the Local tab, click Predownload ACP if needed, run Probe to confirm readiness, and pick it right from the chat composer.
 - 在无外网或网络较慢的环境使用 Claude Code / Codex ACP：提前在网络通畅时点击“预下载 ACP”，避免首次发起会话时卡在 `npx` 拉包。
   - Avoiding first-turn `npx` download delays for Claude Code or Codex: click Predownload ACP ahead of time while on a fast connection.
-- 连上 SSH 开发机后想直接调用服务器上装好的 `opencode` 或 `dsh`：切到“SSH”页签点击刷新探测，勾选需要的远端智能体并隐藏不用的条目。
-  - Using ACP agents already installed on a remote Linux dev box: open the SSH tab while connected to that workspace, refresh detection, and hide any unused entries.
+- 打开 SSH 工作区的会话，在输入框的智能体菜单里刷新 SSH 智能体，按主机名选择已安装的 OpenCode 或 DeepSeek Harness。
+  - In an SSH workspace, refresh the composer’s agent menu and use the host label to pick an installed agent.
 
 ## 完整功能清单 / Everything included
 
-- **智能体可直接控制 / Direct Agent control** · 启用 OpenCode、DeepSeek Harness、Antigravity CLI、Pi、Claude Code 或 Codex 预设
-  - Enable an OpenCode, DeepSeek Harness, Antigravity CLI, Pi, Claude Code, or Codex preset
-  - 说明：OpenCode 和 Antigravity CLI 原生支持 ACP，DeepSeek Harness 使用 OpenBitFun 随附的 ACP 配置。Pi 通过 `pi-acp` 接入，Claude Code 和 Codex 使用各自的 ACP 适配器。
-  - Why & how: OpenCode and Antigravity CLI speak ACP natively. DeepSeek Harness uses the bundled ACP profile. Pi connects through `pi-acp`, and Claude Code and Codex use their own ACP adapters.
+- **智能体可直接控制 / Direct Agent control** · 启用 OpenCode、DeepSeek Harness、Antigravity CLI、Grok Build、Pi、Claude Code 或 Codex 预设
+  - Enable an OpenCode, DeepSeek Harness, Antigravity CLI, Grok Build, Pi, Claude Code, or Codex preset
+  - 说明：OpenCode、Antigravity CLI 和 Grok Build 原生支持 ACP，DeepSeek Harness 使用 OpenBitFun 随附的 ACP 配置。Pi 通过 `pi-acp` 接入，Claude Code 和 Codex 使用各自的 ACP 适配器。
+  - Why & how: OpenCode, Antigravity CLI, and Grok Build speak ACP natively. DeepSeek Harness uses the bundled ACP profile. Pi connects through `pi-acp`, and Claude Code and Codex use their own ACP adapters.
 - **智能体可直接控制 / Direct Agent control** · 一键探测 CLI 可执行路径、版本号、适配器状态与连接就绪度
   - Probe CLI binary paths, versions, adapter cache status, and connection readiness
   - 说明：不确定为什么某个外部智能体置灰不可选？点一下探测即可逐项看清是缺 CLI、缺 Node/`npx` 适配器，还是尚未在对应终端完成账号登录。
@@ -38,18 +38,18 @@ Connect external agents over ACP, manage their adapters and permissions, and sel
   - Install supported external-agent CLIs or click Predownload ACP to cache adapters
   - 说明：可从设置安装受支持的智能体 CLI，并提前下载 Pi、Claude Code 和 Codex 的 ACP 适配器。
   - Why & how: Install supported agent CLIs and predownload the ACP adapters for Pi, Claude Code, and Codex from Settings.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在“SSH”页签探测远程工作区服务器上的可用 ACP 智能体并查看不支持原因
-  - Detect available ACP agents on SSH remote hosts on the SSH tab with explicit unsupported reasons
-  - 说明：连接 SSH 远程工作区时直接检测远端机器环境，支持刷新探测与按需隐藏条目，绝不拿本机安装的 CLI 冒充远端能力。
-  - Why & how: Inspects the remote SSH host directly when a remote workspace is active, lets you refresh or hide entries, and never confuses local binaries with remote availability.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在会话里选择 SSH 工作区的 ACP 智能体
+  - Choose an ACP agent for an SSH workspace
+  - 说明：在会话的智能体菜单刷新 SSH 主机上的可用智能体。通过 @ACP 可单次委派并选择目标支持的模型和思考强度。
+  - Why & how: Refresh agents on the SSH host in the composer. Use @ACP to delegate a single task with a supported model and reasoning level.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在“高级 JSON”页签直接查看、添加自定义命令与保存 ACP 配置
   - View, add custom commands, and save raw ACP configuration on the Advanced JSON tab
   - 说明：适合接入预设之外的自研 ACP 兼容智能体，或为启动命令自定义特定参数、工作目录与环境变量。
   - Why & how: Ideal for registering custom ACP-compatible agents beyond built-in presets or customizing startup flags and environment variables.
-- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 在 ACP 会话中选择外部智能体暴露的模型与客户端配置项
-  - Choose models and client-declared configuration options inside ACP sessions
-  - 说明：连接成功后，会话内会动态读取该外部智能体自身声明的模型列表与可调开关，无需回到设置页硬编码。
-  - Why & how: Once connected, ACP sessions dynamically surface the models and options advertised by that external agent.
+- **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 选择 ACP 会话模型和配置项，设置委派任务使用的模型
+  - Choose ACP session options and models for delegated tasks
+  - 说明：会话中可选择外部智能体提供的模型和配置项。可在设置中为每个智能体选择默认委派模型，或通过 @ACP 为本次任务指定模型，支持同账号其他设备上的智能体。
+  - Why & how: ACP sessions show the models and options the agent advertises. Set a default delegation model for each agent in Settings, or use @ACP to choose a model for one task, including on another device on your account.
 - **智能体可定位入口，需交互完成 / Agent opens; interaction required** · 浏览并执行外部 ACP 智能体在会话中公开的斜杠或专属命令
   - Browse and execute session commands exposed by an external ACP agent
   - 说明：不同 ACP 智能体自带的特色命令会自动同步到当前会话中供你调用。
@@ -92,7 +92,7 @@ Connect external agents over ACP, manage their adapters and permissions, and sel
 - “打开 ACP 设置，我想把本地装好的 Claude Code 接进来”
   - “Open ACP settings so I can connect Claude Code”
 - “带我看看当前 SSH 远程服务器上探测到了哪些 ACP 智能体”
-  - “Take me to the SSH tab in ACP settings to check remote agents”
+  - “Show me the ACP agents for the current SSH workspace”
 
 ## 实用贴士 / Good to know
 

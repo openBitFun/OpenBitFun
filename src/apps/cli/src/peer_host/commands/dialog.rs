@@ -1,5 +1,6 @@
 //! Dialog HostInvoke handlers.
 
+use openbitfun_acp::client::SteerIfRunningParams;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -354,7 +355,7 @@ pub(crate) async fn cancel_dialog_turn(
     let session_id = get_string(request, "sessionId")?;
     let dialog_turn_id = get_string(request, "dialogTurnId")?;
     if let Some(acp_service) = crate::get_acp_client_service() {
-        match acp_service.cancel_openbitfun_session(&session_id).await {
+        match acp_service.cancel_admitted_dialog_turn(&session_id, &dialog_turn_id) {
             Ok(true) => return Ok(json!({ "success": true })),
             Ok(false) => {}
             Err(error) => return Err(format!("Failed to cancel ACP dialog turn: {error}")),
@@ -1034,15 +1035,15 @@ pub(crate) async fn submit_user_message(
                     .as_ref()
                     .is_some_and(|m| m.get("acpHandoff").is_some());
             if let Some((running, event)) = service
-                .steer_if_running(
-                    &session_id,
-                    &client_id,
-                    &turn_id,
-                    &text,
-                    display_text.as_deref(),
-                    send_during_turn,
+                .steer_if_running(SteerIfRunningParams {
+                    session: &session_id,
+                    client: &client_id,
+                    id: &turn_id,
+                    text: &text,
+                    display: display_text.as_deref(),
+                    policy: send_during_turn,
                     has_context,
-                )
+                })
                 .await?
             {
                 if let Some(event) = event {
@@ -1238,7 +1239,7 @@ pub(crate) async fn stop_dialog_turn(state: &PeerHostState, args: &Value) -> Res
         .ok_or_else(|| format!("No running turn to stop for session: {session_id}"))?;
 
     if let Some(acp_service) = crate::get_acp_client_service() {
-        match acp_service.cancel_openbitfun_session(&session_id).await {
+        match acp_service.cancel_admitted_dialog_turn(&session_id, &turn_id) {
             Ok(true) => {
                 return Ok(json!({
                     "turnId": turn_id,

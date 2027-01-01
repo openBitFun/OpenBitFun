@@ -3,7 +3,7 @@
 // printed, so the sessions and their scrollback live here rather than in the
 // scene component.
 
-import { computed, signal } from "nsh";
+import { batch, computed, signal } from "nsh";
 import {
   closeTerminal,
   createTerminal,
@@ -14,7 +14,7 @@ import {
   writeTerminal,
   type TerminalShell,
 } from "./api";
-import { backendConnection, fleetActive, invokeCommand, listenEvent, setFleetOwnerLookup } from "./bridge";
+import { backendConnection, fleetActive, invokeCommand, invokeRawCommand, listenEvent, setFleetOwnerLookup } from "./bridge";
 import { fleetDeviceById } from "./fleetStore";
 import { Storage } from "nsh";
 import { isDeviceOnThisMachine } from "./shared/deviceScope";
@@ -27,6 +27,28 @@ import {
   toolWorkspace as activeWorkspace,
   toolWorkspaceId as activeWorkspaceId,
 } from "./auxScope";
+import {
+  loadTerminalLayouts,
+  moveTerminalTab,
+  detachTerminal,
+  paneOf,
+  pruneTerminalLayout,
+  removeTerminal,
+  setTerminalLayout,
+  showTerminal,
+  shownStack,
+  splitTerminal,
+  stackOf,
+  terminalAfter,
+  terminalLayoutOf,
+  visibleLayout,
+  withGroupShares,
+  withPaneShares,
+  withTerminalLabel,
+  withTerminals,
+  type TerminalDrop,
+  type TerminalLayout,
+} from "./terminalLayout";
 
 /**
  * The host emits `terminal_event` with `{ type, payload }`: `Data` carries the
@@ -230,7 +252,7 @@ setFleetOwnerLookup("terminal", id => {
 });
 /** The tab whose name is being edited. */
 export const renamingTerminal = signal<string | null>(null);
-/** The tab on screen; also the session input and resize go to. */
+/** The terminal in use: of all that are on screen, the one with the keyboard. */
 export const terminalId = signal<string | null>(null);
 export const terminalStatus = signal<string>("idle");
 export const terminalMessage = signal<string>("");
@@ -245,6 +267,44 @@ export const activeTerminalTab = computed<TerminalTab | null>(() => {
     null
   );
 });
+
+/** A workspace on a device: arrangements are remembered per scope. */
+const layoutScope = (workspaceId = activeWorkspaceId()) => JSON.stringify([currentDeviceScopeKey(), workspaceId ?? ""]);
+
+/** How the visible terminals are arranged; a terminal without a place is a tab of the group in use. */
+export const terminalLayout = computed<TerminalLayout>(() =>
+  visibleLayout(terminalLayoutOf(layoutScope()), visibleTerminalTabs().map(tab => tab.id), terminalId()));
+
+/**
+ * Changes the arrangement. A stored terminal the host has not listed yet keeps
+ * its place, so a shell opened during launch does not undo the arrangement.
+ */
+function arrange(change: (layout: TerminalLayout) => TerminalLayout, keep = true): void {
+  const scope = layoutScope();
+  const current = withTerminals(terminalLayoutOf(scope), visibleTerminalTabs().map(tab => tab.id), terminalId());
+  setTerminalLayout(scope, change(current), keep);
+}
+
+export function setTerminalGroupShares(shares: readonly number[], keep: boolean): void {
+  arrange(() => withGroupShares(terminalLayout(), shares), keep);
+}
+
+export function setTerminalPaneShares(id: string, shares: readonly number[], keep: boolean): void {
+  arrange(() => withPaneShares(terminalLayout(), id, shares), keep);
+}
+
+/** Moves the tab `id` is in, and puts it in use. */
+export function placeTerminalTab(id: string, drop: TerminalDrop): void {
+  arrange(layout => moveTerminalTab(layout, id, drop));
+  selectTerminal(stackOf(terminalLayout(), id)?.active ?? id);
+}
+
+/** Gives a terminal of a split tab its own tab. */
+export function detachTerminalPane(id: string): void {
+  arrange(layout => detachTerminal(layout, id));
+  selectTerminal(id);
+}
+
 interface TerminalPreferences {
   defaultShell: string;
   fontSize?: number;
@@ -330,8 +390,34 @@ export function findConfiguredTerminalShell(preference: string): TerminalShell |
  */
 const SHELL_STORAGE_KEY = "openbitfun.nsh.terminal-shell.v1";
 
-let outputWriter: ((data: string) => void) | null = null;
-let resetter: (() => void) | null = null;
+/** A mounted view of one terminal; the terminal may change while it is mounted. */
+export interface TerminalRenderer {
+  id: () => string | null;
+  write(data: string): void;
+  reset(): void;
+}
+
+const renderers = new Set<TerminalRenderer>();
+
+/** Sends a terminal's output to every view of it, until the returned function is called. */
+export function registerTerminalRenderer(renderer: TerminalRenderer): () => void {
+  renderers.add(renderer);
+  return () => { renderers.delete(renderer); };
+}
+
+function renderersOf(id: string, deviceId: string): TerminalRenderer[] {
+  return deviceId === deviceContext() ? [...renderers].filter(renderer => renderer.id() === id) : [];
+}
+
+function drawTerminal(id: string, deviceId: string, data: string): void {
+  if (data) for (const renderer of renderersOf(id, deviceId)) renderer.write(data);
+}
+
+function redrawTerminal(id: string, deviceId: string): void {
+  for (const renderer of renderersOf(id, deviceId)) renderer.reset();
+  drawTerminal(id, deviceId, getTerminalScrollback(id, deviceId));
+}
+
 const startingWorkspaces = new Set<string>();
 let subscribed = false;
 
@@ -348,21 +434,22 @@ function flushPendingPtyData(): void {
   const batch = new Map(pendingPtyData);
   pendingPtyData.clear();
 
-  const activeId = terminalId();
-  const activeKey = activeId ? terminalTabKey(deviceContext(), activeId) : null;
-  let activeChunk = "";
-
+  const device = deviceContext();
+  const shown = new Map([...renderers].flatMap(renderer => {
+    const id = renderer.id();
+    return id ? [[terminalTabKey(device, id), id] as const] : [];
+  }));
+  const drawn: [string, string][] = [];
   for (const [key, parts] of batch) {
     const chunk = parts.length === 1 ? parts[0]! : parts.join("");
     if (!chunk) continue;
     appendScrollback(key, chunk);
-    if (key === activeKey) {
-      activeChunk = chunk;
-    }
+    const id = shown.get(key);
+    if (id) drawn.push([id, chunk]);
   }
 
   terminalOutputVersion.update(v => v + 1);
-  if (activeChunk) outputWriter?.(activeChunk);
+  for (const [id, chunk] of drawn) drawTerminal(id, device, chunk);
 }
 
 function enqueuePtyChunk(id: string, chunk: string, deviceId: string = deviceContext()): void {
@@ -382,12 +469,6 @@ function enqueuePtyChunk(id: string, chunk: string, deviceId: string = deviceCon
   }
   // Headless test runtimes without rAF flush immediately for determinism.
   flushPendingPtyData();
-}
-
-/** Connects the terminal view to the host; the view forwards its output and reset. */
-export function attachTerminalWriter(writer: (data: string) => void, reset: () => void): void {
-  outputWriter = writer;
-  resetter = reset;
 }
 
 function updateTab(id: string, patch: Partial<TerminalTab>, deviceId?: string): void {
@@ -469,11 +550,10 @@ async function replayHistory(sessionId: string, deviceId: string = deviceContext
     flushPendingPtyData();
     const tab = findTab(sessionId, deviceId);
     if (!tab) return;
-    const isActive = terminalId() === sessionId && deviceContext() === deviceId;
     const existing = getTerminalScrollback(sessionId, deviceId);
     if (!existing) {
       setScrollback(key, history.data);
-      if (isActive) outputWriter?.(history.data);
+      drawTerminal(sessionId, deviceId, history.data);
       return;
     }
     // Deduplicate against live `Data` chunks that arrived while `terminal_get_history`
@@ -483,17 +563,11 @@ async function replayHistory(sessionId: string, deviceId: string = deviceContext
     }
     if (history.data.endsWith(existing)) {
       setScrollback(key, history.data);
-      if (isActive) {
-        resetter?.();
-        outputWriter?.(getTerminalScrollback(sessionId, deviceId));
-      }
+      redrawTerminal(sessionId, deviceId);
       return;
     }
     setScrollback(key, history.data + existing);
-    if (isActive) {
-      resetter?.();
-      outputWriter?.(getTerminalScrollback(sessionId, deviceId));
-    }
+    redrawTerminal(sessionId, deviceId);
   } catch {
     // A host that has no replay for this session still gets live output.
   }
@@ -532,15 +606,51 @@ export async function openProfile(
   await invokeCommand<unknown>("terminal_send_command", { sessionId: opened, command }, route);
 }
 
+/** Only inherit a directory on the same filesystem as the new shell. */
+async function terminalDirectory(id: string, device: string, isCurrent: () => boolean): Promise<string | undefined> {
+  const workspace = activeWorkspace();
+  if (!workspace || (isRemoteWorkspace(workspace) && !workspace.connectionId)) return undefined;
+  try {
+    const session = await invokeRawCommand<{
+      id: string; cwd?: string; workspaceId?: string; connectionId?: string;
+    } | null>("terminal_get", { sessionId: id }, { target: device, requireFleet: true, isCurrent });
+    // A host-only sign-in shell can be listed alongside an SSH workspace's shells.
+    if (session?.id !== id || (session.workspaceId && session.workspaceId !== workspace.id)
+      || (session.connectionId || "") !== (workspace.connectionId || "")) return undefined;
+    return typeof session.cwd === "string" && session.cwd.trim() ? session.cwd : undefined;
+  } catch {
+    // The workspace's own directory is a fine place to start.
+    return undefined;
+  }
+}
+
+/** Opens a shell beside `id`, in its tab. */
+export function splitTerminalPane(id: string): Promise<string | null> {
+  return openTerminal(activeWorkspaceId(), { beside: id });
+}
+
+/** A new shell in place of one that ended: where that one was if it shared a tab, otherwise as a tab of its own. */
+export async function restartTerminal(id: string): Promise<void> {
+  const shared = (stackOf(terminalLayout(), id)?.panes.length ?? 0) > 1;
+  const previous = shared ? prepareTerminalClose([id]) : null;
+  const opened = await openTerminal(activeWorkspaceId(), shared ? { beside: id } : { group: id });
+  if (opened) await previous?.close();
+}
+
 /** Opens one more shell for the workspace and puts it on screen. */
 export async function openTerminal(
   workspaceId: string | null,
   override?: {
     shellId?: string; shellType?: string; title?: string; workingDirectory?: string;
     hostWorkspace?: { rootPath: string; connectionId?: string; deviceId: string; isCurrent: () => boolean };
+    /** Shows the new terminal in the tab of this one, in the directory that one is in. */
+    beside?: string;
+    /** Opens the tab in the group of this terminal rather than in the one in use. */
+    group?: string;
   },
 ): Promise<string | null> {
   const host = override?.hostWorkspace;
+  const connection = backendConnection();
   const device = host?.deviceId ?? deviceContext();
   const launchKey = JSON.stringify([device, workspaceId, Boolean(host)]);
   if (startingWorkspaces.has(launchKey) || (host && (!workspaceId || !host.isCurrent()))) return null;
@@ -549,20 +659,24 @@ export async function openTerminal(
   const index = visibleTerminalTabs().length + 1;
   const workspace = activeWorkspace();
   const remote = !host && workspace?.id === workspaceId && isRemoteWorkspace(workspace);
-  const isCurrent = () => host ? host.isCurrent()
-    : device === deviceContext() && (!workspaceId || workspaceId === activeWorkspaceId());
+  const isCurrent = () => connection === backendConnection() && (host ? host.isCurrent()
+    : device === deviceContext() && (!workspaceId || workspaceId === activeWorkspaceId())
+      && (!override?.beside || workspace?.connectionId === activeWorkspace()?.connectionId));
   try {
-    if (!host && !remote) await Promise.all([loadTerminalShells(), loadTerminalPreferences()]);
+    await Promise.all([loadTerminalLayouts(), ...(!host && !remote ? [loadTerminalShells(), loadTerminalPreferences()] : [])]);
     if (!isCurrent()) return null;
     const chosen = override?.shellId ?? (override?.shellType ? null : selectedShellId());
     const shell = host || remote ? undefined
       : findShell(chosen ?? null)
         ?? (override?.shellType ? undefined : findConfiguredTerminalShell(terminalPreferences()?.defaultShell ?? ""));
-    // Only an explicit "Open terminal here" overrides the owner's workspace root.
-    // Older peers still need their path from the navigator.
+    // A split can reuse the shell's directory. Older peers still need the
+    // workspace root from the navigator if no override is available.
     const needsLegacyPath = !host && fleetActive() && workspace?.id === workspaceId
       && !fleetDeviceById(device)?.hostCapabilities?.includes("workspace_id_references_v1");
-    const workingDirectory = override?.workingDirectory ?? (needsLegacyPath ? workspace?.rootPath : undefined);
+    const workingDirectory = override?.workingDirectory
+      ?? (override?.beside ? await terminalDirectory(override.beside, device, isCurrent) : undefined)
+      ?? (needsLegacyPath ? workspace?.rootPath : undefined);
+    if (!isCurrent()) return null;
     const session = await createTerminal({
       ...(workspaceId ? { workspaceId } : {}),
       ...(workingDirectory ? { workingDirectory } : {}),
@@ -573,20 +687,27 @@ export async function openTerminal(
       ...(!remote && !shell && override?.shellType ? { shellType: override.shellType } : {}),
       cols: lastSize.cols,
       rows: lastSize.rows,
-    }, device ? { target: device, requireFleet: true } : undefined);
+    }, { target: device, requireFleet: true, isCurrent });
+    if (connection !== backendConnection()) return null;
+    const label = { title: override?.title || shell?.name || `shell ${index}`, named: Boolean(override?.title) };
     terminalTabs.update(current => [
       ...current,
       {
         id: session.id,
-        title: override?.title || shell?.name || `shell ${index}`,
+        ...label,
         status: "running",
         buffer: "",
-        named: Boolean(override?.title),
         workspaceId: workspaceId ?? null,
         deviceId: device,
       },
     ]);
     if (isCurrent()) {
+      const { beside, group } = override ?? {};
+      arrange(layout => {
+        const placed = beside ? splitTerminal(layout, beside, session.id)
+          : group ? moveTerminalTab(layout, session.id, { kind: "into", group }) : layout;
+        return withTerminalLabel(placed, session.id, label);
+      }, false); // Selecting the new shell writes the complete arrangement.
       selectTerminal(session.id);
       await replayHistory(session.id, device);
     }
@@ -683,34 +804,59 @@ export function selectedShellLabel(): string {
   return findShell(id)?.name || id;
 }
 
-/** Draws one tab: its own scrollback replaces whatever the view held. */
-export function selectTerminal(id: string): void {
+/** Puts a terminal in use, and on screen if its tab was not. */
+export function selectTerminal(id: string, assertSize = true): void {
   flushPendingPtyData();
   const tab = findTab(id);
   if (!tab) return;
   const tabDevice = tab.deviceId ?? "";
-  terminalId.set(id);
-  terminalStatus.set(tab.status.toLowerCase().startsWith("exited") ? "exited" : tab.status);
-  terminalMessage.set("");
-  resetter?.();
-  const buffered = getTerminalScrollback(id, tabDevice);
-  if (buffered) outputWriter?.(buffered);
+  batch(() => {
+    terminalId.set(id);
+    terminalStatus.set(tab.status.toLowerCase().startsWith("exited") ? "exited" : tab.status);
+    terminalMessage.set("");
+    if (visibleTerminalTabs().includes(tab)) arrange(layout => showTerminal(layout, id));
+  });
   // A shell that was off screen still has the size it had then (or another
   // client's): give it the view's size, or its output wraps at the old width.
-  assertTerminalSize(id, true);
-  // A shell this surface attached to (an agent's) has no scrollback here yet.
-  if (!buffered && tab.nextOffset === undefined) void replayHistory(id, tabDevice);
+  if (assertSize) assertTerminalSize(id, true);
+  catchUpTerminal(id);
+}
+
+const catchingUp = new Set<string>();
+
+/** Reads what a shell this surface attached to (an agent's) printed before; a view of it calls this. */
+export function catchUpTerminal(id: string): void {
+  const tab = findTab(id);
+  if (!tab || tab.nextOffset !== undefined) return;
+  const device = tab.deviceId ?? "";
+  const key = terminalTabKey(device, id);
+  if (getTerminalScrollback(id, device) || catchingUp.has(key)) return;
+  catchingUp.add(key);
+  void replayHistory(id, device).finally(() => catchingUp.delete(key));
+}
+
+/** Puts the next (`1`) or previous (`-1`) terminal on screen in use, across groups. */
+export function cycleTerminalPane(step: 1 | -1): void {
+  const shown = terminalLayout().groups.flatMap(group => shownStack(group)?.panes.map(pane => pane.id) ?? []);
+  const at = shown.indexOf(terminalId() ?? "");
+  if (shown.length < 2 || at < 0) return;
+  selectTerminal(shown[(at + step + shown.length) % shown.length]!);
 }
 
 /** One shell for the workspace, created on first use. */
 export async function ensureTerminal(workspaceId: string | null): Promise<void> {
   const device = deviceContext();
   if (startingWorkspaces.has(JSON.stringify([device, workspaceId, false]))) return;
+  await loadTerminalLayouts();
+  if (device !== deviceContext() || workspaceId !== activeWorkspaceId()) return;
   await reattachTerminals(workspaceId);
   if (device !== deviceContext() || workspaceId !== activeWorkspaceId()) return;
   const visible = visibleTerminalTabs();
   if (visible.length) {
-    if (!visible.some(tab => tab.id === terminalId())) selectTerminal(visible[visible.length - 1].id);
+    if (!visible.some(tab => tab.id === terminalId())) {
+      const last = terminalLayoutOf(layoutScope()).focused;
+      selectTerminal((visible.find(tab => tab.id === last) ?? visible[visible.length - 1]).id);
+    }
     return;
   }
   terminalStatus.set("starting");
@@ -726,9 +872,9 @@ const attachedWorkspaces = new Set<string>();
  */
 export async function reattachTerminals(workspaceId: string | null): Promise<void> {
   const device = deviceContext();
-  const attachKey = `${device}/${workspaceId ?? ""}`;
-  if (!workspaceId || attachedWorkspaces.has(attachKey)) return;
-  attachedWorkspaces.add(attachKey);
+  const scope = layoutScope(workspaceId);
+  if (!workspaceId || attachedWorkspaces.has(scope)) return;
+  attachedWorkspaces.add(scope);
   subscribeOutput();
   let sessions: Array<Record<string, unknown>>;
   try {
@@ -739,24 +885,29 @@ export async function reattachTerminals(workspaceId: string | null): Promise<voi
     return;
   }
   const known = new Set(terminalTabs().filter(tab => (tab.deviceId ?? "") === device).map(tab => tab.id));
+  const layout = terminalLayoutOf(scope);
   const added: TerminalTab[] = [];
   for (const session of sessions) {
     const id = typeof session?.id === "string" ? session.id : "";
     const owner = session.workspaceId ?? session.workspace_id;
     if (!id || known.has(id) || owner !== workspaceId) continue;
     const status = String(session.status ?? "running").toLowerCase();
+    const label = paneOf(layout, id)?.label;
     added.push({
       id,
-      title: String(session.name ?? "") || `shell ${visibleTerminalTabs().length + added.length + 1}`,
+      title: label?.title || String(session.name ?? "") || `shell ${visibleTerminalTabs().length + added.length + 1}`,
       status: /exit|stop|dead|closed/.test(status) ? "exited" : "running",
       buffer: "",
-      named: false,
+      named: label?.named ?? false,
       workspaceId,
       agentCreated: String(session.source ?? "").toLowerCase() === "agent",
       deviceId: device,
     });
   }
   if (added.length) terminalTabs.update(current => [...current, ...added]);
+  if (device === deviceContext() && workspaceId === activeWorkspaceId()) {
+    pruneTerminalLayout(scope, visibleTerminalTabs().map(tab => tab.id));
+  }
 }
 
 const resyncInFlight = new Map<string, Promise<void>>();
@@ -807,7 +958,7 @@ async function runResyncTerminalOnce(sessionId: string, deviceId: string): Promi
     if (page.truncated) {
       setScrollback(key, "");
       updateTab(sessionId, { nextOffset: undefined }, deviceId);
-      if (terminalId() === sessionId && deviceContext() === deviceId) resetter?.();
+      redrawTerminal(sessionId, deviceId);
       await replayHistory(sessionId, deviceId);
       return;
     }
@@ -827,14 +978,16 @@ export async function clearTerminalView(id: string): Promise<void> {
   if (tab.nextOffset === undefined) await resyncTerminal(id, device);
   flushPendingPtyData();
   setScrollback(terminalTabKey(device, id), "");
-  if (terminalId() === id && deviceContext() === device) resetter?.();
+  redrawTerminal(id, device);
 }
 
 export function renameTerminalTab(id: string, title: string): void {
   renamingTerminal.set(null);
   const next = title.trim();
-  if (!next) return;
-  updateTab(id, { title: next, named: true }, deviceContext());
+  if (!next || !visibleTerminalTabs().some(tab => tab.id === id)) return;
+  const label = { title: next, named: true };
+  updateTab(id, label, deviceContext());
+  arrange(layout => withTerminalLabel(layout, id, label));
 }
 
 const closingTerminals = new Set<string>();
@@ -843,31 +996,53 @@ const pendingTerminalInput = new Map<string, string[]>();
 let lastSize = { cols: 120, rows: 32 };
 let lastSizeKnown = false;
 
+/** A confirmation or a restart can outlive its workspace. Terminal ids repeat across devices. */
+export function prepareTerminalClose(ids: readonly string[]) {
+  const connection = backendConnection();
+  const device = deviceContext();
+  const workspace = activeWorkspaceId();
+  const isCurrent = () => connection === backendConnection() && device === deviceContext() && workspace === activeWorkspaceId();
+  return {
+    count: ids.length,
+    isCurrent,
+    async close() {
+      for (const id of ids) {
+        if (!isCurrent()) return;
+        if (visibleTerminalTabs().some(tab => tab.id === id)) await closeTerminalTab(id);
+      }
+    },
+  };
+}
+
 export async function closeTerminalTab(id: string): Promise<void> {
+  const connection = backendConnection();
   const tabDevice = deviceContext();
   const key = terminalTabKey(tabDevice, id);
   if (!findTab(id, tabDevice) || closingTerminals.has(key)) return;
   closingTerminals.add(key);
   terminalMessage.set("");
   try {
-    await closeTerminal(id, toolFleetRoute(tabDevice));
+    await closeTerminal(id, { target: tabDevice, requireFleet: true, isCurrent: () => connection === backendConnection() });
   } catch (error) {
     if (deviceContext() === tabDevice) terminalMessage.set(errorMessageOf(error));
     return;
   } finally {
     closingTerminals.delete(key);
   }
+  if (connection !== backendConnection()) return;
   pendingPtyData.delete(key);
   scrollbackRings.delete(key);
   resyncAgain.delete(key);
   sentSizes.delete(key);
   pendingTerminalInput.delete(key);
+  const here = deviceContext() === tabDevice;
+  const nextId = here ? terminalAfter(terminalLayout(), id) : null;
+  if (here) arrange(layout => removeTerminal(layout, id));
   const remaining = terminalTabs().filter(tab => !(tab.id === id && (tab.deviceId ?? "") === tabDevice));
   terminalTabs.set(remaining);
   if (deviceContext() !== tabDevice || terminalId() !== id) return;
-  const next = visibleTerminalTabs()[visibleTerminalTabs().length - 1];
+  const next = visibleTerminalTabs().find(tab => tab.id === nextId) ?? visibleTerminalTabs().at(-1);
   terminalId.set(null);
-  resetter?.();
   if (next) {
     selectTerminal(next.id);
     return;
@@ -896,11 +1071,9 @@ export function forgetTerminals(): void {
   terminalId.set(null);
   terminalStatus.set("idle");
   terminalMessage.set("");
-  resetter?.();
 }
 
-export function sendTerminalInput(data: string): void {
-  const id = terminalId();
+export function sendTerminalInput(data: string, id: string | null = terminalId()): void {
   if (!id || !data || !visibleTerminalTabs().some(tab => tab.id === id)) return;
   const device = deviceContext();
   const key = terminalTabKey(device, id);
@@ -954,11 +1127,14 @@ export interface TerminalViewportHandle {
    * Re-asserts the followed view's size, which another client may have changed.
    */
   input(): void;
+  /** The view shows another terminal now. */
+  retarget(): void;
   /** The view unmounted. */
   dispose(): void;
 }
 
 interface TerminalViewportState {
+  id: () => string | null;
   size: { cols: number; rows: number } | null;
   disposed: boolean;
 }
@@ -974,9 +1150,10 @@ const sentSizes = new Map<string, { cols: number; rows: number; at: number }>();
  */
 const REASSERT_SIZE_AFTER_MS = 2_000;
 
-function activeViewport(): TerminalViewportState | undefined {
+/** The view shell `id` follows. */
+function activeViewport(id: string | null): TerminalViewportState | undefined {
   for (let i = terminalViewports.length - 1; i >= 0; i--) {
-    if (terminalViewports[i]!.size) return terminalViewports[i];
+    if (terminalViewports[i]!.size && terminalViewports[i]!.id() === id) return terminalViewports[i];
   }
   return undefined;
 }
@@ -990,7 +1167,7 @@ function promoteViewport(viewport: TerminalViewportState): void {
 
 /** Sends the followed view's size to shell `id` unless it already has it from here. */
 function assertTerminalSize(id: string | null, force: boolean): void {
-  const size = activeViewport()?.size;
+  const size = activeViewport(id)?.size;
   if (size) {
     lastSize = size;
     lastSizeKnown = true;
@@ -1009,35 +1186,40 @@ function assertTerminalSize(id: string | null, force: boolean): void {
   });
 }
 
-export function registerTerminalViewport(): TerminalViewportHandle {
-  const viewport: TerminalViewportState = { size: null, disposed: false };
+export function registerTerminalViewport(id: () => string | null): TerminalViewportHandle {
+  const viewport: TerminalViewportState = { id, size: null, disposed: false };
   // A view mounted now is the one the user just opened.
   terminalViewports.push(viewport);
+  const follows = () => activeViewport(id()) === viewport;
   return {
     resize(cols, rows) {
       if (viewport.disposed || cols <= 0 || rows <= 0) return;
       viewport.size = { cols, rows };
-      if (activeViewport() === viewport) assertTerminalSize(terminalId(), false);
+      if (follows()) assertTerminalSize(id(), false);
     },
     focus() {
       if (viewport.disposed) return;
       promoteViewport(viewport);
-      assertTerminalSize(terminalId(), true);
+      assertTerminalSize(id(), true);
     },
     input() {
-      if (viewport.disposed || activeViewport() !== viewport) return;
-      const id = terminalId();
-      const tab = id ? visibleTerminalTabs().find(candidate => candidate.id === id) : undefined;
+      if (viewport.disposed || !follows()) return;
+      const shell = id();
+      const tab = shell ? visibleTerminalTabs().find(candidate => candidate.id === shell) : undefined;
       const sent = tab ? sentSizes.get(terminalTabKey(tab.deviceId ?? "", tab.id)) : undefined;
-      assertTerminalSize(id, !sent || Date.now() - sent.at > REASSERT_SIZE_AFTER_MS);
+      assertTerminalSize(shell, !sent || Date.now() - sent.at > REASSERT_SIZE_AFTER_MS);
+    },
+    retarget() {
+      if (!viewport.disposed && follows()) assertTerminalSize(id(), false);
     },
     dispose() {
       if (viewport.disposed) return;
-      const wasActive = activeViewport() === viewport;
+      const shell = id();
+      const wasActive = activeViewport(shell) === viewport;
       viewport.disposed = true;
       const index = terminalViewports.indexOf(viewport);
       if (index >= 0) terminalViewports.splice(index, 1);
-      if (wasActive) assertTerminalSize(terminalId(), false);
+      if (wasActive && activeViewport(shell)) assertTerminalSize(shell, false);
     },
   };
 }

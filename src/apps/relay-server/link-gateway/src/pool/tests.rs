@@ -150,7 +150,7 @@ impl DeviceStreams for FakeDevice {
                     return;
                 }
                 if busy_answers
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                         left.checked_sub(1)
                     })
                     .is_ok()
@@ -780,7 +780,7 @@ async fn eviction_skips_victim_recommitted_while_waiting_for_shard_lock() {
     let evict_task = {
         let pool = Arc::clone(&f.pool);
         let c_hash = c.clone();
-        if &c[..2] != &a[..2] {
+        if c[..2] != a[..2] {
             tokio::spawn(async move {
                 pool.commit(&c_hash, &temp, 1000, false).await.unwrap();
             })
@@ -848,9 +848,7 @@ async fn eviction_vs_recommit_and_touch_race_keeps_index_and_disk_consistent() {
         concurrent_pulls: 32,
         ..PoolOptions::default()
     });
-    let hashes: Vec<String> = (0u8..10)
-        .map(|i| f.device.add(&vec![i; 100], false))
-        .collect();
+    let hashes: Vec<String> = (0u8..10).map(|i| f.device.add(&[i; 100], false)).collect();
 
     let mut tasks = Vec::new();
     for worker in 0..8usize {

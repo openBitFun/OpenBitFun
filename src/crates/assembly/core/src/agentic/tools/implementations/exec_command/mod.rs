@@ -13,6 +13,7 @@ mod self_kill_guard;
 mod shell_kind;
 mod stdin;
 
+pub(crate) use active_sessions::owns_active_local_exec_session;
 pub use active_sessions::{
     terminate_active_local_exec_sessions, terminate_active_local_exec_sessions_for_agent_sessions,
 };

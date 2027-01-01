@@ -1,7 +1,7 @@
 use crate::agentic::agents::{
     external_subagent_runtime_key, get_agent_registry, standard_harness_tools, ExploreAgent,
-    ExternalProvidedAgent, ExternalSubagentModelBinding, ExternalSubagentRegistration,
-    ExternalSubagentRoute,
+    ExternalProvidedAgent, ExternalProvidedAgentParams, ExternalSubagentModelBinding,
+    ExternalSubagentRegistration, ExternalSubagentRoute,
 };
 use openbitfun_product_domains::external_sources::EcosystemId;
 use openbitfun_product_domains::external_subagents::ExternalSubagentMode;
@@ -237,17 +237,17 @@ pub(crate) fn prepare(
         let runtime_key =
             external_subagent_runtime_key(&format!("{}:{digest}", publication.runtime_namespace));
         let behavior_version = format!("sha256:{digest}");
-        let agent = Arc::new(ExternalProvidedAgent::new(
-            runtime_key.clone(),
-            projected.logical_id.clone(),
-            projected.description,
-            projected.prompt,
+        let agent = Arc::new(ExternalProvidedAgent::new(ExternalProvidedAgentParams {
+            runtime_key: runtime_key.clone(),
+            name: projected.logical_id.clone(),
+            description: projected.description,
+            prompt: projected.prompt,
             tools,
-            projected.permission_constraints,
-            projected.temperature,
-            false,
+            permission_constraints: projected.permission_constraints,
+            temperature: projected.temperature,
+            readonly: false,
             behavior_version,
-        ));
+        }));
         registrations.push(ExternalSubagentRegistration {
             runtime_key: runtime_key.clone(),
             logical_id: projected.logical_id.clone(),

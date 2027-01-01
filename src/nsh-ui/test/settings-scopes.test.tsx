@@ -156,6 +156,151 @@ test("the device scope chip lists runtime devices, disables an offline one and m
   await app.waitUntil(() => host.fleetCalls.some(call => call.target === "dev-a" && call.command === "get_mcp_servers"));
 });
 
+test("editor settings cannot apply another device's values while the new scope loads", async () => {
+  const host = fleetObpHost(createBackend(), {
+    fleet: { protocol: 1, cursorState: {}, deviceId: "dev-a" }, navigator: fleetNavigator(),
+  });
+  const send = host.handlers["openbitfun.obpSend"];
+  const delayed: string[] = [];
+  host.handlers["openbitfun.obpSend"] = data => {
+    const frame = JSON.parse((data as { frame: string }).frame);
+    const request = frame.params?.args?.request;
+    if (request?.target === "dev-b" && request.command === "get_config" && request.args.request.path === "editor") {
+      delayed.push(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: { font_size: 22 } }));
+      return [];
+    }
+    return send(data);
+  };
+  const app = await open(HARNESS, { ...DESKTOP, host: { handlers: host.handlers } });
+  await app.press("nav-settings-page-editor");
+  await app.waitFor("editor-font-size");
+  expect(app.value("editor-font-size")).toBe("14");
+  await app.press("settings-scope-chip");
+  await app.press("settings-scope-device-dev-b");
+  await app.waitUntil(() => delayed.length > 0);
+  if (app.shows("editor-font-size-increase") && app.enabled("editor-font-size-increase")) {
+    await app.press("editor-font-size-increase");
+  }
+  const edits = () => host.fleetCalls.filter(call => call.target === "dev-b" && call.command === "set_config");
+  expect(edits()).toHaveLength(0);
+  await app.host.send("openbitfun.obpFrames", delayed);
+  await app.waitUntil(() => app.value("editor-font-size") === "22");
+  await app.press("editor-font-size-increase");
+  expect(edits()).toMatchObject([{ args: { request: { path: "editor.font_size", value: 23 } } }]);
+});
+
+async function reopenEditorWithPendingDeviceReads(refreshBeforeSave = false, holdSave = false) {
+  const host = fleetObpHost(createBackend(), {
+    fleet: { protocol: 1, cursorState: {}, deviceId: "dev-a" }, navigator: fleetNavigator(),
+  });
+  const send = host.handlers["openbitfun.obpSend"];
+  const font: Record<string, number> = { "dev-a": 14, "dev-b": 22 };
+  const saves: string[] = [];
+  const reads: Record<string, string[]> = { "dev-a": [], "dev-b": [] };
+  const edits: Array<[string, number]> = [];
+  let delayLocalRead = false;
+  host.handlers["openbitfun.obpSend"] = data => {
+    const frame = JSON.parse((data as { frame: string }).frame);
+    const request = frame.params?.args?.request;
+    const args = request?.args?.request;
+    const reply = (result: unknown) => JSON.stringify({ jsonrpc: "2.0", id: frame.id, result });
+    if (request?.command === "get_config" && args?.path === "editor") {
+      const response = reply({ font_size: font[request.target] });
+      if (request.target === "dev-a" && !delayLocalRead) return [response];
+      reads[request.target].push(response);
+      return [];
+    }
+    if (request?.command === "set_config" && args?.path === "editor.font_size") {
+      edits.push([request.target, args.value]);
+      font[request.target] = args.value;
+      if (request.target === "dev-b") return [reply(null)];
+      saves.push(reply(null));
+      return [];
+    }
+    return send(data);
+  };
+  const app = await open("./fixtures/obpApp.tsx", { ...DESKTOP, host: { handlers: host.handlers } });
+  const openEditor = async () => {
+    await app.press("Settings");
+    await app.press("nav-settings-page-editor");
+  };
+  const selectDevice = async (id: string) => {
+    await app.press("settings-scope-chip");
+    await app.press("settings-scope-device-" + id);
+  };
+  await openEditor();
+  await app.waitUntil(() => app.value("editor-font-size") === "14");
+  delayLocalRead = true;
+  if (refreshBeforeSave) {
+    await app.host.send("openbitfun.obpFrames", [JSON.stringify({
+      jsonrpc: "2.0", method: "event",
+      params: { seq: 71, origin: "dev-a", event: "account://settings-applied", payload: { keys: ["editor.font_size"] } },
+    })]);
+    await app.waitUntil(() => reads["dev-a"].length > 0);
+  }
+  await app.press("editor-font-size-increase");
+  await app.waitUntil(() => saves.length > 0);
+  await selectDevice("dev-b");
+  await app.waitUntil(() => reads["dev-b"].length > 0);
+  await app.press("settings-exit-back");
+  await app.waitFor("settings-scene", { state: "gone" });
+  await openEditor();
+  const finishSave = () => app.host.send("openbitfun.obpFrames", saves);
+  if (!holdSave) await finishSave();
+  const release = async (device: string) => {
+    await app.waitUntil(() => reads[device].length > 0);
+    await app.host.send("openbitfun.obpFrames", reads[device].splice(0));
+  };
+  return { app, edits, reads, release, selectDevice, finishSave };
+}
+
+test("a pending save on another device does not block manual input for the same field", async () => {
+  const { app, edits, release, finishSave } = await reopenEditorWithPendingDeviceReads(false, true);
+  await release("dev-b");
+  await app.waitUntil(() => app.value("editor-font-size") === "22");
+  await app.clear("editor-font-size");
+  await app.type("editor-font-size", "24");
+  await app.submit("editor-font-size");
+  await finishSave();
+  expect(edits).toEqual([["dev-a", 15], ["dev-b", 24]]);
+  expect(app.value("editor-font-size")).toBe("24");
+});
+
+test("reopening Settings after a scope switch keeps pending editor reads and saves on their device", async () => {
+  const { app, edits, release, selectDevice } = await reopenEditorWithPendingDeviceReads();
+  await release("dev-b");
+  await app.waitUntil(() => app.value("editor-font-size") === "22");
+  await app.press("editor-font-size-increase");
+  await selectDevice("dev-a");
+  await release("dev-a");
+  await app.waitUntil(() => app.value("editor-font-size") === "15");
+  expect(edits).toEqual([["dev-a", 15], ["dev-b", 23]]);
+});
+
+test("returning before a peer loads cannot edit the original device's pre-save value", async () => {
+  const { app, edits, reads, release, selectDevice } = await reopenEditorWithPendingDeviceReads();
+  await selectDevice("dev-a");
+  await app.waitUntil(() => reads["dev-a"].length > 0);
+  await release("dev-b");
+  if (app.shows("editor-font-size-increase") && app.enabled("editor-font-size-increase")) {
+    await app.press("editor-font-size-increase");
+  }
+  expect(edits).toEqual([["dev-a", 15]]);
+  await release("dev-a");
+  await app.waitUntil(() => app.value("editor-font-size") === "15");
+  await app.press("editor-font-size-increase");
+  expect(edits).toEqual([["dev-a", 15], ["dev-a", 16]]);
+});
+
+test("a pre-save refresh cannot undo a confirmed editor change after switching away and back", async () => {
+  const { app, release, selectDevice } = await reopenEditorWithPendingDeviceReads(true);
+  await selectDevice("dev-a");
+  await release("dev-b");
+  await release("dev-a");
+  await app.waitFor("editor-font-size");
+  expect(app.value("editor-font-size")).toBe("15");
+});
+
 test("MCP page and editor share the small action button height", async () => {
   const { app } = await openSettings();
   await app.press("nav-settings-page-mcp");
@@ -1560,4 +1705,53 @@ test("a long device name in the Device scope chip truncates inside its column wi
     expect(chipBox!.x).toBeGreaterThanOrEqual(labelBox!.x + labelBox!.width);
     expect(chipBox!.x + chipBox!.width).toBeLessThanOrEqual(listBox!.x + listBox!.width);
   }
+});
+
+test("settings search indexes custom language and startup controls without repeating unrelated fields", async () => {
+  const { app } = await openSettings();
+  await app.type("settings-search", "Interface language");
+  await app.waitFor("settings-search-hit-field-interface-language");
+  await app.clear("settings-search");
+  await app.type("settings-search", "Open at login");
+  await app.waitFor("settings-search-hit-field-launch-at-login");
+  await app.clear("settings-search");
+  await app.type("settings-search", "language");
+  await app.waitFor("settings-search-hit-field-interface-language");
+  expect(app.shows("settings-search-hit-field-turn-footer-model")).toBe(false);
+});
+
+test("compact settings search only lists controls rendered in the compact layout", async () => {
+  const { app } = await openSettings({}, { ...DESKTOP, width: 360, height: 740 });
+  await app.type("settings-compact-search", "Check for updates automatically");
+  expect(app.shows("settings-compact-hit-field-auto-update")).toBe(false);
+  await app.clear("settings-compact-search");
+  await app.type("settings-compact-search", "notification");
+  expect(app.shows("settings-compact-hit-field-notify-dialog-completion")).toBe(false);
+  await app.clear("settings-compact-search");
+  await app.type("settings-compact-search", "Interface language");
+  await app.press("settings-compact-hit-field-interface-language");
+  await app.waitFor("text:Interface language");
+});
+
+test("usage details identify unrecorded endpoints by model and expose every bucket", async () => {
+  const usage = { ...DEFAULT_USAGE,
+    byEndpoint: [{ key: "a", name: "/unknown", modelName: "small-model", requests: 1, tokens: 23 }],
+    trend: Array.from({ length: 33 }, (_, i) => ({
+      bucket: new Date(Date.UTC(2026, 0, 1 + i)).toISOString(),
+      inputTokens: i + 1, outputTokens: 17, cacheReadTokens: 3,
+    })),
+  };
+  const { app } = await openSettings({ onInvoke: action =>
+    action === "get_token_usage_statistics" ? { ok: true, value: usage } : undefined });
+  await app.press("nav-settings-page-usage");
+  await app.waitFor("id:usage-details-toggle");
+  await app.press("id:usage-details-toggle");
+  await app.waitFor("text:Endpoint not recorded · small-model");
+  await app.waitFor("text:33 in · 17 out · 3 cached");
+  expect(app.enabled("usage-buckets-newer")).toBe(false);
+  await app.press("usage-buckets-older");
+  await app.waitFor("text:1 in · 17 out · 3 cached");
+  expect(app.enabled("usage-buckets-older")).toBe(false);
+  await app.press("usage-buckets-newer");
+  await app.waitFor("text:3 in · 17 out · 3 cached");
 });

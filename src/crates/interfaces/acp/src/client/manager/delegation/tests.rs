@@ -1,5 +1,6 @@
 use super::*;
 use crate::client::execution::tests::Journal;
+use crate::client::manager::steering::SteerIfRunningParams;
 use openbitfun_core::agentic::{
     coordination::{set_global_scheduler, ConversationCoordinator},
     events::{EventQueue, EventRouter},
@@ -14,21 +15,57 @@ use openbitfun_core::service::{
     config::ConfigManagerSettings, token_usage::TokenUsageService, workspace,
 };
 
+#[test]
+fn ssh_mcp_admission_respects_the_actual_adapter_and_session_role() {
+    for id in builtin_client_ids() {
+        let mut client = AcpClientConnection::new(
+            "a".into(),
+            id.into(),
+            StartClientConfig::Configured {
+                remote_connection_id: Some("ssh".into()),
+                config: default_config_for_remote_client(id).unwrap(),
+            },
+        );
+        assert_eq!(
+            client.supports_delegation(false),
+            !matches!(id, "dsh" | "pi"),
+            "{id}"
+        );
+        client.launch = StartClientConfig::Configured {
+            remote_connection_id: Some("ssh".into()),
+            config: serde_json::from_value(json!({"command":"custom-provider"})).unwrap(),
+        };
+        assert!(client.supports_delegation(false));
+        client.model_discovery = true;
+        assert!(!client.supports_delegation(true));
+    }
+}
+
 #[tokio::test]
-async fn binding_requires_local_http_and_active_turn() {
+async fn binding_uses_local_http_or_ssh_stdio_and_requires_an_active_turn() {
     let bridge = Bridge::default();
     let config: AcpClientConfig = serde_json::from_value(json!({"command":"test"})).unwrap();
-    let mut client = AcpClientConnection::new("a".into(), "a".into(), config);
+    let mut client = AcpClientConnection::new("a".into(), "a".into(), config.clone());
     assert!(!client.supports_delegation(false));
-    client.remote = true;
+    client.launch = StartClientConfig::Configured {
+        remote_connection_id: Some("ssh".into()),
+        config: config.clone(),
+    };
+    assert!(client.supports_delegation(true));
+    assert!(client.supports_delegation(false));
+    client.launch = AcpClientConfig {
+        readonly: true,
+        ..config.clone()
+    }
+    .into();
     assert!(!client.supports_delegation(true));
-    client.remote = false;
-    client.config.readonly = true;
-    assert!(!client.supports_delegation(true));
-    client.config.readonly = false;
+    client.launch = config.into();
     assert!(client.supports_delegation(true));
     let binding = bridge.bind().await.unwrap();
-    assert!(bridge.sessions.contains_key(&binding.key));
+    let Transport::Http { key, .. } = &binding.transport else {
+        panic!("expected loopback")
+    };
+    assert!(bridge.sessions.contains_key(key));
     let request = |headers| {
         handle(
             State(bridge.sessions.clone()),
@@ -43,7 +80,7 @@ async fn binding_requires_local_http_and_active_turn() {
         request(headers.clone()).await.status(),
         StatusCode::FORBIDDEN
     );
-    headers.insert(HEADER, binding.key.parse().unwrap());
+    headers.insert(HEADER, key.parse().unwrap());
     let body = axum::body::to_bytes(request(headers.clone()).await.into_body(), 4096)
         .await
         .unwrap();
@@ -135,6 +172,40 @@ fn caller_and_target_authorization_are_independent() {
     assert!(serde_json::from_value::<Spawn>(input).is_err());
 }
 
+#[test]
+fn delegation_tools_publish_model_discovery_and_optional_spawn_selection() {
+    let tools = tools();
+    let schema = |name: &str| {
+        let tool = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap();
+        &tool["inputSchema"]
+    };
+    assert_eq!(
+        schema("ListAvailableAgents")["properties"]["agent_type"]["type"],
+        "string"
+    );
+    let spawn = schema("AgentSpawn");
+    assert_eq!(spawn["properties"]["model_id"]["type"], "string");
+    assert!(!spawn["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("model_id")));
+    let mut args =
+        json!({"turn_ref":"t","agent_type":"acp:worker","agent_id":"job","prompt":"report"});
+    assert!(serde_json::from_value::<Spawn>(args.clone())
+        .unwrap()
+        .model_id
+        .is_none());
+    for invalid in [Value::Null, json!(""), json!(" "), json!(false)] {
+        args["model_id"] = invalid;
+        assert!(serde_json::from_value::<Spawn>(args.clone()).is_err());
+    }
+}
+
 // Providers can prepend progress updates or append gateway notices.
 fn verification_word(answer: &str) -> Option<&str> {
     answer
@@ -152,24 +223,15 @@ fn verification_ignores_progress_and_gateway_notices() {
     assert_eq!(verification_word("No word, just a notification"), None);
 }
 
-// Run separately: the production scheduler and workspace registrations are process-global.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "starts explicitly selected ACP programs and uses their configured models"]
-async fn live_acp_delegation() -> OpenBitFunResult<()> {
-    let adapter = |name: &str| {
-        if Path::new(name).is_absolute() {
-            json!({"command":name})
-        } else {
-            let preset = crate::client::builtin_clients::default_config_for_builtin_client(name)
-                .expect("provide a built-in ACP client ID or an absolute adapter path");
-            json!(preset)
-        }
-    };
-    let parent = adapter(&std::env::var("OBF_TEST_ACP_PARENT").expect("set parent adapter"));
-    let child = adapter(&std::env::var("OBF_TEST_ACP_CHILD").expect("set child adapter"));
-    let root = tempfile::tempdir()?;
-    let user = root.path().join("user");
-    let workspace_dir = root.path().join("empty");
+#[cfg(unix)]
+mod models;
+
+async fn delegation_service(
+    root: &Path,
+    clients: Value,
+) -> OpenBitFunResult<(Arc<AcpClientService>, PathBuf)> {
+    let user = root.join("user");
+    let workspace_dir = root.join("empty");
     tokio::fs::create_dir(&workspace_dir).await?;
     let ws = Arc::new(workspace::WorkspaceService::new_isolated_for_tests(user.clone()).await);
     workspace::set_global_workspace_service(ws.clone());
@@ -181,15 +243,6 @@ async fn live_acp_delegation() -> OpenBitFunResult<()> {
         ..Default::default()
     })
     .await?;
-    let leaf = std::env::var("OBF_TEST_ACP_LEAF").ok();
-    let natural = std::env::var("OBF_TEST_ACP_NATURAL").ok();
-    let worker = if natural.is_some() { "codex" } else { "worker" };
-    let mut clients = json!({"parent":parent,(worker):child});
-    clients[worker]["permissionMode"] = json!("reject_once");
-    if let Some(path) = &leaf {
-        clients["leaf"] = adapter(path);
-        clients["leaf"]["permissionMode"] = json!("reject_once");
-    }
     config
         .set_config(CONFIG_PATH, json!({"acpClients":clients}))
         .await?;
@@ -220,6 +273,36 @@ async fn live_acp_delegation() -> OpenBitFunResult<()> {
     .await;
     ConversationCoordinator::set_global(system.coordinator.clone());
     set_global_scheduler(system.scheduler.clone());
+
+    Ok((service, workspace_dir))
+}
+
+// Run separately: the production scheduler and workspace registrations are process-global.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "starts explicitly selected ACP programs and uses their configured models"]
+async fn live_acp_delegation() -> OpenBitFunResult<()> {
+    let adapter = |name: &str| {
+        if Path::new(name).is_absolute() {
+            json!({"command":name})
+        } else {
+            let preset = crate::client::builtin_clients::default_config_for_builtin_client(name)
+                .expect("provide a built-in ACP client ID or an absolute adapter path");
+            json!(preset)
+        }
+    };
+    let parent = adapter(&std::env::var("OBF_TEST_ACP_PARENT").expect("set parent adapter"));
+    let child = adapter(&std::env::var("OBF_TEST_ACP_CHILD").expect("set child adapter"));
+    let root = tempfile::tempdir()?;
+    let leaf = std::env::var("OBF_TEST_ACP_LEAF").ok();
+    let natural = std::env::var("OBF_TEST_ACP_NATURAL").ok();
+    let worker = if natural.is_some() { "codex" } else { "worker" };
+    let mut clients = json!({"parent":parent,(worker):child});
+    clients[worker]["permissionMode"] = json!("reject_once");
+    if let Some(path) = &leaf {
+        clients["leaf"] = adapter(path);
+        clients["leaf"]["permissionMode"] = json!("reject_once");
+    }
+    let (service, workspace_dir) = delegation_service(root.path(), clients).await?;
 
     let task =
         "Invent a random 10-letter lowercase word and return only that word. Do not use tools.";
@@ -252,19 +335,19 @@ async fn live_acp_delegation() -> OpenBitFunResult<()> {
         ctx.dialog_turn_id = Some("native-turn".into());
         ctx.tool_call_id = Some("native-tool".into());
         service
-            .run_delegating_tool(&ctx, "parent", prompt, Some(180))
+            .run_delegating_tool(&ctx, "parent", prompt, Some(180), None)
             .await?
     } else {
         service
-            .admit_dialog_turn(
-                "parent-session",
-                "turn",
-                "parent",
-                &prompt,
-                &prompt,
-                None,
-                None,
-            )
+            .admit_dialog_turn(AdmitDialogTurnParams {
+                session: "parent-session",
+                turn: "turn",
+                client: "parent",
+                input: &prompt,
+                original_input: &prompt,
+                metadata: None,
+                storage: None,
+            })
             .await
             .map_err(OpenBitFunError::service)?;
         let mut response = String::new();
@@ -272,14 +355,16 @@ async fn live_acp_delegation() -> OpenBitFunResult<()> {
         let (spawned, mut ready) = tokio::sync::watch::channel(false);
         let marker = Uuid::new_v4().simple().to_string()[..10].to_owned();
         let prompt_stream = service.prompt_agent_stream(
-            "parent",
-            prompt,
-            Some(workspace_dir.display().to_string()),
-            None,
-            "parent-session".into(),
-            Some("turn"),
-            None,
-            Some(180),
+            PromptAgentStreamParams {
+                client_id: "parent",
+                prompt,
+                workspace_path: Some(workspace_dir.display().to_string()),
+                remote_connection_id: None,
+                openbitfun_session_id: "parent-session".into(),
+                admitted_turn: Some("turn"),
+                session_storage_path: None,
+                timeout_seconds: Some(180),
+            },
             |event| {
                 match event {
                     AcpClientStreamEvent::AgentText(text) => response.push_str(&text),
@@ -304,15 +389,15 @@ async fn live_acp_delegation() -> OpenBitFunResult<()> {
                     .unwrap();
                 let text = format!("请继续完成刚才的委派任务，最终回复末尾加上校验码 {marker}");
                 let (turn, event) = service
-                    .steer_if_running(
-                        "parent-session",
-                        "parent",
-                        "followup",
-                        &text,
-                        None,
-                        Some(ChatInputSendDuringTurn::Immediate),
-                        false,
-                    )
+                    .steer_if_running(SteerIfRunningParams {
+                        session: "parent-session",
+                        client: "parent",
+                        id: "followup",
+                        text: &text,
+                        display: None,
+                        policy: Some(ChatInputSendDuringTurn::Immediate),
+                        has_context: false,
+                    })
                     .await
                     .unwrap()
                     .unwrap();

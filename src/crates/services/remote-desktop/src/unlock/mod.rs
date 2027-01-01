@@ -50,7 +50,7 @@ mod platform {
     }
     pub fn verify_local_password(_username: &str, _password: &str) -> Result<(), String> {
         Err(
-            "unlock_unsupported_platform: remote device unlock is not supported on this OS"
+            "unlock_unsupported_platform: remote desktop access is not supported on this OS"
                 .to_string(),
         )
     }
@@ -71,12 +71,10 @@ const SAVED_PASSWORD_FILES: [&str; 3] = [
     "device_identity.remote-unlock-paused",
 ];
 
-/// The trailing code is what controllers from before this switch understand.
-pub(crate) const ACCESS_DISABLED: &str = "remote_desktop_access_disabled: unlock_disabled";
+pub(crate) const ACCESS_DISABLED: &str = "remote_desktop_access_disabled";
 
-/// Another account is signed in at the screen of a Windows host. The trailing code
-/// is the one such a host reported before it named the reason.
-pub(crate) const SCREEN_IN_USE: &str = "remote_desktop_screen_in_use: unlock_not_confirmed";
+/// Another account is signed in at the screen of a Windows host.
+pub(crate) const SCREEN_IN_USE: &str = "remote_desktop_screen_in_use";
 
 /// Only a confirmed lock of this account counts as one. An inactive session or
 /// an unknown desktop belongs to nobody the switch could speak for.
@@ -412,12 +410,11 @@ impl RemoteUnlockManager {
         if !self.screen_state().is_locked()? {
             return Ok(());
         }
-        // Controllers from before this version only know the trailing code.
         if view_only {
-            return Err("remote_desktop_locked_view_only: unlock_disabled".into());
+            return Err("remote_desktop_locked_view_only".into());
         }
         if !self.lock_screen_reachable() {
-            return Err("remote_desktop_lock_screen_unreachable: unlock_disabled".into());
+            return Err("remote_desktop_lock_screen_unreachable".into());
         }
         Ok(())
     }
@@ -430,7 +427,6 @@ impl RemoteUnlockManager {
         let helper_ready = setup_reason.is_none();
         RemoteDesktopUnlockStatusResponse {
             enabled,
-            has_password: false,
             supported: platform::is_supported(),
             helper_ready,
             update_available: enabled && helper_ready && self.update_available().await,
@@ -756,7 +752,7 @@ mod tests {
         std::fs::write(&marker, b"1").unwrap();
         leave_password();
         let status = mgr.status().await;
-        assert!(status.enabled && !status.has_password);
+        assert!(status.enabled);
         assert_eq!(status.setup_reason, None);
         assert!(is_gone());
 

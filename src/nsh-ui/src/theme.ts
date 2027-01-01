@@ -19,16 +19,21 @@ import {
   setTheme,
   signal,
   type TextStyle,
+  type ViewStyle,
   type Theme,
 } from "nsh";
 import { Scrollbar } from "nsh/base";
 import { workbenchLayout } from "../../../design-system/packages/nsh-ui/src/workbench";
+import type { LibraryIconName } from "../../../design-system/packages/nsh-ui/src/iconArtwork";
 import { designTokens } from "./generated/designTokens";
 import { currentLocale } from "./i18n";
+import { createSkinIconResolver, mergeSkinIcons } from "./skinIcons";
 
 import {
+  type UiSurfaceRole, type UiSurfaceState, type UiSurfacePaint,
   lineBoxHeight,
   selectedRowFontWeight,
+  surfaceInk,
   uiFontWeight,
 } from "../../../design-system/packages/nsh-ui/src/appearance";
 export { lineBoxHeight, selectedRowFontWeight, uiFontWeight };
@@ -44,7 +49,8 @@ export type AppearanceId =
   | "openbitfun-china-style"
   | "openbitfun-china-night"
   | "openbitfun-cyber"
-  | "openbitfun-tokyo-night";
+  | "openbitfun-tokyo-night"
+  | `custom-${string}`;
 
 export type GitLaneColors = readonly [
   string,
@@ -850,11 +856,78 @@ const openbitfunTokyoNightPalette: Palette = {
   chip: "#323852",
 };
 
+export type SkinShape = "square" | "rounded" | "pill" | "cut";
+export type SkinIcon = { path: string; fill?: boolean } | { src: string };
+
+/** Render data projected by the entry device, never CSS or executable skin code. */
+interface SkinSurface {
+  shape?: SkinShape;
+  buttonShape?: SkinShape;
+  composerShape?: SkinShape;
+  cardShape?: SkinShape;
+  bubbleShape?: SkinShape;
+  outline?: boolean;
+  glow?: boolean;
+  glass?: boolean;
+  font?: "sans" | "mono" | "serif";
+  iconStyle?: "thin" | "bold";
+  icons?: Partial<Record<LibraryIconName, SkinIcon>>;
+  gradient?: string;
+  pattern?: "grid" | "dots" | "diagonal" | "scanlines";
+  corners?: boolean;
+  stripes?: boolean;
+  motion?: "scan" | "pulse" | "particles";
+  media?: { kind: "image" | "video"; src: string };
+  mediaOpacity: number;
+  patternOpacity: number;
+  spacing: number;
+}
+
+export interface PaneSkin extends SkinSurface {
+  palette: Partial<Palette>;
+  isLight: boolean;
+  selection?: string;
+  selectionText?: string;
+  selectedShape?: SkinShape;
+  border?: string;
+}
+
+export interface SkinControl {
+  shape?: SkinShape;
+  selectedShape?: SkinShape;
+  background?: string;
+  foreground?: string;
+  border?: string;
+  hover?: string;
+  hoverText?: string;
+  selection?: string;
+  selectionText?: string;
+  fillOpacity?: number;
+  outline?: boolean;
+  glass?: boolean;
+  glow?: boolean;
+}
+
+export interface Skin extends SkinSurface {
+  controls?: Partial<Record<UiSurfaceRole, SkinControl>>;
+  workspaceMedia?: SkinSurface["media"];
+  navigation?: PaneSkin;
+  auxiliary?: PaneSkin;
+}
+
+export type SkinRegion = "session" | "navigation" | "auxiliary";
+export type SkinMediaRegion = SkinRegion | "workspace";
+// NSH provides the value once. Pass an accessor so a live theme switch does not remount the workspace.
+export const WorkspaceMediaContext = context<() => boolean>(() => false);
+export const SkinRegionContext = context<SkinRegion>("session");
+export function skinRegion(): SkinRegion { return SkinRegionContext(); }
+
 export interface AppearancePreset {
   id: AppearanceId;
   label: string;
   isLight: boolean;
   palette: Palette;
+  skin?: Skin;
 }
 
 const defaultDarkPalette: Palette = { ...openbitfunDarkPalette, ...designTokens.dark.palette };
@@ -872,14 +945,46 @@ export const APPEARANCE_PRESETS: ReadonlyArray<AppearancePreset> = [
   { id: "openbitfun-tokyo-night", label: "Tokyo Night", isLight: false, palette: openbitfunTokyoNightPalette },
 ];
 
-const PRESET_MAP = Object.fromEntries(APPEARANCE_PRESETS.map(preset => [preset.id, preset])) as Record<AppearanceId, AppearancePreset>;
+/** The host supplies the color overrides. All other paint follows the matching base scheme. */
+export interface CustomTheme {
+  id: `custom-${string}`;
+  label: string;
+  canDelete?: boolean;
+  canSetMedia?: boolean;
+  canSetWorkspaceMedia?: boolean;
+  canImportLocalMedia?: boolean;
+  canStyleControls?: boolean;
+  canSetIcons?: boolean;
+  isLight: boolean;
+  palette: Partial<Palette>;
+  skin?: Skin;
+}
+
+/** A host with no custom theme projection still supports all built-in appearances. */
+export const customThemes = signal<readonly CustomTheme[] | undefined>(undefined);
+const projectedThemes = new WeakMap<CustomTheme, AppearancePreset>();
+export const appearancePresets = computed<readonly AppearancePreset[]>(() => {
+  const themes = customThemes();
+  if (!themes?.length) return APPEARANCE_PRESETS;
+  return [
+    ...themes.map(theme => {
+      const cached = projectedThemes.get(theme);
+      if (cached) return cached;
+      const preset = { ...theme, palette: { ...(theme.isLight ? defaultLightPalette : defaultDarkPalette), ...theme.palette } };
+      projectedThemes.set(theme, preset);
+      return preset;
+    }),
+    ...APPEARANCE_PRESETS,
+  ];
+});
+const presetMap = computed(() => new Map<string, AppearancePreset>(appearancePresets().map(preset => [preset.id, preset])));
 
 export function isAppearanceId(value: unknown): value is AppearanceId {
-  return typeof value === "string" && Object.prototype.hasOwnProperty.call(PRESET_MAP, value);
+  return typeof value === "string" && presetMap().has(value);
 }
 
 export function getAppearancePreset(id: AppearanceId): AppearancePreset {
-  return PRESET_MAP[id];
+  return presetMap().get(id)!;
 }
 
 export const APPEARANCE_STORAGE_KEY = "openbitfun.nsh.appearance.v1";
@@ -913,8 +1018,13 @@ const windowsInputFontSansSC =
 const windowsInputFontSansTC =
   `"Microsoft JhengHei UI", "Microsoft JhengHei", ${windowsInputFontSansSC}`;
 
-export function fontSans(locale: UiLocale = currentLocale()): string {
-  return locale === "zh-TW" ? systemFontSansTC : systemFontSansSC;
+export function fontSans(locale: UiLocale = currentLocale(), region: SkinRegion = skinRegion()): string {
+  const system = locale === "zh-TW" ? systemFontSansTC : systemFontSansSC;
+  switch (controlSkin(region)?.font) {
+    case "mono": return `"SF Mono", Menlo, "Cascadia Mono", Consolas, "Liberation Mono", monospace, ${system}`;
+    case "serif": return `Georgia, "Times New Roman", "Songti SC", "Songti TC", "Noto Serif CJK SC", serif, ${system}`;
+    default: return system;
+  }
 }
 
 /**
@@ -951,8 +1061,8 @@ export function inputFontSans(
 }
 
 /** Latin stays monospaced; missing glyphs follow the localized UI font, as in the former web UI. */
-export function fontMono(): string {
-  return `'Fira Code', 'Cascadia Mono', 'Cascadia Code', Consolas, 'Liberation Mono', SFMono-Regular, 'SF Mono', Menlo, Monaco, 'Courier New', ${fontSans()}, monospace`;
+export function fontMono(region: SkinRegion = skinRegion()): string {
+  return `'Fira Code', 'Cascadia Mono', 'Cascadia Code', Consolas, 'Liberation Mono', SFMono-Regular, 'SF Mono', Menlo, Monaco, 'Courier New', ${fontSans(currentLocale(), region)}, monospace`;
 }
 
 /**
@@ -973,33 +1083,85 @@ export function terminalFontFamily(configured?: string | null): string {
 /** The scheme the user chose in this surface: follow the host, or force one. */
 export const appearanceMode = signal<"system" | "light" | "dark">("system");
 
-/** Optional specific built-in Tauri appearance preset overriding default light/dark. */
+/** Selected built-in or host-provided appearance overriding default light/dark. */
 export const appearanceId = signal<AppearanceId | null>(null);
 
 /** The scheme in use, with `system` resolved against the host's appearance. */
-export const resolvedScheme = computed<"light" | "dark">(() => {
+const sessionScheme = computed<"light" | "dark">(() => {
   const chosenId = appearanceId();
-  if (chosenId && PRESET_MAP[chosenId]) {
-    return PRESET_MAP[chosenId].isLight ? "light" : "dark";
-  }
+  const preset = chosenId && presetMap().get(chosenId);
+  if (preset) return preset.isLight ? "light" : "dark";
   const mode = appearanceMode();
   if (mode !== "system") return mode;
   return colorScheme() === "light" ? "light" : "dark";
 });
 
-export const isLightAppearance = computed(() => resolvedScheme() === "light");
+export const isLightAppearance = () => resolvedScheme() === "light";
 
 export const resolvedAppearanceId = computed<AppearanceId>(() => {
   const chosenId = appearanceId();
-  if (chosenId && PRESET_MAP[chosenId]) return chosenId;
-  return resolvedScheme() === "light" ? "openbitfun-light" : "openbitfun-dark";
+  if (isAppearanceId(chosenId)) return chosenId;
+  return sessionScheme() === "light" ? "openbitfun-light" : "openbitfun-dark";
 });
 
-export const palette = computed(() => PRESET_MAP[resolvedAppearanceId()].palette);
+// Read context at the call site, not inside a module-level computed. Each
+// region can repaint independently without changing global native appearance.
+function byRegion<T>(derive: (region: SkinRegion) => T) {
+  const values = {
+    session: computed(() => derive("session")),
+    navigation: computed(() => derive("navigation")),
+    auxiliary: computed(() => derive("auxiliary")),
+  };
+  return (region: SkinRegion = skinRegion()): T => values[region]();
+}
+
+const selectedPreset = computed(() => getAppearancePreset(resolvedAppearanceId()));
+
+export function regionSkin(region: SkinRegion): Skin | undefined {
+  const skin = selectedPreset().skin;
+  return region === "session" ? skin : skin?.[region];
+}
+
+function paneSkin(region: SkinRegion): PaneSkin | undefined {
+  return region === "session" ? undefined : selectedPreset().skin?.[region];
+}
+
+export function activePaneSkin(): PaneSkin | undefined { return paneSkin(skinRegion()); }
+
+// Common control styling is inherited. Media, decoration and motion always
+// belong to their own pane and are never implicitly mounted multiple times.
+const controlSkin = byRegion((region): Skin | undefined => {
+  const base = selectedPreset().skin;
+  const pane = paneSkin(region);
+  if (!pane || !base) return base;
+  return {
+    controls: base.controls, shape: base.shape, buttonShape: base.buttonShape, cardShape: base.cardShape,
+    font: base.font, iconStyle: base.iconStyle, outline: base.outline, glow: base.glow, glass: base.glass,
+    ...pane,
+    icons: mergeSkinIcons(base.icons, pane.icons),
+  };
+});
+export function activeSkin(): Skin | undefined { return controlSkin(); }
+
+export const skinIconArtwork = byRegion(region => createSkinIconResolver(controlSkin(region)));
+
+export function panePalette(pane: PaneSkin): Palette {
+  return { ...(pane.isLight ? defaultLightPalette : defaultDarkPalette), ...pane.palette };
+}
+
+export const regionPalette = byRegion(region => {
+  const pane = paneSkin(region);
+  return pane ? panePalette(pane) : selectedPreset().palette;
+});
+export function palette(): Palette { return regionPalette(); }
+export function resolvedScheme(region: SkinRegion = skinRegion()): "light" | "dark" {
+  const pane = paneSkin(region);
+  return pane ? pane.isLight ? "light" : "dark" : sessionScheme();
+}
 
 /** Workbench content colors used by library controls as well as native scene layouts. */
-const workbenchControlPaint = computed(() => {
-  const colors = palette();
+const workbenchControlPaint = byRegion(region => {
+  const colors = regionPalette(region);
   return {
     "color.surface.raised": colors.panelRaised,
     "color.surface.subtle": colors.surfaceSubtle,
@@ -1022,14 +1184,121 @@ const workbenchControlPaint = computed(() => {
   };
 });
 
+const defaultRadii = designTokens.metrics.radius;
+const angular = byRegion(region => {
+  const shape = controlSkin(region)?.shape;
+  return shape === "square" || shape === "cut";
+});
+
+/** Rectangular surfaces inherit their plane's shape, including nested fills.
+ * Circular indicators keep their own geometry. Explicit shape overrides
+ * resolve against the original measurements below, even inside a square pane. */
+export function skinRadius(value: number, region: SkinRegion = skinRegion()): number {
+  return angular(region) ? 0 : value;
+}
+
+export function skinShapeStyle(shape: SkinShape | undefined, surface: "control" | "icon" | "composer" | "panel"): ViewStyle {
+  const control = surface === "control" || surface === "icon";
+  switch (shape) {
+    case "square": return { borderRadius: 0 };
+    case "rounded": return { borderRadius: control ? defaultRadii.md : defaultRadii.lg };
+    // Keep the corners out of multiline text and the composer's toolbar.
+    case "pill": return { borderRadius: control ? defaultRadii.pill : surface === "composer" ? space.xxl : defaultRadii.xl };
+    case "cut": {
+      const cut = surface === "icon" ? space.xs : control ? space.chip : space.sm;
+      const end = `calc(100% - ${cut}px)`;
+      return {
+        borderRadius: 0,
+        clipPath: `polygon(0 0, ${end} 0, 100% ${cut}px, 100% 100%, ${cut}px 100%, 0 ${end})`,
+      };
+    }
+    default: return {};
+  }
+}
+
+type PaintState = UiSurfaceState & { asButton?: boolean };
+const noPaint: UiSurfacePaint = {};
+
+// A single row can ask for the same background, icon and text paint. Only
+// cache resting paint, scoped to this pane's current skin and palette.
+const regionPainter = byRegion(region => {
+  const skin = controlSkin(region);
+  if (!skin) return undefined;
+  const colors = regionPalette(region);
+  const resting = new Map<UiSurfaceRole, UiSurfacePaint>();
+  return (role: UiSurfaceRole, state?: PaintState) => {
+    if (state) return resolveSkinPaint(skin, colors, role, state, region);
+    let paint = resting.get(role);
+    if (!paint) {
+      paint = resolveSkinPaint(skin, colors, role, {}, region);
+      resting.set(role, paint);
+    }
+    return paint;
+  };
+});
+
+export function skinPaint(role: UiSurfaceRole, state?: PaintState, region: SkinRegion = skinRegion()): UiSurfacePaint {
+  return regionPainter(region)?.(role, state) ?? noPaint;
+}
+
+function resolveSkinPaint(skin: Skin, colors: Palette, role: UiSurfaceRole, state: PaintState, region: SkinRegion): UiSurfacePaint {
+  const controls = skin.controls;
+  const control = controls?.[role] ?? (role === "picker" ? controls?.menu : role === "pickerItem" ? controls?.menuItem : undefined);
+  const parent = role === "menuItem" ? controls?.menu : role === "pickerItem" ? controls?.picker ?? controls?.menu
+    : role === "tab" ? controls?.tabBar : undefined;
+  const floating = role === "menu" || role === "picker" || role === "dialog" || role === "tooltip" || role === "toast";
+  // A tab has one selection surface. Resolve pane defaults here so an older
+  // cut mask or a contrasting selection ink cannot survive a slot override.
+  const pane = state.selected && role === "tab" ? paneSkin(region) : undefined;
+  const shape = (state.selected ? control?.selectedShape : undefined) ?? control?.shape
+    ?? (state.selected ? parent?.selectedShape : undefined) ?? pane?.selectedShape ?? parent?.shape
+    ?? (state.asButton ? skin.buttonShape : undefined) ?? skin.shape;
+  const style = skinShapeStyle(shape, floating || role === "tabBar" || role === "toolbar" ? "panel" : "control");
+  if (state.danger || state.disabled) return { style };
+  const hot = !state.selected && (state.hovered || state.pressed);
+  const stateFill = state.selected ? control?.selection ?? parent?.selection ?? pane?.selection
+    : hot ? control?.hover ?? parent?.hover : undefined;
+  const stateInk = state.selected ? control?.selectionText ?? parent?.selectionText ?? pane?.selectionText
+    : hot ? control?.hoverText ?? parent?.hoverText : undefined;
+  const ink = stateInk ?? control?.foreground ?? parent?.foreground;
+  const base = control?.background;
+  const fill = stateFill ?? (base && ink && (hot || state.selected)
+    ? `color-mix(in srgb, ${base} ${state.selected ? 84 : 92}%, ${ink})` : base);
+  if (pane && !fill && (shape || skin.outline)) {
+    style.boxShadow = [{ inset: true, x: space.hair, y: 0, color: colors.chromeAccent }];
+  }
+  const glass = control?.glass ?? (floating && skin.glass);
+  if (glass) style.backdropFilter = `blur(${space.lg}px)`;
+  const background = fill ?? (glass ? colors.glassSurface
+    : control?.fillOpacity !== undefined && !hot && !state.selected ? colors.popoverBg : undefined);
+  if (background) style.backgroundColor = tintedInk(background, (control?.fillOpacity ?? 100) / 100);
+  if (control?.border || (control?.outline ?? (floating && skin.outline))) {
+    style.outlineWidth = 1;
+    style.outlineOffset = -1;
+    style.outlineColor = control?.border ?? colors.accentBorder;
+  }
+  if (control?.glow ?? (floating && skin.glow)) {
+    style.boxShadow = [{ x: 0, y: 0, blur: space.md, color: control?.border ?? colors.accentBorder, inset: shape === "cut" }];
+  }
+  return { style, ink };
+}
+
+// The library has component-specific dimensions in addition to the radius
+// scale. Leave dots, knobs and the chat bubble's shared padding metric
+// intact. Its visible shape is supplied separately on UserMessageSurface.
+const angularRadiusTokens = Object.fromEntries(Object.keys(designTokens.componentTokens)
+  .filter(name => name !== "radius.pill" && name !== "layout.spinner.matrixRadius" && name !== "control.flowChat.userMessageRadius" &&
+    (name.startsWith("radius.") || /\.[^.]*[Rr]adius(?:Sm|Md|Lg)?$/.test(name)))
+  .map(name => [name, "0px"]));
+
 /** Resolves the component library tokens against the product's active canvas appearance. */
-export const componentAppearance = computed(() => {
-  const scheme = resolvedScheme();
+export const componentAppearance = byRegion(region => {
+  const scheme = resolvedScheme(region);
   const base = { ...designTokens[scheme].skinPaintDefaults, ...designTokens[scheme].componentPaint };
-  const colors = palette();
+  const colors = regionPalette(region);
   const tokens = resolvedAppearanceId() === `openbitfun-${scheme}` ? base : {
     ...base,
-    ...workbenchControlPaint(),
+    ...workbenchControlPaint(region),
     "color.surface.chrome": colors.chromeBg,
     "color.surface.scene": colors.canvas,
     "color.surface.workbench": colors.canvasSubtle,
@@ -1072,27 +1341,43 @@ export const componentAppearance = computed(() => {
     "shadow.menu": colors.shadowOverlay,
     "shadow.overlay": colors.shadowOverlay,
   };
-  return { tokens: { ...designTokens.componentTokens, ...tokens,
-    "radius.md": String(designTokens.metrics.radius.md), "radius.lg": String(designTokens.metrics.radius.lg) },
-    fontFamily: fontSans(), monospace: fontMono(), scaleText: textSize };
+  const skin = controlSkin(region);
+  const button = skin?.buttonShape ?? skin?.shape;
+  const card = skin?.cardShape ?? skin?.shape;
+  const shapes = {
+    button: button && skinShapeStyle(button, "control"),
+    icon: button && skinShapeStyle(button, "icon"),
+    control: skin?.shape && skinShapeStyle(skin.shape, "control"),
+    card: card && skinShapeStyle(card, "panel"),
+  };
+  return {
+    surfacePaint: regionPainter(region),
+    iconArtwork: skinIconArtwork(region),
+    iconStrokeWidth: skin?.iconStyle === "thin" ? 1.25 : skin?.iconStyle === "bold" ? 2.5 : undefined,
+    shapeStyle: skin ? (role: keyof typeof shapes) => shapes[role] : undefined,
+    tokens: { ...designTokens.componentTokens, ...tokens,
+      "radius.md": String(defaultRadii.md), "radius.lg": String(defaultRadii.lg),
+      ...(angular(region) ? angularRadiusTokens : skin?.shape === "pill" ? { "radius.base": designTokens.componentTokens["radius.pill"] } : {}),
+    },
+    fontFamily: fontSans(currentLocale(), region), monospace: fontMono(region), scaleText: textSize };
 });
 
-export const componentWorkbenchAppearance = computed(() => {
-  const appearance = componentAppearance();
-  return { ...appearance, tokens: { ...appearance.tokens, ...workbenchControlPaint() } };
+export const componentWorkbenchAppearance = byRegion(region => {
+  const appearance = componentAppearance(region);
+  return { ...appearance, tokens: { ...appearance.tokens, ...workbenchControlPaint(region) } };
 });
 
 /** Component recipes for the shared light and dark appearances. */
 export const designControlColors = computed(() => {
   const id = resolvedAppearanceId();
   return id === "openbitfun-light" || id === "openbitfun-dark"
-    ? designTokens[resolvedScheme()].controls
+    ? designTokens[sessionScheme()].controls
     : undefined;
 });
 
-export const componentChromeAppearance = computed(() => {
-  const appearance = componentAppearance();
-  const colors = palette();
+export const componentChromeAppearance = byRegion(region => {
+  const appearance = componentAppearance(region);
+  const colors = regionPalette(region);
   return { ...appearance, tokens: { ...appearance.tokens,
     "color.content.primary": colors.chromeText,
     "color.content.muted": colors.chromeTextMuted,
@@ -1136,12 +1421,12 @@ function hexRelativeLuminance(hex: string): number | null {
   return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 }
 
-/** True when the active palette pairs a light canvas with dark navigation chrome (Monochrome). */
+/** True when the canvas and navigation chrome have opposite light/dark schemes. */
 export function isSplitChromePalette(p: Palette = palette()): boolean {
   const canvasLum = hexRelativeLuminance(p.canvas);
   const chromeLum = hexRelativeLuminance(p.chromeBg);
   if (canvasLum === null || chromeLum === null) return false;
-  return canvasLum > 0.5 && chromeLum < 0.15;
+  return (canvasLum > 0.18) !== (chromeLum > 0.18);
 }
 
 /**
@@ -1203,17 +1488,17 @@ function paletteToCssVars(p: Palette): Record<string, string | number> {
  * OpenBitFun appearance preset. Safe to invoke in both browser and headless
  * test runtimes.
  */
-export function syncGlobalNativeTheme(family = fontSans()): void {
+export function syncGlobalNativeTheme(family = fontSans(currentLocale(), "session")): void {
   const chosenId = appearanceId();
-  const activePreset = chosenId ? PRESET_MAP[chosenId] : null;
-  const activePalette = activePreset ? activePreset.palette : palette();
+  const activePreset = chosenId ? presetMap().get(chosenId) : null;
+  const activePalette = activePreset ? activePreset.palette : regionPalette("session");
 
   const nativeTheme: Theme = {
     cssVars: {
       theme: {
-        radius: `${designTokens.metrics.radius.md / 16}rem`,
+        radius: `${skinRadius(defaultRadii.md, "session") / 16}rem`,
         "font-sans": family,
-        "font-mono": fontMono(),
+        "font-mono": fontMono("session"),
       },
       light: paletteToCssVars(
         activePreset ? activePreset.palette : defaultLightPalette,
@@ -1254,7 +1539,7 @@ export function syncGlobalNativeTheme(family = fontSans()): void {
           backgroundColor: "transparent",
         },
         thumbStyle: {
-          borderRadius: 999,
+          borderRadius: skinRadius(999, "session"),
           backgroundColor: activePalette.scrollbarThumb,
         },
       },
@@ -1270,7 +1555,7 @@ export function syncGlobalNativeTheme(family = fontSans()): void {
           backgroundColor: "transparent",
         },
         thumbStyle: {
-          borderRadius: 999,
+          borderRadius: skinRadius(999, "session"),
           backgroundColor: activePalette.scrollbarThumb,
         },
       },
@@ -1282,8 +1567,8 @@ export function syncGlobalNativeTheme(family = fontSans()): void {
 
 export function selectAppearancePreset(id: AppearanceId | null): void {
   appearanceId.set(id);
-  if (id && PRESET_MAP[id]) {
-    const preset = PRESET_MAP[id];
+  if (isAppearanceId(id)) {
+    const preset = getAppearancePreset(id);
     const scheme: "light" | "dark" = preset.isLight ? "light" : "dark";
     appearanceMode.set(scheme);
     try {
@@ -1333,7 +1618,7 @@ export const layout = {
   navItemHeight: designTokens.metrics.navigationPanel.itemHeight,
   /** Vertical gap between adjacent left-sidebar buttons (1 px). */
   navItemGap: 1,
-  canvasRadius: designTokens.metrics.radius.scene,
+  get canvasRadius() { return skinRadius(defaultRadii.scene); },
   inspectorWidth: 420,
   inspectorMinWidth: 360,
   inspectorMaxWidth: 640,
@@ -1392,12 +1677,21 @@ export type ControlSize = keyof typeof controlHeight;
  * `concentricRadius(outer, inset)`; no raw `borderRadius` numbers.
  * - `xs` 4: inline code, key caps, diff word marks, focus inset
  * - `sm` 6: chips, badges, small (24) buttons, code wells inside cards
- * - `md` 8: inputs, menu items, row hover and selection
+ * - `md` 8: buttons, inputs, segmented tracks, menu items, row hover and selection
  * - `lg` 12: cards, inset groups, menus, popovers and toasts
  * - `xl` 16: the composer, modals, phone sheets (top corners)
- * - `pill`: status dots, avatars, segmented track and thumb, toggles, counts
+ * - `pill`: status dots, avatars, toggles, slider thumbs and progress tracks
  */
-export const radii = { ...designTokens.metrics.radius, surface: layout.canvasRadius } as const;
+export const radii = {
+  get xs() { return skinRadius(defaultRadii.xs); },
+  get sm() { return skinRadius(defaultRadii.sm); },
+  get md() { return skinRadius(defaultRadii.md); },
+  get lg() { return skinRadius(defaultRadii.lg); },
+  get xl() { return skinRadius(defaultRadii.xl); },
+  get scene() { return skinRadius(defaultRadii.scene); },
+  get surface() { return layout.canvasRadius; },
+  pill: defaultRadii.pill,
+} as const;
 
 /** Computes an optically concentric inner border radius for nested rounded surfaces. */
 export function concentricRadius(outer: number, inset: number): number {
@@ -1503,9 +1797,9 @@ export function usesPhoneLayout(width: number, height: number): boolean {
 
 /** Search, address and filter fields sit directly on a scene. Keep the
  * normal invalid, focus and hover tokens, with a quieter resting surface. */
-export const componentFilterAppearance = computed(() => {
-  const appearance = componentAppearance();
-  const colors = palette();
+export const componentFilterAppearance = byRegion(region => {
+  const appearance = componentAppearance(region);
+  const colors = regionPalette(region);
   return { ...appearance, tokens: { ...appearance.tokens,
     "control.height.sm": compactLayout() ? layout.touchTarget : appearance.tokens["control.height.sm"],
     "color.field.background": colors.surfaceSubtle,
@@ -1650,7 +1944,7 @@ export function textStyle(role: TextRole, opts?: TextStyleOptions): TextStyle {
   const uppercase = Boolean(opts?.uppercase);
   const tabular = opts?.tabular || spec.tabular ? (["tabular-nums"] as TextStyle["fontVariant"]) : undefined;
   const style: TextStyle = {
-    color: opts?.color ?? spec.color(palette()),
+    color: opts?.color ?? surfaceInk() ?? spec.color(palette()),
     fontSize,
     fontWeight: spec.mono ? token.weight : uiFontWeight(token.weight),
     lineHeight: textLineHeight(token.size,

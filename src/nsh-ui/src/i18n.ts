@@ -12,6 +12,8 @@ import { backendConnection, entryDeviceId, fleetActive, invokeCommand } from "./
 import { enUSMessages, type MessageKey } from "./locales/en-US";
 import { zhCNMessages } from "./locales/zh-CN";
 import { zhTWMessages } from "./locales/zh-TW";
+import { isFileContentTooLarge } from "./shared/errorUtils";
+import { PAIRING_REVOKED, SESSION_REQUIRED } from "./webSocketConnection";
 
 export type AppLocale = "zh-CN" | "en-US" | "zh-TW";
 export type { MessageKey };
@@ -734,6 +736,12 @@ function localizeAcpError(locale: AppLocale, rawText: string): string | null {
     /ACP|thread_active_writer|already has an active writer|Cannot change this thread's model provider|Codex session is in use by another/i.test(rawText);
   if (!isAcpText) return null;
   const unwrapped = unwrapAcpProtocolText(rawText);
+  if (/\bfleet_acp_workspace_unsupported(?:\s*:|$)/.test(unwrapped)) {
+    return trForLocale(locale, "error.fleetAcpWorkspaceUnsupported");
+  }
+  if (/\bfleet_acp_workspace_stdio_unavailable(?:\s*:|$)/.test(unwrapped)) {
+    return trForLocale(locale, "error.fleetAcpWorkspaceStdioUnavailable");
+  }
   if (/The ACP conversation changed|The active ACP agent (?:has )?changed|An ACP handoff requires an external agent/i.test(unwrapped)) {
     return trForLocale(locale, "sessions.handoffStale");
   }
@@ -794,11 +802,21 @@ function localizeHostErrorForLocale(locale: AppLocale, raw: unknown, source: Err
   const text = extractRawErrorMessage(raw);
   if (!text) return "";
 
+  if (isFileContentTooLarge(text)) return trForLocale(locale, "files.contentTooLarge");
   if (text.includes("miniapp_inline (another OpenBitFun host owns MiniApps for this profile")) {
     return trForLocale(locale, "spaces.p4.profileBusy");
   }
   if (/Failed to delete (?:persisted )?session: (?:session_in_use: )?Session is already open for writing:/i.test(text)) {
     return trForLocale(locale, "sessions.deleteWriterBusy");
+  }
+  if (text.includes("OpenBitFun CLI dispatch runner is not installed on this device")) {
+    return trForLocale(locale, "devices.dispatchCliMissing");
+  }
+  if (/\[?dispatch_job_not_found\]?/i.test(text)) {
+    return trForLocale(locale, "deviceJobs.jobNotFound");
+  }
+  if (/No Git remotes were found/i.test(text)) {
+    return trForLocale(locale, "git.pr.noRemotes");
   }
   const acpError = localizeAcpError(locale, text);
   if (acpError !== null) return acpError;
@@ -866,4 +884,13 @@ function localizeHostErrorForLocale(locale: AppLocale, raw: unknown, source: Err
  */
 export function localizeHostError(raw: unknown, source: ErrorSource = "service"): string {
   return localizeHostErrorForLocale(currentLocale(), raw, source);
+}
+
+/** Keep unknown startup diagnostics, including protocol mismatch details, intact. */
+export function localizeConnectionError(message: string): string {
+  if (message === SESSION_REQUIRED) {
+    return tr("shell.backend.sessionRequired", { action: tr("devices.obp.openBrowser") });
+  }
+  if (message === PAIRING_REVOKED) return tr("shell.backend.pairingRevoked");
+  return message;
 }

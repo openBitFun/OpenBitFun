@@ -271,6 +271,7 @@ agent-runtime = [
     "dep:tool-runtime",
     "tool-runtime/shell-analysis",
     "openbitfun-services-core/permission",
+    "openbitfun-services-core/skin-icons",
     "openbitfun-services-core/memory-store",
     "openbitfun-services-core/runtime-ownership",
     "openbitfun-services-core/workspace-text-runtime",

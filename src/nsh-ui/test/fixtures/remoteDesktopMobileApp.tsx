@@ -31,7 +31,6 @@ const fakeConn: BackendConnection = {
         transportMode: "rustdesk_link",
         hostViewerPort: 48011,
         hostViewerPath: "/#v2." + "a".repeat(64),
-        unlockedAutomatically: false,
         routeTier: host.params.relayed === true ? "relayed_server" : "direct_lan",
         codec: "hevc",
         chroma444: false,
@@ -41,7 +40,6 @@ const fakeConn: BackendConnection = {
           supportsHostViewer: true,
           supportsFileTransfer: true,
           supportsLockAndDisconnect: host.params.canLock === true,
-          allowUnlockDevice: true,
           screenLocked: host.params.canLock !== true,
           codecs: ["hevc", "h264", "vp9", "vp8", "av1", "jpeg"],
         },
@@ -53,7 +51,7 @@ const fakeConn: BackendConnection = {
         lockCalls.update(n => n + 1);
         if (host.params.lockBusy === true) throw new Error("lock_session_busy");
       }
-      return { ok: true, clipboardSeq: 4 } as T;
+      return { ok: true } as T;
     }
     return { ok: true, closed: true } as T;
   },

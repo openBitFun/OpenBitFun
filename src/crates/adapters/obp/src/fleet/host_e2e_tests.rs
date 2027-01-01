@@ -59,6 +59,10 @@ impl ObpBackend for HostBackend {
                     .unwrap_or_else(|| Err("not a fleet verb".into()));
             }
             match command.as_str() {
+                FLEET_ACP => {
+                    let owner = fleet.ok_or_else(|| fleet_unavailable(FLEET_ACP))?;
+                    Ok(json!({"owner": owner.device_id(), "request": args["request"]}))
+                }
                 "list_miniapps" => {
                     let count = args["request"]["count"].as_u64().unwrap_or(1);
                     let tag = args["request"]["tag"].as_str().unwrap_or_default();
@@ -122,7 +126,7 @@ impl ObpBackend for HostBackend {
     }
 
     fn is_account_device_host_verb(&self, command: &str) -> bool {
-        is_fleet_owner_verb(command)
+        command == FLEET_ACP || is_fleet_owner_verb(command)
     }
 
     fn mesh_capabilities(&self) -> Vec<&'static str> {
@@ -673,6 +677,43 @@ async fn new_route_recovers_a_stalled_authenticated_link() {
     new.server.shutdown();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fleet_acp_uses_the_other_hosts_link_and_refuses_nested_calls() {
+    let ports: Ports = Arc::default();
+    let a = host("acp-a", "acp-b", &ports).await;
+    let b = host("acp-b", "acp-a", &ports).await;
+    let client = connect("acp-client", &a, Some(json!({"protocol": 1, "cursor": {}}))).await;
+    let _ = navigator_until(&client, |_| !a.fleet.acp_peers().is_empty()).await;
+    let peers = a.fleet.acp_peers();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].device_id, b.id);
+    let args = json!({"request": {"op": "catalog"}});
+    let answer = a.fleet.call_acp(&b.id, args.clone()).await.unwrap();
+    assert_eq!(
+        answer,
+        json!({"owner": "acp-b", "request": {"op": "catalog"}})
+    );
+    assert!(a.fleet.call_acp(&a.id, args.clone()).await.is_err());
+    assert!(a.fleet.call_acp("unknown", args.clone()).await.is_err());
+    for target in [&a.id, &b.id] {
+        let error = client
+            .call(
+                "fleet_call",
+                json!({
+                    "request": {"command": FLEET_ACP, "target": target, "args": args}
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.message.starts_with(FLEET_NESTED_CALL), "{error}");
+    }
+    client.close().await;
+    a.fleet.shutdown();
+    b.fleet.shutdown();
+    a.server.shutdown();
+    b.server.shutdown();
+}
+
 /// A client on `A` sees both hosts in one navigator (the same workspace id on
 /// two devices stays two rows), a `fleet_call` aimed at `B` runs on `B` and
 /// its events reach the client tagged with origin `B`, and owner errors and
@@ -841,7 +882,7 @@ async fn failover_a_to_b_vector_cursor_no_loss_no_dup() {
     a.hub
         .publish("agentic://text-chunk", json!({ "tag": "a", "index": 0 }));
     let seen = read_until(&first, |seen| {
-        chunks(seen, "fo-b", "b").len() >= 2 && chunks(seen, "fo-a", "a").len() >= 1
+        chunks(seen, "fo-b", "b").len() >= 2 && !chunks(seen, "fo-a", "a").is_empty()
     })
     .await;
     let mut delivered: Vec<(String, u64)> = Vec::new();

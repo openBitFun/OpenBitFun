@@ -37,7 +37,7 @@ test("ACP child cards use their product marks and task text for MCP and direct c
   const backend = createBackend();
   const products = [
     ["claude-code", "Claude Code"], ["codex", "Codex"],
-    ["opencode", "OpenCode"], ["antigravity", "Antigravity"],
+    ["opencode", "OpenCode"], ["antigravity", "Antigravity"], ["grok", "Grok Build"],
   ];
   const toolItems = products.map(([id], index) => {
     const args = { agent_id: "worker-" + index, agent_type: "acp:" + id, prompt: "Introduce yourself" };

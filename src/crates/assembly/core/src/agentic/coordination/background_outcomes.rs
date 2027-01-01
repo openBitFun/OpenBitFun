@@ -97,6 +97,18 @@ pub(crate) struct BackgroundSubagentOutcomeStore {
     coordination_store: Arc<CoordinationStore>,
 }
 
+/// Arguments of [`BackgroundSubagentOutcomeStore::wait_for`].
+pub(crate) struct WaitForOutcomesParams<'a> {
+    pub(crate) parent_session_id: &'a str,
+    pub(crate) requested_bg_task_ids: &'a [String],
+    pub(crate) select_all_when_empty: bool,
+    pub(crate) wait_mode: BackgroundSubagentWaitMode,
+    pub(crate) timeout: Duration,
+    pub(crate) delivered_parent_dialog_turn_id: &'a str,
+    pub(crate) cancellation_token: Option<&'a CancellationToken>,
+    pub(crate) round_injection_preemption_token: Option<&'a CancellationToken>,
+}
+
 impl BackgroundSubagentOutcomeStore {
     pub(crate) fn new(
         session_manager: Arc<SessionManager>,
@@ -229,15 +241,18 @@ impl BackgroundSubagentOutcomeStore {
 
     pub(crate) async fn wait_for(
         &self,
-        parent_session_id: &str,
-        requested_bg_task_ids: &[String],
-        select_all_when_empty: bool,
-        wait_mode: BackgroundSubagentWaitMode,
-        timeout: Duration,
-        delivered_parent_dialog_turn_id: &str,
-        cancellation_token: Option<&CancellationToken>,
-        round_injection_preemption_token: Option<&CancellationToken>,
+        params: WaitForOutcomesParams<'_>,
     ) -> OpenBitFunResult<BackgroundSubagentWaitResult> {
+        let WaitForOutcomesParams {
+            parent_session_id,
+            requested_bg_task_ids,
+            select_all_when_empty,
+            wait_mode,
+            timeout,
+            delivered_parent_dialog_turn_id,
+            cancellation_token,
+            round_injection_preemption_token,
+        } = params;
         self.reconcile_stale_running_tasks(
             parent_session_id,
             Some((
@@ -800,6 +815,7 @@ mod tests {
     use crate::agentic::core::{SessionConfig, TurnStats};
     use crate::agentic::persistence::PersistenceManager;
     use crate::agentic::session::{PromptCachePolicy, SessionContextStore, SessionManagerConfig};
+    use crate::agentic::CompleteDialogTurnParams;
     use crate::infrastructure::PathManager;
 
     #[tokio::test]
@@ -857,15 +873,15 @@ mod tests {
             .await
             .expect("start child turn");
         session_manager
-            .complete_dialog_turn(
-                "child-session",
-                "child-turn",
-                "persisted child result".to_string(),
-                &[],
-                TurnStats::default(),
-                Some("complete".to_string()),
-                Some(true),
-            )
+            .complete_dialog_turn(CompleteDialogTurnParams {
+                session_id: "child-session",
+                turn_id: "child-turn",
+                final_response: "persisted child result".to_string(),
+                new_messages: &[],
+                stats: TurnStats::default(),
+                finish_reason: Some("complete".to_string()),
+                has_final_response: Some(true),
+            })
             .await
             .expect("complete child turn");
 
@@ -886,16 +902,16 @@ mod tests {
             session_manager,
             Arc::new(CoordinationStore::new(db_path)),
         )
-        .wait_for(
-            "parent-session",
-            &[],
-            true,
-            BackgroundSubagentWaitMode::All,
-            Duration::from_millis(50),
-            "wait-turn",
-            None,
-            None,
-        )
+        .wait_for(WaitForOutcomesParams {
+            parent_session_id: "parent-session",
+            requested_bg_task_ids: &[],
+            select_all_when_empty: true,
+            wait_mode: BackgroundSubagentWaitMode::All,
+            timeout: Duration::from_millis(50),
+            delivered_parent_dialog_turn_id: "wait-turn",
+            cancellation_token: None,
+            round_injection_preemption_token: None,
+        })
         .await
         .expect("recover persisted background result");
 

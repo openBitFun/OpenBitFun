@@ -1,0 +1,32 @@
+import { expect, open, test } from "nsh/test";
+import { getAppearancePreset, radii } from "../src/theme";
+
+test("pane colors, shapes and glass stay scoped and clear when switching to a built-in", async () => {
+  const app = await open("./fixtures/paneControls.tsx", { platform: "macos", width: 1200, height: 720 });
+  const day = getAppearancePreset("openbitfun-china-style").palette;
+  const night = getAppearancePreset("openbitfun-midnight").palette;
+  const center = getAppearancePreset("openbitfun-dark").palette.canvas;
+  await app.waitFor("Workspace");
+  expect(app.viewStyle("id:left")?.backgroundColor).toBe(day.chromeBg + "ff");
+  expect(app.spanStyle("text:Workspace").color).toBe(night.text + "ff");
+  expect(app.spanStyle("text:Source").color).toBe(night.text + "ff");
+  expect(app.viewStyle("id:left-action")?.cornerRadii ?? []).toEqual([]);
+  expect(app.viewStyle("id:center")?.backgroundColor).toBe(center + "ff");
+  expect(app.viewStyle("id:right")?.backgroundColor).toBeFalsy();
+  expect(app.viewStyle("id:right")?.boxShadow?.length).toBe(1);
+  expect(app.viewStyle("id:tab")?.backgroundColor).toBe(day.canvas + "ff");
+  expect(app.viewStyle("id:tab")?.cornerRadii?.[0]).toBe(radii.md);
+  expect(app.spanStyle("text:Terminal").color).toBe(day.text + "ff");
+  expect(app.spanStyle("text:Filename").color).toBe(day.text + "ff");
+  await app.press("Content");
+  expect(app.spanStyle("text:Content").color).toBe(day.text + "ff");
+  expect(app.spanStyle("text:Filename").color).toBe(night.textSecondary + "ff");
+  expect(app.viewStyle("id:right-action")?.cornerRadii?.[0]).toBeGreaterThan(radii.md);
+  await app.press("Workspace");
+  expect(app.spanStyle("text:Workspace").color).toBe(day.chromeText + "ff");
+  expect(app.viewStyle("id:tab")?.backgroundColor).toBe(day.canvas + "ff");
+  await app.press("Reset");
+  expect(app.viewStyle("id:right")?.backgroundColor).toBe(center + "ff");
+  expect(app.viewStyle("id:right")?.boxShadow ?? []).toEqual([]);
+  expect(app.viewStyle("id:left-action")?.cornerRadii).toEqual(app.viewStyle("id:right-action")?.cornerRadii);
+});

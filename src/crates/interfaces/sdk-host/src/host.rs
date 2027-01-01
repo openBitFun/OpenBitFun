@@ -310,6 +310,28 @@ impl QueryLease {
     }
 }
 
+/// Arguments of [`SdkHostConnection::release_runtime_session`].
+struct ReleaseRuntimeSessionParams {
+    session_id: String,
+    workspace_id: Option<String>,
+    workspace_path: String,
+    remote_connection_id: Option<String>,
+    remote_ssh_host: Option<String>,
+    release_kind: SessionReleaseKind,
+    wait_timeout_ms: u64,
+}
+
+/// Arguments of [`SdkHostConnection::send_uncertain_error`].
+struct SendUncertainErrorParams<'a> {
+    id: Option<RequestId>,
+    code: ErrorCode,
+    stage: ErrorStage,
+    retryable: bool,
+    operation_id: Option<String>,
+    recovery: Option<RecoveryAction>,
+    message: &'a str,
+}
+
 impl SdkHostConnection {
     pub fn new(
         runtime: AgentRuntime,
@@ -756,18 +778,18 @@ impl SdkHostConnection {
                     let release_kind = session.release_kind();
                     let cleanup = async move {
                         connection
-                            .release_runtime_session(
-                                session_id.clone(),
-                                session.workspace_id,
-                                session.workspace_path,
-                                session.remote_connection_id,
-                                session.remote_ssh_host,
+                            .release_runtime_session(ReleaseRuntimeSessionParams {
+                                session_id: session_id.clone(),
+                                workspace_id: session.workspace_id,
+                                workspace_path: session.workspace_path,
+                                remote_connection_id: session.remote_connection_id,
+                                remote_ssh_host: session.remote_ssh_host,
                                 release_kind,
-                                duration_ms(
+                                wait_timeout_ms: duration_ms(
                                     session_cleanup_timeout
                                         .saturating_sub(Duration::from_millis(500)),
                                 ),
-                            )
+                            })
                             .await?;
                         Ok(())
                     };
@@ -917,15 +939,17 @@ impl SdkHostConnection {
             .unwrap_or(Duration::from_secs(5));
         let result = timeout(
             cleanup_timeout,
-            self.release_runtime_session(
-                cleanup.session_id.clone(),
-                cleanup.workspace_id,
-                cleanup.workspace_path,
-                None,
-                None,
-                cleanup.release_kind,
-                duration_ms(cleanup_timeout.saturating_sub(Duration::from_millis(500))),
-            ),
+            self.release_runtime_session(ReleaseRuntimeSessionParams {
+                session_id: cleanup.session_id.clone(),
+                workspace_id: cleanup.workspace_id,
+                workspace_path: cleanup.workspace_path,
+                remote_connection_id: None,
+                remote_ssh_host: None,
+                release_kind: cleanup.release_kind,
+                wait_timeout_ms: duration_ms(
+                    cleanup_timeout.saturating_sub(Duration::from_millis(500)),
+                ),
+            }),
         )
         .await;
         match result {
@@ -954,14 +978,17 @@ impl SdkHostConnection {
 
     async fn release_runtime_session(
         &self,
-        session_id: String,
-        workspace_id: Option<String>,
-        workspace_path: String,
-        remote_connection_id: Option<String>,
-        remote_ssh_host: Option<String>,
-        release_kind: SessionReleaseKind,
-        wait_timeout_ms: u64,
+        params: ReleaseRuntimeSessionParams,
     ) -> Result<bool, RuntimeError> {
+        let ReleaseRuntimeSessionParams {
+            session_id,
+            workspace_id,
+            workspace_path,
+            remote_connection_id,
+            remote_ssh_host,
+            release_kind,
+            wait_timeout_ms,
+        } = params;
         match release_kind {
             SessionReleaseKind::DiscardTransient => {
                 self.inner
@@ -2032,15 +2059,15 @@ impl SdkHostConnection {
                 .await
             }
             Err(_) => {
-                self.send_uncertain_error(
-                    request.id.clone(),
-                    ErrorCode::Timeout,
-                    ErrorStage::Query,
-                    true,
-                    Some(lease.operation_id.clone()),
-                    Some(RecoveryAction::Retry),
-                    "SDK Host Query cancellation timed out",
-                )
+                self.send_uncertain_error(SendUncertainErrorParams {
+                    id: request.id.clone(),
+                    code: ErrorCode::Timeout,
+                    stage: ErrorStage::Query,
+                    retryable: true,
+                    operation_id: Some(lease.operation_id.clone()),
+                    recovery: Some(RecoveryAction::Retry),
+                    message: "SDK Host Query cancellation timed out",
+                })
                 .await;
             }
         }
@@ -2300,15 +2327,15 @@ impl SdkHostConnection {
         };
         let session_id = params.session_id.clone();
         let release_kind = session.release_kind();
-        let operation = self.release_runtime_session(
+        let operation = self.release_runtime_session(ReleaseRuntimeSessionParams {
             session_id,
-            session.workspace_id,
-            session.workspace_path,
-            session.remote_connection_id,
-            session.remote_ssh_host,
+            workspace_id: session.workspace_id,
+            workspace_path: session.workspace_path,
+            remote_connection_id: session.remote_connection_id,
+            remote_ssh_host: session.remote_ssh_host,
             release_kind,
-            close_timeout_ms,
-        );
+            wait_timeout_ms: close_timeout_ms,
+        });
         match timeout(Duration::from_millis(close_timeout_ms + 500), operation).await {
             Ok(Ok(unloaded)) => {
                 let queries = {
@@ -2350,15 +2377,16 @@ impl SdkHostConnection {
                     "SDK Host Session close ended with uncertain cleanup"
                 );
                 self.mark_session_cleanup_failed(&params.session_id).await;
-                self.send_uncertain_error(
-                    request.id.clone(),
-                    ErrorCode::CleanupRequired,
-                    ErrorStage::Session,
-                    false,
-                    None,
-                    Some(RecoveryAction::RestartHost),
-                    "SDK Host Session cleanup is incomplete; restart the Host before retrying",
-                )
+                self.send_uncertain_error(SendUncertainErrorParams {
+                    id: request.id.clone(),
+                    code: ErrorCode::CleanupRequired,
+                    stage: ErrorStage::Session,
+                    retryable: false,
+                    operation_id: None,
+                    recovery: Some(RecoveryAction::RestartHost),
+                    message:
+                        "SDK Host Session cleanup is incomplete; restart the Host before retrying",
+                })
                 .await;
             }
             Err(_) => {
@@ -2367,15 +2395,15 @@ impl SdkHostConnection {
                     "SDK Host Session close timed out with uncertain cleanup"
                 );
                 self.mark_session_cleanup_failed(&params.session_id).await;
-                self.send_uncertain_error(
-                    request.id.clone(),
-                    ErrorCode::CleanupRequired,
-                    ErrorStage::Session,
-                    false,
-                    None,
-                    Some(RecoveryAction::RestartHost),
-                    "SDK Host Session cleanup timed out; restart the Host before retrying",
-                )
+                self.send_uncertain_error(SendUncertainErrorParams {
+                    id: request.id.clone(),
+                    code: ErrorCode::CleanupRequired,
+                    stage: ErrorStage::Session,
+                    retryable: false,
+                    operation_id: None,
+                    recovery: Some(RecoveryAction::RestartHost),
+                    message: "SDK Host Session cleanup timed out; restart the Host before retrying",
+                })
                 .await;
             }
         }
@@ -2828,15 +2856,15 @@ impl SdkHostConnection {
         let release_kind = lease.release_kind();
         match timeout(
             Duration::from_millis(5_000),
-            self.release_runtime_session(
-                session_id.to_string(),
-                lease.workspace_id,
-                lease.workspace_path,
-                lease.remote_connection_id,
-                lease.remote_ssh_host,
+            self.release_runtime_session(ReleaseRuntimeSessionParams {
+                session_id: session_id.to_string(),
+                workspace_id: lease.workspace_id,
+                workspace_path: lease.workspace_path,
+                remote_connection_id: lease.remote_connection_id,
+                remote_ssh_host: lease.remote_ssh_host,
                 release_kind,
-                4_500,
-            ),
+                wait_timeout_ms: 4_500,
+            }),
         )
         .await
         {
@@ -3393,16 +3421,16 @@ impl SdkHostConnection {
         .await;
     }
 
-    async fn send_uncertain_error(
-        &self,
-        id: Option<RequestId>,
-        code: ErrorCode,
-        stage: ErrorStage,
-        retryable: bool,
-        operation_id: Option<String>,
-        recovery: Option<RecoveryAction>,
-        message: &str,
-    ) {
+    async fn send_uncertain_error(&self, params: SendUncertainErrorParams<'_>) {
+        let SendUncertainErrorParams {
+            id,
+            code,
+            stage,
+            retryable,
+            operation_id,
+            recovery,
+            message,
+        } = params;
         self.send_rpc_error(
             id,
             -32000,

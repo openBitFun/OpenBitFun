@@ -492,11 +492,10 @@ async fn devices_meet_through_a_gated_relay_and_exchange_streams() {
     let direct = echo_round_trip(&d, &c, "dev-c").await;
     eprintln!("direct 1 MiB + 1 byte echo: {direct:?}");
 
-    // 5. Virtual UDP datagrams (`LinkUdpSocket`) over the direct LAN path
-    // used by Remote Desktop real-time media without userspace-TCP HoL.
+    // 5. Virtual UDP datagrams over the direct LAN path used by native RustDesk.
     let c_udp = c
         .bind_udp(
-            openbitfun_link::MESH_SUNSHINE_PORT_FIRST,
+            openbitfun_link::MESH_REMOTE_DESKTOP_PORT_FIRST,
             Duration::from_secs(10),
         )
         .await

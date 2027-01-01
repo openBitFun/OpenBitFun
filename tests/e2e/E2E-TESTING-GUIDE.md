@@ -38,8 +38,9 @@ Session flow:
 1. `hello {protocol: 1, client: 'e2e-smoke', ack: true}`. With `ack: true` the backend
    applies credit flow control, so the client answers every `event` frame with
    `{method: 'ack', params: {seq}}`.
-2. `call {command, args}` for each step. Arguments use the Tauri shape: commands with a
-   structured request take `{request: {...}}`.
+2. `call {command, args}` for each step. For commands with a structured
+   request, pass `{request: {...}}` as `args`. Check the generated dispatcher and handler
+   for the exact shape.
 3. `quit_app`: the reply may race the process exit; a closed connection counts as
    delivered, and the process must then exit with code 0 within 30 s.
 

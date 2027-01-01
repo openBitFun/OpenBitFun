@@ -7,6 +7,7 @@ use crate::agentic::tools::implementations::skills::{get_skill_registry, SkillIn
 use crate::agentic::tools::manifest_resolver::{resolve_tool_manifest, ResolvedToolManifest};
 use crate::agentic::tools::product_runtime::GetToolSpecTool;
 use crate::agentic::tools::tool_context_runtime;
+use crate::agentic::tools::tool_context_runtime::BuildToolDescriptionContextParams;
 use crate::agentic::tools::ToolRuntimeRestrictions;
 use crate::agentic::workspace::WorkspaceServices;
 use crate::agentic::WorkspaceBinding;
@@ -31,17 +32,18 @@ pub async fn resolve_skill_agent_snapshot(
     context_vars: &std::collections::HashMap<String, String>,
     runtime_tool_restrictions: &ToolRuntimeRestrictions,
 ) -> SkillAgentSnapshotResolution {
-    let tool_description_context = tool_context_runtime::build_tool_description_context(
-        agent_type,
-        workspace,
-        workspace_services,
-        None,
-        None,
-        None,
-        None,
-        context_vars,
-        runtime_tool_restrictions,
-    );
+    let tool_description_context =
+        tool_context_runtime::build_tool_description_context(BuildToolDescriptionContextParams {
+            agent_type,
+            workspace,
+            workspace_services,
+            session_id: None,
+            terminal_port: None,
+            remote_exec_port: None,
+            primary_model_facts: None,
+            context_vars,
+            runtime_tool_restrictions,
+        });
     resolve_skill_agent_snapshot_for_turn(agent_type, enable_tools, &tool_description_context).await
 }
 

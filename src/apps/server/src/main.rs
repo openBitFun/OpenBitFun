@@ -33,6 +33,9 @@ mod app_server;
 mod bootstrap;
 mod routes;
 
+// Only read by `routes::dispatch`, which is not routed since the browser moved
+// to the app-server schema (see the NOTE on `AppState`).
+#[allow(dead_code)]
 pub(crate) struct DispatchHostState {
     path_manager: Arc<openbitfun_core::infrastructure::PathManager>,
     ssh_manager: Arc<openbitfun_core::service::remote_ssh::SSHConnectionManager>,
@@ -51,6 +54,7 @@ pub struct AppState {
     #[allow(dead_code)]
     external_workspace_root: Option<PathBuf>,
     allowed_browser_origins: Arc<HashSet<String>>,
+    #[allow(dead_code)]
     dispatch_host: Option<Arc<DispatchHostState>>,
 }
 

@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use openbitfun_agent_stream::{
     is_token_limit_finish_reason, HiddenTextBlock, HiddenTextTag, ModelResponseReplayCapture,
-    StreamProcessOptions, StreamProcessorError, ToolCall as StreamToolCall,
+    StreamProcessOptions, StreamProcessorError, ToolCall as StreamToolCall, ToolCallCompletion,
 };
 
 const MEMORY_CITATION_HIDDEN_TEXT_TAG: &str = "memory_citation";
@@ -40,6 +40,7 @@ pub struct StreamResult {
     pub first_visible_output_ms: Option<u64>,
     pub partial_recovery_reason: Option<String>,
     pub finish_reason: Option<String>,
+    pub tool_call_completion: Option<ToolCallCompletion>,
 }
 
 impl StreamResult {
@@ -81,6 +82,7 @@ impl From<openbitfun_agent_stream::StreamResult> for StreamResult {
             first_visible_output_ms: result.first_visible_output_ms,
             partial_recovery_reason: result.partial_recovery_reason,
             finish_reason: result.finish_reason,
+            tool_call_completion: result.tool_call_completion,
         }
     }
 }
@@ -88,18 +90,18 @@ impl From<openbitfun_agent_stream::StreamResult> for StreamResult {
 /// Stream processing error exposed through openbitfun-core compatibility errors.
 #[derive(Debug)]
 pub struct StreamProcessError {
-    pub error: OpenBitFunError,
+    pub error: Box<OpenBitFunError>,
     pub has_effective_output: bool,
-    pub usage: Option<GeminiUsage>,
+    pub usage: Option<Box<GeminiUsage>>,
     pub response_model: Option<String>,
 }
 
 impl From<openbitfun_agent_stream::StreamProcessError> for StreamProcessError {
     fn from(error: openbitfun_agent_stream::StreamProcessError) -> Self {
         Self {
-            error: error.error.into(),
+            error: Box::new(error.error.into()),
             has_effective_output: error.has_effective_output,
-            usage: error.usage.map(Into::into),
+            usage: error.usage.map(|usage| Box::new(usage.into())),
             response_model: error.response_model,
         }
     }
@@ -488,7 +490,7 @@ mod tests {
 
         let err = result.expect_err("metadata-only stream must time out");
         assert!(matches!(
-            err.error,
+            *err.error,
             OpenBitFunError::AIClient(ref msg) if msg.contains("watchdog timeout")
         ));
     }

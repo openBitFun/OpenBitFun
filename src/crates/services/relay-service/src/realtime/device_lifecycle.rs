@@ -92,16 +92,31 @@ async fn complete_pending_device_activation_if_authorized(
     Ok(true)
 }
 
+/// Arguments of [`activate_pending_device_if_authorized`].
+pub(crate) struct ActivatePendingDeviceIfAuthorizedParams<'a> {
+    pub(crate) db: &'a crate::db::DbPool,
+    pub(crate) device_manager: &'a crate::relay::DeviceManager,
+    pub(crate) token: &'a str,
+    pub(crate) expected_user_id: &'a str,
+    pub(crate) expected_device_id: &'a str,
+    pub(crate) device_name: &'a str,
+    pub(crate) device_kind: Option<&'a str>,
+    pub(crate) conn_id: ConnId,
+}
+
 pub(crate) async fn activate_pending_device_if_authorized(
-    db: &crate::db::DbPool,
-    device_manager: &crate::relay::DeviceManager,
-    token: &str,
-    expected_user_id: &str,
-    expected_device_id: &str,
-    device_name: &str,
-    device_kind: Option<&str>,
-    conn_id: ConnId,
+    params: ActivatePendingDeviceIfAuthorizedParams<'_>,
 ) -> anyhow::Result<bool> {
+    let ActivatePendingDeviceIfAuthorizedParams {
+        db,
+        device_manager,
+        token,
+        expected_user_id,
+        expected_device_id,
+        device_name,
+        device_kind,
+        conn_id,
+    } = params;
     // Serialize the final token lookup, durable device update, activation, and
     // online projection with logout/delete/socket cleanup. No persistent side
     // effect occurs before this lookup, so a deleted device cannot be revived
@@ -153,6 +168,8 @@ pub(crate) async fn activate_pending_device_if_authorized(
 mod tests {
     use super::*;
     use crate::db::{connect, AuthToken, DeviceRow, UserRow};
+    use crate::relay::device_manager::RegisterDeviceParams;
+    use crate::relay::device_manager::RegisterPendingDeviceParams;
     use crate::relay::DeviceManager;
     use tokio::sync::{mpsc, watch};
     #[tokio::test]
@@ -180,7 +197,15 @@ mod tests {
         let manager = DeviceManager::new();
         let (tx, _rx) = mpsc::channel(4);
         let (close_tx, mut close_rx) = watch::channel(false);
-        manager.register_pending("owner", "device-a", &token, "Device A", 1, tx, close_tx);
+        manager.register_pending(RegisterPendingDeviceParams {
+            user_id: "owner",
+            device_id: "device-a",
+            auth_token: &token,
+            device_name: "Device A",
+            conn_id: 1,
+            tx,
+            force_close_tx: close_tx,
+        });
         assert!(manager.online_devices("owner").is_empty());
         assert!(manager.conn_mapping(1).is_none());
 
@@ -189,11 +214,20 @@ mod tests {
                 .await
                 .unwrap()
         );
-        assert!(!activate_pending_device_if_authorized(
-            &db, &manager, &token, "owner", "device-a", "Device A", None, 1,
-        )
-        .await
-        .unwrap());
+        assert!(
+            !activate_pending_device_if_authorized(ActivatePendingDeviceIfAuthorizedParams {
+                db: &db,
+                device_manager: &manager,
+                token: &token,
+                expected_user_id: "owner",
+                expected_device_id: "device-a",
+                device_name: "Device A",
+                device_kind: None,
+                conn_id: 1
+            },)
+            .await
+            .unwrap()
+        );
         close_rx.changed().await.unwrap();
         assert!(*close_rx.borrow());
         assert!(manager.conn_mapping(1).is_none());
@@ -217,37 +251,37 @@ mod tests {
         let manager = DeviceManager::new();
         let (active_tx, _active_rx) = mpsc::channel(4);
         let (active_close_tx, mut active_close_rx) = watch::channel(false);
-        manager.register(
-            "owner",
-            "device-a",
-            &token,
-            "Device A",
-            1,
-            active_tx,
-            active_close_tx,
-        );
+        manager.register(RegisterDeviceParams {
+            user_id: "owner",
+            device_id: "device-a",
+            auth_token: &token,
+            device_name: "Device A",
+            conn_id: 1,
+            tx: active_tx,
+            force_close_tx: active_close_tx,
+        });
         let (pending_tx, _pending_rx) = mpsc::channel(4);
         let (pending_close_tx, mut pending_close_rx) = watch::channel(false);
-        manager.register_pending(
-            "owner",
-            "device-a",
-            &token,
-            "Device A",
-            2,
-            pending_tx,
-            pending_close_tx,
-        );
+        manager.register_pending(RegisterPendingDeviceParams {
+            user_id: "owner",
+            device_id: "device-a",
+            auth_token: &token,
+            device_name: "Device A",
+            conn_id: 2,
+            tx: pending_tx,
+            force_close_tx: pending_close_tx,
+        });
         let (peer_tx, _peer_rx) = mpsc::channel(4);
         let (peer_close_tx, _peer_close_rx) = watch::channel(false);
-        manager.register(
-            "owner",
-            "device-c",
-            "independent-token",
-            "Device C",
-            3,
-            peer_tx,
-            peer_close_tx,
-        );
+        manager.register(RegisterDeviceParams {
+            user_id: "owner",
+            device_id: "device-c",
+            auth_token: "independent-token",
+            device_name: "Device C",
+            conn_id: 3,
+            tx: peer_tx,
+            force_close_tx: peer_close_tx,
+        });
 
         sqlx::query("UPDATE auth_tokens SET expires_at = ? WHERE token = ?")
             .bind(chrono::Utc::now().timestamp())
@@ -255,11 +289,20 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        assert!(!activate_pending_device_if_authorized(
-            &db, &manager, &token, "owner", "device-a", "Device A", None, 2,
-        )
-        .await
-        .unwrap());
+        assert!(
+            !activate_pending_device_if_authorized(ActivatePendingDeviceIfAuthorizedParams {
+                db: &db,
+                device_manager: &manager,
+                token: &token,
+                expected_user_id: "owner",
+                expected_device_id: "device-a",
+                device_name: "Device A",
+                device_kind: None,
+                conn_id: 2
+            },)
+            .await
+            .unwrap()
+        );
 
         active_close_rx.changed().await.unwrap();
         pending_close_rx.changed().await.unwrap();
@@ -291,7 +334,15 @@ mod tests {
         let manager = DeviceManager::new();
         let (tx, mut rx) = mpsc::channel(4);
         let (close_tx, mut close_rx) = watch::channel(false);
-        manager.register_pending("owner", "device-a", &token, "Device A", 1, tx, close_tx);
+        manager.register_pending(RegisterPendingDeviceParams {
+            user_id: "owner",
+            device_id: "device-a",
+            auth_token: &token,
+            device_name: "Device A",
+            conn_id: 1,
+            tx,
+            force_close_tx: close_tx,
+        });
 
         let _projection_guard = manager.lock_presence_projection().await;
         assert!(
@@ -348,13 +399,30 @@ mod tests {
         let manager = DeviceManager::new();
         let (tx, _rx) = mpsc::channel(4);
         let (close_tx, mut close_rx) = watch::channel(false);
-        manager.register_pending("owner", "device-a", &token, "Device A", 1, tx, close_tx);
+        manager.register_pending(RegisterPendingDeviceParams {
+            user_id: "owner",
+            device_id: "device-a",
+            auth_token: &token,
+            device_name: "Device A",
+            conn_id: 1,
+            tx,
+            force_close_tx: close_tx,
+        });
 
-        assert!(!activate_pending_device_if_authorized(
-            &db, &manager, &token, "owner", "device-a", "Device A", None, 1,
-        )
-        .await
-        .unwrap());
+        assert!(
+            !activate_pending_device_if_authorized(ActivatePendingDeviceIfAuthorizedParams {
+                db: &db,
+                device_manager: &manager,
+                token: &token,
+                expected_user_id: "owner",
+                expected_device_id: "device-a",
+                device_name: "Device A",
+                device_kind: None,
+                conn_id: 1
+            },)
+            .await
+            .unwrap()
+        );
         close_rx.changed().await.unwrap();
         assert!(*close_rx.borrow());
         assert!(DeviceRow::list_by_user(&db, "owner")
@@ -377,15 +445,32 @@ mod tests {
         let manager = DeviceManager::new();
         let (tx, mut rx) = mpsc::channel(4);
         let (close_tx, _close_rx) = watch::channel(false);
-        manager.register_pending("owner", "device-a", &token, "Device A", 1, tx, close_tx);
+        manager.register_pending(RegisterPendingDeviceParams {
+            user_id: "owner",
+            device_id: "device-a",
+            auth_token: &token,
+            device_name: "Device A",
+            conn_id: 1,
+            tx,
+            force_close_tx: close_tx,
+        });
 
         assert!(manager.online_devices("owner").is_empty());
         assert!(!manager.route_message("owner", "device-a", "opaque"));
-        assert!(activate_pending_device_if_authorized(
-            &db, &manager, &token, "owner", "device-a", "Device A", None, 1,
-        )
-        .await
-        .unwrap());
+        assert!(
+            activate_pending_device_if_authorized(ActivatePendingDeviceIfAuthorizedParams {
+                db: &db,
+                device_manager: &manager,
+                token: &token,
+                expected_user_id: "owner",
+                expected_device_id: "device-a",
+                device_name: "Device A",
+                device_kind: None,
+                conn_id: 1
+            },)
+            .await
+            .unwrap()
+        );
 
         assert_eq!(
             manager.conn_mapping(1),

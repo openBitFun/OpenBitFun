@@ -1,8 +1,10 @@
-import { readFileContent } from "./api";
+import { pinnedFileRoute } from "./api";
 import { invokeCommand, type InvokeCommandOptions } from "./bridge";
 import type { WorkspaceKey } from "./fleetTypes";
 import { HostCommandUnavailableError } from "./hostCommands";
 import { tr } from "./i18n";
+import { MEDIA_PREVIEW_LIMIT_BYTES } from "./mediaFormats";
+import { isFileContentTooLarge } from "./shared/errorUtils";
 import type { WindowShell } from "./windowShell";
 
 // Each base64 slice represents 768 KiB, below the host's 3 MiB chunk limit.
@@ -22,17 +24,18 @@ type FileChunk = {
   offset: number; totalSize: number; chunkSize: number; revision: string; contentBase64: string; eof: boolean;
 };
 
-/** Adapt owner reads to a browser/phone save destination. Probe the first range
- * before opening the destination so an old owner cannot leave a partial file. */
-export async function exportWorkspaceBinary(
-  source: { filePath: string; workspaceId?: string; remoteConnectionId?: string },
-  route: InvokeCommandOptions | undefined,
-  file: { title: string; fileName: string; mimeType: string },
-  stream: WindowShell["streamFileExport"],
-  progress: (done: number, total: number) => void,
-  signal?: AbortSignal,
-) {
-  const incomplete = () => new Error(tr("files.downloadIncomplete"));
+type BinarySource = { filePath: string; workspaceId?: string; remoteConnectionId?: string; workspacePath?: string };
+// Leave room for base64 and the envelope on peers with 16 MiB frames.
+const SINGLE_BASE64_BYTES = 10 * 1024 * 1024;
+const incomplete = () => new Error(tr("files.downloadIncomplete"));
+
+class UnavailableFile extends Error {
+  constructor(readonly kind: "directory" | "missing" | "other") { super(tr("files.downloadUnavailable")); }
+}
+
+/** Pin the source and validate the same range contract for previews and exports. */
+function binaryReader(source: BinarySource, options?: InvokeCommandOptions, signal?: AbortSignal) {
+  const route = pinnedFileRoute(options);
   // A stalled OBP reply must not hold the local share file open after Stop.
   // The outstanding call is read-only, so any late reply can be discarded.
   async function readOwner<T>(command: string, request: Record<string, unknown>): Promise<T> {
@@ -49,63 +52,145 @@ export async function exportWorkspaceBinary(
       signal.removeEventListener("abort", stop);
     }
   }
-  // Older shell workspaces could report the link length as the file size
-  // and return an apparently complete prefix. Do not publish such a reply.
-  async function legacySize() {
+  async function stat() {
     const { filePath: path, ...scope } = source;
     const meta = await readOwner<{
-      size: number; isDir?: boolean; isDirectory?: boolean; isFile?: boolean; isSymlink?: boolean;
+      size?: number; isDir?: boolean; isDirectory?: boolean; isFile?: boolean; isSymlink?: boolean; isRemote?: boolean;
     }>("get_file_metadata", { path, ...scope });
-    if (meta?.isSymlink && !meta.isFile) throw new Error(tr("files.updateDownloadSource"));
-    if (!meta || meta.isDir || meta.isDirectory || meta.isFile === false) {
-      throw new Error(tr("files.downloadUnavailable"));
+    // Older shell workspaces may return the length of the symlink itself.
+    if (meta?.isSymlink && !meta.isFile) return undefined;
+    if (meta?.isDir || meta?.isDirectory) throw new UnavailableFile("directory");
+    if (meta?.isFile === false) {
+      // Remote owners report a missing path as a negative stat, local owners throw.
+      throw new UnavailableFile(meta.isRemote && meta.isSymlink === false ? "missing" : "other");
     }
-    return meta.size;
+    // Older SFTP metadata maps a missing size attribute to zero. Only a
+    // verified range can distinguish an empty file from an unknown length.
+    if (meta?.isRemote && meta.size === 0) return undefined;
+    return typeof meta?.size === "number" && Number.isSafeInteger(meta.size) && meta.size >= 0 ? meta.size : undefined;
   }
-  const limit = 1024 * 1024;
-  const range = (offset: number, expectedRevision?: string) => readOwner<FileChunk>(
-    "read_file_chunk", { ...source, offset, limit, expectedRevision },
-  );
-  if (stream) {
-    let first: FileChunk | undefined;
+  async function ranges(limit: number) {
+    const range = (offset: number, expectedRevision?: string) => readOwner<FileChunk>(
+      "read_file_chunk", { ...source, offset, limit, expectedRevision },
+    );
+    let first: FileChunk;
     try {
       first = await range(0);
-      if (!first) throw incomplete();
     } catch (error) {
-      if (!(error instanceof HostCommandUnavailableError && error.command === "read_file_chunk")) throw error;
+      if (error instanceof HostCommandUnavailableError && error.command === "read_file_chunk") return null;
+      throw error;
     }
-    if (first) {
-      const { totalSize: size, revision } = first;
-      if (!Number.isSafeInteger(size) || size < 0 || typeof revision !== "string" || !revision) throw incomplete();
-      const checked = (chunk: FileChunk, offset: number) => {
-        const count = chunk?.chunkSize;
-        const next = offset + count;
-        if (chunk?.offset !== offset || chunk.totalSize !== size || chunk.revision !== revision ||
-            !Number.isSafeInteger(count) || count < 0 || count > limit || (count === 0 && size !== 0) ||
-            next > size || chunk.eof !== (next === size) || typeof chunk.contentBase64 !== "string" ||
-            bytesInBase64(chunk.contentBase64) !== count) throw incomplete();
-        return { next, base64: chunk.contentBase64 };
-      };
-      const start = checked(first, 0);
-      if (first.targetSizeVerified !== true && await legacySize() !== size) throw incomplete();
-      progress(0, size);
-      return stream({
-        ...file, size, signal,
-        async read(offset) {
-          const chunk = offset === 0 ? start : checked(await range(offset, revision), offset);
-          progress(chunk.next, size);
-          return chunk;
-        },
-      });
+    if (!first) throw incomplete();
+    const { totalSize: size, revision } = first;
+    if (!Number.isSafeInteger(size) || size < 0 || typeof revision !== "string" || !revision.trim()) throw incomplete();
+    const checked = (chunk: FileChunk, offset: number) => {
+      const count = chunk?.chunkSize;
+      const next = offset + count;
+      if (chunk?.offset !== offset || chunk.totalSize !== size || chunk.revision !== revision ||
+          !Number.isSafeInteger(count) || count < 0 || count > limit || (count === 0 && size !== 0) ||
+          next > size || chunk.eof !== (next === size) || typeof chunk.contentBase64 !== "string" ||
+          bytesInBase64(chunk.contentBase64) !== count) throw incomplete();
+      return { next, base64: chunk.contentBase64 };
+    };
+    const start = checked(first, 0);
+    if (first.targetSizeVerified !== true && await stat() !== size) throw incomplete();
+    return {
+      size,
+      async read(offset: number) {
+        return offset === 0 ? start : checked(await range(offset, revision), offset);
+      },
+    };
+  }
+  const whole = (maxBytes = SINGLE_BASE64_BYTES) => readOwner<string>("read_file_content", {
+    ...source, encoding: "base64", maxBytes: Math.min(maxBytes, SINGLE_BASE64_BYTES),
+  });
+  return { stat, ranges, whole };
+}
+
+export class PreviewTooLarge extends Error {
+  constructor(readonly size: number) { super(tr("files.contentTooLarge")); }
+}
+
+/** Only a known-small file can use a single reply. A stale stat may still
+ * race a write, in which case the owner rejects it and we probe a range. */
+export async function readWorkspaceBinaryPreview(
+  source: BinarySource, route?: InvokeCommandOptions,
+  { maxBytes = MEDIA_PREVIEW_LIMIT_BYTES, current }: { maxBytes?: number; current?: () => boolean } = {},
+): Promise<string> {
+  const reader = binaryReader(source, route);
+  const checkSize = (size: number) => { if (size > maxBytes) throw new PreviewTooLarge(size); };
+  const checkCurrent = () => { if (current && !current()) throw new Error("Transfer cancelled"); };
+  let size: number | undefined;
+  try {
+    size = await reader.stat();
+  } catch (error) {
+    if (!(error instanceof HostCommandUnavailableError && error.command === "get_file_metadata")) throw error;
+  }
+  checkCurrent();
+  if (size !== undefined) {
+    checkSize(size);
+    if (size <= SINGLE_BASE64_BYTES) {
+      try {
+        const base64 = await reader.whole(maxBytes);
+        if (typeof base64 !== "string") throw incomplete();
+        checkSize(bytesInBase64(base64));
+        return base64;
+      } catch (error) {
+        if (!isFileContentTooLarge(error)) throw error;
+        checkCurrent();
+      }
     }
   }
+  // Use a multiple of three so intermediate ranges have no base64 padding.
+  // Joining strings avoids decoding and re-encoding the entire file in JS.
+  const ranges = await reader.ranges(3 * 512 * 1024);
+  if (!ranges) throw new Error(tr(size === undefined ? "files.mediaSizeUnknown" : "files.updateDownloadSource"));
+  checkSize(ranges.size);
+  const parts: string[] = [];
+  for (let offset = 0; offset < ranges.size;) {
+    checkCurrent();
+    const { base64, next } = await ranges.read(offset);
+    if (next < ranges.size && next % 3 !== 0) throw incomplete();
+    parts.push(base64);
+    offset = next;
+  }
+  return parts.join("");
+}
+
+/** Adapt owner reads to a browser/phone save destination. Probe the first range
+ * before opening the destination so an old owner cannot leave a partial file. */
+export async function exportWorkspaceBinary(
+  source: BinarySource,
+  route: InvokeCommandOptions | undefined,
+  file: { title: string; fileName: string; mimeType: string },
+  stream: WindowShell["streamFileExport"],
+  progress: (done: number, total: number) => void,
+  signal?: AbortSignal,
+) {
+  const reader = binaryReader(source, route, signal);
+  const ranges = stream && await reader.ranges(1024 * 1024);
+  if (stream && ranges) {
+    const { size } = ranges;
+    progress(0, size);
+    return stream({
+      ...file, size, signal,
+      async read(offset) {
+        const chunk = await ranges.read(offset);
+        progress(chunk.next, size);
+        return chunk;
+      },
+    });
+  }
   // Compatibility only: keep the whole base64 response below old OBP frame limits.
-  const size = await legacySize();
-  if (!Number.isSafeInteger(size) || size < 0 || size > 10 * 1024 * 1024) {
+  const size = await reader.stat();
+  if (size === undefined || size > SINGLE_BASE64_BYTES) {
     throw new Error(tr(stream ? "files.updateDownloadSource" : "files.updateDownloadClient"));
   }
   progress(0, size);
-  const base64 = await readOwner<string>("read_file_content", { ...source, encoding: "base64" });
+  const base64 = await reader.whole().catch(error => {
+    if (isFileContentTooLarge(error)) throw new Error(tr(stream ? "files.updateDownloadSource" : "files.updateDownloadClient"));
+    throw error;
+  });
   if (typeof base64 !== "string" || bytesInBase64(base64) !== size) throw incomplete();
   if (stream) {
     // A legacy reply can still exceed a phone's single-write limit.
@@ -137,15 +222,14 @@ export async function binaryFileHash(base64: string): Promise<string> {
 export async function workspaceBinaryHash(workspace: WorkspaceKey, path: string, maxBytes: number): Promise<string> {
   const route = workspace.deviceId ? { target: workspace.deviceId } : undefined;
   try {
-    const meta = await invokeCommand<{ size?: number; isDir?: boolean }>("get_file_metadata", {
-      workspaceId: workspace.workspaceId, path,
-    }, route);
-    if (meta?.isDir) throw new Error("destination-is-directory");
-    if (typeof meta?.size === "number" && meta.size > maxBytes) throw new Error("pdf-too-large");
-    const encoded = await readFileContent(workspace.workspaceId, path, "base64", route);
-    if (typeof encoded !== "string" || bytesInBase64(encoded) > maxBytes) throw new Error("pdf-too-large");
+    const encoded = await readWorkspaceBinaryPreview({ workspaceId: workspace.workspaceId, filePath: path }, route, { maxBytes });
     return await binaryFileHash(encoded);
   } catch (error) {
+    if (error instanceof PreviewTooLarge) throw new Error("pdf-too-large");
+    if (error instanceof UnavailableFile) {
+      if (error.kind === "directory") throw new Error("destination-is-directory");
+      if (error.kind === "missing") return "";
+    }
     if (isWorkspaceFileMissing(error)) return "";
     throw error;
   }

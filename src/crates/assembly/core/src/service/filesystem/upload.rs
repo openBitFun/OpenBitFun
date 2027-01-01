@@ -48,10 +48,22 @@ pub struct PasteTargetRequest {
     rename_all_fields = "camelCase"
 )]
 pub enum PasteOperation {
-    Begin { transfer_id: String },
-    Entry { name: String, directory: bool },
-    Publish { transfer_id: String, name: String },
-    Discard { transfer_id: String },
+    Begin {
+        transfer_id: String,
+    },
+    Entry {
+        name: String,
+        directory: bool,
+        #[serde(default)]
+        keep_both: bool,
+    },
+    Publish {
+        transfer_id: String,
+        name: String,
+    },
+    Discard {
+        transfer_id: String,
+    },
 }
 
 pub async fn workspace_paste_target(request: PasteTargetRequest) -> Result<String, String> {
@@ -75,9 +87,22 @@ pub async fn workspace_paste_target(request: PasteTargetRequest) -> Result<Strin
             let stage = paste_stage(fs, &parent, &transfer_id)?;
             fs.create_dir_new(&stage).await.map(|()| stage)
         }
-        PasteOperation::Entry { name, directory } => {
-            paste_entry(fs, &parent, &name, target.remote, directory).await
+        PasteOperation::Entry {
+            name,
+            directory: false,
+            keep_both: true,
+        } => {
+            openbitfun_services_core::workspace_transfer::upload_copy_target(
+                fs,
+                &parent,
+                &name,
+                target.remote,
+            )
+            .await
         }
+        PasteOperation::Entry {
+            name, directory, ..
+        } => paste_entry(fs, &parent, &name, target.remote, directory).await,
         PasteOperation::Publish { transfer_id, name } => {
             let stage = paste_stage(fs, &parent, &transfer_id)?;
             publish_paste(fs, &parent, &stage, &name, target.remote).await
@@ -179,7 +204,7 @@ pub async fn workspace_file_upload(
             let encoded = request
                 .content_base64
                 .ok_or("Upload contentBase64 is required")?;
-            if encoded.len() > (MAX_UPLOAD_CHUNK + 2) / 3 * 4 {
+            if encoded.len() > MAX_UPLOAD_CHUNK.div_ceil(3) * 4 {
                 return Err("Upload chunk exceeds the bounded transfer size".into());
             }
             let bytes = base64::engine::general_purpose::STANDARD

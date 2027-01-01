@@ -386,8 +386,8 @@ pub(super) async fn setup_reason() -> Option<String> {
     }
 }
 
-/// An installed service or desktop host older than the packaged one keeps working. It
-/// is replaced only when the user asks for it, because that needs a UAC prompt.
+/// Keep the manual update available if Setup could not refresh the host
+/// (including declined UAC), or the service itself lacks session following.
 pub(super) async fn update_available() -> bool {
     if system_service::windows::ping_service()
         .await
@@ -395,7 +395,7 @@ pub(super) async fn update_available() -> bool {
     {
         return true;
     }
-    tokio::task::spawn_blocking(system_service::windows::desktop::host_outdated)
+    tokio::task::spawn_blocking(system_service::windows::desktop::package_outdated)
         .await
         .unwrap_or(false)
 }

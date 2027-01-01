@@ -37,7 +37,8 @@ pub use session::{AccountIdentity, AccountSession, Link, LinkOptions};
 pub use status::{MeshPath, MeshPeer, MeshRelayNode, MeshRoute, MeshState, MeshStatus, NodeRole};
 pub use stream::{LinkListener, LinkStream};
 pub use udp::{
-    LinkUdpSocket, LINK_UDP_SAFE_PAYLOAD_BYTES, MESH_SUNSHINE_PORT_FIRST, MESH_SUNSHINE_PORT_LAST,
+    LinkUdpSocket, LINK_UDP_SAFE_PAYLOAD_BYTES, MESH_REMOTE_DESKTOP_PORT_FIRST,
+    MESH_REMOTE_DESKTOP_PORT_LAST,
 };
 
 /// Raises a UDP socket's kernel buffers for media bursts, best effort. Link's own

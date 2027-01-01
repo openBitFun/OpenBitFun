@@ -244,7 +244,7 @@ function oneLine(text: string): string {
 }
 
 export function openSideQuestion(target: SideQuestionTarget, question: string, onOpen?: () => void): void {
-  if (sideQuestionClosing() || sideQuestionCloseRequest()) return;
+  if (sideQuestionClosing() || sideQuestionCloseRequest() || (question && sideQuestionStopping())) return;
   const previous = sideQuestionTarget();
   if (previous && (previous.sessionId !== target.sessionId || previous.deviceId !== target.deviceId)) {
     requestSideQuestionClose(() => openSideQuestion(target, question, onOpen), "replace");
@@ -256,8 +256,8 @@ export function openSideQuestion(target: SideQuestionTarget, question: string, o
     sideQuestionOpen.set(true);
     focusedPane.set(1);
   });
-  onOpen?.();
-  if (question) void askSideQuestion(target, question);
+  if (question) void askSideQuestion(target, question, { images: [], references: [], onStart: onOpen });
+  else onOpen?.();
 }
 
 /** Starts a fresh ephemeral side-question thread while keeping the split pane open. */
@@ -294,15 +294,23 @@ function updateTurnEntry(requestId: string, updater: (entry: SideQuestion) => Si
   });
 }
 
+/** Parent commands and retries carry their own context, independent of the side draft. */
+export interface SideQuestionContext {
+  images: ImageAttachment[];
+  references: SessionReferenceCandidate[];
+  onStart?: () => void;
+}
+
 /** Asks `question` beside `sessionId`; follow-ups reuse the ephemeral child session. */
 export async function askSideQuestion(
   target: SideQuestionTarget,
   question: string,
+  explicit?: SideQuestionContext,
 ): Promise<void> {
   if (sideQuestionClosing() || sideQuestionCloseRequest()) return;
-  const outgoingImages = [...sideQuestionImageAttachments()];
-  const outgoingFiles = [...sideQuestionFileAttachments()];
-  const outgoingReferences = [...sideQuestionSessionReferences()];
+  const outgoingImages = explicit?.images ?? [...sideQuestionImageAttachments()];
+  const outgoingFiles = explicit ? [] : [...sideQuestionFileAttachments()];
+  const outgoingReferences = explicit?.references ?? [...sideQuestionSessionReferences()];
   const { message } = composerMessage(question, outgoingFiles, outgoingReferences);
   const { text, displayText, userMessageMetadata } = message;
   const referenceDraft = sessionReferenceDraft(userMessageMetadata?.composerPresentation);
@@ -371,8 +379,11 @@ export async function askSideQuestion(
     sideQuestionChildId.set(childSessionId);
     sideQuestion.set(entry);
     sideQuestionHistory.set(sameParent ? [...sideQuestionHistory(), entry] : [entry]);
-    sideQuestionDraft.set("");
-    clearSideQuestionAttachments();
+    explicit?.onStart?.();
+    if (!explicit) {
+      sideQuestionDraft.set("");
+      clearSideQuestionAttachments();
+    }
     sideQuestionUnsupported.set(false);
     sideQuestionStopError.set("");
   });
