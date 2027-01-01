@@ -839,21 +839,18 @@ impl WorkspaceSearchService {
                 .await
                 .get(&repo_root)
                 .map(|entry| entry.activity_epoch.load(Ordering::Relaxed));
-            let final_priority = self.auto_index_queue.complete(&repo_root).await;
-            if final_priority == Some(WorkspaceSearchAutoIndexPriority::Background) {
-                // Restored workspaces are indexed serially in the background. Keeping every
-                // completed repository open makes Flashgrep retain all of
-                // their watchers, segment readers, and helper processes indefinitely.
-                if let Some(expected_epoch) = release_epoch {
-                    let service = Arc::downgrade(&self);
-                    let delay = self.session_idle_grace;
-                    tokio::spawn(release_repo_after_delay(
-                        service,
-                        repo_root.clone(),
-                        expected_epoch,
-                        delay,
-                    ));
-                }
+            self.auto_index_queue.complete(&repo_root).await;
+            // Keep the session while requests are active, then close it after the same idle
+            // grace period used for ordinary workspace search.
+            if let Some(expected_epoch) = release_epoch {
+                let service = Arc::downgrade(&self);
+                let delay = self.session_idle_grace;
+                tokio::spawn(release_repo_after_delay(
+                    service,
+                    repo_root.clone(),
+                    expected_epoch,
+                    delay,
+                ));
             }
         }
 
@@ -990,7 +987,7 @@ impl WorkspaceSearchService {
     }
 
     async fn release_repo_if_idle(self: &Arc<Self>, repo_root: PathBuf, expected_epoch: u64) {
-        let _lifecycle = self.lifecycle.read().await;
+        let _lifecycle = self.lifecycle.write().await;
         let active_session = self
             .sessions
             .read()
@@ -1035,6 +1032,14 @@ impl WorkspaceSearchService {
                 );
             }
             self.open_guards.lock().await.remove(&repo_root);
+            if self.sessions.read().await.is_empty() {
+                if let Err(error) = self.client.stop(false).await {
+                    log::warn!(
+                        target: FLASHGREP_LOG_TARGET,
+                        "Failed to stop idle flashgrep backend: {error}"
+                    );
+                }
+            }
         }
     }
 }

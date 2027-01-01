@@ -27,60 +27,84 @@ impl WorkspaceSearchService {
         &self,
         repo_root: impl AsRef<Path>,
     ) -> OpenBitFunResult<owner::WorkspaceIndexStatus> {
-        self.inner
-            .open_repo(repo_root)
+        let repo_root = repo_root.as_ref().to_path_buf();
+        let result = self
+            .inner
+            .open_repo(&repo_root)
             .await
-            .map_err(map_workspace_search_error)
+            .map_err(map_workspace_search_error);
+        self.inner.schedule_repo_release(&repo_root);
+        result
     }
 
     pub async fn get_index_status(
         &self,
         repo_root: impl AsRef<Path>,
     ) -> OpenBitFunResult<owner::WorkspaceIndexStatus> {
-        self.inner
-            .get_index_status(repo_root)
+        let repo_root = repo_root.as_ref().to_path_buf();
+        let result = self
+            .inner
+            .get_index_status(&repo_root)
             .await
-            .map_err(map_workspace_search_error)
+            .map_err(map_workspace_search_error);
+        self.inner.schedule_repo_release(&repo_root);
+        result
     }
 
     pub async fn build_index(
         &self,
         repo_root: impl AsRef<Path>,
     ) -> OpenBitFunResult<owner::IndexTaskHandle> {
-        self.inner
-            .build_index(repo_root)
+        let repo_root = repo_root.as_ref().to_path_buf();
+        let result = self
+            .inner
+            .build_index(&repo_root)
             .await
-            .map_err(map_workspace_search_error)
+            .map_err(map_workspace_search_error);
+        self.inner.schedule_repo_release(&repo_root);
+        result
     }
 
     pub async fn rebuild_index(
         &self,
         repo_root: impl AsRef<Path>,
     ) -> OpenBitFunResult<owner::IndexTaskHandle> {
-        self.inner
-            .rebuild_index(repo_root)
+        let repo_root = repo_root.as_ref().to_path_buf();
+        let result = self
+            .inner
+            .rebuild_index(&repo_root)
             .await
-            .map_err(map_workspace_search_error)
+            .map_err(map_workspace_search_error);
+        self.inner.schedule_repo_release(&repo_root);
+        result
     }
 
     pub async fn search_content(
         &self,
         request: owner::ContentSearchRequest,
     ) -> OpenBitFunResult<owner::ContentSearchResult> {
-        self.inner
+        let repo_root = request.repo_root.clone();
+        let result = self
+            .inner
             .search_content(request)
             .await
-            .map_err(map_workspace_search_error)
+            .map_err(map_workspace_search_error);
+        self.inner.schedule_repo_release(repo_root);
+        result
     }
 
     pub async fn glob(
         &self,
         request: owner::GlobSearchRequest,
     ) -> OpenBitFunResult<owner::GlobSearchResult> {
-        self.inner
+        let repo_root = request.repo_root.clone();
+        let result = self
+            .inner
             .glob(request)
             .await
-            .map_err(map_workspace_search_error)
+            .map_err(map_workspace_search_error);
+        self.inner.schedule_repo_release(repo_root);
+        result
     }
 
     pub fn schedule_repo_release(self: &Arc<Self>, repo_root: impl AsRef<Path>) {
@@ -111,18 +135,24 @@ impl WorkspaceSearchService {
         workspaces: &WorkspaceService,
         include_storage: bool,
     ) -> Result<owner::WorkspaceIndexStatus, String> {
-        let mut status = self.inner.get_index_status(root).await?;
-        if include_storage {
-            let roots = workspaces
-                .list_workspace_infos()
-                .await
-                .into_iter()
-                .filter(|workspace| workspace.workspace_kind != WorkspaceKind::Remote)
-                .map(|workspace| workspace.root_path)
-                .collect();
-            status.storage = Some(self.inner.index_usage(root, roots).await?);
+        let root = root.to_path_buf();
+        let result = async {
+            let mut status = self.inner.get_index_status(&root).await?;
+            if include_storage {
+                let roots = workspaces
+                    .list_workspace_infos()
+                    .await
+                    .into_iter()
+                    .filter(|workspace| workspace.workspace_kind != WorkspaceKind::Remote)
+                    .map(|workspace| workspace.root_path)
+                    .collect();
+                status.storage = Some(self.inner.index_usage(&root, roots).await?);
+            }
+            Ok(status)
         }
-        Ok(status)
+        .await;
+        self.inner.schedule_repo_release(&root);
+        result
     }
 
     pub async fn remove_workspace_index(&self, repo_root: impl AsRef<Path>) -> Result<(), String> {
