@@ -276,10 +276,22 @@ export function resultTextOf(call: ToolCallView): string {
   return text.length > MAX_RESULT_CHARS ? `${text.slice(0, MAX_RESULT_CHARS)}\n…` : text;
 }
 
+/** The figure-contract violation message from a Write/Edit result, when the backend rejected the figure. */
+export function figureContractViolationOf(call: ToolCallView): string {
+  const record = resultRecord(call.result);
+  const contract = record?.["figure_contract"];
+  if (!contract || typeof contract !== "object" || Array.isArray(contract)) return "";
+  const fields = contract as Record<string, unknown>;
+  if (fields["satisfied"] !== false) return "";
+  return firstStringOf(fields, ["message"]);
+}
+
 /** Extracts any inline visualization figure references emitted by a tool result. */
 const SESSION_FIGURE_TOOLS = new Set(["write", "edit"]);
 
 export function visualizationFiguresOf(call: ToolCallView): Array<{ path: string; slug: string; title?: string }> {
+  // A rejected figure write must not advertise a figure that will never render.
+  if (figureContractViolationOf(call)) return [];
   const figures: Array<{ path: string; slug: string; title?: string }> = [];
   const seen = new Set<string>();
   const ownsSessionFigure = SESSION_FIGURE_TOOLS.has(normalizeToolName(call.name));
@@ -1816,6 +1828,9 @@ export function ToolCard(props: {
     const edit = recordedEdit(props.call);
     return edit ? edit.stats : props.call.diffStats;
   });
+  const figureViolation = computed(() =>
+    (kind() === "write" || kind() === "edit") ? figureContractViolationOf(detailedToolCall(props.call)) : "",
+  );
   const exitCode = computed(() => (kind() === "exec" ? exitCodeOf(props.call) : undefined));
   const rejected = computed(() => state() === "cancelled" && props.call.status?.toLowerCase() === "rejected");
   const muted = computed(() => state() === "cancelled" && !rejected());
@@ -1855,6 +1870,7 @@ export function ToolCard(props: {
     leadingKey={activelyRunning() ? "running" : waiting() ? "waiting" : rejected() ? "rejected" : `settled:${kind()}`}
     live={props.live}
     muted={muted()} confirmation={state() === "confirmation"} hint={hoverHint() || undefined}
+    alert={figureViolation() ? <InlineBanner tone="warning" message={figureViolation()} /> : undefined}
     onToggle={() => toggleCard(props.cardId)}
     onHeaderContextMenu={filePath() ? event => void openHeaderFile(event) : undefined}
     actions={<>

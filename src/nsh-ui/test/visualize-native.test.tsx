@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { canonicalVisualizePath, extractVisualizeDirectives } from "../src/ui/markdown";
+import { figureContractViolationOf, visualizationFiguresOf } from "../src/ui/toolCards";
 import { formatAxisTick, niceAxisScale } from "../src/visualize/chartScale";
 import { parseFigureMessage } from "../src/visualize/figureDocument";
 import {
@@ -299,4 +300,35 @@ test("OpenUI SVG recovers misplaced shapes and offers regeneration for an undraw
   expect(app.shows("label:genui-svg-unavailable")).toBe(true);
   await app.press("Regenerate native figure");
   await app.waitFor("Regeneration requested");
+});
+
+const writeCall = (result: unknown) => ({ name: "Write", detail: "", result });
+
+test("figureContractViolationOf reads the backend figure_contract verdict", () => {
+  expect(figureContractViolationOf(writeCall({
+    figure_contract: { satisfied: false, code: "wrong_namespace", message: "not a figure path" },
+  }))).toBe("not a figure path");
+  // A satisfied contract, a missing contract, and a non-object result all read as no violation.
+  expect(figureContractViolationOf(writeCall({ figure_contract: { satisfied: true } }))).toBe("");
+  expect(figureContractViolationOf(writeCall({ visualization_uri: "openbitfun://current-session/artifacts/visualizations/v2/a.html" }))).toBe("");
+  expect(figureContractViolationOf(writeCall("plain text"))).toBe("");
+  // A JSON-string result is parsed before reading the contract.
+  expect(figureContractViolationOf(writeCall(JSON.stringify({
+    figure_contract: { satisfied: false, message: "bad slug" },
+  })))).toBe("bad slug");
+});
+
+test("visualizationFiguresOf suppresses the figure chip for a rejected write", () => {
+  // A rejected write must not advertise a figure that never renders, even though
+  // its result carries a figure-looking uri. The v3 spelling escapes the session
+  // v2 projection skip below, so only the contract guard suppresses this chip.
+  const rejected = visualizationFiguresOf(writeCall({
+    uri: "openbitfun://current-session/artifacts/visualizations/v3/demo.html",
+    figure_contract: { satisfied: false, message: "wrong namespace" },
+  }));
+  expect(rejected).toEqual([]);
+  // The suppression is scoped to Write/Edit receipts; other tools still surface figures.
+  const v2 = "openbitfun://current-session/artifacts/visualizations/v2/demo.html";
+  const otherTool = visualizationFiguresOf({ name: "Bash", detail: "", result: { uri: v2 } });
+  expect(otherTool).toEqual([{ path: v2, slug: "demo" }]);
 });
