@@ -1867,3 +1867,364 @@ test("markdownMedia helpers compute sizes, sniff headers, resolve paths, and pre
   expect(transformed).toContain('"src":"./clip.mp4"');
   expect(transformed).toContain('<video src="./untouched.mp4"></video>');
 });
+
+// #4127: an image overwritten by an external program must reach an open preview.
+test("an externally overwritten image reloads in an open Markdown preview and the refresh control re-reads it", async () => {
+  const first = makePngHeaderBase64(100, 50);
+  const second = makePngHeaderBase64(400, 100);
+  const backend = documentsBackend({
+    fileContent: {
+      ...TEXT,
+      // A Mermaid block keeps the document in the read-only preview (with its refresh bar).
+      "/repo/README.md": "# Project\n\n![Logo](./logo.png)\n\n```mermaid\ngraph TD; A-->B\n```\n",
+      "/repo/logo.png": first,
+    },
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openFiles(app);
+  await app.press("README.md");
+  await app.waitFor("file-markdown-preview");
+  const logoReads = () => backend.calls.filter(call =>
+    call.action === "read_file_content" && call.payload.filePath === "/repo/logo.png" && call.payload.encoding === "base64");
+  await app.waitUntil(() => logoReads().length === 1);
+  // The natural size from the first bytes sizes the image; a reload must show the new one.
+  await app.waitFor("label:Logo >> nth=1");
+  const firstBox = app.layout("label:Logo >> nth=1")!;
+  expect(firstBox.width).toBe(100);
+
+  // An external program overwrites the image; the host watcher reports the change.
+  backend.externalWrite("/repo/logo.png", second);
+  await app.host.send("openbitfun.event", {
+    event: "file-system-changed",
+    payload: [{ path: "/repo/logo.png", kind: "modify", timestamp: 1 }],
+  });
+  await app.waitUntil(() => logoReads().length === 2);
+  await app.waitUntil(() => (app.layout("label:Logo >> nth=1")?.width ?? 0) === 400);
+
+  // A second overwrite with no watcher event stays stale until the manual refresh re-reads it.
+  const third = makePngHeaderBase64(200, 200);
+  backend.externalWrite("/repo/logo.png", third);
+  await app.wait(400);
+  expect(logoReads()).toHaveLength(2);
+  await app.press("file-preview-refresh-media");
+  await app.waitUntil(() => logoReads().length === 3);
+  await app.waitUntil(() => (app.layout("label:Logo >> nth=1")?.width ?? 0) === 200);
+
+  // The manual refresh clears the whole media cache: the README's other images re-read too.
+  const other = makePngHeaderBase64(64, 32);
+  backend.externalWrite("/repo/other.png", other);
+  await app.host.send("openbitfun.event", {
+    event: "file-system-changed",
+    payload: [{ path: "/repo/other.png", kind: "modify", timestamp: 2 }],
+  });
+  await app.wait(400);
+  expect(logoReads()).toHaveLength(3);
+  await app.press("file-preview-refresh-media");
+  await app.waitUntil(() => logoReads().length === 4);
+});
+
+test("a file change outside an open document's media leaves cached images and other documents alone", async () => {
+  const backend = documentsBackend({
+    fileContent: {
+      ...TEXT,
+      // Mermaid blocks keep both documents in the read-only preview.
+      "/repo/README.md": "# Project\n\n![Logo](./logo.png)\n\n```mermaid\ngraph TD; A-->B\n```\n",
+      "/repo/guide.md": "# Guide\n\n![Cover](./cover.png)\n\n```mermaid\ngraph TD; C-->D\n```\n",
+      "/repo/cover.png": IMAGE_PIXEL,
+    },
+    files: [...FILES, { name: "cover.png", path: "/repo/cover.png", isDirectory: false }],
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openFiles(app);
+  await app.press("README.md");
+  await app.waitFor("file-markdown-preview");
+  const readsOf = (path: string) => backend.calls.filter(call =>
+    call.action === "read_file_content" && call.payload.filePath === path && call.payload.encoding === "base64");
+  await app.waitUntil(() => readsOf("/repo/logo.png").length === 1);
+
+  // A change to a path no open document references, and a change to the document
+  // itself, must not re-read the cached image.
+  await app.host.send("openbitfun.event", {
+    event: "file-system-changed",
+    payload: [
+      { path: "/repo/notes.md", kind: "modify", timestamp: 1 },
+      { path: "/repo/README.md", kind: "modify", timestamp: 1 },
+    ],
+  });
+  await app.wait(400);
+  expect(readsOf("/repo/logo.png")).toHaveLength(1);
+
+  // Changing the image itself reloads it; the other document's image is untouched.
+  await app.press("guide.md");
+  await app.waitFor("file-markdown-preview");
+  await app.waitUntil(() => readsOf("/repo/cover.png").length === 1);
+  await app.host.send("openbitfun.event", {
+    event: "file-system-changed",
+    payload: [{ path: "/repo/logo.png", kind: "modify", timestamp: 2 }],
+  });
+  await app.wait(400);
+  expect(readsOf("/repo/cover.png")).toHaveLength(1);
+  expect(readsOf("/repo/logo.png")).toHaveLength(1);
+});
+
+// #4127: the visual editor's document images read the file themselves (no shared
+// cache), so they follow the same reload generation rather than a cache drop.
+test("an externally overwritten image reloads in the visual editor through the shared media reload", async () => {
+  const first = makePngHeaderBase64(100, 50);
+  const second = makePngHeaderBase64(400, 100);
+  const backend = documentsBackend({
+    fileContent: {
+      ...TEXT,
+      // No rich block: the document opens directly in the visual editor (file-editor).
+      "/repo/README.md": "# Project\n\n![Logo](./logo.png)\n",
+      "/repo/logo.png": first,
+    },
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openFiles(app);
+  await app.press("README.md");
+  await app.waitFor("file-editor");
+  const logoReads = () => backend.calls.filter(call =>
+    call.action === "read_file_content" && call.payload.filePath === "/repo/logo.png" && call.payload.encoding === "base64");
+  await app.waitUntil(() => logoReads().length === 1);
+  // The read is what this sub-fix drives, not the painted pixels.
+  await app.wait(200);
+
+  // An external program overwrites the image; the host watcher reports the change.
+  // The visual editor's image has no shared cache to drop, so only the shared
+  // reload generation makes it re-read the same path.
+  backend.externalWrite("/repo/logo.png", second);
+  await app.host.send("openbitfun.event", {
+    event: "file-system-changed",
+    payload: [{ path: "/repo/logo.png", kind: "modify", timestamp: 1 }],
+  });
+  await app.waitUntil(() => logoReads().length === 2);
+  // The node view survives the reload: still the same document, still clean.
+  expect(app.shows("file-editor")).toBe(true);
+  expect(app.shows("Unsaved changes")).toBe(false);
+});
+
+// #4127: the breadcrumb reaches past the workspace root (a folder that is not
+// a workspace), and the toolbar the user actually sees carries the refresh.
+test("a breadcrumb-opened document outside the workspace root live-reloads its image and the document toolbar refreshes it", async () => {
+  const first = makePngHeaderBase64(100, 50);
+  const second = makePngHeaderBase64(400, 100);
+  const strayDoc = "/home/sam/Desktop/notes/notes.md";
+  const strayImage = "/home/sam/Desktop/notes/photo.png";
+  const backend = documentsBackend({
+    fileContent: {
+      ...TEXT,
+      [strayDoc]: "# Notes\n\n![Photo](./photo.png)\n",
+      [strayImage]: first,
+    },
+    files: [
+      ...FILES,
+      { name: "home", path: "/home", isDirectory: true, children: [
+        { name: "sam", path: "/home/sam", isDirectory: true, children: [
+          { name: "Desktop", path: "/home/sam/Desktop", isDirectory: true, children: [
+            { name: "notes", path: "/home/sam/Desktop/notes", isDirectory: true, children: [
+              { name: "notes.md", path: strayDoc, isDirectory: false },
+              { name: "photo.png", path: strayImage, isDirectory: false },
+            ] },
+          ] },
+        ] },
+      ] },
+    ],
+  });
+  const watches: Array<Record<string, unknown>> = [];
+  const base = backend.handlers["openbitfun.invoke"];
+  backend.handlers["openbitfun.invoke"] = data => {
+    const args = (data ?? {}) as { action?: string; request?: Record<string, unknown> };
+    if (args.action === "start_file_watch") watches.push(args.request ?? {});
+    return base(data);
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openFiles(app);
+  // The user's path: breadcrumbs out past the workspace root to a folder that
+  // is not a workspace, and the Markdown document open there.
+  await app.press("guide.md");
+  await app.waitFor("file-editor");
+  await app.press("id:file-crumb-/repo");
+  await app.waitFor("role:option[home]");
+  await app.press("role:option[home]");
+  await app.waitFor("role:option[sam]");
+  await app.press("role:option[sam]");
+  await app.waitFor("role:option[Desktop]");
+  await app.press("role:option[Desktop]");
+  await app.waitFor("role:option[notes]");
+  await app.press("role:option[notes]");
+  await app.waitFor("role:option[notes.md]");
+  await app.press("role:option[notes.md]");
+  await app.waitFor("file-tab-notes.md");
+  const imageReads = () => backend.calls.filter(call =>
+    call.action === "read_file_content" && call.payload.filePath === strayImage && call.payload.encoding === "base64");
+  await app.waitUntil(() => imageReads().length === 1);
+  // The stray directory is registered with the host watcher (non-recursive:
+  // browsing past the root never watches a user directory tree).
+  await app.waitUntil(() => watches.some(watch => watch.path === "/home/sam/Desktop/notes" && watch.recursive === false));
+
+  // An external program overwrites the image; the host watcher reports the
+  // change on the stray directory and the open preview re-reads it.
+  backend.externalWrite(strayImage, second);
+  await app.host.send("openbitfun.event", {
+    event: "file-system-changed",
+    payload: [{ path: strayImage, kind: "modify", timestamp: 1 }],
+  });
+  await app.waitUntil(() => imageReads().length === 2);
+
+  // The second overwrite gets no watcher event: the refresh button on the
+  // document toolbar (the 预览/源码 row) re-reads it through the cache clear.
+  const third = makePngHeaderBase64(200, 200);
+  backend.externalWrite(strayImage, third);
+  await app.wait(400);
+  expect(imageReads()).toHaveLength(2);
+  await app.press("file-doc-refresh-media");
+  await app.waitUntil(() => imageReads().length === 3);
+});
+
+// #4368 review: the media cache of a background tab must not go stale. The
+// earlier cross-document test only asserted the absence of an immediate
+// re-read; this one overwrites the background document's image and switches
+// back to prove the tab shows the new bytes.
+test("a background tab's overwritten image re-reads and re-renders when its tab becomes active again", async () => {
+  const first = makePngHeaderBase64(100, 50);
+  const second = makePngHeaderBase64(400, 100);
+  const backend = documentsBackend({
+    fileContent: {
+      ...TEXT,
+      // Mermaid blocks keep both documents in the read-only preview.
+      "/repo/README.md": "# Project\n\n![Logo](./logo.png)\n\n```mermaid\ngraph TD; A-->B\n```\n",
+      "/repo/guide.md": "# Guide\n\n![Cover](./cover.png)\n\n```mermaid\ngraph TD; C-->D\n```\n",
+      "/repo/cover.png": first,
+    },
+    files: [...FILES, { name: "cover.png", path: "/repo/cover.png", isDirectory: false }],
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openFiles(app);
+  // Open the cover document first so its image caches, then switch to the
+  // README — the cover's tab becomes a background tab holding a cached image.
+  await app.press("guide.md");
+  await app.waitFor("file-markdown-preview");
+  const coverReads = () => backend.calls.filter(call =>
+    call.action === "read_file_content" && call.payload.filePath === "/repo/cover.png" && call.payload.encoding === "base64");
+  await app.waitUntil(() => coverReads().length === 1);
+  await app.waitFor("label:Cover >> nth=1");
+  expect(app.layout("label:Cover >> nth=1")!.width).toBe(100);
+
+  await app.press("README.md");
+  await app.waitFor("file-markdown-preview");
+  await app.waitUntil(() =>
+    backend.calls.some(call => call.action === "read_file_content" && call.payload.filePath === "/repo/logo.png" && call.payload.encoding === "base64"));
+
+  // An external program overwrites the background document's image; the host
+  // watcher reports the change while the README tab is the active one.
+  backend.externalWrite("/repo/cover.png", second);
+  await app.host.send("openbitfun.event", {
+    event: "file-system-changed",
+    payload: [{ path: "/repo/cover.png", kind: "modify", timestamp: 1 }],
+  });
+  await app.wait(400);
+  // The background tab's cache entry was dropped by the invalidation. Switching
+  // back and pressing the refresh re-reads the image with the new bytes.
+  await app.press("guide.md");
+  await app.waitFor("file-markdown-preview");
+  await app.press("file-preview-refresh-media");
+  await app.waitUntil(() => coverReads().length === 2);
+  await app.waitUntil(() => (app.layout("label:Cover >> nth=1")?.width ?? 0) === 400);
+});
+
+// #4368 review: a media path an open document already cached as an error must
+// recover when the file is created on disk — `create` events carry no disk
+// text to sync, so only the media index can drive the recovery.
+test("an image recreated on disk recovers from the error cache on a create event", async () => {
+  // photo.png is deliberately absent from the fixture: the first read fails and
+  // caches an error entry. After `externalWrite` puts it on disk, the create
+  // event must drop the error entry and re-read the new bytes.
+  const backend = documentsBackend({
+    fileContent: {
+      ...TEXT,
+      // Mermaid block keeps the document in the read-only preview.
+      "/repo/README.md": "# Project\n\n![Photo](./photo.png)\n\n```mermaid\ngraph TD; A-->B\n```\n",
+    },
+  });
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openFiles(app);
+  await app.press("README.md");
+  await app.waitFor("file-markdown-preview");
+  const photoReads = () => backend.calls.filter(call =>
+    call.action === "read_file_content" && call.payload.filePath === "/repo/photo.png" && call.payload.encoding === "base64");
+  // The first read fails: the image does not exist yet, so the preview caches
+  // an error entry and shows its fallback caption. (A missing file fails at the
+  // metadata stat, before any base64 content read is issued.)
+  await app.waitFor("Image not found: Photo");
+  await app.wait(400);
+  expect(app.shows("Image not found: Photo")).toBe(true);
+
+  // An external program recreates the file; the host watcher reports a create.
+  // The create event must drop the error entry so the preview re-reads and the
+  // image renders at its new natural size.
+  const second = makePngHeaderBase64(400, 100);
+  backend.externalWrite("/repo/photo.png", second);
+  await app.host.send("openbitfun.event", {
+    event: "file-system-changed",
+    payload: [{ path: "/repo/photo.png", kind: "create", timestamp: 1 }],
+  });
+  await app.waitUntil(() => photoReads().length >= 1);
+  await app.waitUntil(() => (app.layout("label:Photo >> nth=1")?.width ?? 0) === 400);
+});
+
+// #4368 review: an invalidation that lands while a media read is still in
+// flight must not settle stale bytes over the newer ones. The first read is
+// held open, the modify event invalidates the key mid-read, and the wake's
+// re-read answers with the new bytes; the retired read's result is discarded.
+test("an in-flight media read retired by an invalidation does not settle over the newer bytes", async () => {
+  const first = makePngHeaderBase64(100, 50);
+  const second = makePngHeaderBase64(400, 100);
+  const backend = documentsBackend({
+    fileContent: {
+      ...TEXT,
+      // Mermaid block keeps the document in the read-only preview.
+      "/repo/README.md": "# Project\n\n![Logo](./logo.png)\n\n```mermaid\ngraph TD; A-->B\n```\n",
+      "/repo/logo.png": first,
+    },
+  });
+  // Delay the first base64 read of the image so the modify event lands while
+  // it is still in flight. The delay is short enough that the test's waits
+  // cover it, but long enough that the invalidation retires the read.
+  const invoke = backend.handlers["openbitfun.invoke"];
+  let delayed = false;
+  backend.handlers["openbitfun.invoke"] = async (data: unknown) => {
+    const args = (data ?? {}) as { action?: string; request?: Record<string, unknown> };
+    if (
+      !delayed && args.action === "read_file_content" &&
+      args.request?.filePath === "/repo/logo.png" && args.request?.encoding === "base64"
+    ) {
+      delayed = true;
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    return invoke(data);
+  };
+  const app = await open("../App.tsx", { ...DESKTOP, host: { handlers: backend.handlers } });
+  await openFiles(app);
+  await app.press("README.md");
+  await app.waitFor("file-markdown-preview");
+  const logoReads = () => backend.calls.filter(call =>
+    call.action === "read_file_content" && call.payload.filePath === "/repo/logo.png" && call.payload.encoding === "base64");
+  // The first read has been issued (the call is recorded) but is still in flight
+  // (the 300ms delay has not elapsed yet).
+  await app.waitUntil(() => logoReads().length === 1);
+
+  // An external program overwrites the image; the host watcher reports the
+  // change while the first read is still pending.
+  backend.externalWrite("/repo/logo.png", second);
+  await app.host.send("openbitfun.event", {
+    event: "file-system-changed",
+    payload: [{ path: "/repo/logo.png", kind: "modify", timestamp: 1 }],
+  });
+  // The debounced flush (150ms) retires the in-flight read; the wake starts
+  // the second read. Wait for both the flush and the delayed first read to
+  // settle, then check the final state.
+  await app.wait(800);
+  // The retired read's result was discarded; the second read's bytes won.
+  await app.waitUntil(() => (app.layout("label:Logo >> nth=1")?.width ?? 0) === 400);
+});

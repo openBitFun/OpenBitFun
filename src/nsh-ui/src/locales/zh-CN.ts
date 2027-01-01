@@ -5196,6 +5196,7 @@ export const zhCNMessages: Record<MessageKey, string> = {
   "doc.videoUnavailable": "无法预览视频：{{name}}",
   "doc.audioUnavailable": "无法预览音频：{{name}}",
   "doc.mediaTooLarge": "{{name}}（{{size}}）过大，无法内嵌预览。",
+  "doc.refreshMedia": "刷新图片",
   "doc.latexSplit": "分栏",
   "doc.latexBuild": "编译",
   "doc.latexBuilding": "编译中…",

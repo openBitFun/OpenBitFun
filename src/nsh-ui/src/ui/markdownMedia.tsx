@@ -475,10 +475,47 @@ const mediaCacheLru = new BoundedLruCache<string, WorkspaceMediaEntry>({
   maxBytes: MAX_MEDIA_CACHE_BYTES,
   sizeOf: entry => (entry.status === "ready" ? entry.dataUrl.length : 128),
 });
-const mediaPending = new Set<string>();
+const mediaPending = new Map<string, number>();
+/**
+ * The generation of the read each cache key last started. It outlives the
+ * pending entry: an invalidation deletes the pending entry (so the wake's
+ * re-read is not blocked by the early return) while the generation keeps
+ * climbing, so a retired read's cleanup can never delete the newer read's
+ * pending entry — the generations differ.
+ */
+const mediaReadGenerations = new Map<string, number>();
+/** Keys whose in-flight read an invalidation retired: the read discards its result (#4368 review). */
+const retiredMediaReads = new Set<string>();
 const remoteImageSizeCache = new BoundedLruCache<string, MediaDimensions>({
   maxEntries: MAX_REMOTE_IMAGE_SIZE_ENTRIES,
 });
+/** Bumped when workspace media is invalidated so mounted views re-ensure their entries. */
+const mediaReloadVersion = signal(0);
+
+/** The reload generation for views that read workspace files themselves (the visual editor's images). */
+export const markdownMediaReloadVersion = mediaReloadVersion;
+
+/**
+ * Mounted views that re-ensure their media after an invalidation. A path
+ * invalidation wakes only the views whose candidates include that path (the
+ * invalidation decides who re-reads); a full refresh wakes every view. The
+ * visual editor's images read the file themselves and pass `null` — they
+ * cannot name every path a change could touch, so they stay on the full wake.
+ */
+const mountedMediaLoads = new Map<() => void, readonly string[] | null>();
+
+/** The registry a view outside the cache (the visual editor's images) wakes through. */
+export function addMountedMediaLoad(fn: () => void, paths: readonly string[] | null = null): void {
+  mountedMediaLoads.set(fn, paths);
+}
+export function removeMountedMediaLoad(fn: () => void): void { mountedMediaLoads.delete(fn); }
+
+/** True when an invalidation of `path` wakes a view registered with candidates `paths`. */
+function wakesFor(path: string | undefined, paths: readonly string[] | null): boolean {
+  if (paths === null) return true;
+  if (!path) return paths.length > 0;
+  return paths.some(candidate => candidate === path || candidate.includes(path));
+}
 
 function setMediaCacheEntry(key: string, entry: WorkspaceMediaEntry): void {
   const evicted = mediaCacheLru.set(key, entry);
@@ -495,26 +532,81 @@ function mediaCacheKey({ workspaceId, deviceId }: WorkspaceKey, candidatePaths: 
   return `${deviceId}|${workspaceId}|${candidatePaths.join("\0")}`;
 }
 
-/** Clears cached workspace media (e.g. after a file reloads or changes on disk). */
+/**
+ * Drops cached workspace media after a file reloaded or changed on disk, and
+ * wakes the mounted views showing it so they re-read the current bytes.
+ *
+ * Waking works through the cache's own signals: the drop replaces the entries
+ * the views read, and `mediaReloadVersion` re-runs each mounted view's ensure
+ * pass, because `ensureWorkspaceMediaLoaded` reads the cache untracked and
+ * would not notice the drop on its own. A re-read that fails settles as an
+ * `error` entry — a cache hit — so the wake fires once per real invalidation
+ * and cannot form an invalidate-reread-fail loop.
+ *
+ * An in-flight read of an invalidated key is retired, not answered (#4368
+ * review): the invalidation deletes the pending entry and marks the key
+ * retired, so the read in flight discards its result instead of writing stale
+ * bytes back over the newer ones. The next read of the key starts a new
+ * generation (`mediaReadGenerations`), and the retired read's cleanup can
+ * never delete the newer read's pending entry — the generations differ.
+ *
+ * The wake is fine-grained (#4368 review): a path invalidation wakes only the
+ * views whose candidates include that path and the views that read the file
+ * themselves (the visual editor's images, #4127, which register with `null` —
+ * they cannot name every path a change could touch). A full refresh wakes
+ * every view. A wake of a view whose entry was not dropped re-runs its ensure
+ * pass harmlessly (the cache still answers), and a change no view shows costs
+ * nothing beyond nothing.
+ */
 export function invalidateMarkdownMediaCache(path?: string): void {
-  if (!path) {
-    mediaCacheLru.clear();
-    mediaCache.set({});
-    return;
-  }
-  mediaCache.update(current => {
-    let changed = false;
+  const current = untracked(() => mediaCache());
+  if (path) {
     const next: Record<string, WorkspaceMediaEntry> = {};
+    let dropped = false;
     for (const [key, entry] of Object.entries(current)) {
       if (entry.resolvedPath === path || key.includes(path)) {
         mediaCacheLru.delete(key);
-        changed = true;
+        dropped = true;
         continue;
       }
       next[key] = entry;
     }
-    return changed ? next : current;
-  });
+    if (dropped) mediaCache.set(next);
+  } else if (Object.keys(current).length > 0) {
+    mediaCacheLru.clear();
+    mediaCache.set({});
+  }
+  // A read still in flight for a dropped key must not settle over the new bytes:
+  // retire every pending read whose key was invalidated (or, on a full refresh,
+  // every pending read). The pending entry goes so the wake's re-read starts
+  // fresh; the retired mark stops the read in flight from answering.
+  if (path) {
+    for (const key of [...mediaPending.keys()]) {
+      if (key.includes(path)) {
+        mediaPending.delete(key);
+        retiredMediaReads.add(key);
+      }
+    }
+  } else {
+    for (const key of [...mediaPending.keys()]) {
+      mediaPending.delete(key);
+      retiredMediaReads.add(key);
+    }
+  }
+  mediaReloadVersion.update(value => value + 1);
+  for (const [rerun, paths] of [...mountedMediaLoads]) {
+    if (wakesFor(path, paths)) rerun();
+  }
+}
+
+/**
+ * The manual refresh of a Markdown preview surface: every cached entry goes (a
+ * document can reference more paths than the surface knows about), and mounted
+ * views re-read their own images. A view whose file is gone degrades to its
+ * fallback chip through the ordinary error entry.
+ */
+export function refreshMarkdownMedia(): void {
+  invalidateMarkdownMediaCache();
 }
 
 async function readWorkspaceMediaCandidate(
@@ -548,19 +640,29 @@ function ensureWorkspaceMediaLoaded(
   const key = mediaCacheKey(owner, paths);
   if (!owner.workspaceId || paths.length === 0) return key;
   if (mediaPending.has(key) || key in untracked(() => mediaCache())) return key;
-  mediaPending.add(key);
+  // The generation this read belongs to: an invalidation deletes the pending
+  // entry (and marks the key retired), so the read in flight discards its
+  // result instead of settling stale bytes over the newer ones (#4368 review).
+  // The retired mark clears here — the next read of the key is the one the
+  // invalidation's wake started, and it owns the key again.
+  const generation = (mediaReadGenerations.get(key) ?? 0) + 1;
+  mediaReadGenerations.set(key, generation);
+  retiredMediaReads.delete(key);
+  mediaPending.set(key, generation);
   void (async () => {
     try {
       for (const candidate of paths) {
         const result = await readWorkspaceMediaCandidate(owner, candidate, kind);
         if (result) {
-          setMediaCacheEntry(key, result);
+          if (mediaPending.get(key) === generation) setMediaCacheEntry(key, result);
           return;
         }
       }
-      setMediaCacheEntry(key, { status: "error", resolvedPath: paths[0] ?? "" });
+      if (mediaPending.get(key) === generation) {
+        setMediaCacheEntry(key, { status: "error", resolvedPath: paths[0] ?? "" });
+      }
     } finally {
-      mediaPending.delete(key);
+      if (mediaPending.get(key) === generation) mediaPending.delete(key);
     }
   })();
   return key;
@@ -662,12 +764,26 @@ export function MarkdownImageView(props: MarkdownImageViewProps) {
     return t.kind === "workspace" && owner ? mediaCacheKey(owner, t.paths) : "";
   };
 
-  effect(() => {
+  // `ensureWorkspaceMediaLoaded` reads the cache untracked, so an invalidation
+  // would not re-run it on its own: `mediaReloadVersion` gives this effect a
+  // tracked read to rerun on, and the registry lets the invalidation rerun it
+  // directly for views whose entry it just dropped. The view registers with
+  // its candidate paths so a path invalidation wakes only views that show it.
+  const ensurePass = () => {
+    mediaReloadVersion();
     const t = target();
     const owner = mediaOwner(props);
     if (t.kind === "workspace" && owner) {
       untracked(() => ensureWorkspaceMediaLoaded(owner, t.paths, "image"));
     }
+  };
+  effect(() => {
+    const t = target();
+    addMountedMediaLoad(ensurePass, t.kind === "workspace" ? t.paths : null);
+    ensurePass();
+    return () => {
+      removeMountedMediaLoad(ensurePass);
+    };
   });
 
   const cacheEntry = () => {
@@ -828,7 +944,13 @@ function hasHtmlBooleanAttr(tag: string, name: string): boolean {
   return new RegExp(`\\b${name}(?:\\s*=|\\s|>|/>|$)`, "i").test(tag);
 }
 
-function parseMediaElementBlock(html: string): EmbeddedMediaPayload | null {
+/**
+ * The media element of one HTML block, exactly as the renderer parses it: the
+ * opening `<video>`/`<audio>` tag's `src`, or a `<source>` child's `src`
+ * (#4368 review — the media index must match what the renderer supports,
+ * including unquoted attributes).
+ */
+export function parseMediaElementBlock(html: string): EmbeddedMediaPayload | null {
   const openMatch = /<(video|audio)\b([^>]*)>/i.exec(html);
   if (!openMatch) return null;
   const kind = openMatch[1]!.toLowerCase() as "video" | "audio";
@@ -977,7 +1099,10 @@ export function MarkdownMediaEmbed(props: MarkdownMediaEmbedProps) {
     return t.kind === "workspace" && owner ? mediaCacheKey(owner, t.paths) : "";
   };
 
-  effect(() => {
+  // Same wake as `MarkdownImageView`: the reload generation is a tracked read
+  // this effect reruns on, and the registry reruns it when its entry is dropped.
+  const ensurePass = () => {
+    mediaReloadVersion();
     const p = payload();
     const t = target();
     const owner = mediaOwner(props);
@@ -986,6 +1111,14 @@ export function MarkdownMediaEmbed(props: MarkdownMediaEmbedProps) {
     if (p && t.kind === "workspace" && owner) {
       untracked(() => ensureWorkspaceMediaLoaded(owner, t.paths, p.kind));
     }
+  };
+  effect(() => {
+    const t = target();
+    addMountedMediaLoad(ensurePass, t.kind === "workspace" ? t.paths : null);
+    ensurePass();
+    return () => {
+      removeMountedMediaLoad(ensurePass);
+    };
   });
 
   const cacheEntry = () => {

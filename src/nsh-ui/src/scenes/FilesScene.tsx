@@ -215,6 +215,7 @@ import {
   createEditorStyles,
   inferCodeLanguage,
 } from "../ui/markdown";
+import { refreshMarkdownMedia } from "../ui/markdownMedia";
 import {
   askAiInDocument,
   copyDocumentMarkdown,
@@ -3119,6 +3120,8 @@ function ReadOnlyPreviewBar(props: { file: OpenFile; compact?: boolean }) {
       >
         {reason()}
       </Text>
+      <IconButton icon="refresh" size="xs" tooltip={tr("doc.refreshMedia")} accessibilityLabel="file-preview-refresh-media"
+        onPress={() => refreshMarkdownMedia()} />
       <If when={openPlan()?.kind === "plan"} else={
       <If
         when={splitAvailable()}
@@ -3801,6 +3804,11 @@ function DocumentModeTabs(props: { narrow?: boolean }) {
               <IconButton icon="copy" size="sm" tooltip={tr("doc.copyMarkdown")}
                 accessibilityLabel="file-copy-markdown"
                 onPress={() => void copyDocumentMarkdown(editingContent() ?? file().content)} />
+              {/* The user-facing toolbar of every Markdown mode: the refresh
+                  lives here as well as on the read-only bar (#4127). */}
+              <IconButton icon="refresh" size="sm" tooltip={tr("doc.refreshMedia")}
+                accessibilityLabel="file-doc-refresh-media"
+                onPress={() => refreshMarkdownMedia()} />
             </View>
           </If>
           <If when={(file().kind === "text" || file().kind === "binary") && isTableFile(file().path)}>
@@ -4296,10 +4304,12 @@ export function FilesScene(props: { compact?: boolean } = {}) {
   });
 
   // Live updates: the host watcher for this root, and the Git decorations the
-  // host pushes while this scene is on screen.
+  // host pushes while this scene is on screen. The open tab set is a tracked
+  // read: closing a tab releases its stray directory watch (#4368 review).
   effect(() => {
     deviceContext();
     if (!activeWorkspace()) return;
+    openFilePaths();
     untracked(() => ensureWorkspaceWatch());
   });
   cleanup(holdFilesStatusWatch());

@@ -5,7 +5,7 @@ import { extensionOf } from "../format";
 import { tr } from "../i18n";
 import { basenameOfPath } from "../shared/workspaceUtils";
 import { palette, radii, textStyle } from "../theme";
-import { resolveMarkdownMediaTarget } from "./markdownMedia";
+import { addMountedMediaLoad, markdownMediaReloadVersion, removeMountedMediaLoad, resolveMarkdownMediaTarget } from "./markdownMedia";
 
 export interface MarkdownImageWorkspace {
   deviceId: string;
@@ -18,8 +18,10 @@ const pendingImages = new Map<string, Promise<string | null>>();
 
 interface RenderedImage { source: string; width: number; height: number }
 
-function readWorkspaceImage(workspace: MarkdownImageWorkspace, path: string): Promise<string | null> {
-  const key = JSON.stringify([workspace.deviceId, workspace.workspaceId, workspace.workspacePath, path]);
+function readWorkspaceImage(workspace: MarkdownImageWorkspace, path: string, reload: number): Promise<string | null> {
+  // The reload generation is part of the key: a re-read after a disk change
+  // must not be answered by a read still in flight from before it.
+  const key = JSON.stringify([workspace.deviceId, workspace.workspaceId, workspace.workspacePath, path, reload]);
   const pending = pendingImages.get(key);
   if (pending) return pending;
   const ext = extensionOf(path);
@@ -51,9 +53,22 @@ export function MarkdownDocumentImage(props: {
     return props.image.alt || props.image.title || name || tr("doc.image");
   };
 
+  // This view reads the file itself (no shared cache), so a disk change wakes
+  // it through the shared reload generation instead of a cache drop (#4127).
+  // A change to a path no cached entry holds drops nothing, so the cache's own
+  // signals cannot wake this view: it registers on the same mounted-view
+  // registry every cached view wakes through, and `reloadWake` turns that wake
+  // into a rerun of this effect (the registry passes only rerun cached views'
+  // ensure passes; this view's load needs its own signal to re-track).
+  const reloadWake = signal(0);
   effect(() => {
     const source = reference();
     const workspace = props.workspace;
+    reloadWake();
+    const reload = markdownMediaReloadVersion();
+    const rerun = () => reloadWake.update(value => value + 1);
+    addMountedMediaLoad(rerun);
+    cleanup(() => removeMountedMediaLoad(rerun));
     rendered.set(undefined);
     let mounted = true;
     cleanup(() => { mounted = false; });
@@ -67,7 +82,7 @@ export function MarkdownDocumentImage(props: {
       });
       if (target.kind !== "workspace") return null;
       for (const path of target.paths) {
-        const url = await readWorkspaceImage(workspace, path).catch(() => null);
+        const url = await readWorkspaceImage(workspace, path, reload).catch(() => null);
         if (url) return url;
       }
       return null;

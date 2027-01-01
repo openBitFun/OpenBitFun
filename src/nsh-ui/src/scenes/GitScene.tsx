@@ -1,6 +1,6 @@
 import { ToolPaneHeader } from "../ui/toolPane";
 import { Canvas, cleanup, Clipboard, computed, effect, List, Scroll, signal, Text, untracked, View, type JSX, type ViewRef } from "nsh";
-import { ensureWorkspaceWatch, openFileAt } from "../fileStore";
+import { ensureWorkspaceWatch, openFileAt, openFilePaths } from "../fileStore";
 import { isRemoteWorkspace as isRemoteWorkspaceRecord, joinWorkspacePath } from "../shared/workspaceUtils";
 import { DiffView, type DiffStats } from "nsh/base";
 import { DesignSystemProvider } from "../../../../design-system/packages/nsh-ui/src/appearance";
@@ -2539,10 +2539,12 @@ export function GitScene(props: GitSceneProps = {}) {
   });
   // Live status while the scene is on screen: the host publishes every status
   // change (`git://status-changed`); the explorer watch it registers feeds the
-  // working-tree side. Nothing here polls.
+  // working-tree side. Nothing here polls. The open tab set is a tracked read
+  // so the stray-directory watch follows tab changes (#4368 review).
   effect(() => {
     deviceContext();
     if (!activeWorkspace()) return;
+    openFilePaths();
     untracked(() => ensureWorkspaceWatch());
   });
   cleanup(holdGitStatusWatch());
