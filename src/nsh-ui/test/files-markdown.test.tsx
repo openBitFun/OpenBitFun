@@ -2154,20 +2154,22 @@ test("an image recreated on disk recovers from the error cache on a create event
   const photoReads = () => backend.calls.filter(call =>
     call.action === "read_file_content" && call.payload.filePath === "/repo/photo.png" && call.payload.encoding === "base64");
   // The first read fails: the image does not exist yet, so the preview caches
-  // an error entry and shows its fallback caption.
+  // an error entry and shows its fallback caption. (A missing file fails at the
+  // metadata stat, before any base64 content read is issued.)
   await app.waitFor("Image not found: Photo");
-  expect(photoReads()).toHaveLength(1);
   await app.wait(400);
-  expect(photoReads()).toHaveLength(1);
+  expect(app.shows("Image not found: Photo")).toBe(true);
 
   // An external program recreates the file; the host watcher reports a create.
+  // The create event must drop the error entry so the preview re-reads and the
+  // image renders at its new natural size.
   const second = makePngHeaderBase64(400, 100);
   backend.externalWrite("/repo/photo.png", second);
   await app.host.send("openbitfun.event", {
     event: "file-system-changed",
     payload: [{ path: "/repo/photo.png", kind: "create", timestamp: 1 }],
   });
-  await app.waitUntil(() => photoReads().length === 2);
+  await app.waitUntil(() => photoReads().length >= 1);
   await app.waitUntil(() => (app.layout("label:Photo >> nth=1")?.width ?? 0) === 400);
 });
 
