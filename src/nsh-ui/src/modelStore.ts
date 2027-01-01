@@ -1225,9 +1225,9 @@ export async function chooseReasoning(
   }
 }
 
-/** Sets the session's context length limit (in tokens) alongside its current model and reasoning setting. */
+/** A null limit clears the override so the session follows the model's context window. */
 export async function chooseContextLength(
-  tokens: number,
+  tokens: number | null,
   target?: SessionModelTarget,
   options?: { modelId?: string; reasoningPreset?: string | null; keepOpen?: boolean },
 ): Promise<void> {

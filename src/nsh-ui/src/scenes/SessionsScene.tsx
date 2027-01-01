@@ -309,7 +309,6 @@ import {
 } from "../queueStore";
 import {
   CONTEXT_LENGTH_PRESETS,
-  DEFAULT_SESSION_CONTEXT_TOKENS,
   activeModelId,
   activeModelLabel,
   catalogModelText,
@@ -6311,16 +6310,16 @@ function submitSideQuestionPrompt(text: string, explicit?: SideQuestionContext):
   const hasReasoningOverride = sideQuestionReasoningOverride() !== undefined;
   const explicitModel = sideQuestionModelOverride();
   const contextOverride = sideQuestionContextLengthOverride(btwEffectiveModelId());
-  const modelId = explicitModel ?? (hasReasoningOverride || contextOverride !== null ? btwEffectiveModelId() : null);
+  const modelId = explicitModel ?? (hasReasoningOverride || contextOverride !== undefined ? btwEffectiveModelId() : null);
   void askSideQuestion(
     {
       ...parent,
       modelId,
       hasExplicitReasoning: hasReasoningOverride,
       reasoningPreset: sideQuestionReasoningOverride() ?? null,
-      contextWindowOverride: contextOverride ?? (explicitModel
+      contextWindowOverride: contextOverride === undefined && explicitModel
         ? contextOverrideForModelPick(parent.sessionId, parent.deviceId, explicitModel)
-        : undefined),
+        : contextOverride,
     },
     text,
     explicit,
@@ -9404,16 +9403,14 @@ function btwEffectiveReasoningLabel(): string {
 }
 
 function btwEffectiveContextLength(modelId = btwEffectiveModelId()): number {
-  const parent = btwParentSession();
-  return sideQuestionContextLengthOverride(modelId)
-    ?? contextLengthForSession(parent.sessionId, parent.deviceId, modelId);
+  return btwExplicitContextLength(modelId) ?? contextLengthForSession(null, btwParentSession().deviceId, modelId);
 }
 
-function btwExplicitContextLength(): number | null {
-  const modelId = btwEffectiveModelId();
+function btwExplicitContextLength(modelId = btwEffectiveModelId()): number | null {
+  const override = sideQuestionContextLengthOverride(modelId);
+  if (override !== undefined) return override;
   const parent = btwParentSession();
-  return sideQuestionContextLengthOverride(modelId)
-    ?? explicitContextLengthForSession(parent.sessionId, parent.deviceId, modelId);
+  return explicitContextLengthForSession(parent.sessionId, parent.deviceId, modelId);
 }
 
 function pickerTargetModelId(): string | null {
@@ -9484,8 +9481,8 @@ function selectModelForPickerTarget(
         });
       }
     }
-    if (options && "contextWindowOverride" in options) {
-      setSideQuestionContextLength(modelId, options.contextWindowOverride ?? DEFAULT_SESSION_CONTEXT_TOKENS);
+    if (options?.contextWindowOverride !== undefined) {
+      setSideQuestionContextLength(modelId, options.contextWindowOverride);
     }
     if (!options?.keepOpen) {
       modelPickerOpen.set(false);
@@ -9502,8 +9499,9 @@ function selectModelForPickerTarget(
   void chooseModel(modelId, sessionTarget, options);
 }
 
-function selectContextForPickerTarget(modelId: string, tokens: number): void {
+function selectContextForPickerTarget(modelId: string, tokens: number | null): void {
   modelConfigPinnedId.set(modelId);
+  modelCustomContextOpen.set(false);
   modelCustomContextError.set("");
   if (pickerTargetIsBtw()) {
     selectModelForPickerTarget(modelId, { contextWindowOverride: tokens, keepOpen: true });
@@ -12872,6 +12870,12 @@ function ModelConfigPanelContent(props: {
   };
   const reasoningView = computed(() => modelReasoningPresentation(choices(), effectiveReasoningId()));
   const currentContextTokens = () => pickerTargetContextLength(props.modelId);
+  const canResetContext = () => {
+    if (!isCurrentModel()) return false;
+    if (pickerTargetIsBtw()) return btwExplicitContextLength() !== null;
+    const target = pickerTargetSession();
+    return explicitContextLengthForSession(target?.sessionId ?? activeSessionId(), props.deviceId, props.modelId) !== null;
+  };
   const customActive = () => isCustomContextLength(currentContextTokens());
   const contextOptions = CONTEXT_LENGTH_PRESETS.map(preset => ({
     value: String(preset.tokens),
@@ -12888,8 +12892,6 @@ function ModelConfigPanelContent(props: {
       modelCustomContextError.set(tr("models.contextCustomInvalid"));
       return;
     }
-    modelCustomContextError.set("");
-    modelCustomContextOpen.set(false);
     selectContextForPickerTarget(props.modelId, parsed);
   };
 
@@ -13153,8 +13155,6 @@ function ModelConfigPanelContent(props: {
               onSelect={value => {
                 const tokens = Number(value);
                 if (!Number.isFinite(tokens) || tokens <= 0) return;
-                modelCustomContextOpen.set(false);
-                modelCustomContextError.set("");
                 selectContextForPickerTarget(props.modelId, tokens);
               }}
             />
@@ -13223,6 +13223,16 @@ function ModelConfigPanelContent(props: {
               )}
             </If>
           </View>
+        </If>
+        <If when={canResetContext()}>
+          <Button
+            size="xs"
+            variant="ghost"
+            label={tr("models.contextFollowDefault")}
+            accessibilityLabel="context-option-default"
+            disabled={saving()}
+            onPress={() => selectContextForPickerTarget(props.modelId, null)}
+          />
         </If>
       </View>
     </View>
