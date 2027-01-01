@@ -11,7 +11,7 @@ import {
 import { downloadWorkspaceFile, fileDownloadMode } from "../fileStore";
 import { currentLocale, localizeHostError, tr, type AppLocale } from "../i18n";
 import { resolveWorkspaceFilePath } from "../shared/workspaceUtils";
-import { resolveOpenBitFunFileUri, resolveWorkspaceMarkdownLink } from "./markdown";
+import { isMarkdownAnchorUrl, resolveOpenBitFunFileUri, resolveWorkspaceMarkdownLink } from "./markdown";
 import { copyTextToClipboard, pushToast } from "./overlays";
 
 export interface SessionLinkContext extends WorkspaceKey {
@@ -67,6 +67,10 @@ export function handleSessionLink(
   // events would open the target twice.
   const action = "id" in event ? event.id : "press";
   if (!event.url || action === "openLink" || action === "copyLink") return;
+  // An in-document anchor (`#heading`) stays inside the reply: the resolver
+  // ignores it and the transcript has no document to scroll, so the press is
+  // a silent no-op — never a file open, never a URL.
+  if (isMarkdownAnchorUrl(event.url)) return;
   const link = resolveWorkspaceMarkdownLink(event.url, context?.root, context?.isRemoteWorkspace, context ?? undefined);
   if (link.kind === "external" && action === "press") {
     void openUrl(link.url).catch(error => pushToast(localizeHostError(error), "error"));

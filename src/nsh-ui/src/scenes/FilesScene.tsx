@@ -214,6 +214,7 @@ import {
   createDiffViewStyles,
   createEditorStyles,
   inferCodeLanguage,
+  isMarkdownAnchorUrl,
 } from "../ui/markdown";
 import {
   askAiInDocument,
@@ -2953,6 +2954,9 @@ function fileImageWorkspace(): MarkdownImageWorkspace | undefined {
 
 /** A link in a Markdown preview: web/mailto links open outside, workspace/file:// links open here. */
 function openMarkdownLink(url: string, documentPath: string): void {
+  // In-document anchors (`#heading`) scroll to their heading in the preview;
+  // they never open a URL or another file.
+  if (isMarkdownAnchorUrl(url)) return;
   const remote = isRemoteWorkspace();
   const baseDir = dirnameOfPath(documentPath, remote) || activeWorkspaceRoot();
   const resolved = resolveWorkspaceMarkdownLink(url, baseDir, remote);

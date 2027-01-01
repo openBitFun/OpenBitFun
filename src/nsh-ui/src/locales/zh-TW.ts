@@ -5123,6 +5123,7 @@ export const zhTWMessages: Record<MessageKey, string> = {
   "doc.splitToEdit": "分欄編輯",
   "doc.frontmatter": "文件屬性",
   "doc.openLink": "開啟",
+  "doc.goToHeading": "跳轉到標題",
   "doc.readOnlyHtmlHint": "此檔案包含原始 HTML 或特殊語法，預覽模式為唯讀。",
   "doc.readOnlyRichHint": "圖表與公式以唯讀預覽算繪。",
   "plan.invalidMetadata": "無法讀取計畫的中繼資料。請開啟原始碼進行編輯。",

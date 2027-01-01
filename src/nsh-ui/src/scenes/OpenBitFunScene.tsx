@@ -64,7 +64,7 @@ import {
   conversationMenuItems,
   type ComposerBlocked,
 } from "../ui/jobs";
-import { createMarkdownCodeActions, createMarkdownStyles, STATIC_MARKDOWN_OPTIONS, STREAMING_MARKDOWN_OPTIONS } from "../ui/markdown";
+import { createMarkdownCodeActions, createMarkdownStyles, isMarkdownAnchorUrl, STATIC_MARKDOWN_OPTIONS, STREAMING_MARKDOWN_OPTIONS } from "../ui/markdown";
 import { BrandSpinner, MOTION_DURATION, motionReduced, paintTransition, pressTransition, tactileActiveStyle, desktopWheelLineHeight } from "../ui/motion";
 import { FloatingNotice, DropdownMenu, type DropdownMenuItem } from "../ui/overlays";
 import { resolveTooltip, Button, EmptyStateCard, IconButton, focusRingStyle } from "../ui/primitives";
@@ -416,7 +416,10 @@ const liveReplyGap = computed<number>(() => {
 });
 
 function handleLink(event: { url: string }): void {
+  // In-document anchors (`#heading`) stay inside the bubble: there is no
+  // document to scroll, so the press is a silent no-op, never an openUrl.
   const url = event.url.trim();
+  if (isMarkdownAnchorUrl(url)) return;
   if (/^(https?:|mailto:)/i.test(url)) void openUrl(url).catch(() => undefined);
 }
 

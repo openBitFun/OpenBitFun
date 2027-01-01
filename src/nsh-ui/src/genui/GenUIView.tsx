@@ -35,7 +35,7 @@ import { documentWebViewsAvailable } from "../ui/markdownEditor";
 import { canvasFont, compactLayout, componentAppearance, controlHeight, fontMono, inputFontSans, layout, palette, radii, space as themeSpace, textLineHeight, textSize, typeScale, uiFontWeight } from "../theme";
 import { Icon, isIconName, type IconName } from "../ui/icons";
 import { ChoiceIndicator } from "../ui/ChoiceIndicator";
-import { createMarkdownStyles } from "../ui/markdown";
+import { createMarkdownStyles, isMarkdownAnchorUrl } from "../ui/markdown";
 import { createPopupFade, MOTION_DURATION, paintTransition, pressTransition, tactileActiveStyle, desktopWheelLineHeight } from "../ui/motion";
 import { SelectDropdown, pushToast } from "../ui/overlays";
 import { Button, IconButton, LoadingSpinner, SegmentedTabs, focusRingStyle, type ButtonVariant } from "../ui/primitives";
@@ -440,6 +440,9 @@ function InlineText(props: { text: string; inline?: boolean; size?: number; colo
           selectable
           links="report"
           onLinkPress={event => {
+            // In-document anchors (`#heading`) stay inside the figure: no
+            // document scrolls here, so the press is a silent no-op.
+            if (isMarkdownAnchorUrl(event.url)) return;
             if (/^https?:/i.test(event.url)) void openUrl(event.url).catch(() => undefined);
           }}
           styles={createMarkdownStyles({ compact: true, baseFontSize: props.size ?? 14 })}
