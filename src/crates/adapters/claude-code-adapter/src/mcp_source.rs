@@ -1096,7 +1096,7 @@ fn collect_environment_reference_names<'a>(
 ) -> Result<Vec<String>, String> {
     let mut names = BTreeSet::new();
     for value in values {
-        replace_environment_references(value, |name| {
+        replace_environment_references(value, |name, _| {
             names.insert(name.to_string());
             Ok(String::new())
         })
@@ -1112,7 +1112,7 @@ fn collect_environment_reference_names<'a>(
 
 fn replace_environment_references(
     value: &str,
-    mut resolve: impl FnMut(&str) -> Result<String, ExternalSourceProviderError>,
+    mut resolve: impl FnMut(&str, Option<&str>) -> Result<String, ExternalSourceProviderError>,
 ) -> Result<String, ExternalSourceProviderError> {
     let mut output = String::with_capacity(value.len());
     let mut remainder = value;
@@ -1126,7 +1126,12 @@ fn replace_environment_references(
                 false,
             ));
         };
-        let name = &after[..end];
+        // Claude Code also accepts `${NAME:-default}`, which falls back to
+        // `default` when `NAME` is not set.
+        let (name, default) = match after[..end].split_once(":-") {
+            Some((name, default)) => (name, Some(default)),
+            None => (&after[..end], None),
+        };
         if name.is_empty()
             || !name.bytes().enumerate().all(|(index, byte)| {
                 byte == b'_'
@@ -1139,7 +1144,14 @@ fn replace_environment_references(
                 false,
             ));
         }
-        output.push_str(&resolve(name)?);
+        if default.is_some_and(|default| default.contains("${")) {
+            return Err(provider_error(
+                "variable_invalid",
+                "Claude Code environment reference default cannot contain another reference",
+                false,
+            ));
+        }
+        output.push_str(&resolve(name, default)?);
         remainder = &after[end + 1..];
     }
     output.push_str(remainder);
@@ -1147,14 +1159,16 @@ fn replace_environment_references(
 }
 
 fn expand_environment_references(value: &str) -> Result<String, ExternalSourceProviderError> {
-    replace_environment_references(value, |name| {
-        std::env::var(name).map_err(|_| {
-            provider_error(
+    replace_environment_references(value, |name, default| {
+        match (std::env::var(name), default) {
+            (Ok(value), _) => Ok(value),
+            (Err(std::env::VarError::NotPresent), Some(default)) => Ok(default.to_string()),
+            (Err(_), _) => Err(provider_error(
                 "environment_missing",
                 &format!("Required environment variable '{name}' is not available"),
                 true,
-            )
-        })
+            )),
+        }
     })
 }
 

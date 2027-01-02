@@ -3,6 +3,7 @@ use openbitfun_product_domains::external_sources::{
     ExecutionDomainId, ExternalMcpDiscoveryInput, ExternalMcpRevisionKey,
     ExternalMcpSourceProvider, ExternalMcpStaticStatus, ExternalMcpTransportKind,
     ExternalSourceContext, ExternalSourceScope, PreparedExternalMcpImportTransport,
+    PreparedExternalMcpTransport,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -185,6 +186,114 @@ fn discovery_is_static_and_public_projection_redacts_runtime_values() {
         .prepare_server(&fixture.input(), &local.id, &local.behavior_version)
         .unwrap_err();
     assert_eq!(error.code, "claude.mcp.environment_missing");
+}
+
+#[test]
+fn environment_references_fall_back_to_their_default_value() {
+    let fixture = Fixture::new();
+    write(
+        fixture.project.join(".mcp.json"),
+        r#"{"mcpServers":{
+          "local":{
+            "command":"docs-mcp",
+            "env":{"LEVEL":"${CLAUDE_MCP_MISSING_LEVEL:-info}","MODE":"${CLAUDE_MCP_MISSING_MODE:-}"}
+          },
+          "remote":{
+            "type":"http",
+            "url":"https://docs.example.test/mcp",
+            "headers":{"Authorization":"Bearer ${CLAUDE_MCP_MISSING_TOKEN:-anonymous}"}
+          }
+        }}"#,
+    );
+
+    let provider = fixture.provider();
+    let input = fixture.input();
+    let snapshot = provider.discover(&input).unwrap();
+    let local = snapshot
+        .servers
+        .iter()
+        .find(|server| server.name == "local")
+        .unwrap();
+    assert_eq!(local.static_status, ExternalMcpStaticStatus::Ready);
+    assert_eq!(
+        local.environment_reference_names,
+        vec!["CLAUDE_MCP_MISSING_LEVEL", "CLAUDE_MCP_MISSING_MODE"]
+    );
+    let prepared = provider
+        .prepare_server(&input, &local.id, &local.behavior_version)
+        .unwrap();
+    let PreparedExternalMcpTransport::Local { environment, .. } = &prepared.transport else {
+        panic!("expected a local transport");
+    };
+    assert_eq!(environment["LEVEL"].expose(), "info");
+    assert_eq!(environment["MODE"].expose(), "");
+
+    let remote = snapshot
+        .servers
+        .iter()
+        .find(|server| server.name == "remote")
+        .unwrap();
+    assert_eq!(remote.static_status, ExternalMcpStaticStatus::Ready);
+    let prepared = provider
+        .prepare_server(&input, &remote.id, &remote.behavior_version)
+        .unwrap();
+    assert_eq!(
+        prepared.transport.remote_headers().unwrap()["Authorization"].expose(),
+        "Bearer anonymous"
+    );
+}
+
+#[test]
+fn environment_defaults_cannot_nest_another_reference() {
+    let fixture = Fixture::new();
+    write(
+        fixture.project.join(".mcp.json"),
+        r#"{"mcpServers":{
+          "remote":{
+            "type":"http",
+            "url":"https://docs.example.test/mcp",
+            "headers":{"Authorization":"Bearer ${CLAUDE_MCP_PRIMARY_TOKEN:-${CLAUDE_MCP_SECONDARY_TOKEN}}"}
+          }
+        }}"#,
+    );
+
+    let provider = fixture.provider();
+    let input = fixture.input();
+    let snapshot = provider.discover(&input).unwrap();
+    let server = &snapshot.servers[0];
+    assert!(matches!(
+        server.static_status,
+        ExternalMcpStaticStatus::Unsupported { .. }
+    ));
+    assert!(provider
+        .prepare_server(&input, &server.id, &server.behavior_version)
+        .is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn environment_defaults_do_not_replace_a_non_unicode_value() {
+    use std::os::unix::ffi::OsStrExt;
+
+    std::env::set_var(
+        "CLAUDE_MCP_NON_UNICODE_LEVEL",
+        std::ffi::OsStr::from_bytes(b"\xff"),
+    );
+    let fixture = Fixture::new();
+    write(
+        fixture.project.join(".mcp.json"),
+        r#"{"mcpServers":{
+          "local":{"command":"docs-mcp","env":{"LEVEL":"${CLAUDE_MCP_NON_UNICODE_LEVEL:-info}"}}
+        }}"#,
+    );
+
+    let provider = fixture.provider();
+    let input = fixture.input();
+    let snapshot = provider.discover(&input).unwrap();
+    let server = &snapshot.servers[0];
+    let result = provider.prepare_server(&input, &server.id, &server.behavior_version);
+    std::env::remove_var("CLAUDE_MCP_NON_UNICODE_LEVEL");
+    assert!(result.is_err());
 }
 
 #[test]
