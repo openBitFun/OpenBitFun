@@ -18,6 +18,7 @@ use crate::service::i18n::LocaleId;
 pub(super) struct OAuthCallbackPayload {
     pub(super) code: Option<String>,
     pub(super) state: Option<String>,
+    pub(super) iss: Option<String>,
     pub(super) error: Option<String>,
     pub(super) error_description: Option<String>,
 }
@@ -520,6 +521,7 @@ async fn handle_oauth_callback(
     let payload = OAuthCallbackPayload {
         code: params.get("code").cloned(),
         state: params.get("state").cloned(),
+        iss: params.get("iss").cloned(),
         error: params.get("error").cloned(),
         error_description: params.get("error_description").cloned(),
     };
@@ -539,7 +541,71 @@ async fn handle_oauth_callback(
 
 #[cfg(test)]
 mod tests {
-    use super::{render_oauth_callback_page, resolve_oauth_callback_locale, OAuthCallbackPayload};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::oneshot;
+
+    use super::{
+        build_oauth_callback_router, render_oauth_callback_page, resolve_oauth_callback_locale,
+        OAuthCallbackPayload,
+    };
+
+    async fn request_callback(query: &str) -> OAuthCallbackPayload {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind callback listener");
+        let addr = listener.local_addr().expect("callback listener address");
+        let (callback_tx, callback_rx) = oneshot::channel();
+        let router =
+            build_oauth_callback_router("/oauth/callback", callback_tx, "en-US".to_string());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let mut stream = TcpStream::connect(addr)
+            .await
+            .expect("connect callback listener");
+        let request = format!(
+            "GET /oauth/callback?{query} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        );
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("write callback request");
+        let mut response = String::new();
+        stream
+            .read_to_string(&mut response)
+            .await
+            .expect("read callback response");
+        assert!(
+            response.starts_with("HTTP/1.1 200"),
+            "unexpected callback response: {response}"
+        );
+
+        let payload = callback_rx.await.expect("callback payload");
+        server.abort();
+        payload
+    }
+
+    #[tokio::test]
+    async fn callback_router_forwards_issuer_to_the_oauth_session() {
+        let payload =
+            request_callback("code=auth-code&state=csrf-token&iss=https%3A%2F%2Fauth.example.com")
+                .await;
+
+        assert_eq!(payload.code.as_deref(), Some("auth-code"));
+        assert_eq!(payload.state.as_deref(), Some("csrf-token"));
+        assert_eq!(payload.iss.as_deref(), Some("https://auth.example.com"));
+    }
+
+    #[tokio::test]
+    async fn callback_router_leaves_missing_issuer_unset() {
+        let payload = request_callback("code=auth-code&state=csrf-token").await;
+
+        assert_eq!(payload.code.as_deref(), Some("auth-code"));
+        assert_eq!(payload.state.as_deref(), Some("csrf-token"));
+        assert_eq!(payload.iss, None);
+    }
 
     #[test]
     fn callback_page_prefers_the_product_locale_and_escapes_provider_errors() {
@@ -548,6 +614,7 @@ mod tests {
             &OAuthCallbackPayload {
                 code: None,
                 state: None,
+                iss: None,
                 error: Some("denied<script>".to_string()),
                 error_description: Some("bad & unsafe".to_string()),
             },

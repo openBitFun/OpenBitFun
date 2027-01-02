@@ -243,7 +243,10 @@ impl MCPServerManager {
             })
             .await;
 
-            match oauth_state.handle_callback(&code, &state).await {
+            match oauth_state
+                .handle_callback_with_issuer(&code, &state, callback.iss.as_deref())
+                .await
+            {
                 Ok(_) => {
                     let _ = MCPServerManager::set_oauth_snapshot(
                         &callback_session,

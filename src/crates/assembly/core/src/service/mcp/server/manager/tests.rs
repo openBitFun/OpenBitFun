@@ -690,3 +690,309 @@ async fn reconnect_exhaustion_transitions_reconnecting_server_to_failed_without_
     );
     manager.shutdown().await.expect("shutdown");
 }
+
+mod oauth_callback_issuer {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use axum::extract::State as AxumState;
+    use axum::http::StatusCode;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use serde_json::{json, Value};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    use crate::service::mcp::auth::MCPRemoteOAuthStatus;
+    use crate::service::mcp::server::{MCPServerConfig, MCPServerOAuthConfig};
+    use crate::service::mcp::{ConfigLocation, MCPServerManager, MCPServerTimeouts, MCPServerType};
+
+    #[derive(Clone)]
+    struct MockOAuthServerState {
+        issuer: String,
+        require_issuer: bool,
+        token_requests: Arc<AtomicUsize>,
+    }
+
+    async fn metadata(AxumState(state): AxumState<MockOAuthServerState>) -> Json<Value> {
+        Json(json!({
+            "issuer": state.issuer,
+            "authorization_endpoint": format!("{}/authorize", state.issuer),
+            "token_endpoint": format!("{}/token", state.issuer),
+            "registration_endpoint": format!("{}/register", state.issuer),
+            "response_types_supported": ["code"],
+            "code_challenge_methods_supported": ["S256"],
+            "authorization_response_iss_parameter_supported": state.require_issuer,
+        }))
+    }
+
+    async fn register(Json(request): Json<Value>) -> Json<Value> {
+        Json(json!({
+            "client_id": "openbitfun-test-client",
+            "redirect_uris": request
+                .get("redirect_uris")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        }))
+    }
+
+    async fn token(
+        AxumState(state): AxumState<MockOAuthServerState>,
+        _body: String,
+    ) -> Json<Value> {
+        state.token_requests.fetch_add(1, Ordering::SeqCst);
+        Json(json!({
+            "access_token": "test-access-token",
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        }))
+    }
+
+    async fn start_mock_oauth_server(
+        require_issuer: bool,
+    ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock OAuth server");
+        let addr = listener.local_addr().expect("mock OAuth server address");
+        let issuer = format!("http://{addr}");
+        let token_requests = Arc::new(AtomicUsize::new(0));
+        let state = MockOAuthServerState {
+            issuer: issuer.clone(),
+            require_issuer,
+            token_requests: Arc::clone(&token_requests),
+        };
+        let router = Router::new()
+            .route("/.well-known/oauth-authorization-server", get(metadata))
+            .route("/.well-known/oauth-authorization-server/mcp", get(metadata))
+            .route("/register", post(register))
+            .route("/token", post(token))
+            .fallback(|| async { StatusCode::NOT_FOUND })
+            .with_state(state);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        (issuer, token_requests, server)
+    }
+
+    enum CallbackIssuer {
+        Matching,
+        Missing,
+        Mismatched,
+    }
+
+    async fn run_callback_flow(
+        require_issuer: bool,
+        callback_issuer: CallbackIssuer,
+        use_wrong_state: bool,
+    ) -> (MCPRemoteOAuthStatus, Option<String>, usize) {
+        openbitfun_services_core::tls_provider::ensure_ring_crypto_provider();
+        let (issuer, token_requests, oauth_server) = start_mock_oauth_server(require_issuer).await;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let path_manager = Arc::new(
+            crate::infrastructure::PathManager::with_user_root_for_tests(
+                root.path().join("config"),
+            ),
+        );
+        let config_service = Arc::new(
+            crate::service::config::ConfigService::with_settings(
+                crate::service::config::ConfigManagerSettings {
+                    path_manager: Some(path_manager),
+                    auto_save: false,
+                    backup_count: 0,
+                },
+            )
+            .await
+            .expect("config service"),
+        );
+        let mcp_config_service = Arc::new(
+            crate::service::mcp::config::MCPConfigService::new(config_service)
+                .expect("MCP config service"),
+        );
+        let manager = MCPServerManager::assemble(
+            Arc::clone(&mcp_config_service),
+            Some(root.path().join("oauth")),
+        );
+
+        let server_id = "remote-oauth-issuer-test";
+        let config = MCPServerConfig {
+            id: server_id.to_string(),
+            name: "Remote OAuth issuer test".to_string(),
+            server_type: MCPServerType::Remote,
+            transport: None,
+            command: None,
+            args: Vec::new(),
+            env: HashMap::new(),
+            working_directory: None,
+            inherit_parent_environment: None,
+            headers: HashMap::new(),
+            url: Some(format!("{issuer}/mcp")),
+            auto_start: false,
+            enabled: true,
+            location: ConfigLocation::User,
+            capabilities: Vec::new(),
+            settings: HashMap::new(),
+            oauth: Some(MCPServerOAuthConfig {
+                client_name: Some("OpenBitFun Test Client".to_string()),
+                ..MCPServerOAuthConfig::default()
+            }),
+            oauth_enabled: Some(true),
+            xaa: None,
+            timeouts: MCPServerTimeouts::default(),
+        };
+        mcp_config_service
+            .save_server_config(&config)
+            .await
+            .expect("save remote MCP config");
+
+        let initial = manager
+            .start_remote_oauth_authorization(server_id)
+            .await
+            .expect("start remote OAuth authorization");
+        let authorization_url = initial.authorization_url.expect("authorization URL");
+        let redirect_uri = initial.redirect_uri.expect("redirect URI");
+        let csrf_state = reqwest::Url::parse(&authorization_url)
+            .expect("parse authorization URL")
+            .query_pairs()
+            .find(|(name, _)| name == "state")
+            .map(|(_, value)| value.into_owned())
+            .expect("authorization URL state");
+
+        let state = if use_wrong_state {
+            "incorrect-state".to_string()
+        } else {
+            csrf_state
+        };
+        let mut query = format!(
+            "code=test-authorization-code&state={}",
+            urlencoding::encode(&state)
+        );
+        match callback_issuer {
+            CallbackIssuer::Matching => {
+                query.push_str(&format!("&iss={}", urlencoding::encode(&issuer)));
+            }
+            CallbackIssuer::Missing => {}
+            CallbackIssuer::Mismatched => {
+                query.push_str("&iss=https%3A%2F%2Fwrong-issuer.example.com");
+            }
+        }
+
+        let redirect = redirect_uri
+            .strip_prefix("http://")
+            .expect("loopback redirect URI");
+        let (addr, path) = redirect.split_once('/').expect("redirect path");
+        let mut stream = TcpStream::connect(addr)
+            .await
+            .expect("connect callback listener");
+        let request =
+            format!("GET /{path}?{query} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("write callback request");
+        let mut response = String::new();
+        stream
+            .read_to_string(&mut response)
+            .await
+            .expect("read callback response");
+        assert!(
+            response.starts_with("HTTP/1.1 200"),
+            "unexpected callback response: {response}"
+        );
+
+        let snapshot = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(snapshot) = manager.get_remote_oauth_session(server_id).await {
+                    if matches!(
+                        snapshot.status,
+                        MCPRemoteOAuthStatus::Authorized | MCPRemoteOAuthStatus::Failed
+                    ) {
+                        break snapshot;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("OAuth session should settle");
+
+        let token_request_count = token_requests.load(Ordering::SeqCst);
+        oauth_server.abort();
+        (snapshot.status, snapshot.message, token_request_count)
+    }
+
+    #[tokio::test]
+    async fn oauth_callback_accepts_matching_issuer_when_required() {
+        let (status, message, token_requests) =
+            run_callback_flow(true, CallbackIssuer::Matching, false).await;
+
+        assert_eq!(
+            status,
+            MCPRemoteOAuthStatus::Authorized,
+            "message: {message:?}"
+        );
+        assert_eq!(token_requests, 1);
+    }
+
+    #[tokio::test]
+    async fn oauth_callback_rejects_missing_issuer_when_required() {
+        let (status, message, token_requests) =
+            run_callback_flow(true, CallbackIssuer::Missing, false).await;
+
+        assert_eq!(status, MCPRemoteOAuthStatus::Failed);
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|message| message
+                    .contains("Authorization server response missing required issuer")),
+            "unexpected message: {message:?}"
+        );
+        assert_eq!(token_requests, 0);
+    }
+
+    #[tokio::test]
+    async fn oauth_callback_rejects_mismatched_issuer() {
+        let (status, message, token_requests) =
+            run_callback_flow(true, CallbackIssuer::Mismatched, false).await;
+
+        assert_eq!(status, MCPRemoteOAuthStatus::Failed);
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|message| message.contains("Authorization server issuer mismatch")),
+            "unexpected message: {message:?}"
+        );
+        assert_eq!(token_requests, 0);
+    }
+
+    #[tokio::test]
+    async fn oauth_callback_tolerates_missing_issuer_when_optional() {
+        let (status, message, token_requests) =
+            run_callback_flow(false, CallbackIssuer::Missing, false).await;
+
+        assert_eq!(
+            status,
+            MCPRemoteOAuthStatus::Authorized,
+            "message: {message:?}"
+        );
+        assert_eq!(token_requests, 1);
+    }
+
+    #[tokio::test]
+    async fn oauth_callback_rejects_incorrect_state() {
+        let (status, message, token_requests) =
+            run_callback_flow(true, CallbackIssuer::Matching, true).await;
+
+        assert_eq!(status, MCPRemoteOAuthStatus::Failed);
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|message| message.contains("Authorization state not found")),
+            "unexpected message: {message:?}"
+        );
+        assert_eq!(token_requests, 0);
+    }
+}
