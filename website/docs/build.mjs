@@ -59,7 +59,7 @@ export async function buildDocs(output, catalog) {
     ...crawlerFiles(docs, pages, llms),
     'docs.css': styles.join('\n'),
     'mark.png': await readFile(new URL('../../assets/brand/source/openbitfun-app-mark.png', import.meta.url)),
-    'og.png': await readFile(new URL('../../png/openbitfun-desktop.png', import.meta.url)),
+    'og.png': await readFile(new URL('../../assets/brand/exports/openbitfun-app-icon-1024.png', import.meta.url)),
   });
   const landing = editions.flatMap(({ locale }) => landingPages(locale));
   await writeFiles(path.join(output, 'main'), crawlerFiles(main, landing, llms));
