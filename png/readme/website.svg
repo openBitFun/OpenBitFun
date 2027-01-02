@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="206" height="24" viewBox="0 0 206 24" role="img" aria-labelledby="title">
+  <title id="title">OpenBitFun Website: openbitfun.com</title>
+  <defs>
+    <linearGradient id="apricot" x2="0" y2="1">
+      <stop stop-color="#ffbe89"/>
+      <stop offset="1" stop-color="#ffa35e"/>
+    </linearGradient>
+  </defs>
+  <path fill="#202022" d="M4 0h77v24H4a4 4 0 0 1-4-4V4a4 4 0 0 1 4-4Z"/>
+  <path fill="url(#apricot)" d="M81 0h121a4 4 0 0 1 4 4v16a4 4 0 0 1-4 4H81Z"/>
+  <g fill="#fffaf3">
+    <path d="M13 5h2v5h-2z"/>
+    <circle cx="14" cy="4.5" r="2.6" fill="#fa501d"/>
+    <rect x="6" y="8" width="16" height="13" rx="4.5"/>
+    <rect x="7.5" y="10" width="13" height="10" rx="3.5" fill="#161617"/>
+    <rect x="10.5" y="12.5" width="2" height="5" rx="1"/>
+    <rect x="15.5" y="12.5" width="2" height="5" rx="1"/>
+  </g>
+  <g font-family="Verdana, Geneva, DejaVu Sans, sans-serif" font-size="13" text-anchor="middle">
+    <text x="51" y="16.5" fill="#fff">Website</text>
+    <text x="137.5" y="16.5" fill="#28211d" textLength="99" lengthAdjust="spacingAndGlyphs">openbitfun.com</text>
+  </g>
+  <path d="m192 16 7-7m-6 0h6v6" fill="none" stroke="#28211d" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

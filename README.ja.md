@@ -1,4 +1,8 @@
 <p align="center">
+  <a href="./README.md">English</a> &nbsp;·&nbsp; <a href="./README.zh-CN.md">中文</a> &nbsp;·&nbsp; <b>日本語</b>
+</p>
+
+<p align="center">
   <a href="https://2026.openbitfun.com/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./png/readme/letter-ja-dark.png" />
@@ -22,7 +26,22 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/openBitFun/OpenBitFun/releases"><img src="https://img.shields.io/github/v/release/openBitFun/OpenBitFun?include_prereleases&amp;label=Release&amp;logo=github&amp;logoColor=white&amp;color=F5F5F4&amp;style=flat&amp;labelColor=24272E" height="24" alt="GitHub の最新リリース（プレビュー版を含む）" /></a>&nbsp;
+  <a href="https://openbitfun.com/"><img src="./png/readme/website.svg" alt="OpenBitFun 公式サイト openbitfun.com（英語）" /></a>&nbsp;
+  <a href="./docs/architecture/nsh-frontend.md"><img src="https://img.shields.io/badge/Rust-NSH%20Native-F5F5F4?logo=rust&amp;logoColor=white&amp;style=flat&amp;labelColor=674537" height="24" alt="Rust 製のエンジンと NSH のネイティブ UI" /></a>&nbsp;
+  <a href="./LICENSE"><img src="./png/readme/license.svg" alt="MIT ライセンス" /></a>
+  <br />
+  <a href="https://github.com/openBitFun/OpenBitFun/releases"><img src="./png/readme/desktop.svg" alt="デスクトップ版は Windows、macOS、Linux、HarmonyOS PC に対応" /></a>&nbsp;
+  <a href="./src/apps/mobile-nsh/README.md"><img src="./png/readme/mobile.svg" alt="モバイル版は iOS、Android、HarmonyOS に対応" /></a>
+</p>
+
+<p align="center">
+  <a href="https://trendshift.io/repositories/44672"><img src="https://trendshift.io/api/badge/repositories/44672" width="250" height="55" alt="OpenBitFun が GitHub のデイリートレンドで 4 位にランクイン（Trendshift）" /></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/openBitFun/OpenBitFun/releases">2.0 Preview を試す</a> &nbsp;·&nbsp;
+  <a href="https://super.openbitfun.com/">ブラウザーで接続</a> &nbsp;·&nbsp;
   <a href="https://docs.openbitfun.com/">ドキュメント（英語）</a> &nbsp;·&nbsp;
   <a href="#コミュニティに参加">コミュニティ</a>
 </p>
@@ -117,6 +136,12 @@ Creative モードでこのように頼んでみてください。最初のバ�
 </details>
 
 ## インストールと開発
+
+<p>
+  <a href="https://openbitfun.com/download"><img src="https://img.shields.io/github/downloads/openBitFun/OpenBitFun/total?label=Downloads&amp;color=EEEDE8&amp;logo=data:image%2Fsvg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik03IDFoMnY2aDRsLTUgNS01LTVoNHpNMSAxMGgydjNoMTB2LTNoMnY1SDF6Ii8%2BPC9zdmc%2B&amp;style=flat&amp;labelColor=161617" alt="GitHub Releases の累計ダウンロード数" /></a>&nbsp;
+  <a href="./src/apps/cli/README.md#install"><img src="./png/readme/cli.svg" alt="CLI と TUI をインストールして openbitfun を実行" /></a>&nbsp;
+  <a href="https://github.com/openBitFun/OpenBitFun/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/openBitFun/OpenBitFun/ci.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white&amp;style=flat&amp;labelColor=161617" alt="main ブランチの CI ステータス" /></a>
+</p>
 
 <details>
 <summary><b>ダウンロードとソースからの実行（デスクトップ・CLI・モバイル）</b></summary>

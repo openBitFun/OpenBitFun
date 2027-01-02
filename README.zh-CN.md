@@ -1,4 +1,8 @@
 <p align="center">
+  <b>中文</b> &nbsp;·&nbsp; <a href="./README.md">English</a> &nbsp;·&nbsp; <a href="./README.ja.md">日本語</a>
+</p>
+
+<p align="center">
   <a href="https://2026.openbitfun.com/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./png/readme/letter-zh-CN-dark.png" />
@@ -22,7 +26,22 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/openBitFun/OpenBitFun/releases"><img src="https://img.shields.io/github/v/release/openBitFun/OpenBitFun?include_prereleases&amp;label=Release&amp;logo=github&amp;logoColor=white&amp;color=F5F5F4&amp;style=flat&amp;labelColor=24272E" height="24" alt="GitHub 最新版本（含预览版）" /></a>&nbsp;
+  <a href="https://openbitfun.com/zh"><img src="./png/readme/website.svg" alt="OpenBitFun 官网 openbitfun.com" /></a>&nbsp;
+  <a href="./docs/architecture/nsh-frontend.md"><img src="https://img.shields.io/badge/Rust-NSH%20Native-F5F5F4?logo=rust&amp;logoColor=white&amp;style=flat&amp;labelColor=674537" height="24" alt="Rust 引擎与 NSH 原生界面" /></a>&nbsp;
+  <a href="./LICENSE"><img src="./png/readme/license.svg" alt="MIT 许可证" /></a>
+  <br />
+  <a href="https://github.com/openBitFun/OpenBitFun/releases"><img src="./png/readme/desktop.svg" alt="桌面端支持 Windows、macOS、Linux 和 HarmonyOS PC" /></a>&nbsp;
+  <a href="./src/apps/mobile-nsh/README.md"><img src="./png/readme/mobile.svg" alt="手机端支持 iOS、Android 和 HarmonyOS" /></a>
+</p>
+
+<p align="center">
+  <a href="https://trendshift.io/repositories/44672"><img src="https://trendshift.io/api/badge/repositories/44672" width="250" height="55" alt="OpenBitFun 登上 GitHub 趋势日榜第 4 名（Trendshift）" /></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/openBitFun/OpenBitFun/releases">查看 2.0 Preview</a> &nbsp;·&nbsp;
+  <a href="https://super.openbitfun.com/">浏览器连接</a> &nbsp;·&nbsp;
   <a href="https://docs.openbitfun.com/zh/">使用文档</a> &nbsp;·&nbsp;
   <a href="#加入社区">加入社区</a>
 </p>
@@ -117,6 +136,12 @@
 </details>
 
 ## 安装与开发
+
+<p>
+  <a href="https://openbitfun.com/zh/download"><img src="https://img.shields.io/github/downloads/openBitFun/OpenBitFun/total?label=Downloads&amp;color=EEEDE8&amp;logo=data:image%2Fsvg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik03IDFoMnY2aDRsLTUgNS01LTVoNHpNMSAxMGgydjNoMTB2LTNoMnY1SDF6Ii8%2BPC9zdmc%2B&amp;style=flat&amp;labelColor=161617" alt="GitHub Releases 累计下载次数" /></a>&nbsp;
+  <a href="./src/apps/cli/README.md#install"><img src="./png/readme/cli.svg" alt="安装命令行与终端界面，运行 openbitfun" /></a>&nbsp;
+  <a href="https://github.com/openBitFun/OpenBitFun/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/openBitFun/OpenBitFun/ci.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white&amp;style=flat&amp;labelColor=161617" alt="主分支持续集成状态" /></a>
+</p>
 
 <details>
 <summary><b>下载安装与源码运行（Desktop · CLI · Mobile）</b></summary>
