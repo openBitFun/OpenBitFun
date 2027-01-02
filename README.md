@@ -1,4 +1,8 @@
 <p align="center">
+  <b>English</b> &nbsp;·&nbsp; <a href="./README.zh-CN.md">中文</a> &nbsp;·&nbsp; <a href="./README.ja.md">日本語</a>
+</p>
+
+<p align="center">
   <a href="https://2026.openbitfun.com/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./png/readme/letter-en-dark.png" />
@@ -22,7 +26,22 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/openBitFun/OpenBitFun/releases"><img src="https://img.shields.io/github/v/release/openBitFun/OpenBitFun?include_prereleases&amp;label=Release&amp;logo=github&amp;logoColor=white&amp;color=F5F5F4&amp;style=flat&amp;labelColor=24272E" height="24" alt="Latest GitHub release, including prereleases" /></a>&nbsp;
+  <a href="https://openbitfun.com/"><img src="./png/readme/website.svg" alt="OpenBitFun website (openbitfun.com)" /></a>&nbsp;
+  <a href="./docs/architecture/nsh-frontend.md"><img src="https://img.shields.io/badge/Rust-NSH%20Native-F5F5F4?logo=rust&amp;logoColor=white&amp;style=flat&amp;labelColor=674537" height="24" alt="Rust engine and native NSH interface" /></a>&nbsp;
+  <a href="./LICENSE"><img src="./png/readme/license.svg" alt="MIT license" /></a>
+  <br />
+  <a href="https://github.com/openBitFun/OpenBitFun/releases"><img src="./png/readme/desktop.svg" alt="Desktop app for Windows, macOS, Linux, and HarmonyOS PC" /></a>&nbsp;
+  <a href="./src/apps/mobile-nsh/README.md"><img src="./png/readme/mobile.svg" alt="Mobile app for iOS, Android, and HarmonyOS" /></a>
+</p>
+
+<p align="center">
+  <a href="https://trendshift.io/repositories/44672"><img src="https://trendshift.io/api/badge/repositories/44672" width="250" height="55" alt="OpenBitFun ranked fourth on GitHub’s daily Trending list (Trendshift)" /></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/openBitFun/OpenBitFun/releases">Get 2.0 Preview</a> &nbsp;·&nbsp;
+  <a href="https://super.openbitfun.com/">Connect in browser</a> &nbsp;·&nbsp;
   <a href="https://docs.openbitfun.com/">Docs</a> &nbsp;·&nbsp;
   <a href="#join-the-community">Community</a>
 </p>
@@ -117,6 +136,12 @@ Open your Mini App on a computer, phone, or browser, or share it on the [Mini Ap
 </details>
 
 ## Installation and development
+
+<p>
+  <a href="https://openbitfun.com/download"><img src="https://img.shields.io/github/downloads/openBitFun/OpenBitFun/total?label=Downloads&amp;color=EEEDE8&amp;logo=data:image%2Fsvg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik03IDFoMnY2aDRsLTUgNS01LTVoNHpNMSAxMGgydjNoMTB2LTNoMnY1SDF6Ii8%2BPC9zdmc%2B&amp;style=flat&amp;labelColor=161617" alt="Total downloads from GitHub Releases" /></a>&nbsp;
+  <a href="./src/apps/cli/README.md#install"><img src="./png/readme/cli.svg" alt="Install the CLI and TUI and run openbitfun" /></a>&nbsp;
+  <a href="https://github.com/openBitFun/OpenBitFun/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/openBitFun/OpenBitFun/ci.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white&amp;style=flat&amp;labelColor=161617" alt="CI status for the main branch" /></a>
+</p>
 
 <details>
 <summary><b>Download or build the desktop app, CLI, and mobile apps</b></summary>

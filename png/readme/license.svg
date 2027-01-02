@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="116" height="24" viewBox="0 0 116 24" role="img" aria-labelledby="title">
+  <title id="title">License: MIT</title>
+  <defs>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#f0f0ef"/>
+      <stop offset="1" stop-color="#dddcdc"/>
+    </linearGradient>
+  </defs>
+  <path fill="#4b4959" d="M4 0h75v24H4a4 4 0 0 1-4-4V4a4 4 0 0 1 4-4Z"/>
+  <path fill="url(#paper)" d="M79 0h33a4 4 0 0 1 4 4v16a4 4 0 0 1-4 4H79Z"/>
+  <g stroke="#fff" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" fill="none">
+    <path d="M14 4v16m-4 0h8M6 7h16M8 7l-3 7h6Zm12 0-3 7h6Z"/>
+  </g>
+  <path d="M4.5 14a3.5 2.5 0 0 0 7 0Zm12 0a3.5 2.5 0 0 0 7 0Z" fill="#fff"/>
+  <g font-family="Verdana, Geneva, DejaVu Sans, sans-serif" font-size="13" text-anchor="middle">
+    <text x="50.5" y="16.5" fill="#fff">License</text>
+    <text x="97.5" y="16.5" fill="#333">MIT</text>
+  </g>
+</svg>

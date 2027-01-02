@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="254" height="24" viewBox="0 0 254 24" role="img" aria-labelledby="title">
+  <title id="title">Mobile: iOS · Android · HarmonyOS</title>
+  <defs>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#f0f0ef"/>
+      <stop offset="1" stop-color="#dddcdc"/>
+    </linearGradient>
+  </defs>
+  <path fill="#29695f" d="M4 0h70v24H4a4 4 0 0 1-4-4V4a4 4 0 0 1 4-4Z"/>
+  <path fill="url(#paper)" d="M74 0h176a4 4 0 0 1 4 4v16a4 4 0 0 1-4 4H74Z"/>
+  <g fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round">
+    <rect x="8" y="3.5" width="11" height="17" rx="2.2"/>
+    <path d="M12.5 17.5h2"/>
+  </g>
+  <g text-anchor="middle" font-size="13">
+    <text x="46.5" y="16.5" font-family="Verdana, Geneva, DejaVu Sans, sans-serif" fill="#fff">Mobile</text>
+    <text x="164" y="16.5" font-family="Arial, Helvetica, sans-serif" textLength="161" lengthAdjust="spacingAndGlyphs" fill="#303235">iOS · Android · HarmonyOS</text>
+  </g>
+</svg>
