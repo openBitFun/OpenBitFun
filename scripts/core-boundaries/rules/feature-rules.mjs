@@ -341,6 +341,7 @@ export const optionalDependencyFeatureOwnerRules = [
       { depName: 'git2', ownerFeatures: ['git'] },
       { depName: 'hex', ownerFeatures: ['hook-import', 'mcp', 'miniapp-market', 'plugin-source', 'remote-connect'] },
       { depName: 'hostname', ownerFeatures: ['remote-connect', 'remote-persistence'] },
+      { depName: 'hyper-util', ownerFeatures: servicesReqwestOwnerFeatures },
       { depName: 'image', ownerFeatures: ['miniapp-market', 'remote-connect'] },
       { depName: 'openbitfun-events', ownerFeatures: ['file-watch', 'remote-connect'] },
       { depName: 'libc', ownerFeatures: ['plugin-source'] },

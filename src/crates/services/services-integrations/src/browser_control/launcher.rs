@@ -128,7 +128,7 @@ impl BrowserLauncher {
     /// browser-owned approval prompt.
     pub async fn probe_cdp_port(port: u16) -> CdpPortProbe {
         let url = format!("http://127.0.0.1:{}/json/version", port);
-        match crate::reqwest_client()
+        match super::cdp_client()
             .get(&url)
             .timeout(CDP_PROBE_TIMEOUT)
             .send()

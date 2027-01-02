@@ -14,6 +14,13 @@ pub use launcher::{
     LaunchResult, DEFAULT_CDP_PORT, GUARDED_BROWSER_WEBSOCKET_PATH,
 };
 
+// CDP talks only to the local browser. Even an explicit HTTP_PROXY must
+// never receive its debugging requests or the URL passed to /json/new.
+fn cdp_client() -> reqwest::Client {
+    crate::build_reqwest_client(|builder| builder.no_proxy())
+        .expect("CDP HTTP client initialization with bundled TLS roots failed")
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

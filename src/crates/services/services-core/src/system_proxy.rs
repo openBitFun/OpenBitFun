@@ -1,15 +1,7 @@
-//! Best-effort detection of the operating system HTTP proxy.
-//!
-//! Desktop users often reach an AI provider only through a local proxy agent
-//! (Clash, V2Ray, a corporate gateway) that is configured in the OS. reqwest
-//! reads only process environment variables, so a client built without an
-//! explicit proxy bypasses that setting and fails to connect even though the
-//! browser and other apps work. This module supplies the missing OS view.
-//!
-//! Detection never fails the caller: an unreadable or malformed setting returns
-//! `None` and the request proceeds without a proxy.
+//! Windows manual proxy settings and host bypass rules. HTTP clients combine
+//! these with process environment settings when constructing their proxy policy.
 
-/// Proxy the operating system would apply to an HTTPS request.
+/// A proxy for one or more destination schemes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemProxy {
     /// Proxy URL with an explicit scheme, for example `http://127.0.0.1:7897`.
@@ -86,52 +78,66 @@ fn wildcard_matches(pattern: &str, host: &str) -> bool {
 #[cfg(any(windows, test))]
 const LOOPBACK_NO_PROXY: &str = "localhost,127.0.0.1,::1";
 
-/// Detect the proxy the current user configured in the operating system.
-#[cfg(windows)]
-pub fn detect() -> Option<SystemProxy> {
-    windows_registry::detect()
+/// Windows can specify different proxies for HTTP and HTTPS destinations.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct HttpProxies {
+    pub http: Option<SystemProxy>,
+    pub https: Option<SystemProxy>,
 }
 
-/// Environment variables remain the only portable source outside Windows, and
-/// reqwest already honours them on its own.
-#[cfg(not(windows))]
-pub fn detect() -> Option<SystemProxy> {
-    None
+impl HttpProxies {
+    fn preferred(self) -> Option<SystemProxy> {
+        self.https.or(self.http)
+    }
 }
 
-/// Turn a registry `ProxyServer` value into a single proxy URL.
-///
-/// The setting is either a bare `host:port` applied to every protocol or a
-/// per-protocol list such as `http=127.0.0.1:7897;https=127.0.0.1:7897`.
+/// Preserve the HTTPS preference for callers that need a single proxy.
+pub fn detect() -> Option<SystemProxy> {
+    detect_http_proxies().preferred()
+}
+
+/// Read the manual proxy configuration without filling in missing schemes.
+pub fn detect_http_proxies() -> HttpProxies {
+    #[cfg(windows)]
+    if let Some(proxies) = windows_registry::detect() {
+        return proxies;
+    }
+    HttpProxies::default()
+}
+
+/// A bare address applies to both schemes. A list such as
+/// `http=one:80;https=two:443` only applies to its named schemes.
 #[cfg(any(windows, test))]
-fn parse_proxy_server(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
+fn parse_proxy_server(raw: &str, no_proxy: Option<String>) -> HttpProxies {
+    let proxy = |address: &str| SystemProxy {
+        url: with_scheme(address),
+        no_proxy: no_proxy.clone(),
+    };
+    let mut proxies = HttpProxies::default();
+    let raw = raw.trim();
+    if !raw.contains('=') {
+        if !raw.is_empty() {
+            proxies.http = Some(proxy(raw));
+            proxies.https = proxies.http.clone();
+        }
+        return proxies;
     }
 
-    let candidate = if trimmed.contains('=') {
-        let mut http = None;
-        let mut https = None;
-        for entry in trimmed.split(';') {
-            let mut pair = entry.splitn(2, '=');
-            let scheme = pair.next().unwrap_or_default().trim().to_ascii_lowercase();
-            let value = pair.next().unwrap_or_default().trim();
-            if value.is_empty() {
-                continue;
-            }
-            match scheme.as_str() {
-                "https" => https = Some(value.to_string()),
-                "http" => http = Some(value.to_string()),
-                _ => {}
-            }
+    for entry in raw.split(';') {
+        let Some((scheme, address)) = entry.split_once('=') else {
+            continue;
+        };
+        let address = address.trim();
+        if address.is_empty() {
+            continue;
         }
-        https.or(http)?
-    } else {
-        trimmed.to_string()
-    };
-
-    Some(with_scheme(&candidate))
+        if scheme.trim().eq_ignore_ascii_case("http") {
+            proxies.http = Some(proxy(address));
+        } else if scheme.trim().eq_ignore_ascii_case("https") {
+            proxies.https = Some(proxy(address));
+        }
+    }
+    proxies
 }
 
 #[cfg(any(windows, test))]
@@ -173,7 +179,7 @@ fn merged_no_proxy(override_list: Option<String>) -> Option<String> {
 
 #[cfg(windows)]
 mod windows_registry {
-    use super::{merged_no_proxy, parse_proxy_override, parse_proxy_server, SystemProxy};
+    use super::{merged_no_proxy, parse_proxy_override, parse_proxy_server, HttpProxies};
     use windows::{
         core::{w, PCWSTR},
         Win32::{
@@ -185,18 +191,17 @@ mod windows_registry {
     const INTERNET_SETTINGS: PCWSTR =
         w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
 
-    pub(super) fn detect() -> Option<SystemProxy> {
+    pub(super) fn detect() -> Option<HttpProxies> {
         if read_dword(w!("ProxyEnable"))? == 0 {
             return None;
         }
 
         let server = read_string(w!("ProxyServer"))?;
-        let url = parse_proxy_server(&server)?;
         let no_proxy = merged_no_proxy(
             read_string(w!("ProxyOverride")).and_then(|raw| parse_proxy_override(&raw)),
         );
 
-        Some(SystemProxy { url, no_proxy })
+        Some(parse_proxy_server(&server, no_proxy))
     }
 
     fn read_dword(name: PCWSTR) -> Option<u32> {
@@ -217,29 +222,31 @@ mod windows_registry {
     }
 
     fn read_string(name: PCWSTR) -> Option<String> {
-        let mut stack = [0u16; 1024];
-        let mut size = (stack.len() * 2) as u32;
-        let status = unsafe {
+        // A fixed buffer can discard the entire ProxyOverride list.
+        let read = |buffer, size: &mut u32| unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
                 INTERNET_SETTINGS,
                 name,
                 RRF_RT_REG_SZ,
                 None,
-                Some(stack.as_mut_ptr().cast()),
-                Some(&mut size),
+                buffer,
+                Some(size),
             )
         };
-        if status != ERROR_SUCCESS {
+        let mut size = 0;
+        if read(None, &mut size) != ERROR_SUCCESS {
             return None;
         }
-
-        let written = (size as usize / 2).min(stack.len());
-        let end = stack[..written]
+        let mut units = vec![0u16; (size as usize).div_ceil(2)];
+        if read(Some(units.as_mut_ptr().cast()), &mut size) != ERROR_SUCCESS {
+            return None;
+        }
+        let end = units
             .iter()
-            .position(|unit| *unit == 0)
-            .unwrap_or(written);
-        Some(String::from_utf16_lossy(&stack[..end]))
+            .position(|&unit| unit == 0)
+            .unwrap_or(units.len());
+        Some(String::from_utf16_lossy(&units[..end]))
     }
 }
 
@@ -249,36 +256,39 @@ mod tests {
 
     #[test]
     fn bare_host_and_port_gets_a_scheme() {
-        assert_eq!(
-            parse_proxy_server("127.0.0.1:7897").as_deref(),
-            Some("http://127.0.0.1:7897")
-        );
+        let proxies = parse_proxy_server("127.0.0.1:7897", None);
+        assert_eq!(proxies.http, proxies.https);
+        assert_eq!(proxies.preferred().unwrap().url, "http://127.0.0.1:7897");
     }
 
     #[test]
     fn explicit_scheme_is_preserved() {
-        assert_eq!(
-            parse_proxy_server("socks5://127.0.0.1:1080").as_deref(),
-            Some("socks5://127.0.0.1:1080")
-        );
+        let proxies = parse_proxy_server("socks5://127.0.0.1:1080", None);
+        assert_eq!(proxies.preferred().unwrap().url, "socks5://127.0.0.1:1080");
     }
 
     #[test]
-    fn per_protocol_list_prefers_https() {
-        assert_eq!(
-            parse_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7891").as_deref(),
-            Some("http://127.0.0.1:7891")
+    fn per_protocol_list_keeps_both_routes_and_prefers_https_for_single_proxy_callers() {
+        let proxies = parse_proxy_server(
+            "http=127.0.0.1:7890;https=127.0.0.1:7891",
+            parse_proxy_override("*.example.test;<local>"),
         );
-        assert_eq!(
-            parse_proxy_server("http=127.0.0.1:7890").as_deref(),
-            Some("http://127.0.0.1:7890")
-        );
+        let http = proxies.http.as_ref().unwrap();
+        assert_eq!(http.url, "http://127.0.0.1:7890");
+        assert!(http.bypasses_host("api.example.test"));
+        let preferred = proxies.preferred().unwrap();
+        assert_eq!(preferred.url, "http://127.0.0.1:7891");
+        assert!(preferred.bypasses_host("intranet"));
+
+        let http_only = parse_proxy_server("http=127.0.0.1:7890", None);
+        assert!(http_only.https.is_none());
+        assert_eq!(http_only.preferred().unwrap().url, "http://127.0.0.1:7890");
     }
 
     #[test]
     fn empty_server_value_is_not_a_proxy() {
-        assert_eq!(parse_proxy_server("   "), None);
-        assert_eq!(parse_proxy_server("http=;https="), None);
+        assert_eq!(parse_proxy_server("   ", None).preferred(), None);
+        assert_eq!(parse_proxy_server("http=;https=", None).preferred(), None);
     }
 
     #[test]
