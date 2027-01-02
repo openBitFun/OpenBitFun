@@ -3,6 +3,7 @@ use openbitfun_product_domains::external_sources::{
     ExecutionDomainId, ExternalMcpDiscoveryInput, ExternalMcpRevisionKey,
     ExternalMcpSourceProvider, ExternalMcpStaticStatus, ExternalMcpTransportKind,
     ExternalSourceContext, ExternalSourceScope, PreparedExternalMcpImportTransport,
+    PreparedExternalMcpTransport,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -314,6 +315,37 @@ cwd = "."
         assert_eq!(error.code, "external_mcp.import_setup_required");
         assert!(!error.message.contains("secret"));
     }
+}
+
+#[test]
+fn unset_forwarded_environment_variables_are_left_out_like_codex() {
+    let fixture = Fixture::new();
+    write(
+        fixture.codex_home.join("config.toml"),
+        r#"[mcp_servers.forwarded]
+command = "forwarded-env"
+env_vars = ["PATH", "CODEX_MCP_UNSET_FORWARDED_VAR"]
+"#,
+    );
+    let provider = fixture.provider();
+    let input = fixture.input();
+    let snapshot = provider.discover(&input).unwrap();
+    let server = &snapshot.servers[0];
+    assert_eq!(server.static_status, ExternalMcpStaticStatus::Ready);
+
+    let prepared = provider
+        .prepare_server(&input, &server.id, &server.behavior_version)
+        .unwrap();
+    let PreparedExternalMcpTransport::Local { environment, .. } = &prepared.transport else {
+        panic!("expected a local transport");
+    };
+    assert_eq!(
+        environment
+            .get("PATH")
+            .map(|value| value.expose().to_string()),
+        std::env::var("PATH").ok()
+    );
+    assert!(!environment.contains_key("CODEX_MCP_UNSET_FORWARDED_VAR"));
 }
 
 #[test]
